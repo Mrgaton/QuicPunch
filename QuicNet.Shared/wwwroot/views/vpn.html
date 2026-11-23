@@ -1,6 +1,28 @@
   <!-- 4. LAN BRIDGE VIEW -->
   <div id="view-vpn" class="spa-view hidden">
     <main class="workspace">
+      <section id="vpnZones" class="vpn-zones hidden" aria-labelledby="vpnZonesTitle">
+        <header class="vpn-zones-header">
+          <div>
+            <h1 id="vpnZonesTitle">Tu red privada</h1>
+            <p>Conecta a tus equipos y amigos en zonas separadas.</p>
+          </div>
+          <div class="vpn-zone-actions">
+            <button class="btn primary" id="vpnCreateZone" type="button">Crear zona</button>
+            <button class="btn" id="vpnJoinZone" type="button">Unirme a una zona</button>
+          </div>
+        </header>
+        <p id="vpnZonesStatus" class="vpn-zone-status" role="status"></p>
+        <div id="vpnZoneOverview">
+          <h2>Mis zonas</h2>
+          <div id="vpnZoneList" class="vpn-zone-list"></div>
+        </div>
+        <div id="vpnZoneDetail" class="hidden"></div>
+        <button class="btn ghost vpn-zone-legacy-toggle" id="vpnLegacyToggle" type="button" aria-controls="vpnLegacy" aria-expanded="false">Configuración VPN anterior</button>
+        <button class="btn ghost vpn-zone-legacy-toggle hidden" id="vpnMigration" type="button">Preparar migración</button>
+      </section>
+
+      <div id="vpnLegacy" class="vpn-legacy">
       <header class="page-head compact-head vpn-page-head">
         <div>
           <div>
@@ -26,6 +48,20 @@
           <button class="btn" id="restartAdminBtn">Reiniciar como administrador</button>
         </div>
       </div>
+
+      <section class="section vpn-activation" aria-label="Activación de la red privada">
+        <div class="service">
+          <div>
+            <strong>Activar red privada</strong>
+            <span id="lanSwitchHint">Habilitar ahora y al abrir la aplicación</span>
+          </div>
+          <label class="switch">
+            <input id="lanEnabled" type="checkbox" role="switch" aria-label="Activar red privada" aria-describedby="lanSwitchHint">
+            <span class="switch-track"></span>
+          </label>
+        </div>
+        <div class="inline-help" id="lanError" role="status"></div>
+      </section>
 
       <!-- LAN Summary KPI Cards -->
       <section class="summary-line">
@@ -77,22 +113,8 @@
           </div>
           <div class="section-body">
             <p id="vpnConfigError" class="inline-help" role="status"></p>
-            <!-- Direct Activation Switch -->
-            <div class="service-row">
-              <div class="service">
-                <div>
-                  <strong>Activar red privada</strong>
-                  <span id="lanSwitchHint">Habilitar ahora y al abrir la aplicación</span>
-                </div>
-                <label class="switch" aria-label="Activar red privada">
-                  <input id="lanEnabled" type="checkbox" aria-label="Activar red privada">
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-            </div>
-
             <!-- Auto Assign Toggle -->
-            <div class="field space-top vpn-auto-row">
+            <div class="field vpn-auto-row">
               <div>
                 <strong>IP automática</strong>
                 <small class="muted">Una dirección estable para este equipo.</small>
@@ -127,7 +149,6 @@
               <button class="btn primary" id="applyLanBtn">Guardar configuración</button>
               <span class="muted" id="lanApplyStatus" role="status"></span>
             </div>
-            <div class="inline-help space-top" id="lanError"></div>
             <details class="vpn-details"><summary>Detalles de configuración</summary><p id="vpnConfigLocation" class="muted"></p></details>
           </div>
         </section>
@@ -174,5 +195,6 @@
           </div>
         </div>
       </section>
+      </div>
     </main>
   </div>

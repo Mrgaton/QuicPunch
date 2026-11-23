@@ -4,18 +4,16 @@
       <div class="direct-chat has-no-conversation" id="chatContainer">
         <aside class="dm-pane" aria-label="Conversaciones">
           <div class="dm-head">
-            <div>
-              <span class="chat-eyebrow">TU ESPACIO PRIVADO</span>
-              <h2>Conversaciones</h2><button class="btn mobile-tools-trigger" data-open-tools type="button" aria-haspopup="dialog" aria-controls="mobileToolsDialog">Herramientas</button>
-              <span>Un espacio para estar en contacto.</span>
-            </div>
+            <h2>Conversaciones</h2>
+            <span id="chatConversationCount" aria-label="Número de conversaciones" hidden>0</span>
+            <button class="btn mobile-tools-trigger" data-open-tools type="button" aria-haspopup="dialog" aria-controls="mobileToolsDialog">Herramientas</button>
           </div>
-          <button class="btn primary dm-new-chat" id="chatNewBtn" type="button" aria-haspopup="dialog" aria-controls="chatNewDialog"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nueva conversación</button>
-          <div class="dm-search">
+          <button class="btn primary dm-new-chat" id="chatFirstContactBtn" type="button" aria-haspopup="dialog" aria-controls="addContactDialog" hidden>Añadir un contacto</button>
+          <div class="dm-search" hidden>
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
             <input class="input" type="search" aria-label="Buscar conversaciones" id="chatPeerSearch" placeholder="Buscar conversaciones…" autocomplete="off">
+            <button class="btn icon-btn" id="chatNewBtn" type="button" aria-label="Nueva conversación" title="Nueva conversación" aria-haspopup="dialog" aria-controls="chatNewDialog" hidden><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           </div>
-          <div class="dm-list-heading"><span>CONVERSACIONES</span><span id="chatConversationCount" aria-label="Número de conversaciones">0</span></div>
           <div id="chatPeers" class="dm-list" aria-label="Conversaciones"></div>
         </aside>
         <div class="chat-list-resizer" id="chatListResizer" role="separator" tabindex="0" aria-label="Anchura de la lista de conversaciones" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="420" aria-valuenow="360" aria-controls="chatPeers"></div>
@@ -24,23 +22,23 @@
           <header class="conversation-head">
             <div class="conversation-identity">
               <button class="btn icon-btn mobile-chat-back" id="chatMobileBackBtn" aria-label="Volver a la lista de conversaciones" title="Volver a la lista de conversaciones" type="button">←</button>
-              <div>
+              <div class="conversation-contact">
                 <div id="chatIdentity"><strong id="chatPeerName">Tus mensajes</strong></div>
                 <span id="chatPeerMeta" role="status">Elige con quién quieres hablar</span>
               </div>
             </div>
             <div class="chat-header-actions">
+              <button class="btn ghost sm hidden" id="chatConnectBtn" disabled>Reintentar</button>
               <button class="btn icon-btn" id="chatSearchToggleBtn" aria-label="Buscar en la conversación" title="Buscar en la conversación" aria-controls="chatSearchBar" aria-expanded="false" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
               <details class="conversation-menu" id="chatOptionsMenu">
                 <summary class="btn icon-btn" aria-label="Opciones de la conversación" title="Opciones de la conversación"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></summary>
                 <div class="conversation-menu-panel">
-                  <button class="btn" data-open-tools type="button" aria-haspopup="dialog" aria-controls="mobileToolsDialog">Herramientas de QuicNet</button>
-                  <button class="btn" id="chatCloseBtn" type="button" title="Oculta esta conversación y conserva el historial. Puedes recuperarla en Nueva conversación." disabled>Cerrar conversación</button>
-                  <button class="btn" id="chatAliasBtn" type="button" disabled>Nombre en este dispositivo…</button>
-                  <button class="btn danger" id="chatClearBtn" type="button" disabled>Borrar historial de este dispositivo…</button>
+                  <button class="conversation-menu-action" id="chatAliasBtn" type="button" aria-haspopup="dialog" aria-controls="chatAliasDialog" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5 5 5M4 20l4.5-1 11-11a2.8 2.8 0 1 0-4-4l-11 11L4 20Z"/></svg>Cambiar nombre local…</button>
+                  <button class="conversation-menu-action" id="chatCloseBtn" type="button" title="Oculta esta conversación y conserva el historial. Puedes recuperarla en Nueva conversación." disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="4" rx="1"/><path d="M5.5 9v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 13h4"/></svg>Cerrar conversación</button>
+                  <hr aria-hidden="true">
+                  <button class="conversation-menu-action danger" id="chatClearBtn" type="button" aria-haspopup="dialog" aria-controls="chatClearDialog" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>Borrar historial local…</button>
                 </div>
               </details>
-              <button class="btn ghost sm hidden" id="chatConnectBtn" disabled>Reintentar</button>
             </div>
           </header>
 
@@ -111,8 +109,10 @@
           <div class="composer direct-composer">
             <button class="btn composer-btn" id="attachBtn" aria-label="Adjuntar archivo o imagen" title="Adjuntar archivo o imagen" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m21 11-9 9a6 6 0 0 1-8-8L14 2a4 4 0 0 1 6 6L9 19a2 2 0 0 1-3-3L16 6"/></svg></button>
             <button class="btn composer-btn" id="emojiBtn" type="button" aria-label="Insertar emoji" aria-controls="emojiPopover" aria-expanded="false" aria-haspopup="dialog" title="Insertar emoji" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14a4 4 0 0 0 8 0M8 9h1m6 0h1"/></svg></button>
-            <textarea rows="1" aria-label="Escribe un mensaje" aria-describedby="chatComposerHint" aria-autocomplete="list" aria-controls="chatMentionSuggestions" id="messageInput" class="textarea" placeholder="Escribe un mensaje…" disabled></textarea>
-            <button class="btn composer-btn" id="voiceRecordBtn" aria-label="Grabar mensaje de voz" title="Grabar mensaje de voz" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>
+            <div class="chat-message-entry">
+              <textarea rows="1" aria-label="Escribe un mensaje" aria-describedby="chatComposerHint" aria-autocomplete="list" aria-controls="chatMentionSuggestions" id="messageInput" class="textarea" placeholder="Mensaje…" disabled></textarea>
+              <button class="btn composer-btn" id="voiceRecordBtn" aria-label="Grabar mensaje de voz" title="Grabar mensaje de voz" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>
+            </div>
             <button class="btn primary" id="sendBtn" disabled>Enviar</button>
             <input id="fileInput" type="file" hidden multiple>
           </div>
@@ -131,19 +131,30 @@
       </div>
     </main>
 
-    <dialog id="chatNewDialog" class="chat-dialog" aria-labelledby="chatNewTitle">
-      <div class="chat-dialog-heading"><h2 id="chatNewTitle">Nueva conversación</h2><button class="btn icon-btn" id="chatNewCloseBtn" aria-label="Cerrar nueva conversación" type="button">×</button></div>
-      <p class="muted">Elige un contacto para abrir o recuperar su conversación. El historial se conserva al cerrarla.</p>
-      <label class="sr-only" for="chatNewSearch">Buscar entre tus contactos</label>
-      <input class="input" id="chatNewSearch" placeholder="Buscar entre tus contactos…" autocomplete="off">
-      <div id="chatNewPeers" class="chat-new-peers"></div>
-      <button class="btn" id="chatAddContactBtn" type="button">Añadir contacto con invitación</button>
+    <dialog id="chatNewDialog" aria-labelledby="chatNewTitle" aria-describedby="chatNewHelp">
+      <header class="chat-new-heading">
+        <div><h2 id="chatNewTitle">Nueva conversación</h2><p id="chatNewHelp">Inicia o retoma un chat.</p></div>
+        <button class="btn ghost icon-btn chat-new-icon-btn" id="chatNewCloseBtn" aria-label="Cerrar nueva conversación" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </header>
+      <div class="chat-new-filter" id="chatNewFilter">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <input type="search" id="chatNewSearch" placeholder="Buscar contacto…" aria-label="Buscar entre tus contactos" aria-controls="chatNewPeers" autocomplete="off">
+        <button class="btn ghost icon-btn chat-new-icon-btn" id="chatNewClearSearch" aria-label="Limpiar búsqueda" type="button" hidden><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <p class="chat-new-count" id="chatNewCount" role="status"></p>
+      <div class="chat-new-results" id="chatNewResults">
+        <div id="chatNewPeers" class="chat-new-peers" role="group" aria-label="Contactos"></div>
+        <p class="chat-new-empty" id="chatNewEmpty" hidden></p>
+      </div>
+      <footer class="chat-new-footer">
+        <button class="btn ghost" id="chatAddContactBtn" type="button" aria-haspopup="dialog" aria-controls="addContactDialog"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M19 8v6m-3-3h6"/></svg>Añadir contacto con invitación</button>
+      </footer>
     </dialog>
-    <dialog id="chatClearDialog" class="chat-dialog" aria-labelledby="chatClearTitle" aria-describedby="chatClearDescription">
+    <dialog id="chatClearDialog" class="chat-dialog confirmation-dialog" aria-labelledby="chatClearTitle" aria-describedby="chatClearDescription">
       <h2 id="chatClearTitle">Borrar historial de este dispositivo</h2>
       <p id="chatClearDescription"></p>
       <p id="chatClearError" class="hidden" role="alert"></p>
-      <div class="toolbar"><button class="btn" id="chatClearCancelBtn" type="button" autofocus>Cancelar</button><button class="btn danger" id="chatClearConfirmBtn" type="button">Borrar historial local</button></div>
+      <div class="dialog-actions"><button class="btn" id="chatClearCancelBtn" type="button" autofocus>Cancelar</button><button class="btn danger" id="chatClearConfirmBtn" type="button">Borrar historial local</button></div>
     </dialog>
     <dialog id="chatAliasDialog" class="chat-dialog" aria-labelledby="chatAliasTitle" aria-describedby="chatAliasHint">
       <form id="chatAliasForm">
@@ -151,7 +162,7 @@
         <p id="chatAliasHint">Este nombre solo se muestra en tus conversaciones. No cambia el nombre que comparte el contacto.</p>
         <label class="field" for="chatAliasInput">Nombre local<input id="chatAliasInput" class="input" maxlength="80" autocomplete="off"></label>
         <p id="chatAliasError" role="alert" class="hidden"></p>
-        <div class="toolbar"><button id="chatAliasReset" class="btn ghost" type="button">Usar nombre original</button><button id="chatAliasCancel" class="btn" type="button">Cancelar</button><button class="btn primary" type="submit">Guardar nombre</button></div>
+        <div class="dialog-actions"><button id="chatAliasReset" class="btn ghost" type="button">Usar nombre original</button><button id="chatAliasCancel" class="btn" type="button">Cancelar</button><button class="btn primary" type="submit">Guardar nombre</button></div>
       </form>
     </dialog>
 

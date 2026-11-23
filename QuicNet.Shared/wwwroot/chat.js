@@ -1,11 +1,20 @@
 let chatStatus = null;
 let selectedPeerId = new URLSearchParams(location.search).get('peer') || '';
-const conversationDrafts = new Map();
+const chatDrafts = createChatDrafts({
+  api: (...args) => QP.api(...args),
+  notify: (...args) => QP.toast(...args),
+  newRevision: () => crypto.randomUUID(),
+  onLoaded(peerId, text) {
+    const input = document.getElementById('messageInput');
+    if (selectedPeerId === peerId && input) input.value = text;
+  }
+});
+
 function selectChatPeer(peerId) {
   closeEmojiPopover();
   if (typeof stopTyping === 'function') stopTyping();
   const input = document.getElementById('messageInput');
-  if (input && selectedPeerId) conversationDrafts.set(selectedPeerId, input.value);
+  if (input && selectedPeerId) chatDrafts.edit(selectedPeerId, input.value, true);
   selectedPeerId = peerId;
   const peer = chatTrustedPeers(chatStatus).find(item => item.id === peerId);
   if (peer) reopenConversation(peer);
@@ -21,7 +30,7 @@ function selectChatPeer(peerId) {
     if (menu) menu.open = false;
   }
   if (typeof ChatSocial !== 'undefined') ChatSocial.select();
-  if (input) { input.value = conversationDrafts.get(peerId) || ''; input.style.height = 'auto'; }
+  if (input) { input.value = chatDrafts.text(peerId); input.style.height = 'auto'; }
   document.getElementById('chatContainer')?.classList.toggle('in-conversation', !!peerId);
 }
 let peerFilter = '';
@@ -49,7 +58,9 @@ const remoteTyping = new Map();
 const historySaves = new Map();
 let clearConversationPeerId = '';
 const unreadChatMessages = new Map();
+const pendingChatReadReceipts = new Set();
 let followChatLatest = true;
+let chatScrollFrame = 0;
 let chatViewportAnchor = null;
 let chatRowObserver = null;
 const observedChatRows = new Set();
@@ -80,7 +91,7 @@ function closeCurrentConversation() {
   if (!saveClosedConversations({...closedConversations, [chatAliasKey(peer)]: closedAt})) return;
   unreadChatMessages.delete(peer.id);
   selectChatPeer('');
-  showConversationList();
+  QP.backToChatList();
   renderChat();
   QP.toast('Conversación cerrada. Puedes recuperarla en Nueva conversación. El historial se conserva.');
 }
@@ -102,9 +113,16 @@ function saveChatAlias(event) {
 }
 
 function chatConversationVisible() {
-  return QP.currentPage === 'chat' && !document.hidden && !inChatSearchQuery &&
-    !document.querySelector('#view-chat dialog[open]') &&
+  return QP.currentPage === 'chat' && !document.hidden && document.hasFocus() && !inChatSearchQuery &&
+    !document.querySelector('dialog[open]') &&
     (innerWidth > 680 || document.getElementById('chatContainer')?.classList.contains('in-conversation'));
+}
+
+function chatNotificationPeer() {
+  const container = document.getElementById('chatContainer');
+  if (QP.currentPage !== 'chat' || !selectedPeerId || selectedPeerId === 'global' ||
+      !container || !chatTrustedPeers(chatStatus).some(peer => peer.id === selectedPeerId)) return null;
+  return innerWidth > 680 || container.classList.contains('in-conversation') ? selectedPeerId : null;
 }
 
 function chatAtBottom(box = document.getElementById('messages')) {
@@ -146,18 +164,64 @@ function updateChatUnreadBadges() {
   if (chatStatus?.chatTransport?.nostrEnabled) visibleIds.add('global');
   const total = [...unreadChatMessages].reduce((sum, [id, ids]) => sum + (visibleIds.has(id) ? ids.size : 0), 0);
   const nav = document.querySelector('.nav-link[data-page="chat"]');
+  if (!nav) return;
+  const label = nav.querySelector('.nav-label').textContent;
+  const accessibleLabel = total ? `${label}, ${total} mensaje${total === 1 ? '' : 's'} sin leer` : label;
+  if (nav.getAttribute('aria-label') !== accessibleLabel) nav.setAttribute('aria-label', accessibleLabel);
   let badge = document.getElementById('chatUnreadNavCount');
-  if (nav && total) {
-    if (!badge) { badge = QP.el('span', 'chat-unread-count'); badge.id = 'chatUnreadNavCount'; nav.append(badge); }
+  if (total) {
+    if (!badge) {
+      badge = QP.el('span', 'chat-unread-count');
+      badge.id = 'chatUnreadNavCount';
+      badge.setAttribute('aria-hidden', 'true');
+      nav.append(badge);
+    }
     badge.textContent = total > 99 ? '99+' : String(total);
-    badge.setAttribute('aria-label', `${total} mensajes sin leer`);
   } else badge?.remove();
 }
 
-function markChatRead() {
-  if (chatConversationVisible() && chatAtBottom() && unreadChatMessages.delete(selectedPeerId)) {
+function clearChatUnread(peerId) {
+  if (unreadChatMessages.delete(peerId)) {
     QP.setText('chatNewMessageAnnouncement', ''); updateChatUnreadBadges();
   }
+}
+
+function markChatRead() {
+  if (!chatConversationVisible()) return;
+  if (chatAtBottom()) clearChatUnread(selectedPeerId);
+  if (!chatScrollFrame && selectedPeerId && selectedPeerId !== 'global') void sendVisibleChatReadReceipts(selectedPeerId);
+}
+
+async function sendVisibleChatReadReceipts(peerId) {
+  if (pendingChatReadReceipts.has(peerId)) return;
+  const unread = new Set((chatStatus?.chatMessages || []).filter(item =>
+    item.peerId === peerId && !item.isMe && !item.isRead && (!item.expiresAtUnixMs || item.expiresAtUnixMs > Date.now())
+  ).map(item => item.msgId));
+  const box = document.getElementById('messages');
+  if (!unread.size || !box?.clientHeight || lastRenderedPeerId !== peerId) return;
+  const viewport = box.getBoundingClientRect();
+  const ids = [];
+  for (const row of box.children) {
+    if (!unread.has(row.dataset.messageId)) continue;
+    const bounds = row.querySelector('.message').getBoundingClientRect();
+    const visible = Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top);
+    if (visible >= Math.min(bounds.height, box.clientHeight, 96) / 2) ids.push(row.dataset.messageId);
+    if (ids.length === 64) break;
+  }
+  if (!ids.length) return;
+
+  pendingChatReadReceipts.add(peerId);
+  try {
+    await QP.api('/api/chat/read', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ peerId, msgIds: ids }), signal: AbortSignal.timeout(10000) });
+    applyChatReadReceipts({ peerId, msgIds: ids });
+  } catch (error) {
+    console.warn('No se pudieron guardar las confirmaciones de lectura:', error);
+    return;
+  } finally {
+    pendingChatReadReceipts.delete(peerId);
+  }
+  if (selectedPeerId === peerId) markChatRead();
 }
 
 function updateChatReadingUi() {
@@ -215,19 +279,39 @@ function chatTime(message, inList = false) {
 }
 
 function openChatPeer(peerId) {
-  selectChatPeer(peerId);
-  connectionRetryAt.delete(peerId);
-  history.replaceState(null, '', `/chat.html?peer=${encodeURIComponent(peerId)}`);
-  renderChat(true);
-  loadConversation(peerId);
-  document.getElementById('messageInput')?.focus();
+  QP.navigate(`/chat.html?peer=${encodeURIComponent(peerId)}`);
+  if (peerId !== 'global') document.getElementById('messageInput')?.focus();
 }
 
 function renderNewChatContacts() {
   const list = document.getElementById('chatNewPeers');
   if (!list) return;
-  const query = document.getElementById('chatNewSearch').value.trim().toLocaleLowerCase('es');
-  const peers = chatTrustedPeers(chatStatus).filter(peer => `${peer.name} ${peer.id}`.toLocaleLowerCase('es').includes(query));
+  const search = document.getElementById('chatNewSearch');
+  const candidates = chatTrustedPeers(chatStatus).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '', 'es', {sensitivity:'base', numeric:true}) || a.id.localeCompare(b.id));
+  const hasContacts = candidates.length > 0;
+  const query = hasContacts ? search.value.trim().toLocaleLowerCase('es') : '';
+  const peers = candidates.filter(peer => `${peer.name} ${peer.id} ${peer.originalName || ''}`.toLocaleLowerCase('es').includes(query));
+  document.getElementById('chatNewFilter').hidden = !hasContacts;
+  document.getElementById('chatNewClearSearch').hidden = !search.value;
+  const addContact = document.getElementById('chatAddContactBtn');
+  addContact.classList.toggle('primary', !hasContacts);
+  addContact.classList.toggle('ghost', hasContacts);
+  document.getElementById('chatNewResults').style.setProperty('--chat-new-rows', Math.min(6, Math.max(2, candidates.length)));
+  const count = document.getElementById('chatNewCount');
+  count.hidden = !hasContacts;
+  const itemLabel = query ? 'resultado' : 'contacto';
+  const countLabel = `${peers.length} ${itemLabel}${peers.length === 1 ? '' : 's'}`;
+  if (count.textContent !== countLabel) count.textContent = countLabel;
+
+  const names = new Map();
+  const nameKey = peer => (peer.name || 'Contacto').trim().toLocaleLowerCase('es');
+  for (const peer of candidates) {
+    const key = nameKey(peer);
+    if (!names.has(key)) names.set(key, []);
+    names.get(key).push(peer.id);
+  }
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
   const existing = new Map([...list.children].filter(row => row.dataset.peerId).map(row => [row.dataset.peerId, row]));
   const keep = new Set(peers.map(peer => peer.id));
   for (const row of [...list.children]) if (!keep.has(row.dataset.peerId)) row.remove();
@@ -239,13 +323,30 @@ function renderNewChatContacts() {
         openChatPeer(peer.id);
       });
       button.dataset.peerId = peer.id;
-      const copy = QP.el('span');
-      copy.append(QP.identity.createCapsule(peer, {snapshot: chatStatus, interactive: false, size: 'compact'}), QP.el('small', 'muted', `ID · ${peer.id}`));
-      button.append(copy);
+      const capsule = QP.identity.createCapsule(peer, {snapshot: chatStatus, slot: 'chat-picker', interactive: false});
+      capsule.setAttribute('aria-hidden', 'true');
+      const copy = QP.el('span', 'chat-new-peer-copy');
+      // Keep the certificate ornament around the avatar and give the name its own column.
+      copy.append(capsule.querySelector('.ci-name'), QP.el('small', 'chat-new-peer-id'));
+      button.append(capsule, copy);
     } else QP.identity.updateCapsule(button.querySelector('.ci'), peer, {snapshot: chatStatus});
+    button.querySelector('.ci').removeAttribute('title');
+    const sameName = names.get(nameKey(peer));
+    const identity = button.querySelector('.chat-new-peer-id');
+    identity.hidden = sameName.length === 1;
+    if (!identity.hidden) {
+      const suffix = peer.id.slice(-8);
+      const shortId = sameName.some(id => id !== peer.id && id.endsWith(suffix)) ? peer.id : `…${suffix}`;
+      if (identity.textContent !== `ID · ${shortId}`) identity.textContent = `ID · ${shortId}`;
+    }
+    button.title = `${peer.name || 'Contacto'}${identity.hidden ? '' : ` · ${peer.id}`}`;
     if (list.children[index] !== button) list.insertBefore(button, list.children[index] || null);
   }
-  if (!peers.length) list.append(QP.el('p', 'empty', query ? 'No hay contactos que coincidan.' : 'Añade un contacto con su invitación para empezar.'));
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({preventScroll:true});
+  const empty = document.getElementById('chatNewEmpty');
+  empty.hidden = peers.length > 0;
+  if (!peers.length) empty.textContent = !chatStatus ? 'Cargando contactos…'
+    : query ? 'Prueba con otro nombre.' : 'Añade un contacto con su invitación para empezar.';
 }
 
 function setupChatWorkspace() {
@@ -269,7 +370,12 @@ function setupChatWorkspace() {
   });
   const box = document.getElementById('messages');
   if (box && typeof ResizeObserver !== 'undefined') {
-    chatRowObserver = new ResizeObserver(settleChatMediaLayout);
+    chatRowObserver = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === box)) {
+        box.style.setProperty('--chat-history-height', `${box.clientHeight}px`);
+      }
+      settleChatMediaLayout();
+    });
     chatRowObserver.observe(box);
   }
   document.getElementById('chatJumpToLatest')?.addEventListener('click', () => {
@@ -277,8 +383,11 @@ function setupChatWorkspace() {
     scrollToBottom();
   });
   document.addEventListener('visibilitychange', () => { markChatRead(); updateChatReadingUi(); });
-  document.querySelectorAll('#view-chat dialog').forEach(dialog => dialog.addEventListener('close', () => { markChatRead(); updateChatReadingUi(); }));
-  document.getElementById('chatLightbox')?.addEventListener('cancel', event => { event.preventDefault(); closeLightbox(); });
+  window.addEventListener('focus', markChatRead);
+  document.addEventListener('close', event => {
+    if (event.target.tagName === 'DIALOG') { markChatRead(); updateChatReadingUi(); }
+  }, true);
+  document.getElementById('chatLightbox')?.addEventListener('cancel', event => { event.preventDefault(); dismissChatImage(); });
   document.getElementById('chatAliasBtn')?.addEventListener('click', () => {
     chatAliasPeer = chatTrustedPeers(chatStatus).find(peer => peer.id === selectedPeerId);
     if (!chatAliasPeer) return;
@@ -324,17 +433,43 @@ function setupChatWorkspace() {
     document.getElementById('chatNewSearch').value = '';
     renderNewChatContacts();
     document.getElementById('chatNewDialog').showModal();
-    document.getElementById('chatNewSearch').focus();
+    document.getElementById('chatNewResults').scrollTop = 0;
+    const search = document.getElementById('chatNewSearch');
+    (document.getElementById('chatNewFilter').hidden ? document.getElementById('chatAddContactBtn') : search).focus();
   });
-  document.getElementById('chatNewSearch')?.addEventListener('input', renderNewChatContacts);
+  document.getElementById('chatNewSearch')?.addEventListener('input', () => {
+    document.getElementById('chatNewResults').scrollTop = 0;
+    renderNewChatContacts();
+  });
+  document.getElementById('chatNewClearSearch')?.addEventListener('click', () => {
+    const search = document.getElementById('chatNewSearch');
+    search.value = '';
+    search.focus();
+    renderNewChatContacts();
+  });
+  document.getElementById('chatFirstContactBtn')?.addEventListener('click', event => {
+    QP.openContactInvitation(event.currentTarget);
+  });
   document.getElementById('chatNewCloseBtn')?.addEventListener('click', () => document.getElementById('chatNewDialog').close());
-  document.getElementById('chatAddContactBtn')?.addEventListener('click', () => {
-    document.getElementById('chatNewDialog').close();
-    QP.navigate('dashboard');
-    document.querySelector('#view-dashboard [data-focus-connect]')?.click();
+  document.getElementById('chatAddContactBtn')?.addEventListener('click', event => {
+    const picker = document.getElementById('chatNewDialog');
+    const opener = event.currentTarget;
+    picker.close();
+    QP.openContactInvitation(opener, { restore(accepted) {
+      if (QP.currentPage !== 'chat') return;
+      const search = document.getElementById('chatNewSearch');
+      if (accepted) { search.value = ''; void refreshChat(true); }
+      renderNewChatContacts();
+      picker.showModal();
+      opener.focus();
+    }});
   });
   document.getElementById('chatClearCancelBtn')?.addEventListener('click', () => document.getElementById('chatClearDialog').close());
   document.getElementById('chatClearConfirmBtn')?.addEventListener('click', confirmClearConversation);
+  document.getElementById('chatOptionsMenu')?.addEventListener('focusout', event => {
+    const menu = event.currentTarget;
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+  });
   document.addEventListener('click', event => {
     for (const id of ['chatOptionsMenu', 'chatHistoryHelp']) {
       const menu = document.getElementById(id);
@@ -360,7 +495,9 @@ function scrollToBottom(smooth = false) {
   if (!box) return;
   followChatLatest = true;
   const peerId = selectedPeerId;
-  requestAnimationFrame(() => {
+  if (chatScrollFrame) cancelAnimationFrame(chatScrollFrame);
+  chatScrollFrame = requestAnimationFrame(() => {
+    chatScrollFrame = 0;
     if (peerId !== selectedPeerId) return;
     setChatScrollTop(box, box.scrollHeight);
     chatViewportAnchor = captureChatAnchor(box);
@@ -371,7 +508,7 @@ function scrollToBottom(smooth = false) {
 function getMessagesFingerprint(items) {
   if (!items || !items.length) return 'empty';
   const last = items[items.length - 1];
-  const confirmations = items.map(m => `${m.isConfirmed ? '1' : '0'}:${m.deliveryState || 'sent'}`).join(',');
+  const confirmations = items.map(m => `${m.isConfirmed ? '1' : '0'}:${m.isMe && m.isRead ? '1' : '0'}:${m.deliveryState || 'sent'}`).join(',');
   return `${items.length}:${last.msgId}:${confirmations}:${last.time}:${inChatSearchQuery}`;
 }
 
@@ -665,26 +802,47 @@ function renderFormattedText(text) {
 
 function showConversationList() {
   stopTyping();
+  void chatDrafts.save(selectedPeerId);
   document.getElementById('messageInput')?.blur();
   document.getElementById('chatContainer')?.classList.remove('in-conversation');
-  // Returning from a direct link must not reopen the conversation on the next visit.
-  const url = new URL(location.href);
-  if (url.searchParams.has('peer')) {
-    url.searchParams.delete('peer');
-    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
-  }
-  const heading = document.querySelector('#view-chat .dm-head strong');
+  QP.emit('chat_conversation_changed');
+  const heading = document.querySelector('#view-chat .dm-head h2');
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
+let chatBackPending = false;
+
+function backInChatHistory(steps = 1) {
+  if (chatBackPending) return;
+  chatBackPending = true;
+  history.go(-steps);
+}
+
+QP.backToChatList = () => {
+  if (QP.currentPage !== 'chat') return false;
+  const url = new URL(location.href);
+  if (!url.searchParams.has('peer')) return false;
+  if (QP.dismissChatImage()) return true;
+  if (history.state?.chatConversation) {
+    backInChatHistory(history.state.chatImage ? 2 : 1);
+  } else {
+    url.searchParams.delete('peer');
+    history.replaceState({ page: 'chat' }, '', url);
+    QP.navigate('chat', url.pathname + url.search, false);
+  }
+  return true;
+};
+
 document.addEventListener('DOMContentLoaded', () => {
   setupChatWorkspace();
-  // Main chat action buttons
-  document.getElementById('chatMobileBackBtn')?.addEventListener('click', showConversationList);
-  QP.on('nav_reselected', data => {
-    if (data.page === 'chat' && window.matchMedia('(max-width: 680px)').matches)
-      showConversationList();
+  if (QP.currentPage === 'chat' && selectedPeerId)
+    document.getElementById('chatContainer')?.classList.add('in-conversation');
+  QP.on('chat_opened_for_notifications', ({peerId}) => {
+    clearChatUnread(peerId);
+    updateChatReadingUi();
   });
+  // Main chat action buttons
+  document.getElementById('chatMobileBackBtn')?.addEventListener('click', QP.backToChatList);
   document.getElementById('messages')?.addEventListener('scroll', event => {
     followChatLatest = chatAtBottom(event.currentTarget);
     chatViewportAnchor = captureChatAnchor(event.currentTarget);
@@ -705,7 +863,13 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.message-menu[open]').forEach(menu => { menu.open = false; });
   });
   document.getElementById('chatConnectBtn')?.addEventListener('click', () => { connectionRetryAt.delete(selectedPeerId); connectChat(selectedPeerId); });
-  document.getElementById('sendBtn')?.addEventListener('click', () => sendChatMessage());
+  const msgInput = document.getElementById('messageInput');
+  const sendButton = document.getElementById('sendBtn');
+  sendButton?.addEventListener('pointerdown', event => {
+    // Keep the keyboard and composer in place until the tap produces a click.
+    if (event.pointerType === 'touch' && msgInput === document.activeElement) event.preventDefault();
+  });
+  sendButton?.addEventListener('click', () => sendChatMessage());
   document.getElementById('attachBtn')?.addEventListener('click', () => document.getElementById('fileInput').click());
   document.getElementById('fileInput')?.addEventListener('change', e => {
     const files = Array.from(e.target.files || []);
@@ -719,7 +883,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Textarea input & typing notification
-  const msgInput = document.getElementById('messageInput');
   if (msgInput) {
     msgInput.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -728,13 +891,17 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
     msgInput.addEventListener('input', () => {
+      chatDrafts.edit(selectedPeerId, msgInput.value);
       msgInput.style.height = 'auto';
       msgInput.style.height = Math.min(msgInput.scrollHeight, 140) + 'px';
       notifyTyping();
     });
     msgInput.addEventListener('blur', stopTyping);
   }
-  window.addEventListener('pagehide', () => { stopTyping(); stopVoiceRecording(true); });
+  window.addEventListener('pagehide', () => {
+    chatDrafts.saveAllOnPageHide();
+    stopTyping(); stopVoiceRecording(true);
+  });
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopTyping(); });
 
   // Header actions: In-chat search & clear
@@ -769,12 +936,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('voiceSendBtn')?.addEventListener('click', () => stopVoiceRecording(false));
 
   // Lightbox
-  document.getElementById('lightboxCloseBtn')?.addEventListener('click', closeLightbox);
-  document.getElementById('lightboxOverlay')?.addEventListener('click', closeLightbox);
+  document.getElementById('lightboxCloseBtn')?.addEventListener('click', dismissChatImage);
+  document.getElementById('lightboxOverlay')?.addEventListener('click', dismissChatImage);
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       document.querySelectorAll('.message-menu[open]').forEach(menu => { menu.open = false; menu.querySelector('summary')?.focus(); });
-      closeLightbox();
+      if (dismissChatImage()) e.preventDefault();
       closeEmojiPopover(true);
     }
   });
@@ -790,6 +957,7 @@ document.addEventListener('DOMContentLoaded', () => {
   QP.on('status_updated', applyChatStatus);
   QP.on('chat_msg', onRealtimeMessage);
   QP.on('chat_ack', onRealtimeAck);
+  QP.on('chat_read', applyChatReadReceipts);
   QP.on('chat_typing', onRealtimeTyping);
   QP.on('chat_file_progress', onRealtimeFileProgress);
   QP.on('chat_file_complete', onRealtimeFileComplete);
@@ -806,20 +974,27 @@ document.addEventListener('DOMContentLoaded', () => {
   QP.on('peer_disconnected', () => refreshChat());
   QP.on('peer_available', () => refreshChat());
   QP.on('view_changed', data => {
-    if (data.page !== 'chat') { closeEmojiPopover(); stopTyping(); stopVoiceRecording(true); }
+    closeLightbox();
+    if (data.page !== 'chat') { void chatDrafts.save(selectedPeerId); closeEmojiPopover(); stopTyping(); stopVoiceRecording(true); }
     renderTypingIndicator();
     if (data.page === 'chat') {
       if (typeof ChatSocial !== 'undefined') ChatSocial.select();
       const p = new URLSearchParams(location.search).get('peer');
-      if (p) document.getElementById('chatContainer')?.classList.add('in-conversation');
-      if (p && p !== selectedPeerId) {
-        selectChatPeer(p);
-
+      if (p) {
+        if (p !== selectedPeerId) selectChatPeer(p);
+        document.getElementById('chatContainer')?.classList.add('in-conversation');
+        connectionRetryAt.delete(p);
+        renderChat(true);
+        void loadConversation(p);
+      } else if (document.getElementById('chatContainer')?.classList.contains('in-conversation')) {
+        showConversationList();
       }
-      connectionRetryAt.delete(selectedPeerId);
-      refreshChat();
-      scrollToBottom();
     }
+  });
+  QP.on('chat_history_changed', state => {
+    chatBackPending = false;
+    if (chatImage && state?.chatImage === chatImage.id) showLightbox(chatImage.src, chatImage.name);
+    else closeLightbox();
   });
 
   if (typeof ChatSocial !== 'undefined') ChatSocial.configure({peer:()=>selectedPeerId,status:()=>chatStatus,merge:mergeHistory,render:()=>{lastRenderedFingerprint='';renderChatMessagesOnly();}});
@@ -868,6 +1043,7 @@ function onRealtimeMessage(msg) {
     }
   } else {
     if (existing.isMe && (existing.isConfirmed || existing.deliveryState === 'sent')) { msg.deliveryState = 'sent'; msg.isConfirmed = existing.isConfirmed || msg.isConfirmed; }
+    if (existing.isRead) msg.isRead = true;
     Object.assign(existing, msg);
   }
 
@@ -878,13 +1054,25 @@ function onRealtimeMessage(msg) {
 }
 
 function onRealtimeAck(ack) {
-  if (!ack || !ack.msgId || !chatStatus?.chatMessages) return;
-  const target = chatStatus.chatMessages.find(m => m.msgId === ack.msgId);
+  if (!ack?.peerId || !ack.msgId || !chatStatus?.chatMessages) return;
+  const target = chatStatus.chatMessages.find(m => m.isMe && m.peerId === ack.peerId && m.msgId === ack.msgId);
   if (target) {
     target.isConfirmed = true;
     target.deliveryState = 'sent';
-    renderChat();
+    if (selectedPeerId === ack.peerId) renderChatMessagesOnly();
   }
+}
+
+function applyChatReadReceipts(data) {
+  if (!data?.peerId || !Array.isArray(data.msgIds)) return;
+  const ids = new Set(data.msgIds);
+  let changed = false;
+  for (const item of chatStatus?.chatMessages || []) {
+    if (item.peerId !== data.peerId || item.isRead || !ids.has(item.msgId)) continue;
+    item.isRead = true;
+    if (item.isMe) { item.isConfirmed = true; item.deliveryState = 'sent'; changed = true; }
+  }
+  if (changed && selectedPeerId === data.peerId) renderChatMessagesOnly();
 }
 
 function onRealtimeTyping(data) {
@@ -928,6 +1116,7 @@ function onRealtimeFileComplete(data) {
   fileTransfers.set(fileTransferKey(data.fileId, data.peerId), {
     ...existing,
     percent: 100,
+    total: data.total ?? existing.total,
     status: 'completed',
     path: data.path,
     name: data.name
@@ -1011,7 +1200,7 @@ async function deleteChatMessage(item, button, edit = false) {
       const input = document.getElementById('messageInput');
       const text = typeof ChatSocial !== 'undefined' ? ChatSocial.restore(item) : item.message;
       if (selectedPeerId === item.peerId && !input.value) { input.value = text; input.dispatchEvent(new Event('input')); input.focus(); }
-      else { conversationDrafts.set(item.peerId, text); QP.toast('Mensaje recuperado como borrador.'); }
+      else { chatDrafts.edit(item.peerId, text, true); QP.toast('Mensaje recuperado como borrador.'); }
     }
     await refreshChat();
   } catch (error) { button.disabled = false; QP.toast(error.message, 'error'); }
@@ -1051,6 +1240,7 @@ function mergeHistory(messages) {
     const previous = known.get(key);
     if (previous) {
       if (previous.isMe && (previous.isConfirmed || previous.deliveryState === 'sent')) { item.deliveryState = 'sent'; item.isConfirmed = previous.isConfirmed || item.isConfirmed; }
+      if (previous.isRead) item.isRead = true;
       Object.assign(previous, item);
     }
     else { chatStatus.chatMessages.push(item); known.set(key, item); }
@@ -1137,7 +1327,8 @@ function applyChatStatus(status) {
   const selected = [...(status.peers || []), ...(status.savedPeers || [])].find(peer => peer.id === selectedPeerId);
   if (selected && !QP.peerInConnectionMode(selected, status)) {
     selectChatPeer('');
-    showConversationList();
+    closeLightbox();
+    QP.backToChatList();
     for (const id of ['chatClearDialog', 'chatAliasDialog']) document.getElementById(id)?.close();
   }
   if (document.getElementById('chatNewDialog')?.open) renderNewChatContacts();
@@ -1156,6 +1347,22 @@ function maybeConnectSelectedChat() {
 function tickConnecting() {
   maybeConnectSelectedChat();
   renderTypingIndicator();
+}
+
+function renderChatPresence(host, peer, conversation = false) {
+  const connected = isChatConnected(peer.id);
+  const online = connected || (!conversation && peer.isQuicConnected);
+  const presence = QP.userPresence({
+    ...peer, isQuicConnected: online,
+    connectionState: !online && connectingPeers.has(peer.id) ? 'connecting' : peer.connectionState
+  }, chatStatus);
+  const dot = QP.el('span', 'user-presence-dot');
+  dot.dataset.userPresence = presence.state;
+  dot.title = presence.label;
+  dot.setAttribute('aria-hidden', 'true');
+  const hideLabel = ['available', 'offline'].includes(presence.state);
+  host.replaceChildren(dot, QP.el('span', hideLabel ? 'sr-only' : '', presence.label));
+  return presence.label;
 }
 
 function renderChat(forceScroll = false) {
@@ -1178,13 +1385,20 @@ function renderChat(forceScroll = false) {
   renderTypingIndicator();
 
   const list = document.getElementById('chatPeers');
+  const hasContacts = allPeers.length > 0;
+  const hasPublicChannel = !!chatStatus?.chatTransport?.nostrEnabled;
+  document.getElementById('chatNewBtn').hidden = !hasContacts;
+  document.getElementById('chatFirstContactBtn').hidden = !chatStatus || hasContacts;
+  document.querySelector('.dm-search').hidden = !hasContacts;
+  document.getElementById('chatConversationCount').hidden = !hasContacts && !hasPublicChannel;
   const focusedPeer = list?.contains(document.activeElement) ? document.activeElement.closest('[data-peer-id]')?.dataset.peerId : null;
   QP.clear(list);
   const hasConversation = selectedPeerId === 'global' || allPeers.some(peer => peer.id === selectedPeerId);
   document.getElementById('chatContainer')?.classList.toggle('has-no-conversation', !hasConversation);
+  QP.emit('chat_conversation_changed');
 
   // 1. Public channel is paused unless the server explicitly enables it.
-  if (chatStatus?.chatTransport?.nostrEnabled) {
+  if (hasPublicChannel) {
   const isGlobalSelected = selectedPeerId === 'global';
   const globalRow = QP.el('button', `dm-peer ${isGlobalSelected ? 'selected' : ''}`);
   globalRow.dataset.peerId = 'global';
@@ -1201,30 +1415,22 @@ function renderChat(forceScroll = false) {
   globalCopy.append(globalTitleLine, globalMeta);
   if (globalPreview) globalCopy.appendChild(QP.el('div', 'dm-peer-preview', globalPreview.text));
   globalRow.append(globalAvatar, globalCopy, QP.el('span', `presence ${relayCount > 0 ? 'online' : ''}`));
-  globalRow.addEventListener('click', () => {
-    document.getElementById('chatContainer')?.classList.add('in-conversation');
-    selectChatPeer('global');
-    history.replaceState(null, '', '/chat.html?peer=global');
-    renderChat(true);
-    scrollToBottom();
-    loadConversation('global');
-  });
+  globalRow.addEventListener('click', () => openChatPeer('global'));
   list.appendChild(globalRow);
   }
 
   // 2. Direct peer list
   const peers = visiblePeers.filter(p => !peerFilter || `${p.name} ${p.endpoint} ${p.id}`.toLowerCase().includes(peerFilter));
-  QP.setText('chatConversationCount', String(peers.length + (chatStatus?.chatTransport?.nostrEnabled ? 1 : 0)));
-  if (!visiblePeers.length && !peers.length) {
+  QP.setText('chatConversationCount', String(peers.length + (hasPublicChannel ? 1 : 0)));
+  if (chatStatus && !hasContacts && !hasPublicChannel) {
+    list.appendChild(QP.el('div', 'empty', 'Usa la invitación de tu contacto para empezar a conversar.'));
+  } else if (hasContacts && !visiblePeers.length) {
     list.appendChild(QP.el('div', 'empty', 'No hay conversaciones abiertas. Usa Nueva conversación para elegir un contacto.'));
   } else if (!peers.length && peerFilter) {
-    list.appendChild(QP.el('div', 'empty', 'No hay contactos que coincidan con tu búsqueda.'));
+    list.appendChild(QP.el('div', 'empty', 'No hay conversaciones que coincidan con tu búsqueda.'));
   }
 
   peers.forEach(peer => {
-    const active = (chatStatus?.activeChats || []).some(c => c.peerId === peer.id);
-    const isConnecting = connectingPeers.has(peer.id);
-
     const row = QP.el('button', `dm-peer ${peer.id === selectedPeerId ? 'selected' : ''}`);
     row.dataset.peerId = peer.id;
     row.type = 'button';
@@ -1239,13 +1445,8 @@ function renderChat(forceScroll = false) {
     const titleLine = QP.el('div', 'dm-peer-title-line');
     const preview = conversationPreview(peer.id, latest);
     titleLine.appendChild(title);
-    const presence = QP.userPresence?.(peer, chatStatus);
-    const statusLabel = isConnecting ? 'Conectando…' : presence?.label || (active ? 'Conectado' : peer.isQuicConnected ? 'Disponible' : 'Sin conexión');
-    const meta = QP.el('div', 'dm-peer-meta', statusLabel);
-    if (presence) {
-      const dot = QP.el('span', 'user-presence-dot'); dot.dataset.userPresence = presence.state;
-      dot.title = presence.label; dot.setAttribute('aria-hidden', 'true'); meta.prepend(dot);
-    }
+    const meta = QP.el('div', 'dm-peer-meta');
+    const statusLabel = renderChatPresence(meta, peer);
     const statusLine = QP.el('div', 'dm-peer-status-line');
     statusLine.appendChild(meta);
     if (preview?.time) statusLine.appendChild(QP.el('time', 'dm-peer-time', preview.time));
@@ -1273,6 +1474,10 @@ function renderChat(forceScroll = false) {
   if (closeButton) closeButton.disabled = !allPeers.some(peer => peer.id === selectedPeerId);
 
   // 3. Conversation Pane Setup
+  if (QP.currentPage === 'chat' && (selectedPeerId === 'global' || allPeers.some(peer => peer.id === selectedPeerId)) &&
+    !chatDrafts.has(selectedPeerId)) {
+    void chatDrafts.load(selectedPeerId).catch(() => QP.toast('No se pudo recuperar el borrador de esta conversación.', 'error'));
+  }
   if (selectedPeerId === 'global') {
     QP.identity.mount(document.getElementById('chatIdentity'), {name: 'Canal público'}, {snapshot: chatStatus, nameId: 'chatPeerName', avatarId: 'chatAvatar'});
     const enabled = chatStatus?.chatTransport?.nostrEnabled === true;
@@ -1295,7 +1500,6 @@ function renderChat(forceScroll = false) {
 
     const attachBtn = document.getElementById('attachBtn');
     if (attachBtn) attachBtn.disabled = true;
-    QP.setText('sendBtn', 'Enviar');
     QP.setText('chatComposerHint', enabled ? 'Canal público · Enter para enviar. Los adjuntos no están disponibles.' : 'Canal público pausado. Tu historial sigue disponible.');
     document.getElementById('chatComposerHint')?.classList.remove('is-offline');
 
@@ -1314,11 +1518,8 @@ function renderChat(forceScroll = false) {
   const failed = !!peer && connectionErrors.has(peer.id);
   if (peer) QP.identity.mount(document.getElementById('chatIdentity'), peer,
     {snapshot: chatStatus, slot: 'chat-header', nameId: 'chatPeerName', avatarId: 'chatAvatar'});
-  const presence = peer && QP.userPresence?.(peer, chatStatus);
-  QP.setText('chatPeerMeta', !peer ? 'Selecciona alguien de la lista'
-    : connected ? `Conversación privada · ${presence?.state === 'unknown' ? 'Conectado · Estado desconocido' : presence?.state === 'offline' ? 'Conectado' : presence?.label || 'Conectado'}`
-    : isConnecting ? 'Conectando con este contacto…'
-    : 'Sin conexión con este contacto');
+  if (peer) renderChatPresence(document.getElementById('chatPeerMeta'), peer, true);
+  else QP.setText('chatPeerMeta', 'Selecciona alguien de la lista');
 
   const connectBtn = document.getElementById('chatConnectBtn');
   if (connectBtn) {
@@ -1340,11 +1541,7 @@ function renderChat(forceScroll = false) {
     }
   }
   const send = document.getElementById('sendBtn');
-  if (send) {
-    send.disabled = !peer || sendingPeers.has(peer.id);
-    send.textContent = peer && !connected ? 'Dejar pendiente' : 'Enviar';
-    send.title = connected ? 'Enviar mensaje' : 'Guardar pendiente y enviar automáticamente al conectar';
-  }
+  if (send) send.disabled = !peer || sendingPeers.has(peer.id);
   const hint = document.getElementById('chatComposerHint');
   if (hint) {
     hint.classList.toggle('is-offline', !!peer && !connected);
@@ -1356,7 +1553,7 @@ function renderChat(forceScroll = false) {
     if (control) control.disabled = !peer;
   }
   const input = document.getElementById('messageInput');
-  if (input) input.placeholder = !peer ? 'Elige una conversación' : 'Escribe un mensaje…';
+  if (input) input.placeholder = !peer ? 'Elige una conversación' : 'Mensaje…';
   renderMessages(peer, forceScroll);
   maybeConnectSelectedChat();
 }
@@ -1368,7 +1565,6 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   if (!peer) {
     lastRenderedPeerId = '';
     lastRenderedFingerprint = '';
-    // Keep the welcome actions mounted across status refreshes so keyboard focus survives.
     if (box.querySelector('.chat-idle')) return;
     QP.clear(box);
     const welcome = QP.el('div', 'empty-state chat-idle');
@@ -1377,19 +1573,7 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     const bubble = QP.el('div', 'chat-idle-bubble');
     for (let i = 0; i < 3; i++) bubble.appendChild(QP.el('span'));
     illustration.append(QP.el('div', 'chat-idle-bubble-back'), bubble);
-    welcome.append(illustration, QP.el('span', 'chat-idle-eyebrow', 'CERCA, ESTÉS DONDE ESTÉS'),
-      QP.el('h2', '', 'Todo empieza con un hola.'),
-      QP.el('p', 'chat-idle-description', 'Elige una conversación o empieza una nueva. Comparte mensajes, archivos y notas de voz en un mismo lugar.'));
-    const actions = QP.el('div', 'chat-idle-actions');
-    const start = QP.el('button', 'btn primary', 'Nueva conversación');
-    start.type = 'button'; start.setAttribute('aria-haspopup', 'dialog'); start.setAttribute('aria-controls', 'chatNewDialog');
-    start.addEventListener('click', () => document.getElementById('chatNewBtn').click());
-    const add = QP.el('button', 'btn', 'Añadir un contacto'); add.type = 'button';
-    add.addEventListener('click', () => {
-      QP.navigate('dashboard');
-      document.querySelector('#view-dashboard [data-focus-connect]')?.click();
-    });
-    actions.append(start, add); welcome.append(actions);
+    welcome.append(illustration, QP.el('h2', '', 'Tus mensajes'));
     box.appendChild(welcome);
     return;
   }
@@ -1441,53 +1625,42 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   const rows = [], restoreFocus = [];
   items.forEach(item => {
     const previous = existingRows.get(item.msgId);
-    const key = JSON.stringify([item,chatStatus?.avatars?.[peer.id],typeof ChatSocial !== 'undefined' ? ChatSocial.rowSignature(peer.id,item.msgId) : '']);
+    const { isConfirmed, isRead, deliveryState = 'sent', ...message } = item;
+    const key = JSON.stringify([message,deliveryState,chatStatus?.avatars?.[peer.id],typeof ChatSocial !== 'undefined' ? ChatSocial.rowSignature(peer.id,item.msgId) : '']);
     if (previous && renderedMessageKeys.get(previous) === key) {
-      const author = previous.querySelector('.message-author');
-      if (author?.classList.contains('ci')) QP.identity.updateCapsule(author, peer, {snapshot: chatStatus});
-      else if (author) author.textContent = peer.id === 'global' ? item.sender : peer.name;
-      const avatar = previous.querySelector('.msg-avatar');
-      if (avatar) { avatar.title = peer.name || item.sender || 'Contacto'; if (!avatar.querySelector('img')) avatar.textContent = QP.initials(peer.name); }
+      updateMessageReceipt(previous, item);
       rows.push(previous); return;
     }
     const wrap = QP.el('div', `message-row ${item.isMe ? 'me' : ''}`);
     wrap.dataset.messageId = item.msgId;
     if (!item.isMe && peer.id === 'global') {
       const avatar = QP.el('div','avatar msg-avatar',QP.initials(item.sender || peer.name));
-      QP.paintAvatar?.(avatar, peer, chatStatus); avatar.removeAttribute('data-user-presence'); avatar.title = peer.name || item.sender || 'Contacto'; wrap.appendChild(avatar);
+      QP.paintAvatar?.(avatar, peer, chatStatus); avatar.removeAttribute('data-user-presence'); avatar.title = item.sender || 'Contacto'; wrap.appendChild(avatar);
     }
     const body = QP.el('div','message-body');
-    const head = QP.el('div','message-meta');
+    const meta = QP.el('div','message-meta');
     const time = QP.el('time', 'message-timestamp', chatTime(item));
     const date = messageDate(item);
     if (date) { time.dateTime = date.toISOString(); time.title = date.toLocaleString('es-ES'); }
-    if (!item.isMe) {
-      if (peer.id === 'global') head.appendChild(QP.el('span', 'message-author', item.sender));
-      else {
-        const identity = QP.identity.createCapsule(peer, {snapshot: chatStatus, size: 'compact'});
-        identity.classList.add('message-author'); head.append(identity); wrap.classList.add('has-identity');
-      }
-    }
-    head.appendChild(time);
-    if (item.viaNostr) head.appendChild(QP.el('span', 'message-route', ' · 📬'));
-    if (item.isGlobal) head.appendChild(QP.el('span', 'message-route', ' · 🌐'));
+    if (!item.isMe && peer.id === 'global') body.append(QP.el('span', 'message-author', item.sender));
+    meta.appendChild(time);
+    if (item.viaNostr) meta.appendChild(QP.el('span', 'message-route', '📬'));
     if (item.expiresAtUnixMs) {
       const expiry = new Date(item.expiresAtUnixMs).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
-      head.appendChild(QP.el('span', 'message-expiry', ` · ◷ ${expiry}`));
+      meta.appendChild(QP.el('span', 'message-expiry', `◷ ${expiry}`));
     }
     const pending = item.isMe && ['pending', 'sending'].includes(item.deliveryState);
-    if (item.isMe) {
-      const label = pending ? item.deliveryState === 'sending' ? ' · Enviando…' : ' · ◷ Pendiente' : item.isConfirmed ? ' · ✓✓ Entregado' : ' · ✓ Enviado';
-      const delivery = QP.el('span', `chat-check ${pending ? 'pending-label' : item.isConfirmed ? 'confirmed' : ''}`, label);
-      if (item.deliveryState === 'pending') delivery.title = 'Esperando conexión. Se enviará automáticamente al conectar.';
-      head.appendChild(delivery);
-    }
+    if (item.isMe) meta.appendChild(QP.el('span', 'chat-check'));
     const bubble = QP.el('div',`message ${item.isMe ? 'me' : ''}${pending ? ' pending' : ''}`);
-    appendMessageContent(bubble, item.message, item);
-    bubble.appendChild(messageMenu(item));
-    body.append(head, bubble);
+    const content = QP.el('div', 'message-content');
+    appendMessageContent(content, item.message, item);
+    const footer = QP.el('div', 'message-footer');
+    footer.append(meta, messageMenu(item));
+    bubble.append(content, footer);
+    body.append(bubble);
     if (typeof ChatSocial !== 'undefined') ChatSocial.decorate(item,body);
     wrap.appendChild(body);
+    updateMessageReceipt(wrap, item);
     renderedMessageKeys.set(wrap,key);
     const oldMenu = previous?.querySelector('.message-menu');
     if (oldMenu?.open) {
@@ -1525,9 +1698,31 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   restoreFocus.forEach(restore => restore());
 
   if (shouldFollow) scrollToBottom();
-  else { restoreChatAnchor(anchor, box); chatViewportAnchor = captureChatAnchor(box); }
+  else { restoreChatAnchor(anchor, box); chatViewportAnchor = captureChatAnchor(box); markChatRead(); }
   observeChatRows(box);
   updateChatReadingUi();
+}
+
+function updateMessageReceipt(row, item) {
+  const receipt = row.querySelector('.chat-check');
+  if (!receipt) return;
+  const state = item.peerId === 'global' ? 'published' : item.isRead ? 'read' : item.isConfirmed ? 'delivered' : item.deliveryState || 'sent';
+  if (receipt.dataset.state === state) return;
+  const [ticks, label] = {
+    pending: ['◷', 'Pendiente'], sending: ['', 'Enviando…'], failed: ['', 'Adjunto sin enviar'],
+    sent: ['✓', 'Enviado'], delivered: ['✓✓', 'Entregado'], read: ['✓✓', 'Visto'], published: ['', 'Publicado']
+  }[state] || ['✓', 'Enviado'];
+  receipt.dataset.state = state;
+  receipt.classList.toggle('pending-label', state === 'pending' || state === 'sending');
+  receipt.title = label;
+  if (state === 'pending') receipt.title = 'Esperando conexión. Se enviará automáticamente al conectar.';
+  if (row.querySelector('.chat-file-wrapper')) {
+    if (state === 'delivered') receipt.title = 'El adjunto está disponible en el chat del contacto para descargarlo.';
+    if (state === 'read') receipt.title = 'El contacto vio el adjunto en el chat. La tarjeta muestra el estado de la descarga.';
+  }
+  const icon = QP.el('span', 'chat-check-icon', ticks);
+  icon.setAttribute('aria-hidden', 'true');
+  receipt.replaceChildren(...(ticks ? [icon, ' '] : []), QP.el('span', '', label));
 }
 
 function renderChatMessagesOnly() {
@@ -2039,6 +2234,8 @@ async function sendChatMessage(payload, peerId = selectedPeerId) {
   const originalDraft = input?.value || '';
   const message = payload ?? originalDraft.trim();
   if (!message || !peerId || (payload === undefined && sendingPeers.has(peerId))) return false;
+  if (payload === undefined && peerId === selectedPeerId) chatDrafts.edit(peerId, originalDraft);
+  const originalEdit = chatDrafts.editVersion(peerId);
   const queueText = peerId !== 'global' && payload === undefined;
   const replyTo = queueText && typeof ChatSocial !== 'undefined' ? ChatSocial.reply(peerId) : null;
   const wireMessage = queueText && typeof ChatSocial !== 'undefined' ? ChatSocial.encode(message,peerId,replyTo) : message;
@@ -2070,9 +2267,12 @@ async function sendChatMessage(payload, peerId = selectedPeerId) {
       await QP.api('/api/chat-send', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId,message})});
     }
     if (payload === undefined) {
-      if (selectedPeerId === peerId && input.value === originalDraft) {
-        input.value = ''; input.style.height = ''; conversationDrafts.delete(peerId);
-      } else if (conversationDrafts.get(peerId) === originalDraft) conversationDrafts.delete(peerId);
+      if (chatDrafts.editVersion(peerId) === originalEdit && chatDrafts.text(peerId) === originalDraft) {
+        if (selectedPeerId === peerId && input.value === originalDraft) {
+          input.value = ''; input.style.height = '';
+        }
+        chatDrafts.edit(peerId, '', true);
+      }
       if (typingPeerId === peerId) stopTyping();
     }
     if (selectedPeerId === peerId) scrollToBottom(true);
@@ -2512,7 +2712,19 @@ async function confirmClearConversation() {
 }
 
 // Lightbox
+let chatImage = null;
+let chatImageId = 0;
+
 function openLightbox(src, name) {
+  if (chatBackPending) return;
+  chatImage = { id: ++chatImageId, src, name };
+  const state = { ...history.state, chatImage: chatImage.id };
+  if (history.state?.chatImage) history.replaceState(state, '');
+  else history.pushState(state, '');
+  showLightbox(src, name);
+}
+
+function showLightbox(src, name) {
   const box = document.getElementById('chatLightbox');
   const img = document.getElementById('lightboxImg');
   const cap = document.getElementById('lightboxCaption');
@@ -2528,6 +2740,14 @@ function openLightbox(src, name) {
   if (!box.open) box.showModal();
   document.getElementById('lightboxCloseBtn')?.focus();
 }
+
+function dismissChatImage() {
+  if (!document.getElementById('chatLightbox')?.open) return false;
+  if (history.state?.chatImage) backInChatHistory();
+  closeLightbox();
+  return true;
+}
+QP.dismissChatImage = dismissChatImage;
 
 function closeLightbox() {
   const box = document.getElementById('chatLightbox');

@@ -1,0 +1,214 @@
+(() => {
+  const byId = id => document.getElementById(id);
+  const panel = document.querySelector('.onboarding');
+  const form = document.querySelector('.onboarding-form');
+  const stages = [...form.querySelectorAll('.onboarding-stage:not(.onboarding-privacy-stage)')];
+  const steps = [...document.querySelectorAll('.onboarding-steps li')];
+  const selection = form.querySelector('.onboarding-modes');
+  const errorBox = form.querySelector('.onboarding-error');
+  const next = byId('onboarding-next');
+  const back = byId('onboarding-back');
+  const reload = byId('onboarding-reload');
+  const displayName = byId('onboarding-display-name');
+  const notice = byId('onboarding-privacy-notice');
+  const actions = byId('onboarding-choice-actions');
+  const enable = byId('onboarding-enable');
+  const decline = byId('onboarding-decline');
+  const privacySteps = [
+    {pending: 'reportsPending', id: 'privacy-reports', key: 'sendErrorReports',
+      enable: 'Activar informes y continuar', decline: 'Continuar sin informes'},
+    {pending: 'wanDiscoveryPending', id: 'privacy-wan', key: 'wanDiscovery',
+      enable: 'Activar descubrimiento WAN', decline: 'Continuar sin descubrimiento WAN'},
+    {pending: 'torDiscoveryPending', id: 'privacy-tor', key: 'torDiscovery',
+      enable: 'Revisar descubrimiento Tor', decline: 'Continuar sin descubrimiento Tor'}
+  ];
+  const embedded = window.parent !== window;
+  const returnUrl = new URLSearchParams(location.search).get('privacy') === 'settings'
+    ? '/settings.html?section=privacy' : '/?privacy-later=1';
+  if (embedded) panel.classList.add('onboarding-embedded');
+  let privacyStep;
+
+  const startup = byId('onboarding-startup');
+  const background = byId('onboarding-background');
+  const modeNames = { wan: 'WAN', tor: 'Solo Tor' };
+  const chosenMode = () => form.querySelector('input[name="mode"]:checked')?.value;
+  if (window.__qp_is_android) {
+    byId('onboarding-startup-help').textContent = 'Activa QuicNet después de reiniciar y desbloquear el dispositivo.';
+  }
+  let step = 0;
+  let settings;
+  let saving = false;
+
+  function showError(message = '') {
+    errorBox.textContent = message;
+    errorBox.hidden = !message;
+  }
+
+  async function request(options) {
+    const response = await fetch('/api/onboarding', options);
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || 'QuicNet no está disponible. Inténtalo de nuevo.');
+    }
+    return response.json();
+  }
+
+  function updatePreview() {
+    const tor = chosenMode() === 'tor';
+    const name = tor ? settings.torName : displayName.value.trim() || settings.deviceName;
+    byId('onboarding-display-preview').textContent = name;
+    byId('onboarding-identity-label').textContent = tor ? 'Tu seudónimo en Tor' : 'Tu nombre en WAN';
+    byId('onboarding-initials').textContent = tor ? 'T' : Array.from(name).slice(0, 2).join('').toUpperCase();
+  }
+
+  function showStep(index, focus = true) {
+    step = index;
+    stages.forEach((stage, i) => {
+      stage.hidden = i !== step;
+      stage.classList.toggle('is-entering', i === step && focus);
+    });
+    steps.forEach((item, i) => {
+      if (i === step || (step === 3 && i === 2)) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+    });
+    panel.dataset.onboardingPalette = step === 0 ? 'wan' : (settings.saved ? settings.mode : chosenMode());
+    back.hidden = step === 0 || step === 3;
+    next.textContent = step === 3 ? 'Reintentar arranque' : step === 2 ? 'Terminar y conectar' : 'Continuar';
+    next.disabled = !settings || (step === 0 && !chosenMode());
+    if (step === 1) updatePreview();
+    if (step === 2) byId('onboarding-summary-mode').textContent = modeNames[chosenMode()];
+    if (focus) stages[step].querySelector('h1').focus();
+  }
+
+  async function load() {
+    reload.hidden = true;
+    showError();
+    try {
+      settings = await request();
+      if (!settings.required) { showPrivacy(); return; }
+      displayName.value = settings.displayName || '';
+      displayName.placeholder = settings.deviceName;
+      startup.checked = settings.startWithSystem;
+      background.checked = settings.runInBackground;
+      startup.disabled = !settings.startupSupported;
+      byId('onboarding-no-startup').hidden = settings.startupSupported;
+      selection.disabled = false;
+      showStep(settings.saved ? 3 : 0, !!settings.saved);
+    } catch (error) {
+      showError(error.message);
+      reload.hidden = false;
+      reload.focus();
+    }
+  }
+
+  function leavePrivacy() {
+    if (embedded) window.parent.postMessage({type: 'quicnet-privacy-close'}, location.origin);
+    else location.replace(returnUrl);
+  }
+
+  function showPrivacy() {
+    if (privacyStep) byId(privacyStep.id).hidden = true;
+    privacyStep = privacySteps.find(candidate => settings[candidate.pending]);
+    if (!privacyStep) { leavePrivacy(); return; }
+
+    document.title = 'Novedades de privacidad · QuicNet';
+    panel.classList.add('onboarding-privacy');
+    byId('onboarding-steps').hidden = true;
+    stages.forEach(stage => { stage.hidden = true; });
+    next.hidden = true;
+    back.hidden = true;
+    notice.hidden = false;
+    actions.hidden = false;
+    const destination = settings.reportingDestination;
+    byId('privacy-report-destination').textContent = destination
+      ? `Destino de los informes: ${destination}`
+      : 'Esta instalación no tiene un destino configurado para los informes.';
+    byId('privacy-report-tor').hidden = !settings.soloTor;
+    enable.textContent = privacyStep.enable;
+    decline.textContent = privacyStep.decline;
+    enable.disabled = privacyStep.key === 'sendErrorReports' && !destination;
+    decline.disabled = false;
+
+    const stage = byId(privacyStep.id);
+    stage.hidden = false;
+    stage.querySelector('h1').focus();
+  }
+
+  async function choosePrivacy(enabled) {
+    if (!privacyStep || saving) return;
+    const choice = privacyStep;
+    const button = enabled ? enable : decline;
+    const acknowledgeTor = enabled && choice.key === 'torDiscovery';
+    saving = true;
+    showError();
+    try {
+      if (acknowledgeTor && !await window.confirmTorDiscoveryRisk()) return;
+      actions.setAttribute('aria-busy', 'true');
+      const response = await request({
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          privacyVersion: settings.privacyVersion,
+          [choice.key]: enabled,
+          ...(acknowledgeTor && {acknowledgeTorPrivacyRisk: true})
+        })
+      });
+      settings = response;
+      showPrivacy();
+    } catch (error) {
+      showError(error.message);
+      button.focus();
+    } finally {
+      saving = false;
+      actions.removeAttribute('aria-busy');
+    }
+  }
+
+  enable.addEventListener('click', () => void choosePrivacy(true));
+  decline.addEventListener('click', () => void choosePrivacy(false));
+  byId('onboarding-later').addEventListener('click', leavePrivacy);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && privacyStep && !event.defaultPrevented && !document.querySelector('dialog[open]')) leavePrivacy();
+  });
+
+  selection.addEventListener('change', () => { next.disabled = !chosenMode(); });
+  displayName.addEventListener('input', updatePreview);
+  back.addEventListener('click', () => { showError(); showStep(step - 1); });
+  reload.addEventListener('click', load);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!settings?.required || saving || (step === 0 && !chosenMode())) return;
+    showError();
+    if (step < 2) {
+      showStep(step + 1);
+      return;
+    }
+
+    saving = next.disabled = back.disabled = true;
+    startup.disabled = background.disabled = true;
+    next.textContent = 'Iniciando QuicNet…';
+    try {
+      await request({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: chosenMode(), displayName: displayName.value,
+          startWithSystem: startup.checked, runInBackground: background.checked
+        })
+      });
+      location.replace('/');
+    } catch (error) {
+      try {
+        const latest = await request();
+        if (!latest.required) { location.replace('/'); return; }
+        if (latest.saved) { settings = latest; showStep(3); }
+      } catch { /* Keep the form available if the local server cannot be reached. */ }
+      saving = back.disabled = next.disabled = background.disabled = false;
+      startup.disabled = !settings.startupSupported;
+      next.textContent = step === 3 ? 'Reintentar arranque' : 'Terminar y conectar';
+      showError(error.message);
+    }
+  });
+
+  load();
+})();

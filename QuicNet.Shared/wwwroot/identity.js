@@ -51,11 +51,20 @@
     const name = QP.el('strong', 'ci-name');
     if (options.avatarId) avatar.id = options.avatarId;
     if (options.nameId) name.id = options.nameId;
-    body.append(avatar, name); mark.append(body);
+    body.append(avatar);
+    if (options.caption) {
+      const copy = QP.el('span', 'ci-profile-copy');
+      copy.append(name, QP.el('small', 'ci-caption', options.caption));
+      body.append(copy);
+    } else body.append(name);
+    mark.append(body);
     capsules.set(mark, {avatar, name, interactive, hex: undefined, peer: null, options});
     if (interactive) {
       mark.type = 'button'; mark.setAttribute('aria-haspopup', 'dialog');
-      mark.addEventListener('click', () => showDialog(capsules.get(mark).peer, mark));
+      mark.addEventListener('click', () => {
+        const state = capsules.get(mark);
+        showDialog(state.peer, mark, state.options);
+      });
     }
     updateCapsule(mark, peer, options);
     return mark;
@@ -71,25 +80,29 @@
     mark.dataset.size = ['compact', 'large'].includes(settings.size) ? settings.size : 'normal';
     if (QP.paintAvatar) QP.paintAvatar(state.avatar, peer, settings.snapshot || QP.state?.status, settings.slot || '');
     else state.avatar.textContent = QP.initials(label);
-    // Presence is conveyed by adjacent status text, not by the certificate ornament.
-    state.avatar.removeAttribute('data-user-presence');
+    if (!settings.showPresence) state.avatar.removeAttribute('data-user-presence');
     const hex = normalize(peer);
-    mark.title = hex ? 'Ver huella del certificado' : 'La huella del certificado todavía no está disponible';
+    const pendingTor = peer.isTrusted === false && (peer.isTor || peer.networkType === 'Tor' || peer.onionAddress);
+    mark.title = hex ? (settings.showLatency ? 'Ver identidad y ping' : 'Ver huella del certificado') : 'La huella del certificado todavía no está disponible';
     if (state.interactive) {
       mark.disabled = !hex;
       mark.setAttribute('aria-label', `Ver identidad de ${label}${hex ? '' : ' · certificado no disponible'}`);
+      const presence = settings.showPresence && QP.userPresence?.(peer, settings.snapshot || QP.state?.status);
+      if (presence) mark.setAttribute('aria-description', presence.label);
+      else mark.removeAttribute('aria-description');
     }
-    if (state.hex === hex) return;
-    state.hex = hex;
+    const visualHex = pendingTor ? null : hex;
+    if (state.hex === visualHex) return;
+    state.hex = visualHex;
     delete mark.dataset.identityVersion; delete mark.dataset.pattern; delete mark.dataset.edge;
     for (const property of visualProperties) mark.style.removeProperty(property);
     mark.dataset.identityState = 'pending';
     mark.removeAttribute('aria-busy');
-    if (!hex) return;
+    if (!visualHex) return;
     mark.setAttribute('aria-busy', 'true');
     describe(peer).then(identity => {
       // A late digest must never put the previous caller's identity on this capsule.
-      if (state.hex !== hex) return;
+      if (state.hex !== visualHex) return;
       if (identity) {
         mark.style.setProperty('--ci-hue', identity.hue);
         mark.style.setProperty('--ci-secondary-hue', identity.secondaryHue);
@@ -126,9 +139,16 @@
     if (peer.hasNameCollision) host.append(QP.el('p', 'identity-name-warning',
       'El nombre coincide con un contacto guardado, pero su certificado es distinto. Comprueba su identidad antes de confiar.'));
     host.append(QP.el('p', 'identity-explanation',
-      'El color, el contorno y la textura permanecen iguales aunque cambien el nombre o la foto. Ayudan a reconocer el dispositivo, pero distintas huellas pueden tener un aspecto parecido. Para confirmar su identidad, compara la huella completa por otro canal.'));
+      'El diseño se mantiene aunque cambien el nombre o la foto. Para confirmar la identidad, compara la huella completa por otro canal.'));
     const label = QP.el('h3', 'identity-fingerprint-label', 'Huella completa del certificado');
-    const fingerprint = QP.el('code', 'identity-fingerprint', hex ? hex.toUpperCase().match(/.{1,4}/g).join(' ') : 'Certificado no disponible');
+    const fingerprint = QP.el('code', 'identity-fingerprint');
+    if (hex) {
+      fingerprint.classList.add('identity-fingerprint-groups');
+      for (const [index, group] of hex.toUpperCase().match(/.{4}/g).entries()) {
+        if (index) fingerprint.append(' ');
+        fingerprint.append(QP.el('span', '', group));
+      }
+    } else fingerprint.textContent = 'Certificado no disponible';
     host.append(label, fingerprint);
     if (hex) {
       const manual = QP.el('label', 'field identity-manual-copy', 'Copia esta huella manualmente');
@@ -145,7 +165,7 @@
     }
   }
 
-  function showDialog(peer, opener) {
+  function showDialog(peer, opener, {showLatency = false} = {}) {
     const dialog = QP.el('dialog', 'identity-dialog');
     dialog.setAttribute('aria-labelledby', 'identityDialogTitle');
     const header = QP.el('div', 'identity-dialog-header');
@@ -154,8 +174,29 @@
     const close = QP.button('Cerrar', '', () => dialog.close());
     header.append(title, close); dialog.append(header);
     appendDetails(dialog, peer);
+    let stopUpdates;
+    if (showLatency) {
+      const details = QP.el('dl', 'identity-latency');
+      const label = QP.el('dt', '');
+      const value = QP.el('dd', '');
+      details.append(label, value);
+      dialog.querySelector('.identity-preview').after(details);
+      function renderLatency(current) {
+        const ping = current?.ping;
+        const measured = Number.isFinite(ping) && ping > 0;
+        label.textContent = measured && !current.isQuicConnected ? 'Último ping' : 'Ping';
+        value.textContent = measured ? `${ping.toLocaleString('es', {maximumFractionDigits: 1})} ms` : 'Pendiente';
+        value.title = measured ? current.pingSource || 'Tiempo de ida y vuelta de la conexión' : '';
+      }
+      renderLatency(findPeer(peer.id) || peer);
+      stopUpdates = QP.on('status_updated', snapshot => renderLatency(findPeer(peer.id, snapshot)));
+    }
     document.body.append(dialog);
-    dialog.addEventListener('close', () => {dialog.remove(); if (opener?.isConnected) opener.focus({preventScroll: true});}, {once: true});
+    dialog.addEventListener('close', () => {
+      stopUpdates?.();
+      dialog.remove();
+      if (opener?.isConnected) opener.focus({preventScroll: true});
+    }, {once: true});
     dialog.showModal(); close.focus();
   }
 

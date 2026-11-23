@@ -86,6 +86,9 @@ document.addEventListener('DOMContentLoaded', () => {
   byId('closeSavedPeerModalBtn').addEventListener('click', closeSavedPeerEditor);
   byId('cancelSavedPeerBtn').addEventListener('click', closeSavedPeerEditor);
   byId('saveSavedPeerBtn').addEventListener('click', saveSavedPeerEditor);
+  byId('savedAutoConnect').addEventListener('change', updateSavedContinuousWanOption);
+  byId('savedNetworkType').addEventListener('change', updateSavedContinuousWanOption);
+  byId('savedOnion').addEventListener('input', updateSavedContinuousWanOption);
   byId('savedPeerModal').addEventListener('click', e => { if (e.target === byId('savedPeerModal')) closeSavedPeerEditor(); });
   byId('openStunModalBtn')?.addEventListener('click', openStunModal);
   byId('stunMappings')?.addEventListener('click', () => { if (currentStunData.exactMappings?.length) openStunModal(); });
@@ -104,12 +107,6 @@ document.addEventListener('DOMContentLoaded', () => {
     QP.on('status_updated', status => {
       dashboardStatus = status;
       renderDashboard(dashboardStatus);
-    });
-    QP.on('log_event', event => {
-      if (!event?.entry || !dashboardStatus) return;
-      if (dashboardStatus.logs?.at(-1) === event.entry) return;
-      dashboardStatus.logs = [...(dashboardStatus.logs || []), event.entry].slice(-80);
-      renderLogs(dashboardStatus.logs);
     });
     QP.on('view_changed', data => {
       if (data && data.page === 'dashboard') {
@@ -153,7 +150,7 @@ async function refreshDashboard() {
   try {
     dashboardStatus = await (QP.getStatus ? QP.getStatus(true) : QP.api('/api/status'));
     renderDashboard(dashboardStatus);
-  } catch (e) { QP.toast(e.message); }
+  } catch (e) { QP.toast(e.message, 'error'); }
   finally { dashboardBusy = false; }
 }
 
@@ -177,7 +174,7 @@ function renderDashboard(s) {
     action.onclick=()=>{QP.navigate('settings','/settings.html?section=diagnostics&tab=tab-activity-logs');};
   }
   QP.setText('discoveryMeta', discoveryStatusText(s.discovery?.wan || s.discovery, s.wan));
-  QP.setText('torDiscoveryMeta', discoveryStatusText(s.discovery?.tor, s.tor));
+  QP.setText('torDiscoveryMeta', s.discovery?.tor?.desiredEnabled ? discoveryStatusText(s.discovery.tor, s.tor) : '');
   const torMetaEl = byId('torMeta');
   if (torMetaEl) {
     torMetaEl.textContent = torStatusText(s);
@@ -193,10 +190,10 @@ function renderDashboard(s) {
   }
   renderHomeServiceControls(s);
   byId('discoveryToggle').checked = !!(s.discovery?.wan?.desiredEnabled ?? s.discovery?.desiredEnabled);
-  byId('discoveryToggle').disabled = networkServiceChanges.has('wan') || discoveryChanges.has('wan') || (s.wan?.isStarted === false && !s.wan?.desiredEnabled);
+  byId('discoveryToggle').disabled = networkServiceChanges.has('wan') || discoveryChanges.has('wan') || (!byId('discoveryToggle').checked && s.wan?.isStarted === false && !s.wan?.desiredEnabled);
   if (byId('torDiscoveryToggle')) {
     byId('torDiscoveryToggle').checked = !!s.discovery?.tor?.desiredEnabled;
-    byId('torDiscoveryToggle').disabled = networkServiceChanges.has('tor') || discoveryChanges.has('tor') || (s.tor?.isStarted === false && !s.tor?.desiredEnabled);
+    byId('torDiscoveryToggle').disabled = networkServiceChanges.has('tor') || discoveryChanges.has('tor') || (!byId('torDiscoveryToggle').checked && s.tor?.isStarted === false && !s.tor?.desiredEnabled);
   }
 
   renderStun(s.stun || {}, s.node || {});
@@ -207,7 +204,7 @@ function renderDashboard(s) {
   renderAvailable(available);
   renderUntrusted(untrusted);
   renderUntrustedAttention(untrusted);
-  renderSaved((s.savedPeers || []).filter(inMode), peers);
+  renderSaved((s.savedPeers || []).filter(inMode), peers, s);
   renderActiveApps(s);
   renderQuicTelemetry(s);
   renderRequests(s.pendingPetitions || [], s);
@@ -406,7 +403,7 @@ async function connectDiscoveredPeer(item) {
     });
     QP.toast(`Connecting to ${item.name || 'discovered peer'}…`);
   } catch (e) {
-    QP.toast(e.message);
+    QP.toast(e.message, 'error');
   }
   refreshDashboard();
 }
@@ -420,7 +417,7 @@ async function dismissDiscoveredPeer(certHash) {
     });
     QP.toast('Contacto descubierto descartado');
   } catch (e) {
-    QP.toast(e.message);
+    QP.toast(e.message, 'error');
   }
   refreshDashboard();
 }
@@ -434,7 +431,7 @@ async function connectAllDiscovered() {
     });
     QP.toast(`Connecting to ${res.count || 0} discovered peer(s)…`);
   } catch (e) {
-    QP.toast(e.message);
+    QP.toast(e.message, 'error');
   }
   refreshDashboard();
 }
@@ -474,7 +471,7 @@ function renderConnected(peers, s) {
     tr.appendChild(pcell);
 
     const transport = document.createElement('td');
-    const transportName = peer.isTor || peer.activeTransport === 'tor' ? 'Tor' : (peer.activeTransport === 'wan' ? 'WAN' : (peer.networkType || 'WAN'));
+    const transportName = peer.isTor || peer.activeTransport?.toLowerCase() === 'tor' ? 'Tor' : 'WAN';
     transport.append(QP.el('div', '', transportName), QP.el('div', 'peer-sub mono', peer.quicEndpoint || peer.activeEndPoint || QP.peerMeta(peer)));
     if (peer.telemetry?.congestionAlgorithm) {
       const isBbr = String(peer.telemetry.congestionAlgorithm).toUpperCase() === 'BBR';
@@ -573,7 +570,10 @@ function renderUntrusted(peers) {
   if (!peers.length) { emptyRow(body, 6, 'No hay contactos pendientes de revisión.'); return; }
   peers.forEach(peer => {
     const tr = document.createElement('tr');
-    const p = td(peer.name || 'Peer'); p.appendChild(QP.el('div', 'peer-sub mono', peer.canonicalId || QP.canonicalId(peer.certHash || peer.id))); p.appendChild(QP.el('div', 'peer-sub', peer.isQuicConnected ? 'QUIC conectado · protocolos bloqueados' : (peer.connectionState === 'connecting' ? 'Conectando QUIC…' : 'Disponible · conexión automática'))); tr.appendChild(p);
+    const p = td(peer.name || 'Contacto');
+    p.appendChild(QP.el('div', 'peer-sub', peer.isQuicConnected
+      ? 'QUIC conectado · aplicaciones bloqueadas' : peer.connectionState === 'connecting' ? 'Conectando…' : 'Disponible'));
+    tr.appendChild(p);
     tr.append(td(peer.isTor ? 'Tor' : (peer.activeTransport || peer.networkType || 'WAN')), td(peer.quicEndpoint || peer.activeEndPoint || QP.peerMeta(peer), 'mono wrap'), td(peer.lastSeenFormatted || `Hace ${peer.lastSeenSecondsAgo || 0} s`), td(peer.canonicalId || (peer.certHash ? QP.canonicalId(peer.certHash) : '—'), 'mono'));
     const actions = document.createElement('td'); const wrap = QP.el('div', 'mini-actions'); wrap.append(QP.button('Confiar', 'green', () => trustPeer(peer.id, true)), QP.button('Desconectar', 'ghost', () => disconnectPeer(peer.id))); actions.appendChild(wrap); tr.appendChild(actions);
     body.appendChild(tr);
@@ -592,87 +592,102 @@ function renderUntrustedAttention(peers) {
   document.querySelector('[data-group="peerdir"][data-subtab="tab-untrusted-peers"]')?.classList.toggle('needs-attention', count > 0);
 }
 
-function renderSaved(saved, peers) {
+function renderSaved(saved, peers, snapshot) {
   const body = byId('savedPeersBody');
-  const focused=body.contains(document.activeElement)?document.activeElement:null;
-  const previous = new Map([...body.querySelectorAll('tr')].filter(row=>row.savedItem).map(row=>[row.savedItem.certHash,row]));
-  for(const row of [...body.children]) if(!row.savedItem || !saved.some(item=>item.certHash===row.savedItem.certHash)) row.remove();
-  if (!saved.length) { emptyRow(body, 7, 'Todavía no has guardado contactos.'); return; }
-  saved.forEach((snapshot,index) => {
-    const existing=previous.get(snapshot.certHash);
-    const item=existing?.savedItem || {...snapshot}; Object.assign(item,snapshot);
-    const live = peers.find(p => p.certHash && p.certHash === item.certHash);
-    const tr = document.createElement('tr');
-    const nameCell = td(item.name || 'Contacto guardado');
-    const liveStatus=QP.el('div','peer-sub',live?.isQuicConnected?'Sesión QUIC establecida':'Sin conexión QUIC');
-    liveStatus.hidden=!live;nameCell.appendChild(liveStatus);
-    const profile = document.createElement('select'); profile.className = 'select';
-    profile.setAttribute('aria-label', 'Permisos de este peer sobre mi dispositivo');
-    profile.append(new Option('Amigo', 'friend'), new Option('Administrador de este dispositivo', 'administrator'));
-    profile.value = item.profile || 'friend';
-    profile.addEventListener('change', async () => {
-      const requested=profile.value;profile.value=item.profile||'friend';
-      profile.dataset.pending='true';profile.disabled=true;
-      if(requested==='administrator' && !await confirmAdministrator(item.name||'Este contacto')){delete profile.dataset.pending;profile.disabled=false;return;}
-      try {
-        await QP.api('/api/peer/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ certHash: item.certHash, profile: requested }) });
-        QP.toast(requested === 'administrator' ? 'Este peer puede iniciar aplicaciones, controlar mi pantalla y explorar y compartir mis discos sin nuevas peticiones.' : 'Perfil de amigo aplicado');
-      } catch (e) { QP.toast(e.message, 'error'); }
-      delete profile.dataset.pending;profile.disabled=false;
-      refreshDashboard();
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const previous = new Map([...body.children].map(row => [row.savedItem.certHash, row]));
+  const savedHashes = new Set(saved.map(item => item.certHash));
+  for (const [hash, row] of previous) {
+    if (!savedHashes.has(hash)) row.remove();
+  }
+  byId('savedPeersEmpty').hidden = saved.length > 0;
+  byId('clearOfflineSavedBtn').disabled = !snapshot.savedPeers?.length;
+  saved.forEach((entry, index) => {
+    const existing = previous.get(entry.certHash);
+    const item = Object.assign(existing?.savedItem || {}, entry);
+    const live = peers.find(peer => peer.certHash === item.certHash);
+    const identity = {...item, ...live, name: item.name || live?.name || 'Contacto guardado'};
+    const draft = createSavedContactRow(item, identity);
+    if (existing) syncSavedRow(existing, draft);
+    const row = existing || draft;
+    QP.identity.mount(row.querySelector('.saved-contact-identity'), identity, {
+      snapshot, showPresence: true, showLatency: true
     });
-    nameCell.append(profile);
-    const permissions = document.createElement('details'); permissions.className = 'peer-permissions';
-    const summary = document.createElement('summary'); summary.textContent = 'Permisos automáticos'; permissions.appendChild(summary);
-    const permissionOptions = [
-      ['chat', 'Chat directo (sin aceptación)'], ['voice', 'Llamadas'], ['vpn', 'VPN / LAN'],
-      ['speedtest', 'Prueba de velocidad'], ['watch', 'QuicWatch'], ['virtual-disk', 'Conectar disco virtual (solo carpetas compartidas)'], ['screen-share-request', 'Pedir mi pantalla'], ['screen-settings', 'Cambiar ajustes de mi transmisión']
-    ];
-    permissionOptions.forEach(([key, label]) => {
-      const control = document.createElement('label'); control.className = 'peer-permission-choice';
-      control.hidden=(key==='vpn'||key==='watch')&&QP.capabilities?.capabilities?.[key]?.available===false;
-      const input = document.createElement('input'); input.type = 'checkbox';
-      input.checked = (item.automaticPermissions || []).includes(key);
-      if (key === 'chat' || item.profile === 'administrator') { input.checked = true; input.disabled = true; }
-      input.addEventListener('change', () => setSavedPeerPermission(item.certHash, key, input.checked));
-      control.append(input, document.createTextNode(label)); permissions.appendChild(control);
-    });
-    nameCell.appendChild(permissions); tr.appendChild(nameCell);
-    const certCell = td(item.canonicalId || QP.canonicalId(item.certHash), 'mono'); certCell.appendChild(QP.el('div', 'peer-sub', item.networkType || 'Wan')); tr.appendChild(certCell);
-    tr.appendChild(td(item.onionAddress || (item.addresses || []).join(', ') || '—', 'mono wrap'));
-    tr.appendChild(td(formatPeerPorts(item), 'mono'));
-
-    const autoCell = document.createElement('td');
-    const autoLabel = document.createElement('label'); autoLabel.className = 'check-line compact-check';
-    const autoInput = document.createElement('input'); autoInput.type = 'checkbox'; autoInput.checked = !!item.autoConnect; autoInput.addEventListener('change', () => toggleSavedAutoConnect(item.certHash, autoInput.checked));
-    autoInput.setAttribute('aria-label', 'Conectar automáticamente con ' + (item.name || 'este contacto'));
-    autoLabel.append(autoInput, document.createTextNode('Activar')); autoCell.appendChild(autoLabel); tr.appendChild(autoCell);
-
-    const statusCell = document.createElement('td'); statusCell.appendChild(QP.el('span', `badge ${live?.isQuicConnected ? 'green' : ''}`, live?.isQuicConnected ? 'Conectado' : 'Desconectado')); tr.appendChild(statusCell);
-
-    const actionsCell = document.createElement('td');
-    const actions = QP.el('div', 'mini-actions');
-    actions.append(
-      QP.button('Reconectar', 'accent', () => reconnectSavedPeer(item.certHash)),
-      QP.button('Editar', '', () => openSavedPeerEditor(item)),
-      QP.button('Eliminar', 'danger', () => deleteSavedPeer(item))
-    );
-    actionsCell.appendChild(actions); tr.appendChild(actionsCell);
-    tr.savedItem=item;
-    if(existing) syncSavedRow(existing,tr);
-    const row=existing||tr;
-    if(body.children[index]!==row) body.insertBefore(row,body.children[index]||null);
+    if (body.children[index] !== row) body.insertBefore(row, body.children[index] || null);
   });
-  if(focused?.isConnected&&document.activeElement!==focused)focused.focus({preventScroll:true});
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
+}
+
+function createSavedContactRow(item, identity) {
+  const row = QP.el('li', 'saved-contact');
+  row.savedItem = item;
+  const header = QP.el('div', 'saved-contact-header');
+  const controls = QP.el('div', 'saved-contact-switches');
+  const admin = item.profile === 'administrator';
+  function addSwitch(label, accessibleLabel, checked, change) {
+    const field = QP.el('label', 'connection-switch-row');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.setAttribute('role', 'switch');
+    input.setAttribute('aria-label', accessibleLabel);
+    input.addEventListener('change', () => change(input));
+    field.append(QP.el('span', '', label), input);
+    controls.append(field);
+  }
+  addSwitch('Administrador', 'Administrador · ' + identity.name, admin, input => changeSavedAdministrator(item, input));
+  addSwitch('Conexión automática', 'Conectar automáticamente con ' + identity.name, !!item.autoConnect,
+    input => toggleSavedAutoConnect(item.certHash, input.checked));
+  header.append(QP.el('div', 'saved-contact-identity'), controls);
+
+  const facts = QP.el('dl', 'saved-contact-facts');
+  const address = item.onionAddress || (item.addresses || []).join(', ') || '—';
+  const entries = [[item.onionAddress ? 'Dirección Tor' : 'Dirección', address], ['Puertos', formatPeerPorts(item)]];
+  for (const [label, value] of entries) {
+    const fact = QP.el('div', '');
+    fact.append(QP.el('dt', '', label), QP.el('dd', 'mono', value));
+    facts.append(fact);
+  }
+  const actions = QP.el('div', 'saved-contact-actions');
+  actions.append(
+    QP.button('Reconectar', 'accent', () => reconnectSavedPeer(item.certHash)),
+    QP.button('Editar', '', () => openSavedPeerEditor(item)),
+    QP.button('Eliminar', 'ghost', () => deleteSavedPeer(item))
+  );
+  const footer = QP.el('div', 'saved-contact-footer');
+  footer.append(facts, actions);
+
+  const permissions = QP.el('details', 'peer-permissions');
+  permissions.append(QP.el('summary', '', 'Permisos automáticos'));
+  const choices = QP.el('div', 'peer-permission-grid');
+  const options = [
+    ['chat', 'Chat directo'], ['voice', 'Llamadas'], ['vpn', 'Red privada'], ['speedtest', 'Prueba de velocidad'],
+    ['watch', 'QuicWatch'], ['virtual-disk', 'Disco virtual (carpetas compartidas)'],
+    ['screen-share-request', 'Pedir mi pantalla'], ['screen-settings', 'Cambiar ajustes de mi transmisión']
+  ];
+  for (const [key, label] of options) {
+    const control = QP.el('label', 'peer-permission-choice');
+    control.hidden = (key === 'vpn' || key === 'watch') && QP.capabilities?.capabilities?.[key]?.available === false;
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = admin || key === 'chat' || (item.automaticPermissions || []).includes(key);
+    input.disabled = admin || key === 'chat';
+    input.addEventListener('change', () => setSavedPeerPermission(item.certHash, key, input.checked));
+    control.append(input, QP.el('span', '', label));
+    choices.append(control);
+  }
+  permissions.append(choices);
+  row.append(header, footer, permissions);
+  return row;
 }
 
 // Preserve the actual focused controls and open disclosures across status snapshots.
 function syncSavedRow(target,source) {
   if(target.nodeType===Node.TEXT_NODE){if(target.data!==source.data)target.data=source.data;return;}
+  if (target.classList.contains('saved-contact-identity')) return;
   const pending=target.dataset?.pending;
-  for(const attr of [...target.attributes]) if(attr.name!=='open'&&attr.name!=='data-pending'&&!(pending&&attr.name==='disabled')&&!source.hasAttribute(attr.name))target.removeAttribute(attr.name);
-  for(const attr of source.attributes) if(attr.name!=='open'&&!(pending&&attr.name==='disabled')&&target.getAttribute(attr.name)!==attr.value)target.setAttribute(attr.name,attr.value);
+  for(const attr of [...target.attributes]) if(attr.name!=='open'&&attr.name!=='data-pending'&&!(pending&&attr.name==='aria-disabled')&&!source.hasAttribute(attr.name))target.removeAttribute(attr.name);
+  for(const attr of source.attributes) if(attr.name!=='open'&&target.getAttribute(attr.name)!==attr.value)target.setAttribute(attr.name,attr.value);
   for(let i=0;i<source.childNodes.length;i++){
     const a=target.childNodes[i],b=source.childNodes[i];
     if(!a)target.appendChild(b.cloneNode(true));
@@ -680,34 +695,50 @@ function syncSavedRow(target,source) {
     else syncSavedRow(a,b);
   }
   while(target.childNodes.length>source.childNodes.length)target.lastChild.remove();
-  if(!pending && target.matches('input,select')){target.value=source.value;if(target.type==='checkbox')target.checked=source.checked;}
+  if (!pending && target.matches('input[type="checkbox"]')) target.checked = source.checked;
 }
 
-function confirmAdministrator(name){
-  return new Promise(resolve=>{
-    const dialog=document.createElement('dialog');dialog.className='permission-dialog';dialog.setAttribute('aria-labelledby','permissionTitle');dialog.setAttribute('aria-describedby','permissionScope');
-    const title=QP.el('h2','','Conceder acceso de administrador');title.id='permissionTitle';
-    const scope=QP.el('p','',`${name} podrá iniciar aplicaciones, controlar tu pantalla y explorar y compartir los discos accesibles de este dispositivo sin nuevas peticiones. Puedes revocar este acceso cambiando su perfil a Amigo.`);scope.id='permissionScope';
-    const actions=QP.el('div','toolbar');const cancel=QP.button('Cancelar','',()=>dialog.close('cancel'));cancel.autofocus=true;
-    actions.append(cancel,QP.button('Conceder acceso','danger',()=>dialog.close('confirm')));dialog.append(title,scope,actions);document.body.append(dialog);
-    dialog.addEventListener('close',()=>{const accepted=dialog.returnValue==='confirm';dialog.remove();resolve(accepted);},{once:true});dialog.showModal();cancel.focus();
-  });
+async function changeSavedAdministrator(item, input) {
+  const enable = input.checked;
+  input.checked = item.profile === 'administrator';
+  if (input.dataset.pending) return;
+  input.dataset.pending = 'true';
+  input.setAttribute('aria-disabled', 'true');
+  try {
+    if (enable && !await QP.confirmAction({
+      title: 'Conceder acceso de administrador',
+      message: `«${item.name || 'Este contacto'}» podrá abrir sesiones de QuicNet, solicitar tu pantalla, cambiar los ajustes de la transmisión y usar el ratón y el teclado mientras compartes. También podrá explorar los discos y darse acceso a las carpetas y archivos que QuicNet pueda abrir. Estas acciones se autorizarán sin volver a pedirte permiso. Para retirar el acceso, desactiva Administrador.`,
+      confirmLabel: 'Conceder acceso',
+      danger: true
+    })) return;
+    const profile = enable ? 'administrator' : 'friend';
+    await QP.api('/api/peer/profile', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({certHash: item.certHash, profile})});
+    item.profile = profile;
+    QP.toast(enable ? 'Acceso de administrador concedido' : 'Acceso de administrador retirado');
+    await refreshDashboard();
+  } catch (error) {
+    QP.toast(error.message, 'error');
+  } finally {
+    delete input.dataset.pending;
+    input.removeAttribute('aria-disabled');
+    input.checked = item.profile === 'administrator';
+  }
 }
 
 function renderActiveApps(s) {
   const body = byId('activeAppsBody'); QP.clear(body);
   const rows = [];
-  (s.activeChats || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Mensajes', detail:'Reliable chat session', href:`/chat.html?peer=${encodeURIComponent(x.peerId)}` }));
-  (s.activeVoiceCalls || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Llamadas', detail:'Live voice call', href:'/call.html' }));
-  (s.lan?.activePeers || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Red privada', detail:`Virtual IP ${x.virtualIp || '—'}`, href:'/vpn.html' }));
+  (s.activeChats || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Mensajes', href:`/chat.html?peer=${encodeURIComponent(x.peerId)}` }));
+  (s.activeVoiceCalls || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Llamadas', href:'/call.html' }));
+  (s.lan?.activePeers || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Red privada', detail:`IP virtual ${x.virtualIp || '—'}`, href:'/vpn.html' }));
   if (!rows.length) { emptyRow(body, 4, 'No hay sesiones de aplicaciones activas.'); return; }
   rows.forEach(row => {
     const tr = document.createElement('tr');
     const sessionTelem = (s.quicTelemetry || []).find(qt => qt.peerId === row.peerId && qt.protocolName?.toLowerCase()?.includes(row.app.toLowerCase()));
-    let detailText = row.detail;
-    if (sessionTelem?.telemetry) {
-      detailText += ` · RTT ${sessionTelem.telemetry.rttMs} ms · CWND ${QP.fmtBytes(sessionTelem.telemetry.sendCongestionWindow)}`;
-    }
+    const telemetryDetail = sessionTelem?.telemetry
+      ? `RTT ${sessionTelem.telemetry.rttMs} ms · CWND ${QP.fmtBytes(sessionTelem.telemetry.sendCongestionWindow)}` : '';
+    const detailText = [row.detail, telemetryDetail].filter(Boolean).join(' · ') || '—';
     tr.append(td(row.peerName || row.canonicalId || QP.canonicalId(row.peerId)), td(row.app), td(detailText));
     const action = document.createElement('td');
     const a = document.createElement('a');
@@ -785,10 +816,18 @@ function openSavedPeerEditor(item = null) {
   byId('savedPorts').value = item ? (item.ports || item.portArray || []).join(', ') : '443';
   byId('savedNetworkType').value = NETWORK_TYPES.includes(item?.networkType) ? item.networkType : (item?.onionAddress ? 'Tor' : 'Wan');
   byId('savedAutoConnect').checked = item ? !!item.autoConnect : true;
+  byId('savedContinuousWanSearch').checked = !!item?.continuousWanSearch;
+  updateSavedContinuousWanOption();
   byId('savedPeerModalError').classList.add('hidden');
   byId('savedPeerModalError').textContent = '';
   byId('savedPeerModal').classList.remove('hidden');
   setTimeout(() => (item ? byId('savedName') : byId('savedCertHash')).focus(), 0);
+}
+
+function updateSavedContinuousWanOption() {
+  const tor = byId('savedNetworkType').value === 'Tor' || !!byId('savedOnion').value.trim();
+  byId('savedContinuousWanOption').hidden = tor;
+  byId('savedContinuousWanSearch').disabled = tor || !byId('savedAutoConnect').checked;
 }
 
 function closeSavedPeerEditor() {
@@ -813,7 +852,8 @@ async function saveSavedPeerEditor() {
     onionAddress: byId('savedOnion').value.trim(),
     ports,
     networkType: byId('savedNetworkType').value,
-    autoConnect: byId('savedAutoConnect').checked
+    autoConnect: byId('savedAutoConnect').checked,
+    continuousWanSearch: !byId('savedContinuousWanOption').hidden && byId('savedContinuousWanSearch').checked
   };
   const modal = byId('savedPeerModal');
   const card = modal.querySelector('.modal-card');
@@ -843,11 +883,36 @@ async function saveSavedPeerEditor() {
 
 function showSavedError(message) { const error = byId('savedPeerModalError'); error.textContent = message; error.classList.remove('hidden'); }
 
-async function reconnectSavedPeer(certHash) { try { await QP.api('/api/connect-saved-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash})}); QP.toast('Reconexión solicitada'); } catch(e){ QP.toast(e.message); } refreshDashboard(); }
-async function toggleSavedAutoConnect(certHash,autoConnect) { try { await QP.api('/api/toggle-saved-peer-autoconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash,autoConnect})}); } catch(e){ QP.toast(e.message); } refreshDashboard(); }
+async function reconnectSavedPeer(certHash) { try { await QP.api('/api/connect-saved-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash})}); QP.toast('Reconexión solicitada'); } catch(e){ QP.toast(e.message, 'error'); } refreshDashboard(); }
+async function toggleSavedAutoConnect(certHash,autoConnect) { try { await QP.api('/api/toggle-saved-peer-autoconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash,autoConnect})}); } catch(e){ QP.toast(e.message, 'error'); } refreshDashboard(); }
 async function setSavedPeerPermission(certHash,permission,allowed) { try { await QP.api('/api/peer/automatic-permission',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash,permission,allowed})}); QP.toast(allowed?'Permiso automático concedido':'Permiso automático revocado'); } catch(e){ QP.toast(e.message,'error'); } refreshDashboard(); }
-async function deleteSavedPeer(item) { if (!confirm(`¿Eliminar el contacto guardado "${item.name || 'Contacto guardado'}"? Se eliminará de la libreta de este dispositivo.`)) return; try { await QP.api('/api/saved-peer-delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash:item.certHash})}); QP.toast('Contacto eliminado'); } catch(e){ QP.toast(e.message); } refreshDashboard(); }
-async function clearOfflineSavedPeers() { if (!confirm('¿Eliminar de la libreta todos los contactos guardados que están desconectados?')) return; try { const r = await QP.api('/api/saved-peers-clear-offline',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}); QP.toast(`Se han eliminado ${r.removedCount || 0} contactos desconectados`); } catch(e){ QP.toast(e.message); } refreshDashboard(); }
+async function deleteSavedPeer(item) {
+  if (!await QP.confirmAction({
+    title: '¿Eliminar el contacto guardado?',
+    message: `Se eliminará «${item.name || 'Contacto guardado'}» de la libreta de este dispositivo.`,
+    confirmLabel: 'Eliminar contacto',
+    danger: true
+  })) return;
+  try {
+    await QP.api('/api/saved-peer-delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({certHash:item.certHash})});
+    QP.toast('Contacto eliminado');
+  } catch (error) { QP.toast(error.message, 'error'); }
+  refreshDashboard();
+}
+
+async function clearOfflineSavedPeers() {
+  if (!await QP.confirmAction({
+    title: '¿Eliminar los contactos desconectados?',
+    message: 'Se eliminarán de la libreta todos los contactos guardados que estén desconectados.',
+    confirmLabel: 'Eliminar contactos',
+    danger: true
+  })) return;
+  try {
+    const result = await QP.api('/api/saved-peers-clear-offline', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    QP.toast(`Se han eliminado ${result.removedCount || 0} contactos desconectados`);
+  } catch (error) { QP.toast(error.message, 'error'); }
+  refreshDashboard();
+}
 
 async function setDiscovery(enabled, type = 'wan') {
   if (discoveryChanges.has(type)) return;
@@ -856,6 +921,7 @@ async function setDiscovery(enabled, type = 'wan') {
   if (toggle) {toggle.disabled = true; if (type === 'tor' && enabled) toggle.checked = false;}
   try {
     const request = {enabled, type};
+    if (type === 'wan' && enabled) request.acknowledgeWanPrivacyRisk = true;
     if (type === 'tor' && enabled) {
       if (!await QP.confirmTorDiscoveryRisk()) return;
       request.acknowledgeTorPrivacyRisk = true;
@@ -884,7 +950,7 @@ function renderHomeServiceControls(snapshot) {
     const copy = byId(service === 'wan' ? 'copyWanInline' : 'copyTorInline');
     if (copy) copy.disabled = !ready || !snapshot?.node?.[service + 'Token'];
     const discovery = byId(service === 'wan' ? 'discoveryToggle' : 'torDiscoveryToggle');
-    if (discovery) discovery.disabled = !snapshot || busy || discoveryChanges.has(service) || (!state?.isStarted && !enabled);
+    if (discovery) discovery.disabled = !snapshot || busy || discoveryChanges.has(service) || (!discovery.checked && !state?.isStarted && !enabled);
     if (service === 'tor') byId('torNewNymBtn').disabled = !ready;
     let detail = !snapshot ? 'Consultando…' : busy ? (target ? 'Activando…' : 'Desactivando…')
       : state?.isStarted ? (enabled ? 'Activo' : 'Deteniéndose…')
@@ -917,13 +983,13 @@ async function setNetworkService(service, enabled) {
 }
 async function setWan(enabled) { await setNetworkService('wan', enabled); }
 async function setTor(enabled) { await setNetworkService('tor', enabled); }
-async function newTorCircuits(){try{await QP.api('/api/tor-newnym',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});QP.toast('Se han solicitado nuevos circuitos Tor');}catch(e){QP.toast(e.message);}}
-async function trustPeer(peerId,trust){try{await QP.api('/api/peer/trust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId,trust})});QP.toast(trust?'Contacto de confianza':'Confianza retirada');}catch(e){QP.toast(e.message);}refreshDashboard();}
-async function savePeer(peerId,save){try{await QP.api('/api/save-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId,save,autoConnect:true})});QP.toast(save?'Contacto guardado':'Contacto retirado de la libreta');}catch(e){QP.toast(e.message);}refreshDashboard();}
+async function newTorCircuits(){try{await QP.api('/api/tor-newnym',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});QP.toast('Se han solicitado nuevos circuitos Tor');}catch(e){QP.toast(e.message, 'error');}}
+async function trustPeer(peerId,trust){try{await QP.api('/api/peer/trust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId,trust})});QP.toast(trust?'Contacto de confianza':'Confianza retirada');}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
+async function savePeer(peerId,save){try{await QP.api('/api/save-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId,save,autoConnect:true})});QP.toast(save?'Contacto guardado':'Contacto retirado de la libreta');}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
 async function connectPeerDirect(peerId){try{const r=await QP.api('/api/peer/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId})});if(r.success){QP.toast('Estableciendo conexión…','success');}else{QP.toast(r.error||'No se pudo conectar','error');}}catch(e){QP.toast(e.message,'error');}refreshDashboard();}
-async function disconnectPeer(peerId){try{await QP.api('/api/disconnect-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId})});}catch(e){QP.toast(e.message);}refreshDashboard();}
-async function saveAllPeers(){try{const r=await QP.api('/api/save-all-peers',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});QP.toast(`${r.savedCount} contactos guardados`);}catch(e){QP.toast(e.message);}refreshDashboard();}
-async function cancelInterrogation(id){try{await QP.api('/api/cancel-interrogation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});QP.toast('Intento de conexión cancelado');}catch(e){QP.toast(e.message);}refreshDashboard();}
+async function disconnectPeer(peerId){try{await QP.api('/api/disconnect-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId})});}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
+async function saveAllPeers(){try{const r=await QP.api('/api/save-all-peers',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});QP.toast(`${r.savedCount} contactos guardados`);}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
+async function cancelInterrogation(id){try{await QP.api('/api/cancel-interrogation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});QP.toast('Intento de conexión cancelado');}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
 async function applyListenerPort() {
   if (listenerPortBusy) return;
   const input = byId('listenerPortInput'), button = byId('applyPortBtn'), feedback = byId('listenerPortFeedback');
@@ -955,6 +1021,7 @@ async function applyListenerPort() {
 }
 
 async function connectToken() {
+  const origin = QP.contactInvitationOrigin?.();
   const input = byId('tokenInput');
   const button = byId('connectTokenBtn');
   const paste = byId('pasteClipboardBtn');
@@ -979,8 +1046,9 @@ async function connectToken() {
       body: JSON.stringify({ token })
     });
     input.value = '';
-    QP.setText('connectFeedback', 'Invitación aceptada. Buscando el dispositivo…');
-    QP.toast('Token aceptado. Conectando…');
+    QP.setText('connectFeedback', 'Invitación aceptada. Si el dispositivo aparece pendiente de revisión, comprueba su identidad en Inicio.');
+    QP.emit('contact_invitation_accepted', origin);
+    QP.toast('Invitación aceptada. Comprueba los contactos pendientes en Inicio.');
   } catch (e) {
     QP.setText('connectFeedback', e.message);
     const required = e.details?.requiredTransport;
@@ -1017,6 +1085,7 @@ async function detectClipboardToken(explicit = false) {
 
     const match = rawText.match(/(?:qp|qphp):\/\/[^\s"'<>]+/i);
     let candidate = match ? match[0] : null;
+    if (/^qlan1\.(?:[A-Za-z0-9+/]{51}=|[A-Za-z0-9+/]{67}=)$/.test(rawText)) candidate = rawText;
 
     if (!candidate) {
       if (rawText.toLowerCase().includes('.onion') || (/^[A-Za-z0-9+/=_-]{30,}$/.test(rawText) && !rawText.includes(' '))) {
@@ -1044,7 +1113,7 @@ async function detectClipboardToken(explicit = false) {
     }
   }
 }
-async function respondPetition(item,accept){try{await QP.api('/api/respond-petition',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:item.requestId,accept})});if(accept){const key=normalizeProtocolName(item.protocolName);const app=APP_DEFS.find(x=>x.key===key);if(app?.href)setTimeout(()=>{QP.navigate(key, key==='virtual-disk'?`${app.href}?shareWith=${encodeURIComponent(item.peerId)}`:key==='chat'||key==='watch'?`${app.href}?peer=${encodeURIComponent(item.peerId)}`:app.href);},120);}}catch(e){QP.toast(e.message);}refreshDashboard();}
+async function respondPetition(item,accept){try{await QP.api('/api/respond-petition',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:item.requestId,accept})});if(accept){const key=normalizeProtocolName(item.protocolName);const app=APP_DEFS.find(x=>x.key===key);if(app?.href)setTimeout(()=>{QP.navigate(key, key==='virtual-disk'?`${app.href}?shareWith=${encodeURIComponent(item.peerId)}`:key==='chat'||key==='watch'?`${app.href}?peer=${encodeURIComponent(item.peerId)}`:app.href);},120);}}catch(e){QP.toast(e.message, 'error');}refreshDashboard();}
 
 function openStunModal() {
   if (!currentStunData.exactMappings || !currentStunData.exactMappings.length) {

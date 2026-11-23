@@ -38,7 +38,7 @@
         const result = await QP.api('/api/speedtest/history/clear', { method: 'POST' });
         if (result?.success === false) throw new Error('History clear failed');
         history.length = 0;
-      } catch { QP.toast('No se pudo limpiar el historial. Vuelve a intentarlo.', 'danger'); }
+      } catch { QP.toast('No se pudo limpiar el historial. Vuelve a intentarlo.', 'error'); }
       finally { clearingHistory = false; renderHistory(); }
     });
     if (window.QP && typeof QP.on === 'function') {
@@ -232,7 +232,7 @@
     } catch {
       if (request !== requestVersion || !isRunning) return;
       cancelIntent = false; setState(state);
-      QP.toast('No se pudo cancelar la prueba. Vuelve a intentarlo.', 'danger');
+      QP.toast('No se pudo cancelar la prueba. Vuelve a intentarlo.', 'error');
     }
   }
 

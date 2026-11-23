@@ -3,8 +3,10 @@
   const original = { error: console.error.bind(console), warn: console.warn.bind(console) };
   const pending = [], seen = new Map();
   let transport = null, timer = null, dropped = 0;
-  const clean = value => String(value ?? '').replace(/(https?:\/\/[^\s?]+)\?[^\s)]+/gi, '$1')
-    .replace(/\b(csrf|token|password|authorization|secret)(\s*[:=]\s*)[^\s,;&]+/gi, '$1$2[redacted]');
+  const clean = value => String(value ?? '')
+    .replace(/((?:(?:https?|wss?):\/\/|\/)[^\s?#)"'<>]*)[?#][^\s)"'<>]*?(?=:\d+:\d+(?:[\s)]|$)|[\s)"'<>]|$)/gi, '$1')
+    .replace(/\b((?:authorization|proxy-authorization|cookie|set-cookie)[ \t]*:)[^\r\n]*/gi, '$1 [redacted]')
+    .replace(/(\b[\w-]*(?:csrf|token|password|authorization|secret|api[-_]?key|cookie)[\w-]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:bearer|basic)[ \t]+[^\s,;&]+|[^\s,;&]+)/gi, '$1[redacted]');
   function route(value) {
     try { const url = new URL(value, location.href); return ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) ? url.origin + url.pathname : url.protocol; }
     catch { return '[URL no válida]'; }
@@ -19,9 +21,13 @@
     if (pending.length) timer = setTimeout(flush, 500);
     else if (dropped) { const count = dropped; dropped = 0; record('warn', 'Diagnóstico', `${count} entradas excedieron la cola de diagnóstico.`, ''); }
   }
+  function limit(text, length) {
+    const end = text.charCodeAt(length - 1);
+    return text.slice(0, text.length > length && end >= 0xD800 && end <= 0xDBFF ? length - 1 : length);
+  }
   function record(level, context, message, stack) {
-    const entry = { level, context: clean(context).slice(0,128), message: clean(message).slice(0,1536),
-      stack: clean(stack).slice(0,3072), path: location.pathname.slice(0,256) };
+    const entry = { level, context: limit(clean(context), 128), message: limit(clean(message), 1536),
+      stack: limit(clean(stack), 3072), path: limit(location.pathname, 256) };
     const key = `${level}:${entry.context}:${entry.message}`, now = Date.now();
     if (now - (seen.get(key) ?? -Infinity) < 2000) return;
     seen.set(key, now); if (seen.size > 200) seen.delete(seen.keys().next().value);
