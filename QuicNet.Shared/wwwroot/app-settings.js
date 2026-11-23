@@ -22,6 +22,11 @@
     if (!dialog.open) { testNoticeOpener = opener; dialog.showModal(); }
     $('notificationTestClose').focus();
   }
+  function restoreTestNoticeFocus() {
+    const opener = testNoticeOpener;
+    testNoticeOpener = null;
+    if (opener?.isConnected && !opener.disabled) opener.focus({preventScroll:true});
+  }
   function updatePanels() {
     $('noticeDndOptions').hidden = !$('noticeDnd').checked;
     $('noticeQuietOptions').hidden = !$('noticeQuietHours').checked;
@@ -46,6 +51,7 @@
     box.hidden = !value?.canOpenSettings;
     if (box.hidden) return;
     $('notificationSystemMessage').textContent = value.message;
+    $('requestNotificationPermission').hidden = !value.canRequestPermission;
     box.dataset.state = !value.enabled || !value.soundEnabled ? 'warning' : 'ready';
     $('notificationSystemSoundHelp').hidden = !value.systemControlsSound;
   }
@@ -175,6 +181,7 @@
       }
       $('startWithSystem').checked = settings.startWithSystem; $('runInBackground').checked = settings.runInBackground;
       $('appPlatformHelp').textContent = response.platformHelp;
+      $('openBatterySettings').hidden = !response.batteryUsageSupported;
       renderSystemStatus(response.notificationStatus);
       for (const [suffix, key] of Object.entries(flags)) $('notice' + suffix).checked = settings.notifications[key];
       const n = settings.notifications;
@@ -252,15 +259,33 @@
       } catch (error) { status(error.message, 'error'); }
       finally { button.disabled = false; }
     });
-    $('notificationTestClose').addEventListener('click', () => $('notificationTestDialog').close());
+    const testDialog = $('notificationTestDialog');
+    function dismissTestNotice(event) {
+      event.preventDefault();
+      testDialog.close();
+      restoreTestNoticeFocus();
+    }
+    $('notificationTestClose').addEventListener('click', dismissTestNotice);
+    testDialog.addEventListener('cancel', dismissTestNotice);
+    testDialog.addEventListener('close', () => {
+      if (!testDialog.open) restoreTestNoticeFocus();
+    });
     $('openNotificationSettings').addEventListener('click', async () => {
       try { await QP.api('/api/notifications/system-settings', {method:'POST'}); }
       catch (error) { showTestNotice(error.message); }
     });
+    $('requestNotificationPermission').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        renderSystemStatus(await QP.api('/api/notifications/request-permission', {method:'POST'}));
+        if (button.hidden) $('openNotificationSettings').focus();
+      } catch (error) { showTestNotice(error.message, 'Permiso de avisos', button); }
+      finally { button.disabled = false; }
+    });
     window.addEventListener('focus', refreshSystemStatus);
     document.addEventListener('visibilitychange', refreshSystemStatus);
     QP.on('settings_section_changed', ({section}) => { if (section === 'notifications') refreshSystemStatus(); });
-    $('notificationTestDialog').addEventListener('close', () => { if (testNoticeOpener?.isConnected && !testNoticeOpener.disabled) testNoticeOpener.focus({preventScroll:true}); });
     const ringtone = $('notificationRingtonePreview'), ringButton = $('testCallRingtone');
     const stopRingtone = () => {
       ringtone.pause(); ringtone.removeAttribute('src'); ringtone.load();
@@ -290,8 +315,20 @@
     document.querySelectorAll('[data-notice-snooze]').forEach(button => button.addEventListener('click', () => {
       $('noticeDnd').checked = true; $('noticeDndUntil').value = localDate(new Date(Date.now() + Number(button.dataset.noticeSnooze) * 3600000)); changed();
     }));
+    $('openBatterySettings').addEventListener('click', async () => {
+      const button = $('openBatterySettings');
+      button.disabled = true;
+      try { await QP.api('/api/app/battery-settings', {method:'POST'}); }
+      catch (error) { status(error.message, 'error'); }
+      finally { button.disabled = false; }
+    });
     $('quitAppBtn').addEventListener('click', async () => {
-      if (!confirm('¿Salir de QuicNet y desconectar las sesiones activas?')) return;
+      if (!await QP.confirmAction({
+        title: '¿Salir de QuicNet?',
+        message: 'Se desconectarán las sesiones activas de este dispositivo.',
+        confirmLabel: 'Salir de QuicNet',
+        danger: true
+      })) return;
       try { await QP.api('/api/shutdown', { method: 'POST' }); $('appBehaviorStatus').textContent = 'QuicNet se está cerrando.'; }
     catch (error) { $('appBehaviorStatus').textContent = error.message; }
     });
@@ -300,20 +337,58 @@
       const signature = JSON.stringify([...(status.savedPeers || []), ...(status.peers || [])].map(p => [p.certHash, p.name]));
       if (signature !== contactsKey) { contactsKey = signature; renderContacts(status); }
     });
+    const client = window.crypto?.randomUUID?.() || String(Date.now()) + Math.random();
+    let lastFocused, activeChat = null, sequence = 0, leaving = false, presenceTimer;
+    const reportPresence = (focused, chatPeerId) => QP.api('/api/notifications/presence', { method: 'POST', keepalive: true,
+      body: JSON.stringify({ client, focused, chatPeerId, sequence: ++sequence }) }).catch(() => {});
+    const presence = (heartbeat = false) => {
+      if (leaving) return;
+      const focused = !document.hidden && document.hasFocus();
+      if (!focused) {
+        clearInterval(presenceTimer);
+        presenceTimer = undefined;
+      } else if (presenceTimer === undefined) {
+        presenceTimer = setInterval(() => presence(true), 15000);
+      }
+      const chatPeerId = focused ? chatNotificationPeer() : null;
+      if (!heartbeat && focused === lastFocused && chatPeerId === activeChat) return;
+      const previousChat = activeChat;
+      lastFocused = focused;
+      activeChat = chatPeerId;
+      if (activeChat && activeChat !== previousChat) {
+        for (const toast of document.querySelectorAll('.toast[data-chat-peer-id]')) {
+          if (toast.dataset.chatPeerId === activeChat) toast.remove();
+        }
+        QP.emit('chat_opened_for_notifications', {peerId:activeChat});
+      }
+      void reportPresence(focused, chatPeerId);
+    };
     QP.on('app_notice', notice => {
       const category = notice.Category || notice.category;
+      const chatPeerId = notice.ChatPeerId || notice.chatPeerId;
+      if (chatPeerId && chatPeerId === activeChat) return;
       const label = {messages:'Abrir conversación',calls:'Ver llamada',files:'Ver archivo',screen:'Ver pantalla'}[category] || 'Abrir';
-      QP.toast((notice.Title || notice.title) + ': ' + (notice.Message || notice.message), '',
-        {label, href:notice.Url || notice.url});
+      QP.toast((notice.Title || notice.title) + ': ' + (notice.Message || notice.message), category === 'error' ? 'error' : '',
+        {label, href:notice.Url || notice.url, chatPeerId, noticeId:notice.Id || notice.id || ''});
     });
-    const client = window.crypto?.randomUUID?.() || String(Date.now()) + Math.random();
-    const presence = () => QP.api('/api/notifications/presence', { method: 'POST', keepalive: true,
-      body: JSON.stringify({ client, focused: !document.hidden && document.hasFocus() }) }).catch(() => {});
-    window.addEventListener('focus', presence); window.addEventListener('blur', presence); document.addEventListener('visibilitychange', presence);
+    const updatePresence = () => presence();
+    QP.on('view_changed', updatePresence);
+    QP.on('chat_conversation_changed', updatePresence);
+    QP.on('notification_presence_refresh', () => presence(true));
+    window.addEventListener('focus', updatePresence);
+    window.addEventListener('blur', updatePresence);
+    document.addEventListener('visibilitychange', updatePresence);
+    window.matchMedia('(max-width: 680px)').addEventListener('change', updatePresence);
+    window.addEventListener('pageshow', () => { leaving = false; presence(true); });
     window.addEventListener('pagehide', () => {
       if (settings && revision !== savedRevision) flush();
-      QP.api('/api/notifications/presence', { method: 'POST', keepalive: true, body: JSON.stringify({ client, focused: false }) }).catch(() => {});
+      leaving = true;
+      clearInterval(presenceTimer);
+      presenceTimer = undefined;
+      lastFocused = false;
+      activeChat = null;
+      void reportPresence(false, null);
     });
-    setInterval(presence, 15000); presence(); load();
+    presence(); load();
   });
 })();

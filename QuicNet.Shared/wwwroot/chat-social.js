@@ -75,7 +75,7 @@
         if (current()!==peerId) return;
         bridge.merge([response.message]); bridge.render();
         target=[...$('messages').querySelectorAll('[data-message-id]')].find(row=>row.dataset.messageId===messageId);
-      } catch { QP.toast('Este mensaje ya no está disponible.'); return; }
+      } catch { QP.toast('Este mensaje ya no está disponible.', 'error'); return; }
     }
     if (!target) return;
     const box=$('messages'), rect=target.getBoundingClientRect(), viewport=box.getBoundingClientRect();

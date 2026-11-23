@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Aviso de privacidad · QuicNet</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/privacy.js"></script>
+</head>
+<body>
+  <main class="privacy-notice">
+    <h1>Aviso de privacidad</h1>
+    <section>
+      <h2>Informes automáticos de errores</h2>
+      <p>Si los activas, QuicNet puede enviar la versión, la plataforma y un resumen técnico para diagnosticar fallos. El envío usa HTTPS directo y se suspende en Solo Tor. Puedes retirar tu autorización en <strong>Ajustes → Privacidad</strong>. Al hacerlo, se descartan los informes que quedan en el dispositivo.</p>
+    </section>
+    <section>
+      <h2>Comentarios</h2>
+      <p>Cuando pulsas <strong>Enviar comentario</strong>, QuicNet envía por HTTPS directo el texto que escribiste, la versión, la plataforma y el estado de actualización. Puedes enviarlos aunque hayas desactivado los informes automáticos.</p>
+    </section>
+    <section>
+      <h2>Destino y conservación</h2>
+      <p data-privacy-destination>Consultando el destino de esta instalación…</p>
+      <p>El destino predeterminado es CoreServer. Recibe la dirección IP de la conexión HTTPS y pone los informes y comentarios en una cola en memoria para reenviarlos a Discord. Pueden leer las copias quienes tengan acceso a los canales de destino.</p>
+      <p>El código de CoreServer no programa el borrado de las copias en Discord. Su plazo de conservación está pendiente de confirmación. Un servidor personalizado puede aplicar otra política.</p>
+    </section>
+    <section>
+      <h2>Descubrimiento público en Nostr</h2>
+      <p>Si activas el descubrimiento WAN, los anuncios pueden incluir tu IP pública, puertos, nombre e identificadores. Los anuncios Tor incluyen tu dirección .onion, seudónimo y hora de publicación. Publicar por ambas vías puede facilitar que se relacionen las dos identidades. Los relés pueden conservar copias después de que desactives el descubrimiento.</p>
+    </section>
+    <section>
+      <h2>Datos locales y acceso en llamadas</h2>
+      <p>Puedes borrar el historial local y los adjuntos que conserva QuicNet desde el menú de cada conversación. Al compartir pantalla, los participantes a quienes envíes la captura pueden ver la fuente seleccionada. Para retirar el acceso, usa <strong>Dejar de compartir pantalla</strong>. Solo el contacto al que autorices puede usar el control remoto. Para revocarlo, pulsa <strong>Detener control</strong> en la sesión.</p>
+    </section>
+    <a class="btn" id="privacy-back" href="/settings.html?section=privacy">Volver</a>
+  </main>
+</body>
+</html>

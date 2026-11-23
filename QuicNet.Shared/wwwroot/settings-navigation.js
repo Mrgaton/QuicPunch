@@ -16,9 +16,7 @@
       picker.value = section;
       document.getElementById('appBehaviorForm').hidden = !['startup', 'notifications'].includes(section);
       document.getElementById('settingsBehaviorTitle').textContent = section === 'startup' ? 'Inicio y segundo plano' : 'Notificaciones';
-      if (section === 'contacts' || section === 'diagnostics') {
-        root.querySelector(`[data-settings-panel="${section}"] details`).open = true;
-      }
+      if (section === 'diagnostics') document.getElementById('networkDiagnostics').open = true;
       if (updateUrl) {
         const url = new URL(location.href);
         if (section === 'profile') url.searchParams.delete('section');

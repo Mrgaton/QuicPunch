@@ -1,0 +1,74 @@
+/* WAN is the default palette. Tor is applied when the exclusive mode is ready. */
+:root {
+  --wan-bg: #0e1b2c;
+  --wan-surface: #152840;
+  --wan-accent: #80d4ff;
+  --tor-bg: #19151f;
+  --tor-surface: #261d32;
+  --tor-accent: #cfb4ee;
+}
+
+:root,
+button[data-connection-mode=wan] {
+  --bg: var(--wan-bg);
+  --surface: var(--wan-surface);
+  --surface-2: #1c324b;
+  --surface-3: #27415b;
+  --text: #e3edf7;
+  --text-strong: #f3f8ff;
+  --muted: #b2c5d9;
+  --muted-2: #a2b9cf;
+  --line: #314a65;
+  --line-strong: #657f9b;
+  --accent: var(--wan-accent);
+  --accent-hover: #afe5ff;
+  --accent-soft: #203d56;
+  --accent-border: #548cad;
+  --on-accent: #10263b;
+  --cyan: #b3cfff;
+  --cyan-soft: #253652;
+  --cyan-border: #607fac;
+}
+
+:root[data-connection-mode=tor],
+[data-onboarding-palette=tor],
+button[data-connection-mode=tor] {
+  --bg: var(--tor-bg);
+  --surface: var(--tor-surface);
+  --surface-2: #322540;
+  --surface-3: #413052;
+  --text: #e7dfef;
+  --text-strong: #f6f0fc;
+  --muted: #c4b6d4;
+  --muted-2: #b4a4c6;
+  --line: #493c58;
+  --line-strong: #89769d;
+  --accent: var(--tor-accent);
+  --accent-hover: #e1cef8;
+  --accent-soft: #3d2c50;
+  --accent-border: #9777b6;
+  --on-accent: #291b38;
+  --cyan: #a3cbe7;
+  --cyan-soft: #25313d;
+  --cyan-border: #4d6b82;
+}
+
+:root[data-connection-mode=both] {
+  --connection-bg-image: linear-gradient(115deg, var(--wan-bg), var(--tor-bg));
+  --connection-surface-image: linear-gradient(160deg, var(--wan-surface), var(--tor-surface));
+}
+
+/* Status meanings keep the same colors across connection modes. */
+:root {
+  color-scheme: dark;
+  --ok: #9bd5bd;
+  --ok-soft: #20362e;
+  --ok-border: #436b59;
+  --danger: #ffa7b3;
+  --danger-soft: #3d252f;
+  --danger-border: #835363;
+  --danger-solid: #a72d43;
+  --warn: #edce99;
+  --warn-soft: #3a3225;
+  --warn-border: #75664c;
+}

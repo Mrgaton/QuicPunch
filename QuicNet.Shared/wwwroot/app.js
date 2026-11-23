@@ -39,12 +39,12 @@
   };
 
   let currentPage = 'dashboard';
-  const seenNotificationIds = new Set();
-  let notificationsBootstrapped = false;
+  let currentUrl;
   const eventListeners = new Map();
   let activeSocket = null;
   let isConnected = false;
-  let reconnectTimer = null, reconnectAttempt = 0, requestId = 0, statusRequest = null, syncPending = false, leaving = false;
+  let reconnectTimer = null, reconnectAttempt = 0, requestId = 0, statusRequest = null, leaving = false;
+  let liveRequest = null, liveRequestId = 0;
   const pendingRequests = new Map();
   let statusVersion = 0;
   const state = {
@@ -83,6 +83,13 @@
     return ROUTES[clean] || 'dashboard';
   }
 
+  function chatListUrl(url) {
+    const route = new URL(url, location.origin);
+    if (!route.searchParams.has('peer')) return null;
+    route.searchParams.delete('peer');
+    return route.pathname + route.search;
+  }
+
   function navigate(targetPageOrUrl, targetUrl = null, pushState = true) {
     let page = targetPageOrUrl;
     let url = targetUrl;
@@ -96,20 +103,28 @@
 
     if (pushState && (location.pathname + location.search) !== url) {
       try {
-        history.pushState({ page }, '', url);
+        const listUrl = page === 'chat' && chatListUrl(url);
+        if (listUrl) {
+          if (currentPage === 'chat' && history.state?.chatConversation) {
+            history.replaceState({ page, chatConversation: true }, '', url);
+          } else {
+            if (location.pathname + location.search !== listUrl) history.pushState({ page }, '', listUrl);
+            history.pushState({ page, chatConversation: true }, '', url);
+          }
+        } else {
+          history.pushState({ page }, '', url);
+        }
       } catch (e) { }
     }
 
     currentPage = page;
+    currentUrl = url;
     document.body.dataset.page = page;
     document.title = PAGE_TITLES[page] || 'QuicPunch';
-    const workspaceLabel = document.getElementById('currentWorkspace');
-    if (workspaceLabel) workspaceLabel.textContent = (PAGE_TITLES[page] || 'Inicio').split(' · ')[0];
 
     // Update nav links active state
-    document.querySelectorAll('.nav-link').forEach(link => {
-      if (link.dataset.page === page) link.classList.add('active');
-      else link.classList.remove('active');
+    document.querySelectorAll('a.nav-link[data-page]').forEach(link => {
+      link.classList.toggle('active', link.dataset.page === page);
       if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
@@ -141,7 +156,8 @@
     emit('view_changed', { page, url });
     if (pushState) {
       window.scrollTo({ top: 0, behavior: 'instant' });
-      const heading = document.querySelector(`#view-${page} h1, #view-${page} .dm-head strong`);
+      const headings = document.querySelectorAll(`#view-${page} h1, #view-${page} .dm-head strong`);
+      const heading = [...headings].find(element => element.checkVisibility());
       if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
     }
   }
@@ -189,20 +205,54 @@
     document.body.appendChild(toastHost);
     const navigation = document.querySelector('.nav-wrap');
     if (navigation) {
+      const sideLayout = matchMedia('(min-width: 681px)');
+      const compactLayout = matchMedia('(max-width: 920px)');
+      const preferenceKey = 'quicnet.navExpanded';
+      let prefersExpanded = false;
+      let hoverExpanded = false;
+      let hoverDismissed = false;
+      try { prefersExpanded = localStorage.getItem(preferenceKey) === 'true'; } catch {}
+      const isFolded = () => sideLayout.matches && !hoverExpanded && (compactLayout.matches || !prefersExpanded);
+
       const toggle = button('', 'nav-collapse-toggle', () => {
-        document.body.classList.toggle('nav-collapsed');
+        prefersExpanded = isFolded();
+        hoverDismissed = !prefersExpanded && navigation.matches(':hover');
+        hoverExpanded = false;
         updateNavigation();
-        try { localStorage.setItem('quicnet.navCollapsed', String(document.body.classList.contains('nav-collapsed'))); } catch {}
+        try { localStorage.setItem(preferenceKey, String(prefersExpanded)); } catch {}
       });
       toggle.id = 'navCollapseBtn'; toggle.type = 'button';
       const updateNavigation = () => {
-        const collapsed = document.body.classList.contains('nav-collapsed');
-        toggle.textContent = collapsed ? '»' : '«';
-        toggle.setAttribute('aria-label', collapsed ? 'Ampliar menú de navegación' : 'Contraer menú de navegación');
-        toggle.setAttribute('aria-expanded', String(!collapsed));
-        toggle.title = collapsed ? 'Ampliar menú' : 'Contraer menú';
+        const folded = isFolded();
+        document.body.classList.toggle('nav-collapsed', folded);
+        document.body.classList.toggle('nav-hover-expanded', hoverExpanded);
+        toggle.textContent = folded ? '»' : '«';
+        toggle.setAttribute('aria-label', folded ? 'Ampliar menú de navegación' : 'Contraer menú de navegación');
+        toggle.setAttribute('aria-expanded', String(!folded));
+        toggle.title = folded ? 'Ampliar menú' : 'Contraer menú';
       };
-      try { document.body.classList.toggle('nav-collapsed', localStorage.getItem('quicnet.navCollapsed') === 'true'); } catch {}
+      const resetHover = () => {
+        hoverExpanded = false;
+        hoverDismissed = false;
+        updateNavigation();
+      };
+      navigation.addEventListener('pointerover', event => {
+        if (event.pointerType !== 'mouse' || hoverDismissed || !event.target.closest('.nav-link') ||
+            !document.body.classList.contains('nav-collapsed')) return;
+        hoverExpanded = true;
+        updateNavigation();
+      });
+      navigation.addEventListener('pointerleave', event => {
+        if (event.pointerType === 'mouse') resetHover();
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || !hoverExpanded) return;
+        hoverExpanded = false;
+        hoverDismissed = true;
+        updateNavigation();
+      });
+      sideLayout.addEventListener('change', resetHover);
+      compactLayout.addEventListener('change', resetHover);
       updateNavigation();
       navigation.querySelector('.brand')?.after(toggle);
       navigation.querySelectorAll('.nav-link').forEach(link => { link.title = link.querySelector('.nav-label')?.textContent || ''; link.setAttribute('aria-label', link.title); });
@@ -239,6 +289,11 @@
           if (ROUTES[path] || a.dataset.page) {
             e.preventDefault();
             const targetPage = a.dataset.page || ROUTES[path];
+            if (targetPage === 'chat' && targetPage === currentPage && a.classList.contains('nav-link') &&
+                new URLSearchParams(location.search).has('peer') && !url.searchParams.has('peer')) {
+              if (window.matchMedia('(max-width: 680px)').matches) window.QP?.backToChatList?.();
+              return;
+            }
             if (targetPage === currentPage && a.classList.contains('nav-link'))
               emit('nav_reselected', { page: targetPage });
             navigate(targetPage, url.pathname + url.search);
@@ -249,7 +304,9 @@
 
     window.addEventListener('popstate', () => {
       const page = getPageFromUrl(location.pathname);
-      navigate(page, location.pathname + location.search, false);
+      const url = location.pathname + location.search;
+      if (page !== 'chat' || currentPage !== 'chat' || url !== currentUrl) navigate(page, url, false);
+      if (page === 'chat') emit('chat_history_changed', history.state);
     });
 
     // Generic subtab click handler for progressive disclosure
@@ -276,7 +333,13 @@
 
     // Initial SPA route setup
     const initialPage = getPageFromUrl(location.pathname);
-    navigate(initialPage, location.pathname + location.search, false);
+    const initialUrl = location.pathname + location.search;
+    const listUrl = initialPage === 'chat' && chatListUrl(initialUrl);
+    if (listUrl && !history.state?.chatConversation) {
+      history.replaceState({ page: initialPage }, '', listUrl);
+      history.pushState({ page: initialPage, chatConversation: true }, '', initialUrl);
+    }
+    navigate(initialPage, initialUrl, false);
 
     initWebSocket();
     loadCapabilities();
@@ -305,17 +368,16 @@
     document.body.classList.toggle('platform-desktop', !isAndroid);
 
     const c = caps.capabilities;
-    // Puente LAN / VPN
-    if (c.vpn && !c.vpn.available) {
-      document.querySelectorAll('.nav-link[data-page="vpn"]').forEach(el => el.classList.add('hidden'));
-    }
+    document.querySelectorAll('[data-workspace-tool]').forEach(link => {
+      link.hidden = c[link.dataset.page]?.available === false;
+    });
     // QuicWatch unavailable guard
     if (c.watch && !c.watch.available) {
       const frame = document.getElementById('watchFrame');
       if (frame) frame.style.display = 'none';
     }
     // Render status banners on views with available === false
-    ['dashboard', 'chat', 'voice', 'vpn', 'speedtest', 'watch'].forEach(page => {
+    ['dashboard', 'chat', 'voice', 'vpn', 'speedtest', 'virtual-disk', 'watch'].forEach(page => {
       const capKey = page === 'dashboard' ? 'peers' : page;
       const cap = c[capKey];
       const view = document.getElementById(`view-${page}`);
@@ -345,7 +407,7 @@
     leaving = true;
     clearTimeout(reconnectTimer); reconnectTimer = null;
     const socket = activeSocket; activeSocket = null;
-    isConnected = false; syncPending = false;
+    isConnected = false; liveRequest = null;
     window.QuicNetDiagnostics?.setTransport(null);
     rejectPendingRequests();
     try { socket?.close(); } catch {}
@@ -381,51 +443,84 @@
 
   function receiveStatus(status) {
     statusVersion++;
-    state.status = status; syncPending = false;
-    processNotifications(status); emit('status_updated', status);
+    state.status = status;
+    if (!document.hidden) emit('status_updated', status);
   }
 
   function receiveUpdate(status) {
     if (!status || !Number.isFinite(status.CurrentBuild)) return;
     if (state.updates && (status.Revision ?? 0) < (state.updates.Revision ?? 0)) return;
-    state.updates = status; emit('update_status', status);
+    state.updates = status;
+    if (!document.hidden) emit('update_status', status);
   }
 
-  function requestSync() {
-    if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
-      try {
-        if (!syncPending) { activeSocket.send(JSON.stringify({ type: 'sync' })); syncPending = true; }
-        return true;
-      } catch (error) { reportError(error, 'Sincronizar estado'); }
-    }
-    return false;
+  function requestLiveUpdates(refresh) {
+    if (document.hidden || activeSocket?.readyState !== WebSocket.OPEN) return false;
+    if (liveRequest && (!refresh || liveRequest.refresh)) return true;
+    const id = ++liveRequestId;
+    try {
+      activeSocket.send(JSON.stringify({ type: 'live_request', id, refresh }));
+      liveRequest = { id, refresh };
+      return true;
+    } catch (error) { reportError(error, 'Sincronizar estado'); return false; }
   }
+
+  function requestSync() { return requestLiveUpdates(true); }
 
   async function getStatus(force = false) {
     if (!force && state.status) return state.status;
-    const version = statusVersion;
-    if (!statusRequest) statusRequest = (isConnected ? wsRequest('status.get').then(status => {
-      if (version === statusVersion) receiveStatus(status);
-      return state.status;
-    })
+    const fetchStatus = () => {
+      const version = statusVersion;
+      return wsRequest('status.get').then(status => {
+        if (version === statusVersion) receiveStatus(status);
+        return state.status ?? status;
+      });
+    };
+    if (!statusRequest) statusRequest = (isConnected ? fetchStatus()
       : new Promise((resolve, reject) => {
-        const stop = on('status_updated', status => { clearTimeout(timer); stop(); resolve(status); });
-        const timer = setTimeout(() => { stop(); reject(new Error('No se pudo conectar con QuicNet.')); }, 15000);
+        const cleanup = () => { clearTimeout(timer); stopStatus(); stopSocket(); };
+        const stopStatus = on('status_updated', status => { cleanup(); resolve(status); });
+        const stopSocket = on('ws_status', ({connected}) => {
+          if (connected && document.hidden) { cleanup(); fetchStatus().then(resolve, reject); }
+        });
+        const timer = setTimeout(() => { cleanup(); reject(new Error('No se pudo conectar con QuicNet.')); }, 15000);
       })).finally(() => { statusRequest = null; });
     return statusRequest;
   }
 
+  const androidWebView = /; wv\)/.test(navigator.userAgent);
+
   function scheduleReconnect() {
-    if (leaving || reconnectTimer) return;
+    if (leaving || reconnectTimer || (androidWebView && document.hidden)) return;
     reconnectTimer = setTimeout(() => { reconnectTimer = null; initWebSocket(); }, Math.min(10000, 500 * 2 ** Math.min(reconnectAttempt++, 5)));
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      if (isConnected) requestSync();
-      else { clearTimeout(reconnectTimer); reconnectTimer = null; initWebSocket(); }
+    statusVersion++;
+    if (document.hidden) {
+      if (androidWebView) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      liveRequest = null;
+      if (activeSocket?.readyState === WebSocket.OPEN) {
+        try { activeSocket.send(JSON.stringify({ type: 'live_pause' })); }
+        catch (error) { reportError(error, 'Pausar actualizaciones en directo'); }
+      }
+    } else if (isConnected) {
+      requestSync();
+    } else {
+      clearTimeout(reconnectTimer); reconnectTimer = null; initWebSocket();
     }
   });
+
+  function receiveLiveUpdates(payload) {
+    if (document.hidden || payload.id !== liveRequest?.id) return;
+    liveRequest = null;
+    for (const {type, data} of payload.events) {
+      if (type === 'status_updated' && data) receiveStatus(data);
+      else if (type === 'update_status') receiveUpdate(data);
+      else emit(type, data);
+    }
+    requestLiveUpdates(false);
+  }
 
   function initWebSocket() {
     if (leaving || activeSocket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(activeSocket.readyState)) return;
@@ -440,12 +535,13 @@
       socket.onopen = () => {
         if (socket !== activeSocket || leaving) return;
         isConnected = true;
-        reconnectAttempt = 0; syncPending = false;
+        reconnectAttempt = 0; liveRequest = null;
         state.updates = null;
         window.QuicNetDiagnostics?.setTransport(entry => {
           if (activeSocket?.readyState !== WebSocket.OPEN || activeSocket.bufferedAmount > 256 * 1024) return false;
           activeSocket.send(JSON.stringify({ type: 'client_log', data: entry })); return true;
         });
+        requestSync();
         emit('ws_status', { connected: true });
       };
 
@@ -458,6 +554,7 @@
           }
           const payload = JSON.parse(evt.data);
           if (payload && payload.type) {
+            if (payload.type === 'live_updates') { receiveLiveUpdates(payload); return; }
             if (payload.type === 'response') {
               const pending = pendingRequests.get(payload.id);
               if (!pending) return;
@@ -471,18 +568,9 @@
               }
               return;
             }
-            if (payload.type === 'status_updated' && payload.data) {
-              receiveStatus(payload.data); return;
-            }
-            if (payload.type === 'update_status') { receiveUpdate(payload.data); return; }
+            if (payload.type === 'status_updated') { if (payload.data && !document.hidden) receiveStatus(payload.data); return; }
+            if (payload.type === 'update_status') { if (!document.hidden) receiveUpdate(payload.data); return; }
             emit(payload.type, payload.data);
-            if (payload.type === 'notification' && payload.data) {
-              const n = payload.data;
-              if (n.id && !seenNotificationIds.has(n.id)) {
-                seenNotificationIds.add(n.id);
-                // App notices are filtered by the shared notification policy.
-              }
-            }
           }
         } catch (error) { reportError(error, 'Procesar mensaje WebSocket'); }
       };
@@ -494,7 +582,7 @@
         if (!leaving && (event.code !== 1000 || pendingRequests.size))
           reportError(new Error(`Conexión cerrada (código ${event.code}, ${event.wasClean ? 'cierre normal' : 'interrumpida'}). ${event.reason || ''}`), 'WebSocket', 'warn');
         isConnected = false;
-        syncPending = false;
+        liveRequest = null;
         rejectPendingRequests();
         emit('ws_status', { connected: false });
         scheduleReconnect();
@@ -509,21 +597,6 @@
       reportError(e, 'Abrir WebSocket');
       scheduleReconnect();
     }
-  }
-
-  function processNotifications(status) {
-    if (!status || !Array.isArray(status.notifications)) return;
-    if (!notificationsBootstrapped) {
-      notificationsBootstrapped = true;
-      status.notifications.forEach(n => seenNotificationIds.add(n.id));
-      return;
-    }
-    status.notifications.forEach(n => {
-      if (!seenNotificationIds.has(n.id)) {
-        seenNotificationIds.add(n.id);
-        // Historical notifications are retained without replaying native alerts.
-      }
-    });
   }
 
   async function api(path, options = {}) {
@@ -543,7 +616,6 @@
       error.details = data;
       reportError(error, 'API ' + path.split('?')[0]); throw error;
     }
-    if (data && data.notifications) processNotifications(data);
     return data;
   }
 
@@ -630,8 +702,13 @@
   }
   function toast(message, kind = '', action = null) {
     if (kind === 'error' || kind === 'warn' || kind === 'warning') reportError(new Error(message), 'Aviso de interfaz', kind === 'error' ? 'error' : 'warn');
+    if (kind === 'error' || kind === 'warn' || kind === 'warning' || action?.noticeId != null) {
+      emit('notice_history', { message, type: kind, id: action?.noticeId });
+    }
+    if (kind === 'error') return;
     const node = el('div', `toast ${kind}`.trim());
-    node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    node.setAttribute('role', 'status');
+    if (action?.chatPeerId) node.dataset.chatPeerId = action.chatPeerId;
     node.appendChild(el('span', '', message));
     if (action?.href) {
       try {
@@ -651,18 +728,15 @@
     toastHost.appendChild(node);
     // Bound transient feedback without taking space from the workspace.
     while (toastHost.children.length > 3) toastHost.firstElementChild.remove();
-    // Errors stay available until dismissed. Resume expiry after hover/focus ends.
-    if (kind !== 'error') {
-      let timer;
-      const pause = () => clearTimeout(timer);
-      const resume = () => {
-        pause();
-        timer = setTimeout(() => { if (!node.matches(':hover') && !node.contains(document.activeElement)) node.remove(); }, action ? 8000 : 5000);
-      };
-      node.addEventListener('mouseenter', pause); node.addEventListener('mouseleave', resume);
-      node.addEventListener('focusin', pause); node.addEventListener('focusout', resume);
-      resume();
-    }
+    let timer;
+    const pause = () => clearTimeout(timer);
+    const resume = () => {
+      pause();
+      timer = setTimeout(() => { if (!node.matches(':hover') && !node.contains(document.activeElement)) node.remove(); }, action ? 8000 : 5000);
+    };
+    node.addEventListener('mouseenter', pause); node.addEventListener('mouseleave', resume);
+    node.addEventListener('focusin', pause); node.addEventListener('focusout', resume);
+    resume();
   }
   async function copy(text) {
     if (!text) { toast('El código todavía no está disponible.', 'warn'); return false; }
