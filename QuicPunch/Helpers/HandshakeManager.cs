@@ -142,7 +142,10 @@ namespace QuicPunch.Helpers
         System.Net.IPEndPoint RemoteEndPoint,
         Guid PeerId = default,
         byte[]? CertHash = null,
-        QuicPunch.TransportType Transport = QuicPunch.TransportType.Wan);
+        QuicPunch.TransportType Transport = QuicPunch.TransportType.Wan)
+    {
+        internal Action? ConfirmPending { get; init; }
+    }
 
     public sealed record HandshakeDecision(
         bool Accepted,

@@ -56,6 +56,7 @@ namespace QuicPunch
         public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(5);
         public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(2);
         public int DefaultBatchSize { get; set; } = 50;
+        internal bool TrackEndpointHits { get; init; } = true;
 
         public SimpleStunClient(UdpClient udp, IReadOnlyList<IPEndPoint> servers)
         {
@@ -128,12 +129,13 @@ namespace QuicPunch
             }
         }
 
-        public async Task SendRequest(CancellationToken cancellationToken, int? batchSize = null, IReadOnlyList<IPEndPoint>? targets = null)
+        public Task SendRequest(CancellationToken cancellationToken, int? batchSize = null, IReadOnlyList<IPEndPoint>? targets = null) =>
+            SendRequest(cancellationToken, targets ?? GetNextBatch(batchSize ?? DefaultBatchSize), isBurstSample: false);
+
+        internal Task SendRequest(CancellationToken cancellationToken, IReadOnlyList<IPEndPoint> targets, bool isBurstSample)
         {
             CleanupTimeouts();
-
-            var toSend = targets ?? GetNextBatch(batchSize ?? DefaultBatchSize);
-            await Task.WhenAll(toSend.Select(server => SendRequestSafeAsync(server, cancellationToken))).ConfigureAwait(false);
+            return Task.WhenAll(targets.Select(server => SendRequestSafeAsync(server, cancellationToken, isBurstSample)));
         }
 
         public bool TryProcessIncoming(byte[] buffer, IPEndPoint remoteEndPoint) =>
@@ -187,20 +189,23 @@ namespace QuicPunch
 
                 var rtt = TimeSpan.FromMilliseconds(Environment.TickCount64 - req.SentTicks);
 
-                long now = Environment.TickCount64;
-                StunResponseEndpointHits.AddOrUpdate(
-                    mapped,
-                    _ => new StunEndpointHit(1, now),
-                    (_, existing) =>
-                    {
-                        existing.Count++;
-                        existing.LastSeenTicks = now;
-                        return existing;
-                    });
+                if (TrackEndpointHits)
+                {
+                    long now = Environment.TickCount64;
+                    StunResponseEndpointHits.AddOrUpdate(
+                        mapped,
+                        _ => new StunEndpointHit(1, now),
+                        (_, existing) =>
+                        {
+                            existing.Count++;
+                            existing.LastSeenTicks = now;
+                            return existing;
+                        });
+                }
 
                 MappedAddressResolved?.Invoke(
                     this,
-                    new StunResultEventArgs(req.Remote, mapped, rtt)
+                    new StunResultEventArgs(req.Remote, mapped, rtt) { IsBurstSample = req.IsBurstSample, RequestSentAt = req.SentTicks }
                 );
 
                 return true;
@@ -211,7 +216,7 @@ namespace QuicPunch
             }
         }
 
-        private async Task SendRequestSafeAsync(IPEndPoint remote, CancellationToken ct)
+        private async Task SendRequestSafeAsync(IPEndPoint remote, CancellationToken ct, bool isBurstSample)
         {
             try
             {
@@ -229,7 +234,7 @@ namespace QuicPunch
 
                 lock (_lock)
                 {
-                    _pending[txId] = new PendingRequest(EndpointAddressCodec.Normalize(remote), Environment.TickCount64);
+                    _pending[txId] = new PendingRequest(EndpointAddressCodec.Normalize(remote), Environment.TickCount64, isBurstSample);
                 }
 
                 await _udp.SendAsync(reqBytes, remote, ct);
@@ -391,7 +396,8 @@ namespace QuicPunch
 
 
         public static async Task<List<CandidateEndpoint>> GatherCandidatesAsync(
-            UdpClient udp, ushort localPort, IReadOnlyList<IPEndPoint>? servers = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            UdpClient udp, ushort localPort, IReadOnlyList<IPEndPoint>? servers = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default,
+            Func<IPEndPoint, IPEndPoint>? translate = null)
         {
             var candidates = new List<CandidateEndpoint>();
             var seen = new HashSet<IPEndPoint>();
@@ -421,7 +427,9 @@ namespace QuicPunch
                         .SelectMany(h => Utilities.ResolveEndpoint(h) ?? Enumerable.Empty<IPEndPoint>())
                         .Distinct()
                         .ToList();
-                if (stunServers != null && stunServers.Count > 0)
+                if (translate != null)
+                    stunServers = stunServers.Select(translate).Distinct().ToArray();
+                if (stunServers.Count > 0)
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     cts.CancelAfter(timeout ?? TimeSpan.FromMilliseconds(1000));
@@ -482,7 +490,7 @@ namespace QuicPunch
 
         private readonly record struct TxId(ulong Part1, uint Part2);
 
-        private readonly record struct PendingRequest(IPEndPoint Remote, long SentTicks);
+        private readonly record struct PendingRequest(IPEndPoint Remote, long SentTicks, bool IsBurstSample);
     }
 
     public sealed class StunEndpointHit
@@ -502,6 +510,8 @@ namespace QuicPunch
         public EndPoint ServerEndpoint { get; }
         public IPEndPoint MappedEndPoint { get; }
         public TimeSpan RoundTripTime { get; }
+        internal bool IsBurstSample { get; init; }
+        internal long RequestSentAt { get; init; }
 
         public StunResultEventArgs(IPEndPoint remote, IPEndPoint mapped, TimeSpan rtt)
         {

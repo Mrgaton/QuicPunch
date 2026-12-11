@@ -10,6 +10,27 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
 {
     private readonly object _noticeGate = new();
     private readonly Dictionary<string, DateTime> _dismissed = new();
+    public bool IsInBackground => MainActivity.Foreground == null;
+    private static string ChatTag(Guid peerId) => $"chat:{peerId}";
+
+    public void DismissChatNotifications(Guid peerId)
+    {
+        lock (_noticeGate)
+        {
+            var manager = Manager;
+            manager.Cancel(ChatTag(peerId), 0);
+            // Older builds used a separate notification tag for every message and file offer.
+            string messagePrefix = $"message:{peerId}:";
+            string offerPrefix = $"file-offer:{peerId}:";
+            foreach (var active in manager.GetActiveNotifications() ?? [])
+            {
+                if (active.Tag is { } tag && (tag.StartsWith(messagePrefix, StringComparison.OrdinalIgnoreCase) ||
+                    tag.StartsWith(offerPrefix, StringComparison.OrdinalIgnoreCase)))
+                    manager.Cancel(tag, active.Id);
+            }
+        }
+    }
+
     public void DismissNotification(string id)
     {
         lock (_noticeGate)
@@ -24,6 +45,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         foreach (var old in _dismissed.Where(x => DateTime.UtcNow - x.Value > TimeSpan.FromMinutes(2)).Select(x => x.Key).ToArray()) _dismissed.Remove(old);
     }
     public bool StartupSupported => true;
+    public bool SupportsBatteryUsageSettings => true;
     public string Description => "Inicio después de reiniciar y desbloquear. Segundo plano mantiene una notificación de servicio. Android puede limitar la batería; el micrófono requiere abrir la app. Los canales del sistema también pueden silenciarse en Ajustes de Android.";
     internal static AppPreferences Preferences(Context context) => new AppPreferencesStore(Path.Combine(context.FilesDir!.AbsolutePath, "ui-settings.json")).Snapshot();
     public void SetStartWithSystem(bool enabled) { /* The boot receiver reads the saved preference before starting. */ }
@@ -62,11 +84,15 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         bool sound = enabled && channel.Importance >= NotificationImportance.Default && channel.Sound != null &&
             Audio.RingerMode == RingerMode.Normal && Manager.CurrentInterruptionFilter == InterruptionFilter.All &&
             Audio.GetStreamVolume(category == "calls" ? Android.Media.Stream.Ring : Android.Media.Stream.Notification) > 0;
-        string message = !enabled ? "Android tiene bloqueadas estas notificaciones. Actívalas en los ajustes del sistema." :
+        bool canRequest = MainActivity.Foreground?.CanRequestNotificationPermission == true;
+        string message = canRequest ? "Permite los avisos de Android para recibir mensajes y llamadas de QuicNet fuera de la app." :
+            !enabled ? "Android tiene bloqueadas estas notificaciones. Actívalas en los ajustes del sistema." :
             !sound ? "Los avisos están permitidos, pero Android está silenciando el sonido. Revisa el modo silencio, No molestar, el volumen y el canal." :
             "Android permite estos avisos y su sonido. Puedes cambiar el tono y la vibración de cada categoría en sus ajustes.";
-        return new(enabled, sound, true, true, message);
+        return new(enabled, sound, true, true, message, canRequest);
     }
+    public Task RequestNotificationPermissionAsync() => MainActivity.Foreground?.RequestNotificationPermissionAsync() ??
+        Task.FromException(new InvalidOperationException("Abre QuicNet para permitir los avisos de Android."));
     public bool OpenNotificationSettings()
     {
         if (MainActivity.Foreground is not { } activity) return false;
@@ -74,6 +100,52 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
             .PutExtra(Android.Provider.Settings.ExtraAppPackage, context.PackageName)));
         return true;
     }
+
+    public Task<bool> OpenBatteryUsageSettingsAsync()
+    {
+        if (MainActivity.Foreground is not { } activity) return Task.FromResult(false);
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        activity.RunOnUiThread(() =>
+        {
+            if (MainActivity.Foreground != activity)
+            {
+                completion.SetResult(false);
+                return;
+            }
+
+            try
+            {
+                using var intent = new Intent(Android.Provider.Settings.ActionApplicationDetailsSettings,
+                    Android.Net.Uri.FromParts("package", context.PackageName, null));
+                activity.StartActivity(intent);
+                completion.SetResult(true);
+            }
+            catch (ActivityNotFoundException) { completion.SetResult(false); }
+            catch (Exception ex) { completion.SetException(ex); }
+        });
+        return completion.Task;
+    }
+
+    internal const string LocalNetworkPermission = "android.permission.ACCESS_LOCAL_NETWORK";
+
+    internal static bool HasLocalNetworkAccess(Context context) => !OperatingSystem.IsAndroidVersionAtLeast(37) ||
+        context.CheckSelfPermission(LocalNetworkPermission) == Android.Content.PM.Permission.Granted;
+
+    public LocalNetworkPermissionStatus? GetLocalNetworkPermissionStatus() => OperatingSystem.IsAndroidVersionAtLeast(37)
+        ? new(HasLocalNetworkAccess(context), MainActivity.Foreground?.CanRequestLocalNetworkPermission == true, MainActivity.Foreground != null)
+        : null;
+
+    public Task RequestLocalNetworkPermissionAsync() => MainActivity.Foreground?.RequestLocalNetworkPermissionAsync() ??
+        Task.FromException(new InvalidOperationException("Abre QuicNet para permitir el acceso a la red local."));
+
+    public bool OpenLocalNetworkPermissionSettings()
+    {
+        if (MainActivity.Foreground is not { } activity) return false;
+        activity.RunOnUiThread(() => activity.StartActivity(new Intent(Android.Provider.Settings.ActionApplicationDetailsSettings,
+            Android.Net.Uri.FromParts("package", context.PackageName, null))));
+        return true;
+    }
+
     public async Task PlayRingtoneAsync(int volume, CancellationToken ct)
     {
         if (volume <= 0) return;
@@ -111,6 +183,13 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         }
         finally { vibrator?.Cancel(); }
     }
+    public async Task PlayOutgoingCallToneAsync(CancellationToken ct)
+    {
+        string path = Path.Combine(context.CacheDir!.AbsolutePath, "outgoing-v1.wav");
+        if (!File.Exists(path)) await File.WriteAllBytesAsync(path, NotificationAudio.OutgoingCallTone(), CancellationToken.None);
+        await PlayAsync(path, null, 100, AudioUsageKind.AssistanceSonification, ct);
+    }
+
     public async Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct)
     {
         var manager = Manager;
@@ -119,21 +198,22 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         if (channel.Importance == NotificationImportance.None) return;
         if (desktop && notice.Popup)
         {
+            string tag = notice.ChatPeerId is Guid peerId ? ChatTag(peerId) : notice.Id;
             var intent = new Intent(context, typeof(MainActivity)).PutExtra("quicnetRoute", notice.Url).AddFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
-            // Stable identity and unique intent data prevent one alert opening another conversation.
-            intent.SetData(Android.Net.Uri.Parse("quicnet://notice/" + Uri.EscapeDataString(notice.Id)));
+            // Each chat keeps its own entry and PendingIntent, even when a new message replaces its preview.
+            intent.SetData(Android.Net.Uri.Parse("quicnet://notice/" + Uri.EscapeDataString(tag)));
             var open = PendingIntent.GetActivity(context, 0, intent, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
             string selectedChannel = (notice.Sound ? channel.Id : EnsureChannel(notice.Category, quiet: true).Id)!;
             var notification = new Notification.Builder(context, selectedChannel).SetContentTitle(notice.Title).SetContentText(notice.Message)
                 .SetStyle(new Notification.BigTextStyle().BigText(notice.Message)).SetVisibility(NotificationVisibility.Private)
                 .SetSmallIcon(Resource.Drawable.ic_stat_quicnet).SetAutoCancel(true).SetContentIntent(open)
-                .SetOnlyAlertOnce(true).SetTimeoutAfter(notice.Category == "calls" ? 120000 : 0)
+                .SetOnlyAlertOnce(notice.ChatPeerId == null || !notice.Sound).SetTimeoutAfter(notice.Category == "calls" ? 120000 : 0)
                 .SetCategory(notice.Category == "calls" ? Notification.CategoryCall : notice.Category == "messages" ? Notification.CategoryMessage : Notification.CategoryEvent).Build();
             lock (_noticeGate)
             {
                 PruneDismissed();
                 if (_dismissed.ContainsKey(notice.Id) || ct.IsCancellationRequested) return;
-                manager.Notify(notice.Id, 0, notification);
+                manager.Notify(tag, 0, notification);
             }
             return; // Android owns background audio/vibration, including DND and channel settings.
         }
@@ -167,7 +247,8 @@ public sealed class AppBootReceiver : BroadcastReceiver
         if (context == null || intent?.Action is not (Intent.ActionBootCompleted or Intent.ActionMyPackageReplaced)) return;
         try
         {
-            if (!AndroidAppPlatform.Preferences(context).StartWithSystem) return;
+            var preferences = AndroidAppPlatform.Preferences(context);
+            if (!preferences.OnboardingCompleted || !preferences.StartWithSystem) return;
             // connectedDevice is allowed at boot; never request microphone service from a receiver.
             context.StartForegroundService(new Intent(context, typeof(AndroidConnectionService)).PutExtra("fromBoot", true));
         }
