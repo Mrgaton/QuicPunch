@@ -1,0 +1,527 @@
+{
+  "inicio": [
+    {
+      "lcpMs": 304,
+      "longTasksMs": 0,
+      "cls": 0.017730275848765433,
+      "shifts": [
+        {
+          "time": 304,
+          "value": 0.017730275848765433,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1166624
+    },
+    {
+      "lcpMs": 84,
+      "longTasksMs": 0,
+      "cls": 0.008936707899305556,
+      "shifts": [
+        {
+          "time": 110,
+          "value": 0.0007432259516460904,
+          "sources": [
+            "NAV"
+          ]
+        },
+        {
+          "time": 144,
+          "value": 0.008193481947659466,
+          "sources": [
+            "#spaContainer"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1166624
+    },
+    {
+      "lcpMs": 84,
+      "longTasksMs": 0,
+      "cls": 0.008936707899305556,
+      "shifts": [
+        {
+          "time": 107,
+          "value": 0.0007432259516460904,
+          "sources": [
+            "NAV"
+          ]
+        },
+        {
+          "time": 141,
+          "value": 0.008193481947659466,
+          "sources": [
+            "#spaContainer"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1166624
+    }
+  ],
+  "mensajes": [
+    {
+      "lcpMs": 180,
+      "longTasksMs": 0,
+      "cls": 0.11126474488811727,
+      "shifts": [
+        {
+          "time": 116,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 157,
+          "value": 0.05859529320987654,
+          "sources": [
+            "DIV",
+            "#chatPeers"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1168019
+    },
+    {
+      "lcpMs": 196,
+      "longTasksMs": 0,
+      "cls": 0.11126474488811727,
+      "shifts": [
+        {
+          "time": 127,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 171,
+          "value": 0.05859529320987654,
+          "sources": [
+            "DIV",
+            "#chatPeers"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1167703
+    },
+    {
+      "lcpMs": 172,
+      "longTasksMs": 0,
+      "cls": 0.11126474488811727,
+      "shifts": [
+        {
+          "time": 107,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 152,
+          "value": 0.05859529320987654,
+          "sources": [
+            "DIV",
+            "#chatPeers"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1167703
+    }
+  ],
+  "llamadas": [
+    {
+      "lcpMs": 136,
+      "longTasksMs": 0,
+      "cls": 0.10884246265217765,
+      "shifts": [
+        {
+          "time": 122,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 159,
+          "value": 0.056173010973936906,
+          "sources": [
+            "#voiceIdleCallAction",
+            "FOOTER",
+            "P",
+            "H2"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1167322
+    },
+    {
+      "lcpMs": 124,
+      "longTasksMs": 0,
+      "cls": 0.10884246265217765,
+      "shifts": [
+        {
+          "time": 118,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 151,
+          "value": 0.056173010973936906,
+          "sources": [
+            "#voiceIdleCallAction",
+            "FOOTER",
+            "P",
+            "H2"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1167322
+    },
+    {
+      "lcpMs": 120,
+      "longTasksMs": 0,
+      "cls": 0.10884246265217765,
+      "shifts": [
+        {
+          "time": 107,
+          "value": 0.05266945167824074,
+          "sources": [
+            "#spaContainer"
+          ]
+        },
+        {
+          "time": 139,
+          "value": 0.056173010973936906,
+          "sources": [
+            "#voiceIdleCallAction",
+            "FOOTER",
+            "P",
+            "H2"
+          ]
+        }
+      ],
+      "scripts": 34,
+      "localBytes": 1167322
+    }
+  ],
+  "disco": [
+    {
+      "lcpMs": 128,
+      "longTasksMs": 0,
+      "cls": 0.1665118309073324,
+      "shifts": [
+        {
+          "time": 109,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 122,
+          "value": 0.0750332777235243,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 155,
+          "value": 0.03445127524126051,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 167,
+          "value": 0.003062229938271605,
+          "sources": [
+            "DETAILS"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1204207
+    },
+    {
+      "lcpMs": 148,
+      "longTasksMs": 0,
+      "cls": 0.1665118309073324,
+      "shifts": [
+        {
+          "time": 133,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 145,
+          "value": 0.0750332777235243,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 172,
+          "value": 0.03445127524126051,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 188,
+          "value": 0.003062229938271605,
+          "sources": [
+            "DETAILS"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1204207
+    },
+    {
+      "lcpMs": 128,
+      "longTasksMs": 0,
+      "cls": 0.1665118309073324,
+      "shifts": [
+        {
+          "time": 110,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 132,
+          "value": 0.0750332777235243,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 164,
+          "value": 0.03445127524126051,
+          "sources": [
+            "DIV",
+            "SECTION",
+            "DETAILS",
+            "DETAILS",
+            "DIV"
+          ]
+        },
+        {
+          "time": 176,
+          "value": 0.003062229938271605,
+          "sources": [
+            "DETAILS"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1204207
+    }
+  ],
+  "notificaciones": [
+    {
+      "lcpMs": 140,
+      "longTasksMs": 0,
+      "cls": 0.13693301396625032,
+      "shifts": [
+        {
+          "time": 129,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 169,
+          "value": 0.08296796596197435,
+          "sources": [
+            "DIV",
+            "DIV",
+            "P",
+            "P",
+            "#appBehaviorStatus"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1173144
+    },
+    {
+      "lcpMs": 160,
+      "longTasksMs": 0,
+      "cls": 0.13693301396625032,
+      "shifts": [
+        {
+          "time": 146,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 185,
+          "value": 0.08296796596197435,
+          "sources": [
+            "DIV",
+            "DIV",
+            "P",
+            "P",
+            "#appBehaviorStatus"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1173144
+    },
+    {
+      "lcpMs": 136,
+      "longTasksMs": 0,
+      "cls": 0.13693301396625032,
+      "shifts": [
+        {
+          "time": 118,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 160,
+          "value": 0.08296796596197435,
+          "sources": [
+            "DIV",
+            "DIV",
+            "P",
+            "P",
+            "#appBehaviorStatus"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1173144
+    }
+  ],
+  "contactos": [
+    {
+      "lcpMs": 120,
+      "longTasksMs": 0,
+      "cls": 0.21865575448495372,
+      "shifts": [
+        {
+          "time": 109,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 146,
+          "value": 0.16469070648067774,
+          "sources": [
+            "DETAILS",
+            "SECTION",
+            "SECTION"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1172778
+    },
+    {
+      "lcpMs": 136,
+      "longTasksMs": 0,
+      "cls": 0.21865575448495372,
+      "shifts": [
+        {
+          "time": 128,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 181,
+          "value": 0.16469070648067774,
+          "sources": [
+            "DETAILS",
+            "SECTION",
+            "SECTION"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1172778
+    },
+    {
+      "lcpMs": 156,
+      "longTasksMs": 0,
+      "cls": 0.21865575448495372,
+      "shifts": [
+        {
+          "time": 144,
+          "value": 0.05396504800427598,
+          "sources": [
+            "#spaContainer",
+            "NAV"
+          ]
+        },
+        {
+          "time": 190,
+          "value": 0.16469070648067774,
+          "sources": [
+            "DETAILS",
+            "SECTION",
+            "SECTION"
+          ]
+        }
+      ],
+      "scripts": 35,
+      "localBytes": 1172778
+    }
+  ]
+}

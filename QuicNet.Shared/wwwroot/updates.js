@@ -3,6 +3,9 @@
   if (!app) return;
   let actionPending = false, channelPending = false, automaticPending = false, lastStatus;
   const notices = ['menuUpdate', 'mobileUpdate'];
+  const narrowNotice = window.matchMedia?.('(max-width: 920px)');
+  const closeMenuNotice = () => document.getElementById('menuUpdateNotice').hidePopover?.();
+  narrowNotice?.addEventListener('change', event => { if (event.matches) closeMenuNotice(); });
   const labels = { idle: 'Pendiente de comprobar', checking: 'Comprobando', current: 'Al día', available: 'Nueva versión',
     downloading: 'Descargando', ready: 'Lista para instalar', installing: 'Instalando', error: 'No se pudo actualizar' };
   const busyStages = ['checking', 'downloading', 'installing'];
@@ -26,6 +29,14 @@
       : ['installing', 'error'].includes(status.Stage) && status.Message ? status.Message
       : status.Stage === 'checking' ? 'Comprobando la nueva versión…'
       : status.Message ? version + ' · ' + status.Message : version;
+    const trigger = document.getElementById('menuUpdateTrigger');
+    const announcement = document.getElementById('menuUpdateAnnouncement');
+    trigger.hidden = !newer;
+    trigger.title = title;
+    trigger.setAttribute('aria-label', title);
+    if (!newer) closeMenuNotice();
+    const message = newer ? title : '';
+    if (announcement.textContent !== message) announcement.textContent = message;
     for (const prefix of notices) {
       document.getElementById(prefix + 'Notice').hidden = !newer;
       document.getElementById(prefix + 'Title').textContent = title;
@@ -40,6 +51,11 @@
     }
     document.getElementById('updateInstall').disabled = disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
     document.getElementById('updateInstall').hidden = !['available', 'ready', 'error'].includes(status.Stage) || !newer;
+    const userInstall = document.getElementById('updateInstallForUser');
+    if (userInstall) {
+      userInstall.hidden = !status.CanInstallForUser || !newer || !['available', 'ready', 'error'].includes(status.Stage);
+      userInstall.disabled = document.getElementById('updateInstall').disabled;
+    }
     document.getElementById('updateCheck').disabled = disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
   }
   function showError(error) {
@@ -47,11 +63,21 @@
     document.getElementById('updateMessage').textContent = error.message;
     // Keep the available update visible if the connection or installer fails.
     for (const prefix of notices) document.getElementById(prefix + 'Detail').textContent = error.message;
+    document.getElementById('menuUpdateAnnouncement').textContent = error.message;
   }
   function render(status) {
       if (!status) return;
       lastStatus = status;
       document.getElementById('updateVersion').textContent = status.CurrentVersion + ' · compilación ' + status.CurrentBuild + (status.CurrentChannel === 'beta' ? ' · Beta' : '');
+      const executable = document.getElementById('updateExecutableRow'), result = document.getElementById('updateInstallResult');
+      if (executable) {
+        executable.hidden = !status.ExecutablePath;
+        document.getElementById('updateExecutable').textContent = status.ExecutablePath || '';
+      }
+      if (result) {
+        result.hidden = !status.LastInstallResult;
+        result.textContent = status.LastInstallResult || '';
+      }
       const channelSelect = document.getElementById('updateChannel');
       if (channelSelect && !channelPending) channelSelect.value = status.Channel || 'stable';
       const channelHelp = document.getElementById('updateChannelHelp');
@@ -81,14 +107,15 @@
     if (lastStatus) renderNotices(lastStatus);
     if (!data.connected) document.getElementById('updateMessage').textContent = 'Reconectando con la aplicación…';
   });
-  async function runAction(path, opener) {
+  async function runAction(path, opener, forUser = false) {
     if (actionPending || channelPending || automaticPending || (lastStatus && busyStages.includes(lastStatus.Stage))) return;
     actionPending = true;
     if (lastStatus) renderNotices(lastStatus);
     document.getElementById('updateCheck').disabled = true;
     let failure, prompted = false;
     try {
-      const status = await app.wsRequest('updates.' + path);
+      const data = forUser ? { forUser: true } : undefined;
+      const status = await app.wsRequest('updates.' + path, data);
       if (path === 'install' && status?.ConfirmEndCalls) {
         prompted = true;
         const confirmed = await app.confirmAction({
@@ -99,7 +126,7 @@
           danger: true
         });
         if (confirmed) {
-          const result = await app.wsRequest('updates.install', { endCalls: true });
+          const result = await app.wsRequest('updates.install', { ...data, endCalls: true });
           if (result?.ConfirmEndCalls) failure = new Error('Finaliza las llamadas para poder actualizar.');
         }
       }
@@ -110,10 +137,24 @@
         renderNotices(lastStatus);
       } else document.getElementById('updateCheck').disabled = app.state.isWsConnected === false;
       if (failure) showError(failure);
-      if (prompted && opener?.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
+      if (prompted && opener?.isConnected && !opener.disabled) {
+        const focusTarget = opener.id === 'menuUpdateInstall' && !document.getElementById('menuUpdateNotice').matches(':popover-open')
+          ? document.getElementById('menuUpdateTrigger') : opener;
+        focusTarget.focus({ preventScroll: true });
+      }
     }
   }
   document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('updateInstallForUser')?.addEventListener('click', async event => {
+      const opener = event.currentTarget;
+      const confirmed = await app.confirmAction({
+        title: 'Instalar QuicNet para mi usuario',
+        message: 'QuicNet instalará la actualización en tu carpeta personal y añadirá un acceso en el menú de aplicaciones.',
+        cancelLabel: 'Cancelar',
+        confirmLabel: 'Instalar y reiniciar'
+      });
+      if (confirmed) await runAction('install', opener, true);
+    });
     for (const [id, path] of [['updateCheck', 'check'], ['updateInstall', 'install'],
       ...notices.map(prefix => [prefix + 'Install', 'install'])])
       document.getElementById(id)?.addEventListener('click', event => runAction(path, event?.currentTarget));

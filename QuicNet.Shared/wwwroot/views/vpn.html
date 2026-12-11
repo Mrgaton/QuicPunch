@@ -68,8 +68,8 @@
         <div class="summary-item">
           <label>IP de este equipo</label>
           <div>
-            <button class="ip-chip lg" id="myIpChip" type="button" title="Clic para copiar IP al portapapeles">
-              <span id="virtualIp">—</span>
+            <button class="ip-chip lg" id="myIpChip" type="button" aria-labelledby="copyVirtualIpLabel virtualIp" title="Clic para copiar IP al portapapeles">
+              <span id="copyVirtualIpLabel" class="sr-only">Copiar IP</span><span id="virtualIp">—</span>
               <span class="ip-icon">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -139,7 +139,7 @@
             <div class="field space-top">
               <label for="lanMtu">Tamaño máximo de paquete (MTU)</label>
               <div class="vpn-mtu-row">
-                <input class="input mono" id="lanMtu" type="number" min="1200" max="9000" value="1420" placeholder="1420" aria-describedby="lanApplyStatus">
+                <input class="input tabular" id="lanMtu" type="number" min="1200" max="9000" value="1420" placeholder="1420" aria-describedby="lanApplyStatus">
                 <button type="button" class="btn sm" id="resetMtuBtn" title="Restablecer a 1420">Restablecer</button>
               </div>
               <small class="muted">Recomendado: 1420 bytes. Rango permitido: 1200–9000.</small>

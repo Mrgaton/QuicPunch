@@ -60,7 +60,16 @@ try {
   await page.setViewportSize({width:844,height:390});await settle();
   assert.equal(await page.locator('.message-menu[open]').count(),0,'Rotation leaves a stale floating menu');
   await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>QP.navigate('settings','/settings.html?section=notifications'));await settle();
-  assert.ok(await page.locator('.behavior-layout').evaluate(grid=>getComputedStyle(grid).gridTemplateColumns.split(' ').length>=2),'Desktop cards lost their columns');
+  for (const [first, second] of [
+    ['.notice-defaults-panel', '.notice-exceptions-panel'],
+    ['.notice-delivery', '.notice-schedule']
+  ]) {
+    const upper = await page.locator(first).boundingBox();
+    const lower = await page.locator(second).boundingBox();
+    assert.equal(upper.x, lower.x, 'Notification sections should start at the same left edge');
+    assert.equal(upper.width, lower.width, 'Notification sections should take the same width');
+    assert.ok(lower.y >= upper.y + upper.height, 'Notification sections should stack');
+  }
   assert.deepEqual(errors,[]);
-  console.log('PASS responsive UI: phone/tablet/landscape, touch menus, forms, rotation, video room and desktop columns');
+  console.log('PASS responsive UI: phone/tablet/landscape, touch menus, forms, rotation, video room and stacked notification settings');
 } finally { await closeBrowserFixture(browser, server); }
