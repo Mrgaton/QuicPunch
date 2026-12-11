@@ -11,7 +11,8 @@ let logsClearMarker = null;
 let logsFollowTail = true;
 let logsRendering = false;
 let lastRenderedLogs = ['\u0000'];
-let currentStunData = { exactMappings: [], publicAddresses: [], ports: [], serverCount: 0 };
+let currentStunData = { exactMappings: [], ports: [] };
+const diagnosticNumber = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 });
 
 const APP_DEFS = [
   { key: 'chat', label: 'Mensajes', href: '/chat.html' },
@@ -27,6 +28,9 @@ const NETWORK_TYPES = ['Wan', 'Tor'];
 document.addEventListener('DOMContentLoaded', () => {
   byId('copyWanInline').addEventListener('click', () => copyConnectionCode('wan'));
   byId('copyTorInline').addEventListener('click', () => copyConnectionCode('tor'));
+  for (const button of document.querySelectorAll('[data-connection-code]')) {
+    button.addEventListener('click', () => openConnectionCode(button.dataset.connectionCode));
+  }
   byId('connectTokenBtn').addEventListener('click', connectToken);
   byId('activateTokenTransport').addEventListener('click', async () => {
     const button = byId('activateTokenTransport');
@@ -45,6 +49,7 @@ document.addEventListener('DOMContentLoaded', () => {
   byId('saveAllBtn').addEventListener('click', saveAllPeers);
   byId('discoveryToggle').addEventListener('change', e => setDiscovery(e.target.checked, 'wan'));
   byId('torDiscoveryToggle')?.addEventListener('change', e => setDiscovery(e.target.checked, 'tor'));
+  byId('savedContactNetwork')?.addEventListener('change', () => { if (QP.state.status) renderDashboard(QP.state.status); });
   byId('homeWanToggleBtn')?.addEventListener('click', () => setWan(!(dashboardStatus?.wan?.desiredEnabled ?? dashboardStatus?.wan?.isStarted ?? true)));
   byId('homeTorToggleBtn')?.addEventListener('click', () => setTor(!(dashboardStatus?.tor?.desiredEnabled ?? dashboardStatus?.tor?.isStarted ?? false)));
   byId('torNewNymBtn').addEventListener('click', newTorCircuits);
@@ -87,19 +92,22 @@ document.addEventListener('DOMContentLoaded', () => {
   byId('cancelSavedPeerBtn').addEventListener('click', closeSavedPeerEditor);
   byId('saveSavedPeerBtn').addEventListener('click', saveSavedPeerEditor);
   byId('savedAutoConnect').addEventListener('change', updateSavedContinuousWanOption);
-  byId('savedNetworkType').addEventListener('change', updateSavedContinuousWanOption);
-  byId('savedOnion').addEventListener('input', updateSavedContinuousWanOption);
+  byId('savedNetworkType').addEventListener('change', updateSavedEndpointFields);
+  byId('savedAddressMode').addEventListener('change', updateSavedEndpointFields);
+  byId('savedPortMode').addEventListener('change', updateSavedEndpointFields);
   byId('savedPeerModal').addEventListener('click', e => { if (e.target === byId('savedPeerModal')) closeSavedPeerEditor(); });
   byId('openStunModalBtn')?.addEventListener('click', openStunModal);
-  byId('stunMappings')?.addEventListener('click', () => { if (currentStunData.exactMappings?.length) openStunModal(); });
   byId('closeStunModalBtn')?.addEventListener('click', closeStunModal);
-  byId('closeStunModalFootBtn')?.addEventListener('click', closeStunModal);
   byId('copyAllStunBtn')?.addEventListener('click', copyAllStunMappings);
-  byId('stunModal')?.addEventListener('click', e => { if (e.target === byId('stunModal')) closeStunModal(); });
+  byId('stunModal')?.addEventListener('click', event => {
+    if (event.target !== event.currentTarget) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) closeStunModal();
+  });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       if (!byId('savedPeerModal').classList.contains('hidden')) closeSavedPeerEditor();
-      if (!byId('stunModal').classList.contains('hidden')) closeStunModal();
     }
   });
 
@@ -134,11 +142,18 @@ function fullToken(raw) { const value = String(raw || '').trim(); return !value 
 async function copyConnectionCode(service) {
   const token = fullToken(dashboardStatus?.node?.[service + 'Token']);
   if (!token || await QP.copy(token)) return;
+  openConnectionCode(service);
   const code = byId(service + 'TokenBox');
-  code.closest('details').open = true;
-  code.tabIndex = 0; code.focus();
+  code.focus();
   const range = document.createRange(); range.selectNodeContents(code);
   const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+}
+function openConnectionCode(service) {
+  byId('connectionCodeTitle').textContent = service === 'wan' ? 'Código de invitación WAN' : 'Código de invitación Tor';
+  byId('wanTokenBox').hidden = service !== 'wan';
+  byId('torTokenBox').hidden = service !== 'tor';
+  const dialog = byId('connectionCodeDialog');
+  if (!dialog.open) dialog.showModal();
 }
 function td(text, className = '') { const node = document.createElement('td'); if (className) node.className = className; node.textContent = text ?? ''; return node; }
 function emptyRow(body, cols, text) { const tr = document.createElement('tr'); const cell = td(text, 'empty-cell'); cell.colSpan = cols; tr.appendChild(cell); body.appendChild(tr); }
@@ -162,7 +177,8 @@ function renderDashboard(s) {
   const available = peers.filter(p => p.isTrusted && !p.isQuicConnected && isResponsive(p));
   const untrusted = peers.filter(p => !p.isTrusted);
 
-  QP.setText('nodeName', s.node?.name || 'Este dispositivo');
+  const torOnly = s.wan?.desiredEnabled === false && s.tor?.desiredEnabled === true;
+  QP.setText('nodeName', (torOnly ? s.node?.torProfileName || s.node?.torName : s.node?.name) || 'Este dispositivo');
   QP.setText('nodeNetwork', ({Static:'Dirección y puerto estables', DynamicPort:'Puerto variable', DynamicAddress:'Dirección variable',
     DynamicPortAndAddress:'Dirección y puerto variables', Tor:'Tor', Unknown:'Sin determinar'})[s.node?.networkType] || s.node?.networkType || 'Sin determinar');
   if (!listenerPortDirty && !listenerPortBusy && document.activeElement !== byId('listenerPortInput')) byId('listenerPortInput').value = String(s.node?.listenerPort || '');
@@ -204,7 +220,10 @@ function renderDashboard(s) {
   renderAvailable(available);
   renderUntrusted(untrusted);
   renderUntrustedAttention(untrusted);
-  renderSaved((s.savedPeers || []).filter(inMode), peers, s);
+  const savedNetwork = byId('savedContactNetwork')?.value || 'all';
+  const saved = (s.savedPeers || []).filter(peer => savedNetwork === 'all' ? inMode(peer) :
+    (peer.isTor || peer.networkType === 'Tor' || !!peer.onionAddress) === (savedNetwork === 'tor'));
+  renderSaved(saved, s.peers || [], s);
   renderActiveApps(s);
   renderQuicTelemetry(s);
   renderRequests(s.pendingPetitions || [], s);
@@ -247,7 +266,7 @@ function discoveryStatusText(d, parentService) {
 }
 
 function torStatusText(s) {
-  if (s.tor?.isStarted) return `Activo · SOCKS ${s.tor.socksPort || '—'} · virtual ${s.tor.virtualPort || '—'}`;
+  if (s.tor?.isStarted) return `Activo · ${{Direct: 'Directa', Snowflake: 'Snowflake', Obfs4: 'obfs4'}[s.tor.activeTransport] || 'Tor'} · SOCKS ${s.tor.socksPort || '—'} · virtual ${s.tor.virtualPort || '—'}`;
   if (s.tor?.lastError) return `Error · ${cleanInlineError(s.tor.lastError)}`;
   if (s.tor?.desiredEnabled) {
     const status = s.tor.bootstrapStatus || '';
@@ -270,51 +289,50 @@ function torStatusText(s) {
 }
 
 function renderStun(stun, node) {
+  const previous = currentStunData;
   const publicAddresses = (stun.publicAddresses || []).filter(Boolean);
-  const exact = stun.exactMappings || [];
+  const exact = (stun.exactMappings || []).filter(Boolean).map(item => {
+    if (typeof item !== 'string') {
+      const {address, port} = item;
+      const host = address?.includes(':') ? `[${address}]` : address;
+      return {address, port, endpoint: item.endpoint || `${host}:${port}`, hits: Number(item.hits) || 1};
+    }
+    const endpoint = /^(.*):(\d+)$/.exec(item);
+    return {endpoint: item, address: endpoint?.[1].replace(/^\[|\]$/g, '') || item, port: endpoint?.[2], hits: 1};
+  });
   currentStunData = {
     exactMappings: exact,
-    publicAddresses: publicAddresses,
     ports: stun.ports || node.ports || [],
-    portMode: stun.portMode || node.portMode || null,
-    serverCount: stun.serverCount ?? 0
+    portMode: stun.portMode || node.portMode || null
   };
 
-  QP.setText('stunAddresses', publicAddresses.length ? publicAddresses.join(', ') : 'Aún no se ha detectado una dirección pública');
   QP.setText('stunPorts', stun.portDisplay || formatPeerPorts(currentStunData));
-
-  const stunTextEl = byId('stunMappings');
-  const stunDotsBtn = byId('openStunModalBtn');
-
-  if (!exact.length) {
-    if (stunTextEl) {
-      stunTextEl.textContent = 'Todavía no hay mapeos STUN';
-      stunTextEl.style.cursor = 'default';
-    }
-    if (stunDotsBtn) stunDotsBtn.classList.add('hidden');
-  } else {
-    const formatted = exact.map(item => {
-      if (typeof item === 'string') return item;
-      const ep = item.endpoint || `${item.address}:${item.port}`;
-      return item.hits && item.hits > 1 ? `${ep} (${item.hits} hits)` : ep;
-    });
-    if (stunTextEl) {
-      stunTextEl.textContent = formatted.join(', ');
-      stunTextEl.style.cursor = 'pointer';
-    }
-    const totalHits = exact.reduce((sum, item) => sum + (typeof item === 'object' && item.hits ? Number(item.hits) : 1), 0);
-    if (stunDotsBtn) {
-      stunDotsBtn.classList.remove('hidden');
-      stunDotsBtn.title = `View all ${exact.length} STUN endpoint${exact.length === 1 ? '' : 's'} (${totalHits} total server hit${totalHits === 1 ? '' : 's'})`;
-    }
-  }
-
-  QP.setText('localAddresses', (stun.localAddresses || []).join(', ') || '—');
   QP.setText('stunServerCount', String(stun.serverCount ?? 0));
+  renderStunValues('stunAddresses', publicAddresses.map(address => [address]), 'Aún no se ha detectado una dirección pública.');
+  renderStunValues('localAddresses', (stun.localAddresses || []).filter(Boolean).map(address => [address]), 'No hay direcciones locales disponibles.');
+  renderStunValues('stunMappings', exact.map(({endpoint, hits}) => [endpoint, stunResponseCount(hits)]), 'Todavía no hay mapeos STUN.');
+  const openButton = byId('openStunModalBtn');
+  if (openButton) openButton.disabled = !exact.length;
 
-  if (!byId('stunModal')?.classList.contains('hidden')) {
-    renderStunModalList();
-  }
+  if (byId('stunModal')?.open &&
+      JSON.stringify(previous) !== JSON.stringify(currentStunData)) renderStunModalList();
+}
+
+function stunResponseCount(hits) { return `${hits} ${hits === 1 ? 'respuesta' : 'respuestas'}`; }
+
+function renderStunValues(id, entries, emptyMessage) {
+  const list = byId(id);
+  if (!list) return;
+  const signature = JSON.stringify(entries);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  const rows = entries.map(([value, description]) => {
+    const row = QP.el('li', '');
+    row.append(QP.el('code', '', value));
+    if (description) row.append(QP.el('span', 'stun-response-count', description));
+    return row;
+  });
+  list.replaceChildren(...(rows.length ? rows : [QP.el('li', 'diagnostics-empty', emptyMessage)]));
 }
 
 function renderDiscovered(items, s) {
@@ -582,7 +600,7 @@ function renderUntrusted(peers) {
 
 function renderUntrustedAttention(peers) {
   const reviewed = new Set(dashboardStatus?.preferences?.ReviewedUntrustedPeers || []);
-  const count = peers.filter(peer => !reviewed.has(peer.certHash)).length;
+  const count = peers.filter(peer => peer.reviewEligible === true && !reviewed.has(peer.certHash)).length;
   for (const id of ['untrustedTabCount']) {
     const badge = byId(id);
     if (!badge) continue;
@@ -594,6 +612,8 @@ function renderUntrustedAttention(peers) {
 
 function renderSaved(saved, peers, snapshot) {
   const body = byId('savedPeersBody');
+  byId('savedPeersLoading').hidden = true;
+  byId('contactConnectionDetails').hidden = false;
   const focused = body.contains(document.activeElement) ? document.activeElement : null;
   const previous = new Map([...body.children].map(row => [row.savedItem.certHash, row]));
   const savedHashes = new Set(saved.map(item => item.certHash));
@@ -642,7 +662,8 @@ function createSavedContactRow(item, identity) {
 
   const facts = QP.el('dl', 'saved-contact-facts');
   const address = item.onionAddress || (item.addresses || []).join(', ') || '—';
-  const entries = [[item.onionAddress ? 'Dirección Tor' : 'Dirección', address], ['Puertos', formatPeerPorts(item)]];
+  const ports = item.portMode === 'Multiple' && item.ports?.length ? item.ports.join(', ') : formatPeerPorts(item);
+  const entries = [[item.onionAddress ? 'Dirección Tor' : 'Dirección', address], ['Puertos', ports]];
   for (const [label, value] of entries) {
     const fact = QP.el('div', '');
     fact.append(QP.el('dt', '', label), QP.el('dd', 'mono', value));
@@ -811,21 +832,49 @@ function openSavedPeerEditor(item = null) {
   byId('savedName').value = item?.name || '';
   byId('savedCertHash').value = item?.certHash || '';
   byId('savedCertHash').readOnly = !!item;
-  byId('savedAddresses').value = (item?.addresses || []).join('\n');
+  const addresses = item?.addresses || [];
+  byId('savedAddresses').value = addresses.join('\n');
+  byId('savedAddressMode').value = addresses.length > 1 ? 'Multiple' : 'Single';
   byId('savedOnion').value = item?.onionAddress || '';
-  byId('savedPorts').value = item ? (item.ports || item.portArray || []).join(', ') : '443';
+  const ports = item ? (item.ports || item.portArray || []) : [443];
+  const portMode = item?.portMode === 'Range' && ports.length === 2 ? 'Range' : ports.length > 1 ? 'Multiple' : 'Single';
+  byId('savedPortMode').value = portMode;
+  byId('savedPorts').value = ports.join(portMode === 'Range' ? '-' : ', ');
   byId('savedNetworkType').value = NETWORK_TYPES.includes(item?.networkType) ? item.networkType : (item?.onionAddress ? 'Tor' : 'Wan');
+  byId('savedNetworkType').disabled = !!item;
   byId('savedAutoConnect').checked = item ? !!item.autoConnect : true;
   byId('savedContinuousWanSearch').checked = !!item?.continuousWanSearch;
-  updateSavedContinuousWanOption();
+  byId('savedLockEndpoints').checked = !!item?.lockEndpoints;
+  byId('savedPeerAdvanced').open = !item && byId('savedNetworkType').value !== 'Tor';
+  updateSavedEndpointFields();
   byId('savedPeerModalError').classList.add('hidden');
   byId('savedPeerModalError').textContent = '';
   byId('savedPeerModal').classList.remove('hidden');
   setTimeout(() => (item ? byId('savedName') : byId('savedCertHash')).focus(), 0);
 }
 
+function updateSavedEndpointFields() {
+  const tor = byId('savedNetworkType').value === 'Tor';
+  byId('savedOnionField').hidden = !tor;
+  byId('savedAddressFields').hidden = tor;
+  const multipleIps = byId('savedAddressMode').value === 'Multiple';
+  byId('savedAddresses').placeholder = multipleIps ? '203.0.113.10\n2001:db8::20' : '203.0.113.10';
+  byId('savedAddressesHelp').textContent = multipleIps
+    ? 'Separa las direcciones IPv4 o IPv6 por comas o saltos de línea.'
+    : 'Introduce una dirección IPv4 o IPv6.';
+  const portHints = {
+    Single: ['443', 'Un número del 1 al 65535.'],
+    Multiple: ['5000, 5002', 'De 2 a 8 puertos distintos, separados por comas.'],
+    Range: ['5000-5010', 'Primer y último puerto, en orden ascendente. Por ejemplo, 5000-5010.']
+  };
+  const [placeholder, hint] = portHints[byId('savedPortMode').value];
+  byId('savedPorts').placeholder = placeholder;
+  byId('savedPortsHelp').textContent = hint;
+  updateSavedContinuousWanOption();
+}
+
 function updateSavedContinuousWanOption() {
-  const tor = byId('savedNetworkType').value === 'Tor' || !!byId('savedOnion').value.trim();
+  const tor = byId('savedNetworkType').value === 'Tor';
   byId('savedContinuousWanOption').hidden = tor;
   byId('savedContinuousWanSearch').disabled = tor || !byId('savedAutoConnect').checked;
 }
@@ -840,18 +889,49 @@ async function saveSavedPeerEditor() {
   const certHash = byId('savedCertHash').value.trim();
   const portsRaw = byId('savedPorts').value.trim();
   if (!certHash) return showSavedError('Introduce la huella del certificado del contacto.');
-  
+
+  const networkType = byId('savedNetworkType').value;
+  const tor = networkType === 'Tor';
+  const onionAddress = tor ? byId('savedOnion').value.trim() : '';
+  if (tor && !onionAddress) return showSavedError('Introduce la dirección .onion del contacto Tor.', 'savedOnion');
+  const addressMode = byId('savedAddressMode').value;
+  const addresses = byId('savedAddresses').value.trim();
+  const addressCount = new Set(addresses.split(/[\s,;]+/).filter(Boolean)).size;
+  if (!tor && (addressMode === 'Single' ? addressCount !== 1 : addressCount < 2)) {
+    return showSavedError(addressMode === 'Single' ? 'Introduce una dirección IP.' : 'Introduce al menos dos direcciones IP distintas.', 'savedAddresses');
+  }
+
+  const portMode = byId('savedPortMode').value;
   let ports;
-  try { ports = QP.parsePorts(portsRaw); }
-  catch (error) { return showSavedError(error.message); }
+  try {
+    if (portMode === 'Range') {
+      const bounds = /^(\d+)\s*[-–]\s*(\d+)$/.exec(portsRaw);
+      if (!bounds || Number(bounds[1]) >= Number(bounds[2]))
+        throw new Error('Introduce un rango de puertos en orden ascendente, por ejemplo 5000-5010.');
+      ports = QP.parsePorts(bounds.slice(1).join(','));
+    } else {
+      if (portMode === 'Single' && !/^\d+$/.test(portsRaw))
+        throw new Error('Introduce un solo puerto, por ejemplo 443.');
+      if (portMode === 'Multiple' && /[-–]/.test(portsRaw))
+        throw new Error('Escribe los puertos de la lista separados por comas. Para un intervalo, elige Rango de puertos.');
+      ports = QP.parsePorts(portsRaw);
+      if (portMode === 'Multiple' && (ports.length < 2 || ports.length > 8))
+        throw new Error('Introduce de 2 a 8 puertos distintos.');
+    }
+  } catch (error) {
+    return showSavedError(error.message, 'savedPorts');
+  }
 
   const payload = {
     certHash,
     name: byId('savedName').value.trim(),
-    addresses: byId('savedAddresses').value,
-    onionAddress: byId('savedOnion').value.trim(),
+    addresses,
+    addressMode: tor ? undefined : addressMode,
+    onionAddress,
     ports,
-    networkType: byId('savedNetworkType').value,
+    portMode,
+    networkType,
+    lockEndpoints: byId('savedLockEndpoints').checked,
     autoConnect: byId('savedAutoConnect').checked,
     continuousWanSearch: !byId('savedContinuousWanOption').hidden && byId('savedContinuousWanSearch').checked
   };
@@ -881,10 +961,24 @@ async function saveSavedPeerEditor() {
   }
 }
 
-function showSavedError(message) { const error = byId('savedPeerModalError'); error.textContent = message; error.classList.remove('hidden'); }
+function showSavedError(message, field) {
+  const error = byId('savedPeerModalError');
+  error.textContent = message;
+  error.classList.remove('hidden');
+  if (field === 'savedAddresses' || field === 'savedPorts') byId('savedPeerAdvanced').open = true;
+  if (field) byId(field).focus();
+}
 
 async function reconnectSavedPeer(certHash) { try { await QP.api('/api/connect-saved-peer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash})}); QP.toast('Reconexión solicitada'); } catch(e){ QP.toast(e.message, 'error'); } refreshDashboard(); }
-async function toggleSavedAutoConnect(certHash,autoConnect) { try { await QP.api('/api/toggle-saved-peer-autoconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash,autoConnect})}); } catch(e){ QP.toast(e.message, 'error'); } refreshDashboard(); }
+async function toggleSavedAutoConnect(certHash, autoConnect, continuousWanSearch) {
+  try {
+    await QP.api('/api/toggle-saved-peer-autoconnect', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({certHash, autoConnect, continuousWanSearch})
+    });
+  } catch (error) { QP.toast(error.message, 'error'); }
+  await refreshDashboard();
+}
 async function setSavedPeerPermission(certHash,permission,allowed) { try { await QP.api('/api/peer/automatic-permission',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({certHash,permission,allowed})}); QP.toast(allowed?'Permiso automático concedido':'Permiso automático revocado'); } catch(e){ QP.toast(e.message,'error'); } refreshDashboard(); }
 async function deleteSavedPeer(item) {
   if (!await QP.confirmAction({
@@ -1121,260 +1215,135 @@ function openStunModal() {
     return;
   }
   renderStunModalList();
-  byId('stunModal').classList.remove('hidden');
+  QP.setText('stunCopyStatus', '');
+  byId('stunModal').showModal();
 }
 
 function closeStunModal() {
-  byId('stunModal').classList.add('hidden');
+  byId('stunModal').close();
 }
 
 function renderStunModalList() {
-  const exact = currentStunData.exactMappings || [];
+  const endpoints = currentStunData.exactMappings;
   const listBody = byId('stunModalList');
   const statsBox = byId('stunModalStats');
+  byId('copyAllStunBtn').disabled = !endpoints.length;
   QP.clear(listBody);
   QP.clear(statsBox);
-
-  const endpoints = exact.map(item => {
-    if (typeof item === 'string') {
-      const parts = item.split(':');
-      return { endpoint: item, address: parts[0] || item, port: parts[1] || '', hits: 1 };
-    }
-    return {
-      endpoint: item.endpoint || `${item.address}:${item.port}`,
-      address: item.address || '—',
-      port: item.port ? String(item.port) : '—',
-      hits: Number(item.hits) || 1
-    };
-  });
 
   const uniqueIps = [...new Set(endpoints.map(e => e.address).filter(Boolean))];
   const ports = [...new Set(endpoints.map(e => Number(e.port)).filter(p => !isNaN(p) && p > 0))].sort((a, b) => a - b);
   const totalHits = endpoints.reduce((sum, e) => sum + e.hits, 0);
 
-  const stat1 = QP.el('span', '', ''); stat1.innerHTML = `<strong>Total responses:</strong> ${totalHits}`;
-  const stat2 = QP.el('span', '', ''); stat2.innerHTML = `<strong>Unique endpoints:</strong> ${endpoints.length}`;
-  const stat3 = QP.el('span', '', ''); stat3.innerHTML = `<strong>Unique IPs:</strong> ${uniqueIps.length}`;
-  const stat4 = QP.el('span', '', ''); stat4.innerHTML = `<strong>Port(s):</strong> ${QP.formatPorts(ports.length ? ports : currentStunData.ports, currentStunData.portMode)}`;
-  statsBox.append(stat1, stat2, stat3, stat4);
+  const stats = [
+    ['Respuestas', totalHits], ['Extremos únicos', endpoints.length], ['IP únicas', uniqueIps.length],
+    ['Puertos', QP.formatPorts(ports.length ? ports : currentStunData.ports, currentStunData.portMode)]
+  ];
+  for (const [label, value] of stats) {
+    const stat = QP.el('div', '');
+    stat.append(QP.el('dt', '', label), QP.el('dd', '', String(value)));
+    statsBox.append(stat);
+  }
 
   if (!endpoints.length) {
-    emptyRow(listBody, 4, 'Aún no se han detectado direcciones públicas.');
+    listBody.append(QP.el('li', 'diagnostics-empty', 'Todavía no hay mapeos STUN.'));
     return;
   }
 
-  endpoints.forEach((item, index) => {
-    const tr = document.createElement('tr');
-    tr.appendChild(td(String(index + 1), 'muted'));
-    tr.appendChild(td(item.endpoint, 'mono'));
-
-    const hitsCell = document.createElement('td');
-    const hitsBadge = QP.el('span', 'badge blue', `${item.hits} hit${item.hits === 1 ? '' : 's'}`);
-    hitsCell.appendChild(hitsBadge);
-    tr.appendChild(hitsCell);
-
-    const actionCell = document.createElement('td');
-    actionCell.appendChild(QP.button('Copiar', 'ghost', () => QP.copy(item.endpoint)));
-    tr.appendChild(actionCell);
-    listBody.appendChild(tr);
+  endpoints.forEach(item => {
+    const row = QP.el('li', '');
+    const copy = QP.button('Copiar', 'ghost sm', () => copyStunText(item.endpoint));
+    copy.setAttribute('aria-label', 'Copiar ' + item.endpoint);
+    row.append(QP.el('code', '', item.endpoint), QP.el('span', 'stun-response-count', stunResponseCount(item.hits)), copy);
+    listBody.append(row);
   });
 }
 
 function copyAllStunMappings() {
-  const exact = currentStunData.exactMappings || [];
-  if (!exact.length) {
-    QP.toast('No hay direcciones públicas para copiar');
-    return;
-  }
-  const endpoints = exact.map(item => typeof item === 'string' ? item : (item.endpoint || `${item.address}:${item.port}`));
-  QP.copy(endpoints.join('\n'));
+  const endpoints = currentStunData.exactMappings.map(item => item.endpoint);
+  if (endpoints.length) return copyStunText(endpoints.join('\n'));
+}
+
+async function copyStunText(text) {
+  const success = await QP.copy(text, {notify: false});
+  QP.setText('stunCopyStatus', success ? 'Copiado al portapapeles.' : 'No se pudo copiar. Puedes seleccionar la dirección y copiarla manualmente.');
 }
 
 function renderQuicTelemetry(s) {
-  const badge = byId('quicTelemetryStatusBadge');
   const body = byId('quicTelemetryBody');
   if (!body || !s) return;
 
-  let sessions = [];
-  if (Array.isArray(s)) {
-    sessions = s;
-  } else if (Array.isArray(s.quicTelemetry) && s.quicTelemetry.length > 0) {
-    sessions = s.quicTelemetry;
-  } else if (Array.isArray(s.sessions) && s.sessions.length > 0) {
-    sessions = s.sessions;
-  } else if (Array.isArray(s.peers) && s.peers.length > 0) {
-    sessions = s.peers.filter(p => p.telemetry).map(p => ({
-      peerId: p.id || p.peerId,
-      peerName: p.name || p.peerName || 'Peer',
-      protocolId: '',
-      protocolName: 'Peer Direct',
-      transportType: p.isTor ? 'Tor' : (p.activeTransport || 'WAN'),
-      telemetry: p.telemetry,
-      sampleTime: p.telemetry?.timestamp
-    }));
+  const telemetry = window.NetworkTelemetry;
+  const entries = Array.isArray(s) ? s : s.quicTelemetry ?? s.sessions;
+  const sessions = telemetry.unique(Array.isArray(entries) ? entries : (s.peers || []).filter(p => p.telemetry).map(p => ({
+    peerId: p.id || p.peerId,
+    peerName: p.name || p.peerName,
+    protocolName: 'QUIC directo',
+    transportType: p.isTor ? 'Tor' : (p.activeTransport || 'WAN'),
+    telemetry: p.telemetry
+  })));
+  telemetry.update(sessions);
+
+  const count = sessions.length;
+  const badge = byId('quicTelemetryStatusBadge');
+  const label = `${count} ${count === 1 ? 'conexión activa' : 'conexiones activas'}`;
+  if (badge.textContent !== label) badge.replaceChildren(QP.el('span', `status-dot ${count ? 'on' : ''}`), label);
+  byId('quicSessionsEmpty').hidden = count > 0;
+
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const current = new Map([...body.children].map(row => [row.dataset.connectionKey, row]));
+  for (const [index, item] of sessions.entries()) {
+    const key = telemetry.identity(item);
+    const row = current.get(key) || byId('quicSessionTemplate').content.firstElementChild.cloneNode(true);
+    current.delete(key);
+    row.dataset.connectionKey = key;
+    updateQuicSession(row, item);
+    if (body.children[index] !== row) body.insertBefore(row, body.children[index] || null);
   }
+  for (const row of current.values()) row.remove();
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
+}
 
-  if (window.NetworkTelemetry) {
-    sessions = window.NetworkTelemetry.unique(sessions);
-    window.NetworkTelemetry.update(sessions);
+function updateQuicSession(row, item) {
+  const t = item.telemetry || {};
+  const measured = (value, unit) => value == null ? '—' : `${diagnosticNumber.format(value)}${unit}`;
+  const bytes = value => value == null ? '—' : QP.fmtBytes(value);
+  const transport = /^wan$/i.test(item.transportType) ? 'WAN' : item.transportType || '—';
+  const ecn = t.ecnCapable ? 'Activo' : t.ecnEnabled ? 'Configurado' : 'Inactivo';
+  const ecnEvents = t.sendEcnCongestionCount;
+  const values = {
+    name: item.peerName || 'Contacto',
+    id: QP.canonicalId(item.peerId) || '—',
+    transport,
+    protocol: item.protocolName || 'Protocolo desconocido',
+    rtt: measured(t.rttMs, ' ms'),
+    minRtt: measured(t.minRttMs, ' ms'),
+    maxRtt: measured(t.maxRttMs, ' ms'),
+    rttVariance: measured(t.rttVarianceMs, ' ms'),
+    loss: measured(t.packetLossPercentage, ' %'),
+    lost: t.sendSuspectedLostPackets ?? '—',
+    retransmittable: t.sendRetransmittablePackets ?? '—',
+    cwnd: bytes(t.sendCongestionWindow),
+    mtu: 'MTU ' + measured(t.pathMtu, ' B'),
+    tx: 'Tx ' + bytes(t.sendTotalBytes),
+    rx: 'Rx ' + bytes(t.recvTotalBytes),
+    endpoint: t.nativeRemoteEndpoint || '—',
+    cipher: t.cipherSuite || '—',
+    alpn: t.alpn || '—',
+    handshake: measured(t.handshakeDurationMs, ' ms'),
+    sent: t.sendTotalPackets ?? '—',
+    received: t.recvTotalPackets ?? '—',
+    dropped: t.recvDroppedPackets ?? '—',
+    duplicate: t.recvDuplicatePackets ?? '—',
+    ecn: t.ecnEnabled != null || t.ecnCapable != null
+      ? `${ecn} · ${ecnEvents ?? '—'} ${ecnEvents === 1 ? 'evento' : 'eventos'}`
+      : '—'
+  };
+  for (const field of row.querySelectorAll('[data-field]')) {
+    const value = String(values[field.dataset.field]);
+    if (field.textContent !== value) field.textContent = value;
   }
-  const activeCount = sessions.length;
-  if (badge) {
-    QP.clear(badge);
-    const dot = QP.el('span', `status-dot ${activeCount > 0 ? 'on' : ''}`);
-    badge.append(dot, document.createTextNode(`${activeCount} ${activeCount === 1 ? 'conexión activa' : 'conexiones activas'}`));
-  }
-
-  QP.setText('kpiQuicConnections', String(activeCount));
-
-  if (activeCount === 0) {
-    QP.setText('kpiQuicTransports', 'WAN / Tor');
-    QP.setText('kpiQuicRtt', '—');
-    QP.setText('kpiQuicRttRange', 'Min: — · Max: — · Var: —');
-    QP.setText('kpiQuicLoss', '0.00%');
-    QP.setText('kpiQuicLossDetails', '0 perdidos · 0 retransmisiones');
-    QP.setText('kpiQuicCwnd', '—');
-    QP.setText('kpiQuicAlgorithm', 'Algorithm: BBR / CUBIC · MTU: —');
-    QP.setText('kpiQuicThroughput', '—');
-    QP.setText('kpiQuicPackets', 'Tx: 0 pkts · Rx: 0 pkts');
-
-    const fragment = document.createDocumentFragment();
-    emptyRow(fragment, 8, 'Las métricas aparecerán cuando haya una sesión de aplicación activa.');
-    if (typeof body.replaceChildren === 'function') {
-      body.replaceChildren(fragment);
-    } else {
-      QP.clear(body);
-      body.appendChild(fragment);
-    }
-    return;
-  }
-
-  let totalRtt = 0;
-  let minRttGlobal = Infinity;
-  let maxRttGlobal = 0;
-  let totalVar = 0;
-  let totalLost = 0;
-  let totalRetrans = 0;
-  let totalCwnd = 0;
-  let totalTxBytes = 0;
-  let totalRxBytes = 0;
-  let totalTxPackets = 0;
-  let totalRxPackets = 0;
-  let wanCount = 0;
-  let torCount = 0;
-  const algos = new Set();
-  let validRttCount = 0;
-
-  sessions.forEach(item => {
-    const t = item.telemetry || {};
-    if (String(item.transportType || '').toLowerCase() === 'tor') torCount++; else wanCount++;
-    if (t.congestionAlgorithm) algos.add(t.congestionAlgorithm);
-
-    if (t.rttMs !== undefined && t.rttMs > 0) {
-      totalRtt += t.rttMs;
-      validRttCount++;
-      if (t.minRttMs !== undefined && t.minRttMs < minRttGlobal) minRttGlobal = t.minRttMs;
-      if (t.maxRttMs !== undefined && t.maxRttMs > maxRttGlobal) maxRttGlobal = t.maxRttMs;
-      if (t.rttVarianceMs !== undefined) totalVar += t.rttVarianceMs;
-    }
-
-    totalLost += Number(t.sendSuspectedLostPackets || 0);
-    totalRetrans += Number(t.sendRetransmittablePackets || 0);
-    totalCwnd += Number(t.sendCongestionWindow || 0);
-    totalTxBytes += Number(t.sendTotalBytes || 0);
-    totalRxBytes += Number(t.recvTotalBytes || 0);
-    totalTxPackets += Number(t.sendTotalPackets || 0);
-    totalRxPackets += Number(t.recvTotalPackets || 0);
-  });
-
-  const avgRtt = validRttCount > 0 ? (totalRtt / validRttCount) : 0;
-  const avgVar = validRttCount > 0 ? (totalVar / validRttCount) : 0;
-  const totalSent = totalTxPackets;
-  const overallLossRatio = totalSent > 0 ? (totalLost / totalSent) * 100 : 0;
-
-  QP.setText('kpiQuicTransports', `WAN: ${wanCount} · Tor: ${torCount}`);
-  QP.setText('kpiQuicRtt', avgRtt > 0 ? `${avgRtt.toFixed(1)} ms` : '< 1 ms');
-  QP.setText('kpiQuicRttRange', `Min: ${minRttGlobal === Infinity ? '—' : minRttGlobal.toFixed(1) + ' ms'} · Max: ${maxRttGlobal ? maxRttGlobal.toFixed(1) + ' ms' : '—'} · Var: ${avgVar.toFixed(1)} ms`);
-  QP.setText('kpiQuicLoss', `${overallLossRatio.toFixed(2)}%`);
-  QP.setText('kpiQuicLossDetails', `${totalLost.toLocaleString()} perdidos · ${totalRetrans.toLocaleString()} retransmisiones`);
-  QP.setText('kpiQuicCwnd', QP.fmtBytes(totalCwnd));
-  QP.setText('kpiQuicAlgorithm', algos.size ? [...algos].join(' / ') : 'Algoritmo no disponible');
-  QP.setText('kpiQuicThroughput', `Tx: ${QP.fmtBytes(totalTxBytes)} · Rx: ${QP.fmtBytes(totalRxBytes)}`);
-  QP.setText('kpiQuicPackets', `Tx: ${totalTxPackets.toLocaleString()} pkts · Rx: ${totalRxPackets.toLocaleString()} pkts`);
-
-  const fragment = document.createDocumentFragment();
-
-  sessions.forEach(item => {
-    const t = item.telemetry || {};
-    const tr = document.createElement('tr');
-
-    // 1. Peer / Identity
-    const pcell = document.createElement('td');
-    pcell.appendChild(QP.el('div', 'peer-primary', item.peerName || 'Peer'));
-    pcell.appendChild(QP.el('div', 'peer-sub mono', QP.canonicalId(item.peerId)));
-    tr.appendChild(pcell);
-
-    // 2. Protocol / Transport
-    const protoCell = document.createElement('td');
-    protoCell.appendChild(QP.el('div', '', item.protocolName || 'Unknown'));
-    const isTor = String(item.transportType || '').toLowerCase() === 'tor';
-    const transBadge = QP.el('span', `badge ${isTor ? 'purple' : 'green'} space-top-xs`, item.transportType || 'WAN');
-    protoCell.appendChild(transBadge);
-    if (t.nativeRemoteEndpoint) {
-      protoCell.appendChild(QP.el('div', 'peer-sub mono', t.nativeRemoteEndpoint));
-    }
-    tr.appendChild(protoCell);
-
-    // 3. RTT (Min / Avg / Max)
-    const rttCell = document.createElement('td');
-    const rttVal = t.rttMs !== undefined ? `${t.rttMs} ms` : '—';
-    rttCell.appendChild(QP.el('div', 'mono strong', rttVal));
-    rttCell.appendChild(QP.el('div', 'peer-sub mono', `Min: ${t.minRttMs ?? '—'} · Max: ${t.maxRttMs ?? '—'} ms · Var: ${t.rttVarianceMs ?? '—'} ms`));
-    tr.appendChild(rttCell);
-
-    // 4. Loss %
-    const lossCell = document.createElement('td');
-    const lossPct = t.packetLossPercentage !== undefined ? `${t.packetLossPercentage}%` : '0.00%';
-    const lossBadge = QP.el('span', `badge ${t.packetLossPercentage > 1 ? 'red' : 'green'}`, lossPct);
-    lossCell.appendChild(lossBadge);
-    lossCell.appendChild(QP.el('div', 'peer-sub mono', `Lost: ${t.sendSuspectedLostPackets ?? 0} · Retrans: ${t.sendRetransmittablePackets ?? 0}`));
-    tr.appendChild(lossCell);
-
-    // 5. CWND / Path MTU
-    const cwndCell = document.createElement('td');
-    cwndCell.appendChild(QP.el('div', 'mono strong', QP.fmtBytes(t.sendCongestionWindow || 0)));
-    cwndCell.appendChild(QP.el('div', 'peer-sub mono', `MTU: ${t.pathMtu || '—'} B`));
-    tr.appendChild(cwndCell);
-
-    // 6. Wire Transfer (Tx / Rx)
-    const wireCell = document.createElement('td');
-    wireCell.appendChild(QP.el('div', 'mono', `Tx: ${QP.fmtBytes(t.sendTotalBytes || 0)}`));
-    wireCell.appendChild(QP.el('div', 'mono text-muted', `Rx: ${QP.fmtBytes(t.recvTotalBytes || 0)}`));
-    wireCell.appendChild(QP.el('div', 'peer-sub mono', `${t.sendTotalPackets ?? 0} tx · ${t.recvTotalPackets ?? 0} rx pkts`));
-    tr.appendChild(wireCell);
-
-    // 7. Security / ALPN
-    const secCell = document.createElement('td');
-    secCell.appendChild(QP.el('div', 'mono text-xs', t.cipherSuite || 'TLS 1.3'));
-    secCell.appendChild(QP.el('div', 'peer-sub mono', `ALPN: ${t.alpn || '—'}`));
-    tr.appendChild(secCell);
-
-    // 8. Diagnostics / Handshake
-    const diagCell = document.createElement('td');
-    const hs = t.handshakeDurationMs !== undefined ? `${t.handshakeDurationMs} ms` : '—';
-    diagCell.appendChild(QP.el('div', 'mono strong', `Handshake: ${hs}`));
-    const drops = t.recvDroppedPackets ?? 0;
-    const dupes = t.recvDuplicatePackets ?? 0;
-    diagCell.appendChild(QP.el('div', 'peer-sub mono', `Drops: ${drops} · Dupes: ${dupes}`));
-    tr.appendChild(diagCell);
-
-    fragment.appendChild(tr);
-  });
-
-  if (typeof body.replaceChildren === 'function') {
-    body.replaceChildren(fragment);
-  } else {
-    QP.clear(body);
-    body.appendChild(fragment);
-  }
+  row.querySelector('[data-field="transport"]').dataset.transport = transport.toLowerCase();
+  row.querySelector('[data-field="loss"]').classList.toggle('quic-loss-high', t.packetLossPercentage > 1);
+  row.querySelector('[data-quic-xdp]').hidden = !t.xdpRequested;
 }

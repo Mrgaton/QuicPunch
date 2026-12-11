@@ -4,9 +4,7 @@ using Android.Content.PM;
 using QuicNet.Protocols;
 using QuicNet.Settings;
 using QuicNet.WebUi;
-using QuicNet.Watch.Protocols;
-using QuicNet.Watch.Services;
-using QuicNet.Watch.Web;
+using QuicNet.Watch;
 using QuicPunch.AndroidProbe.Shared;
 
 namespace QuicPunch.AndroidProbe;
@@ -14,28 +12,33 @@ namespace QuicPunch.AndroidProbe;
 [Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice | ForegroundService.TypeMicrophone)]
 public sealed class AndroidConnectionService : Service
 {
-    internal static bool Running { get; private set; }
-    internal const string Url = "http://127.0.0.1:5071/";
+    internal static Uri? WebUiOrigin { get; private set; }
+    internal static event Action? WebUiChanged;
+    private static readonly bool HasProductionUpdater = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+        System.Runtime.InteropServices.Architecture.Arm64;
+    private static readonly int WebPort = HasProductionUpdater ? 5071 : 5072;
     private const string ChannelId = "quicpunch-connections";
     private const string StopAction = "org.quicpunch.androidprobe.STOP";
     private bool _started, _microphoneAllowed;
     private WebUiServer? _server;
     private QuicNet.Updates.AutoUpdateService? _updater;
-    private AndroidUpdateIdle? _updateIdle;
+    private AndroidDeviceIdle? _deviceIdle;
     private CancellationTokenSource? _cts;
     private global::QuicPunch.QuicPunch? _qcc;
     private ChatHandler? _chatHandler;
     private VoiceCallHandler? _voiceCallHandler;
     private SpeedTestHandler? _speedTestHandler;
-    private WatchControlHandler? _watchControl;
-    private MediaTransferHandler? _watchMedia;
-    private MediaLibrary? _watchLibrary;
-    private WatchWebServer? _watchWeb;
+    private WatchApplication? _watch;
     private AndroidWatchFilePicker? _watchPicker;
+    private AppPreferencesStore? _preferences;
+    private readonly object _multicastGate = new();
+    private int _localNetworkAccess;
     private Android.Net.Wifi.WifiManager.MulticastLock? _multicastLock;
     private Android.Net.ConnectivityManager? _connectivity;
     private NetworkObserver? _networkObserver;
+    private LanLinkObserver? _lanLinkObserver;
     private readonly object _networkObserverGate = new();
+    private int _torNetworkGeneration;
 
     private sealed class NetworkObserver : Android.Net.ConnectivityManager.NetworkCallback
     {
@@ -49,22 +52,35 @@ public sealed class AndroidConnectionService : Service
             var network = owner._connectivity?.ActiveNetwork;
             var properties = network == null ? null : owner._connectivity?.GetLinkProperties(network);
             _path = new NetworkPathTracker(network?.ToString(), Fingerprint(properties));
+            owner._qcc?.SetWanNat64Prefix(Nat64Prefix(properties));
+        }
+        private static string? Nat64Prefix(Android.Net.LinkProperties? properties)
+        {
+            if (!OperatingSystem.IsAndroidVersionAtLeast(30) || properties == null ||
+                properties.Routes.Any(route => route.IsDefaultRoute && route.Destination?.Address is Java.Net.Inet4Address))
+                return null;
+            var prefix = properties.Nat64Prefix;
+            return prefix?.Address?.HostAddress is { } address ? address + "/" + prefix.PrefixLength : null;
         }
         private static string Fingerprint(Android.Net.LinkProperties? properties)
         {
             if (properties == null) return "";
-            // The UDP transport is IPv4. IPv6 temporary-address updates, link
-            // statistics and repeated callbacks must not cancel a live handshake.
+            // Include default IPv6 routing and NAT64 changes while ignoring
+            // individual IPv6 privacy address rotations and link statistics.
             var addresses = properties.LinkAddresses.Where(a => a.Address is Java.Net.Inet4Address)
                 .Select(a => a.ToString()).Order(StringComparer.Ordinal);
-            var routes = properties.Routes.Where(r => r.Destination?.Address is Java.Net.Inet4Address)
+            var routes = properties.Routes.Where(r => r.IsDefaultRoute || r.Destination?.Address is Java.Net.Inet4Address)
                 .Select(r => r.ToString()).Order(StringComparer.Ordinal);
-            return properties.InterfaceName + "|" + string.Join(",", addresses) + "|" + string.Join(",", routes);
+            return properties.InterfaceName + "|" + string.Join(",", addresses) + "|" + string.Join(",", routes) + "|" + Nat64Prefix(properties);
         }
         private void Changed(Android.Net.Network network, Android.Net.LinkProperties? properties)
         {
             if (!_lifetime.IsCancellationRequested && _path.Update(network.ToString(), Fingerprint(properties)))
+            {
+                _owner._qcc?.SetWanNat64Prefix(Nat64Prefix(properties));
                 _ = _owner.RefreshNetworkAsync(_lifetime);
+                _ = _owner.RefreshTorNetworkAsync(Interlocked.Increment(ref _owner._torNetworkGeneration), _lifetime);
+            }
         }
         // API 26+ delivers OnLinkPropertiesChanged immediately after OnAvailable.
         // A synchronous GetLinkProperties in OnAvailable can return stale/null
@@ -72,10 +88,43 @@ public sealed class AndroidConnectionService : Service
         public override void OnLost(Android.Net.Network network)
         {
             if (!_lifetime.IsCancellationRequested && _path.Lost(network.ToString()))
+            {
+                _owner._qcc?.SetWanNat64Prefix(null);
+                Interlocked.Increment(ref _owner._torNetworkGeneration);
                 _ = _owner.RefreshNetworkAsync(_lifetime);
+            }
         }
         public override void OnLinkPropertiesChanged(Android.Net.Network network, Android.Net.LinkProperties properties) =>
             Changed(network, properties);
+    }
+
+    private sealed class LanLinkObserver(AndroidConnectionService service, CancellationToken token) : Android.Net.ConnectivityManager.NetworkCallback
+    {
+        // Android serializes network callbacks on its connectivity handler thread.
+        private readonly Dictionary<string, string> _links = new(StringComparer.Ordinal);
+
+        public override void OnLinkPropertiesChanged(Android.Net.Network network, Android.Net.LinkProperties properties)
+        {
+            if (token.IsCancellationRequested) return;
+            string key = network.ToString();
+            string addresses = properties.InterfaceName + "|" + string.Join(",", properties.LinkAddresses.Select(a => a.ToString()).Order(StringComparer.Ordinal));
+            if (_links.TryGetValue(key, out var previous) && previous == addresses) return;
+            _links[key] = addresses;
+            _ = service.RefreshLanLinkAsync(token);
+        }
+
+        public override void OnLost(Android.Net.Network network)
+        {
+            if (!token.IsCancellationRequested && _links.Remove(network.ToString()))
+                _ = service.RefreshLanLinkAsync(token);
+        }
+    }
+
+    private async Task RefreshLanLinkAsync(CancellationToken token)
+    {
+        try { if (_qcc is { } node) await node.RefreshLanNetworkAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[LAN CHANGE] {ex.Message}"); }
     }
 
     private async Task RefreshNetworkAsync(CancellationToken lifetime)
@@ -85,11 +134,39 @@ public sealed class AndroidConnectionService : Service
         catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[NETWORK CHANGE] {ex.Message}"); }
     }
 
+    private async Task RefreshTorNetworkAsync(int generation, CancellationToken lifetime)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), lifetime).ConfigureAwait(false);
+            if (generation == Volatile.Read(ref _torNetworkGeneration) && _server is { } server)
+                await server.RecoverTorAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[TOR NETWORK CHANGE] {ex.Message}"); }
+    }
+
+    private string[] ReadTorBridges()
+    {
+        try
+        {
+            using var bridges = Assets!.Open("tor/pt_config.json");
+            return global::QuicPunch.TorBridges.ReadPackagedBridges(bridges);
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or Java.IO.IOException)
+        {
+            Android.Util.Log.Warn("QuicPunch", $"[TOR] Packaged bridge configuration could not be loaded: {ex.Message}");
+            return [];
+        }
+    }
+
     public override Android.OS.IBinder? OnBind(Intent? intent) => null;
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
+        if (FilesDir?.AbsolutePath is { } dataDirectory)
+            QuicNet.Diagnostics.CoreErrorReporter.Start(dataDirectory, typeof(AndroidConnectionService).Assembly);
         try
         {
             _microphoneAllowed = CheckSelfPermission(Android.Manifest.Permission.RecordAudio) == Permission.Granted &&
@@ -100,7 +177,7 @@ public sealed class AndroidConnectionService : Service
             var stop = PendingIntent.GetService(this, 1, new Intent(this, typeof(AndroidConnectionService)).SetAction(StopAction), PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
             var notification = new Notification.Builder(this, ChannelId)
                 .SetContentTitle("QuicNet activo")
-                .SetContentText("Conexiones y llamadas disponibles. Pulsa para abrir.")
+                .SetContentText("Pulsa para abrir QuicNet.")
                 .SetSmallIcon(Resource.Drawable.ic_stat_quicnet)
                 .SetContentIntent(open).SetOngoing(true)
                 .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMenuCloseClearCancel), "Desconectar", stop).Build())
@@ -109,12 +186,20 @@ public sealed class AndroidConnectionService : Service
             if (_microphoneAllowed && OperatingSystem.IsAndroidVersionAtLeast(30))
                 serviceType |= ForegroundService.TypeMicrophone;
             StartForeground(5071, notification, serviceType);
-            if (!_started) { InitializeNode(); _started = true; Running = true; }
+            if (!_started)
+            {
+                InitializeNode();
+                WebUiOrigin = new Uri(_server?.ListeningUrl ?? throw new IOException("El servidor local de QuicNet no pudo iniciarse."));
+                _started = true;
+                WebUiChanged?.Invoke();
+            }
         }
         catch (Exception ex)
         {
+            QuicNet.Diagnostics.CoreErrorReporter.Report("Servicio Android", ex);
             Android.Util.Log.Error("QuicPunch", $"[ANDROID SERVICE] {ex}");
             StopSelf();
+            WebUiChanged?.Invoke();
         }
         return StartCommandResult.NotSticky;
     }
@@ -122,31 +207,47 @@ public sealed class AndroidConnectionService : Service
     private void InitializeNode()
     {
         QuicProbe.LoadNative(ApplicationInfo?.NativeLibraryDir);
-        AcquireMulticastLock();
 
         string appDataDir = FilesDir?.AbsolutePath ?? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.Personal), "QuicPunchV17");
         Directory.CreateDirectory(appDataDir);
-        string preferencesPath = Path.Combine(appDataDir, "ui-settings.json");
-        var preferencesStore = new AppPreferencesStore(preferencesPath);
+        var preferencesStore = AppPreferencesStore.OpenForApp(appDataDir);
+        QuicNet.Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
         preferences.LanEnabled = false;
 
         _cts = new CancellationTokenSource();
-        _qcc = new global::QuicPunch.QuicPunch(_cts, null, null, appDataPath: appDataDir)
+        _chatHandler = new ChatHandler();
+        _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, updateIpReputationOnlyWithWan: true)
         {
             SharePeers = true,
-            WanEnabled = preferences.WanEnabled,
+            WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled,
+            RunNostrMailbox = _chatHandler.NostrMessagingEnabled,
+            LanDiscoveryInterval = () => TimeSpan.FromSeconds(MainActivity.IsVisible ? 2 : 30),
+            PeerMaintenanceInterval = () => MainActivity.IsVisible ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(2),
+            PeerTransport = new() { IdleHeartbeatInterval = () => MainActivity.IsVisible ? TimeSpan.Zero : TimeSpan.FromSeconds(10) },
+            LocalNetworkAccessAllowed = () => AndroidAppPlatform.HasLocalNetworkAccess(this),
             DefaultTorRuntimeOptions = new global::QuicPunch.TorRuntimeOptions
             {
                 ExecutablePath = Path.Combine(ApplicationInfo!.NativeLibraryDir!, "libtor.so"),
                 InstallDirectory = ApplicationInfo.NativeLibraryDir,
-                TransportMode = global::QuicPunch.TorTransportMode.Direct
+                CustomBridges = ReadTorBridges()
             }
         };
+        _qcc.ReputationFilter!.ReputationBlockingEnabled = preferences.ReputationBlockingEnabled;
+        _qcc.PortMappingMode = preferences.RouterPortMappingMode;
+        _qcc.Discovery.NostrRelayKeepAliveInterval = TimeSpan.FromSeconds(30);
+        _qcc.NatCoordinator.Clock = new AndroidElapsedRealtime();
+        if (GetSystemService(PowerService) is Android.OS.PowerManager power)
+        {
+            _deviceIdle = new AndroidDeviceIdle(power, _qcc.NatCoordinator.SetDeviceIdleTime);
+            _deviceIdle.Register(this);
+        }
+        _preferences = preferencesStore;
+        _preferences.Changed += UpdateMulticastLock;
+        MainActivity.VisibilityChanged += UpdateMulticastLock;
+        MainActivity.LocalNetworkPermissionChanged += UpdateLocalNetworkAccess;
+        UpdateLocalNetworkAccess();
         LocalUserProfile.DeviceName = Android.OS.Build.Model ?? Environment.MachineName;
-        LocalUserProfile.Apply(_qcc, preferences);
-        _qcc.Discovery.WanNostrDiscoveryEnabled = preferences.WanNostrDiscoveryEnabled;
-        _qcc.Discovery.TorNostrDiscoveryEnabled = preferences.TorNostrDiscoveryEnabled;
 
 #if DEBUG
         _ = Task.Run(async () =>
@@ -159,6 +260,7 @@ public sealed class AndroidConnectionService : Service
             }
             catch (Exception ex)
             {
+                QuicNet.Diagnostics.CoreErrorReporter.Report("Comprobar QUIC en Android", ex);
                 Android.Util.Log.Error("QuicPunch", $"[ANDROID QUIC SELFTEST] {ex}");
             }
         });
@@ -168,25 +270,25 @@ public sealed class AndroidConnectionService : Service
         global::QuicPunch.QuicPunch.LogHandler = msg => { Android.Util.Log.Info("QuicPunch", msg); WebUiServer.LogEvent(msg); };
         global::QuicPunch.QuicPunch.ErrorHandler = msg => { Android.Util.Log.Error("QuicPunch", msg); WebUiServer.LogEvent(msg); };
 
-        _chatHandler = new ChatHandler();
         _voiceCallHandler = new VoiceCallHandler(_qcc, new AndroidAudioBackend());
         _speedTestHandler = new SpeedTestHandler();
 
         _qcc.RegisterProtocol(_chatHandler);
         _qcc.RegisterProtocol(_voiceCallHandler);
+        _voiceCallHandler.VirtualDevices.CreateMicrophone = () => new AndroidAudioBackend();
+        _voiceCallHandler.VirtualDevices.PrepareCapture = async (microphone, token) =>
+        {
+            while (MainActivity.Foreground == null) await Task.Delay(250, token);
+            if (microphone && (MainActivity.Foreground is not { } activity ||
+                !await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.RecordAudio, token)))
+                throw new UnauthorizedAccessException("Android no concedió acceso al micrófono.");
+        };
+        _qcc.RegisterProtocol(_voiceCallHandler.VirtualDevices);
         _qcc.RegisterProtocol(_speedTestHandler);
 
-        _watchControl = new WatchControlHandler();
-        _watchMedia = new MediaTransferHandler();
-        _qcc.RegisterProtocol(_watchControl);
-        _qcc.RegisterProtocol(_watchMedia);
-        _watchLibrary = new MediaLibrary(_watchMedia, Path.Combine(_qcc.NodeAppDataPath, "watch-media-cache"));
-        var watchRooms = new RoomCoordinator(_watchControl, _watchLibrary, _qcc.CurrentPeer?.Id
-            ?? throw new InvalidOperationException("La identidad local no está disponible."));
-        var watchConnector = new PeerConnector(_qcc, _watchControl, _watchMedia, _cts.Token);
+        _watch = new WatchApplication(_qcc, _cts);
         _watchPicker = new AndroidWatchFilePicker(this, _cts.Token);
-        _watchWeb = new WatchWebServer(_qcc, _watchControl, _watchMedia, _watchLibrary, watchRooms, watchConnector, _cts);
-        _watchWeb.SetFilePicker(_watchPicker);
+        _watch.Web.SetFilePicker(_watchPicker);
 
         _server = new WebUiServer(
             _qcc,
@@ -196,9 +298,10 @@ public sealed class AndroidConnectionService : Service
             _speedTestHandler,
             preferencesStore,
             _cts,
-            watchWeb: _watchWeb,
-            port: 5071,
-            capabilities: NodeCapabilities.CreateAndroid()
+            watchWeb: _watch.Web,
+            port: WebPort,
+            capabilities: NodeCapabilities.CreateAndroid(),
+            startAfterOnboarding: StartNodeAsync
         )
         {
             ProbePingHandler = MainActivity.NativePing,
@@ -207,69 +310,119 @@ public sealed class AndroidConnectionService : Service
             DiskDocuments = new AndroidDiskDocuments(this),
             PlatformScreenCapture = new AndroidScreenCapture(this)
         };
-        var updateIdle = new AndroidUpdateIdle((Android.OS.PowerManager)GetSystemService(PowerService)!);
-        updateIdle.Register(this);
-        _updateIdle = updateIdle;
-        var lifetime = _cts.Token;
-        _updater = new QuicNet.Updates.AutoUpdateService(appDataDir, "android-arm64",
-            (path, artifact, automatic) => AndroidAutoUpdate.InstallAsync(this, path, artifact, automatic,
-                () => _updater!.CanApplyAutomatically(), lifetime), getIdleTime: updateIdle.GetIdleTime,
-            canStartAutomaticInstallation: artifact => AndroidAutoUpdate.CanInstallAutomatically(this, artifact));
-        _server.Updates = _updater;
+        if (HasProductionUpdater)
+        {
+            var lifetime = _cts.Token;
+            _updater = new QuicNet.Updates.AutoUpdateService(appDataDir, "android-arm64",
+                (path, artifact, automatic) => AndroidAutoUpdate.InstallAsync(this, path, artifact, automatic,
+                    commit => _updater!.TryCommitAutomaticInstallation(commit), lifetime), getIdleTime: () => _deviceIdle?.GetIdleTime(),
+                canStartAutomaticInstallation: artifact => AndroidAutoUpdate.CanInstallAutomatically(this, artifact));
+            _server.Updates = _updater;
+        }
         _server.Start();
-        _updater.Start(_cts.Token);
+        _updater?.Start(_cts.Token);
 
+        if (!preferences.OnboardingCompleted) return;
         _ = Task.Run(async () =>
         {
             try
             {
-                await _qcc.Discovery.SetWanPeerDiscoveryEnabledAsync(preferences.WanNostrDiscoveryEnabled, _cts.Token).ConfigureAwait(false);
-                await _qcc.StartAsync(_cts.Token).ConfigureAwait(false);
-                lock (_networkObserverGate)
-                {
-                    if (_cts.IsCancellationRequested) return;
-                    _connectivity = (Android.Net.ConnectivityManager?)GetSystemService(ConnectivityService);
-                    _networkObserver = new NetworkObserver(this);
-                    _connectivity?.RegisterDefaultNetworkCallback(_networkObserver);
-                }
+                await StartNodeAsync(preferences).ConfigureAwait(false);
+                _server.ObservePeerStore();
                 WebUiServer.BroadcastStatusUpdate();
-                if (preferences.TorEnabled)
-                {
-                    WebUiServer.LogEvent("[TOR] Restoring Tor from the previous session...");
-                    try
-                    {
-                        await _qcc.StartTorAsync(preferences.TorVirtualPort, cancellationToken: _cts.Token).ConfigureAwait(false);
-                        WebUiServer.LogEvent($"[TOR] Hidden service ready at {_qcc.TorOnionAddress}");
-                    }
-                    catch (Exception ex) when (!_cts.IsCancellationRequested)
-                    {
-                        WebUiServer.LogEvent($"[TOR] Start failed: {ex.Message}");
-                    }
-                    WebUiServer.BroadcastStatusUpdate();
-                }
+                await _server.RestoreTorAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 WebUiServer.LogEvent($"[P2P STARTUP] {ex.Message}");
             }
         });
-
     }
 
-    // Without this lock Android drops inbound multicast, so desktop LAN discovery
-    // announcements never reach the phone.
-    private void AcquireMulticastLock()
+    private async Task StartNodeAsync(AppPreferences selected)
     {
-        try
+        var node = _qcc!;
+        var token = _cts!.Token;
+        LocalUserProfile.Apply(node, selected);
+        node.WanEnabled = selected.WanEnabled;
+        node.Discovery.WanNostrDiscoveryEnabled = selected.WanNostrDiscoveryEnabled;
+        node.Discovery.TorNostrDiscoveryEnabled = selected.TorNostrDiscoveryEnabled;
+        lock (_networkObserverGate)
         {
-            var wifi = (Android.Net.Wifi.WifiManager?)ApplicationContext?.GetSystemService(WifiService);
-            _multicastLock = wifi?.CreateMulticastLock("quicpunch-lan-discovery");
-            _multicastLock?.SetReferenceCounted(false);
-            _multicastLock?.Acquire();
+            token.ThrowIfCancellationRequested();
+            _connectivity ??= (Android.Net.ConnectivityManager?)GetSystemService(ConnectivityService);
+            _networkObserver ??= new NetworkObserver(this);
         }
-        catch (Exception ex)
+        await node.StartAsync(token).ConfigureAwait(false);
+        lock (_networkObserverGate)
         {
-            Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] Multicast lock unavailable: {ex.Message}");
+            token.ThrowIfCancellationRequested();
+            _connectivity?.RegisterDefaultNetworkCallback(_networkObserver);
+            if (_connectivity == null || _lanLinkObserver != null) return;
+            using var builder = new Android.Net.NetworkRequest.Builder();
+            builder.AddTransportType(Android.Net.TransportType.Wifi);
+            builder.AddTransportType(Android.Net.TransportType.Ethernet);
+            using var request = builder.Build();
+            var observer = new LanLinkObserver(this, token);
+            try
+            {
+                _connectivity.RegisterNetworkCallback(request, observer);
+                _lanLinkObserver = observer;
+            }
+            catch (Exception ex)
+            {
+                observer.Dispose();
+                Android.Util.Log.Warn("QuicPunch", $"[LAN CHANGE] Could not observe local links: {ex.Message}");
+            }
+        }
+    }
+
+    private void UpdateLocalNetworkAccess()
+    {
+        int allowed = AndroidAppPlatform.HasLocalNetworkAccess(this) ? 1 : 0;
+        bool changed = Interlocked.Exchange(ref _localNetworkAccess, allowed) != allowed;
+        UpdateMulticastLock();
+        WebUiServer.BroadcastStatusUpdate();
+        if (changed && _qcc is { IsWanStarted: true } node && _cts is { IsCancellationRequested: false } lifetime)
+            _ = RefreshLocalNetworkAccessAsync(node, lifetime.Token);
+    }
+
+    private static async Task RefreshLocalNetworkAccessAsync(global::QuicPunch.QuicPunch node, CancellationToken token)
+    {
+        try { await node.RefreshLocalNetworkAccessAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] Failed to refresh local network access: {ex.Message}"); }
+    }
+
+    private void UpdateMulticastLock()
+    {
+        lock (_multicastGate)
+        {
+            bool receiveMulticast = _cts?.IsCancellationRequested == false && MainActivity.IsVisible && AndroidAppPlatform.HasLocalNetworkAccess(this) &&
+                _preferences?.Snapshot() is { OnboardingCompleted: true, WanEnabled: true };
+            try
+            {
+                if (!receiveMulticast)
+                {
+                    if (_multicastLock?.IsHeld == true) _multicastLock.Release();
+                    return;
+                }
+
+                if (_multicastLock == null)
+                {
+                    using var wifi = (Android.Net.Wifi.WifiManager?)ApplicationContext?.GetSystemService(WifiService);
+                    _multicastLock = wifi?.CreateMulticastLock("quicpunch-lan-discovery");
+                    _multicastLock?.SetReferenceCounted(false);
+                }
+                if (_multicastLock?.IsHeld == true) return;
+                _multicastLock?.Acquire();
+                // Discover immediately after waking, even if the periodic beacon is still waiting.
+                if (_qcc is { IsWanStarted: true } node) _ = Task.Run(node.SendLocalLanDiscoveryAsync);
+            }
+            catch (Exception ex)
+            {
+                Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] Multicast lock unavailable: {ex.Message}");
+            }
         }
     }
 
@@ -281,29 +434,49 @@ public sealed class AndroidConnectionService : Service
 
     public override void OnDestroy()
     {
-        Running = false;
+        bool wasReady = WebUiOrigin != null;
+        WebUiOrigin = null;
+        if (wasReady) WebUiChanged?.Invoke();
         StopService(new Intent(this, typeof(AndroidScreenCaptureService)));
         _cts?.Cancel();
-        if (_updateIdle != null) UnregisterReceiver(_updateIdle);
+        MainActivity.VisibilityChanged -= UpdateMulticastLock;
+        MainActivity.LocalNetworkPermissionChanged -= UpdateLocalNetworkAccess;
+        if (_preferences != null) _preferences.Changed -= UpdateMulticastLock;
+        UpdateMulticastLock();
+        lock (_multicastGate)
+        {
+            _multicastLock?.Dispose();
+            _multicastLock = null;
+        }
+        if (_deviceIdle != null) UnregisterReceiver(_deviceIdle);
         lock (_networkObserverGate)
         {
             if (_networkObserver != null) try { _connectivity?.UnregisterNetworkCallback(_networkObserver); } catch { }
             _networkObserver?.Dispose();
             _networkObserver = null;
+            if (_lanLinkObserver != null) try { _connectivity?.UnregisterNetworkCallback(_lanLinkObserver); } catch { }
+            _lanLinkObserver?.Dispose();
+            _lanLinkObserver = null;
         }
         _voiceCallHandler?.Dispose();
         _speedTestHandler?.Dispose();
         _server?.Stop();
-        if (_watchWeb != null) _ = _watchWeb.DisposeAsync();
-        _watchLibrary?.Dispose();
-        _watchControl?.Dispose();
-        _watchMedia?.Dispose();
+        if (_watch != null) _ = DisposeWatchAsync(_watch);
         _watchPicker?.Dispose();
         _qcc?.Dispose();
         _updater?.Dispose();
         _cts?.Dispose();
-        try { if (_multicastLock?.IsHeld == true) _multicastLock.Release(); } catch { }
         StopForeground(StopForegroundFlags.Remove);
         base.OnDestroy();
     }
+
+    private static async Task DisposeWatchAsync(WatchApplication watch)
+    {
+        try { await watch.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] QuicWatch cleanup failed: {ex.Message}");
+        }
+    }
+
 }

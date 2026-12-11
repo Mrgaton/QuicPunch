@@ -34,8 +34,6 @@
   <script defer src="/vpn-traffic.js"></script>
   <script defer src="/vpn-zones.js"></script>
   <link rel="stylesheet" href="/vpn-zones.css">
-  <script defer src="/speedtest.js"></script>
-  <script defer src="/virtual-disk.js"></script>
   <link rel="stylesheet" href="/virtual-disk.css">
   <script defer src="/connection-modes.js"></script>
   <script defer src="/experience.js"></script>
@@ -51,7 +49,33 @@
   <link rel="stylesheet" href="/dialogs.css">
 </head>
 <body data-page="dashboard" class="nav-collapsed">
+<script>
+  window.QuicNetRoutes = Object.freeze({
+    '/': 'dashboard', '/index.html': 'dashboard', '/chat.html': 'chat',
+    '/call.html': 'voice', '/voice.html': 'voice', '/vpn.html': 'vpn',
+    '/speedtest.html': 'speedtest', '/watch.html': 'watch',
+    '/virtual-disk.html': 'virtual-disk', '/settings.html': 'settings'
+  });
+  document.body.dataset.page = window.QuicNetRoutes[location.pathname.toLowerCase()] || 'dashboard';
+</script>
+<template id="route-scripts">
+  <script src="/speedtest.js" data-view="speedtest"></script>
+  <script src="/virtual-disk.js" data-view="virtual-disk"></script>
+  <script src="/router-ports.js" data-view="settings"></script>
+</template>
 <svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><defs>
+  <symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="ui-icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="ui-icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="ui-icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10m-8 13a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="ui-icon-code" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h4m-7 0v4h3m4-1v1"/></symbol>
+  <symbol id="ui-icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="ui-icon-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+  <symbol id="ui-icon-back" viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h16"/></symbol>
+  <symbol id="ui-icon-arrow-down" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+  <symbol id="ui-icon-retry" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6m-2-12v6h6"/></symbol>
+  <symbol id="ui-icon-contact-settings" viewBox="0 0 24 24"><path d="m9.8 4.3.8-2.2h2.8l.8 2.2 1.7.7 2.1-1 2 2-1 2.1.7 1.7 2.2.8v2.8l-2.2.8-.7 1.7 1 2.1-2 2-2.1-1-1.7.7-.8 2.2h-2.8l-.8-2.2-1.7-.7-2.1 1-2-2 1-2.1-.7-1.7-2.2-.8v-2.8l2.2-.8.7-1.7-1-2.1 2-2 2.1 1Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="ui-icon-pin" viewBox="0 0 24 24"><path d="m15 3 6 6-3 1-3 4v3H7v-3l4-3 1-4 3-4Zm-4 14-5 5"/></symbol>
   <symbol id="nav-icon-watch" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 8 6 4-6 4z"/></symbol>
   <symbol id="nav-icon-virtual-disk" viewBox="0 0 24 24"><path d="M5 4h14l3 10v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4L5 4Z"/><path d="M2 14h20M6 17h4"/><circle cx="18" cy="17" r=".9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="nav-icon-vpn" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="6" rx="1"/><rect x="2" y="16" width="8" height="5" rx="1"/><rect x="14" y="16" width="8" height="5" rx="1"/><path d="M12 9v4M6 16v-3h12v3"/></symbol>
@@ -64,22 +88,42 @@
 <a class="skip-link" href="#spaContainer">Saltar al contenido</a>
 <div class="workspace-top">
   <header class="topbar">
-    <div class="app-location"><a href="/"><img class="app-location-icon" src="/quicnet-icon.png" width="28" height="28" alt="">QuicNet</a><span aria-hidden="true">/</span><strong>Inicio</strong></div>
+    <div class="app-location"><a href="/" aria-label="QuicNet, inicio"><img class="app-location-icon" src="/quicnet-icon.png" width="28" height="28" alt=""><span class="app-location-name">QuicNet</span></a></div>
     <button class="btn mobile-tools-trigger" id="openMobileTools" data-open-tools type="button" aria-haspopup="dialog" aria-controls="mobileToolsDialog">Herramientas</button>
-    <div class="header-network-switch" id="headerNetworkSwitch" role="group" aria-label="Modo de conexión" aria-describedby="headerNetworkStatus">
+    <div class="header-tools">
+    <details class="header-dropdown" id="connectionMenu">
+      <summary class="header-tool" aria-label="Modo de conexión" aria-describedby="headerNetworkStatus">
+        <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use id="headerModeIcon" href="#network-icon-wan"/></svg>
+        <span id="headerModeLabel">Conexión</span>
+        <svg class="icon ui-icon header-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-chevron"/></svg>
+      </summary>
+    <div class="header-dropdown-panel header-network-switch" id="headerNetworkSwitch" role="group" aria-label="Modo de conexión">
       <button type="button" data-connection-mode="wan" aria-label="Solo WAN" aria-pressed="false" aria-disabled="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>
-        <span>WAN</span>
+        <span>Solo WAN</span>
       </button>
       <button type="button" data-connection-mode="tor" aria-label="Solo Tor" aria-pressed="false" aria-disabled="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>
-        <span>Tor</span>
+        <span>Solo Tor</span>
       </button>
-      <a class="header-network-settings" href="/settings.html?section=connection" aria-label="Ambos · Abrir ajustes de conexión">
+      <button type="button" data-connection-mode="both" aria-pressed="false" aria-disabled="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>
-        <span>Ambos</span>
+        <span>WAN y Tor</span>
+      </button>
+      <a class="header-network-options" href="/settings.html?section=connection" aria-label="Ajustes de conexión" title="Ajustes de conexión">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5m4 0h7M4 17h8m4 0h4"/><circle cx="11" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></svg><span>Ajustes de conexión</span>
       </a>
+    </div>
+    </details>
+    <button class="header-tool notification-trigger" id="openNotificationHistory" type="button" aria-label="Notificaciones" title="Notificaciones" aria-haspopup="dialog" aria-controls="notificationHistory"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-bell"/></svg></button>
+    <details class="header-dropdown" id="contactCodeMenu">
+      <summary class="header-tool" id="contactCodeTrigger"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-code"/></svg>Código<svg class="icon ui-icon header-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-chevron"/></svg></summary>
+      <div class="header-dropdown-panel">
+        <button id="openShareInvitation" type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Mostrar mi código</button>
+        <button data-focus-connect type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Conectar por código</button>
+      </div>
+    </details>
     </div>
     <p class="header-network-status" id="headerNetworkStatus" role="status">Consultando modo de conexión…</p>
   </header>
@@ -117,11 +161,11 @@
   <div class="incoming-call-pulse"></div>
   <div class="incoming-call-info">
     <div id="incomingCallIdentity"><strong id="incomingCallPeerName">Contacto</strong></div>
-    <span class="incoming-call-sub">Llamada de voz entrante P2P…</span>
+    <span class="incoming-call-sub">Llamada entrante</span>
   </div>
   <div class="incoming-call-actions">
-    <button class="btn sm green" id="acceptIncomingCallBtn" title="Aceptar y abrir llamada">📞 Contestar</button>
-    <button class="btn sm danger" id="declineIncomingCallBtn" title="Rechazar llamada">❌ Rechazar</button>
+    <button class="btn sm green" id="acceptIncomingCallBtn" type="button" title="Aceptar y abrir llamada"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-phone"/></svg>Contestar</button>
+    <button class="btn sm danger" id="declineIncomingCallBtn" type="button" title="Rechazar llamada"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-hangup"/></svg>Rechazar</button>
   </div>
 </div>
 
@@ -135,17 +179,29 @@
   </div>
 </div>
 
-<aside class="nav-wrap" aria-label="Navegación de QuicNet"><a class="brand" href="/" aria-label="QuicNet, inicio"><img class="brand-mark" src="/quicnet-icon.png" width="40" height="40" alt=""><span>QuicNet<span class="brand-period">.</span><small>Conecta. Comparte. Disfruta.</small></span></a><span class="nav-caption">TU ESPACIO</span><nav class="nav" aria-label="Navegación principal"><a class="nav-link" data-page="dashboard" href="/"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="nav-label">Inicio</span><span class="peer-attention-count hidden" id="untrustedNavCount"></span></a><a class="nav-link" data-page="chat" href="/chat.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg><span class="nav-label">Mensajes</span></a><a class="nav-link" data-page="voice" href="/call.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2a15 15 0 0 1-6-6l2-2-2-5z"/></svg><span class="nav-label">Llamadas</span></a><span class="nav-caption nav-tools">HERRAMIENTAS</span><a class="nav-link" data-page="watch" data-workspace-tool href="/watch.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-watch"/></svg><span class="nav-label">Ver juntos</span></a><a class="nav-link" data-page="vpn" data-workspace-tool href="/vpn.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-vpn"/></svg><span class="nav-label">Red privada</span></a><a class="nav-link" data-page="speedtest" data-workspace-tool href="/speedtest.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-speedtest"/></svg><span class="nav-label">Velocidad</span></a>
+<aside class="nav-wrap" aria-label="Navegación de QuicNet"><a class="brand" href="/" aria-label="QuicNet, inicio"><img class="brand-mark" src="/quicnet-icon.png" width="40" height="40" alt=""><span>QuicNet</span></a><span class="nav-caption">TU ESPACIO</span><nav class="nav" aria-label="Navegación principal"><a class="nav-link" data-page="dashboard" href="/"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="nav-label">Inicio</span><span class="peer-attention-count hidden" id="untrustedNavCount"></span></a><a class="nav-link" data-page="chat" href="/chat.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg><span class="nav-label">Mensajes</span></a><a class="nav-link" data-page="voice" href="/call.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2a15 15 0 0 1-6-6l2-2-2-5z"/></svg><span class="nav-label">Llamadas</span></a><span class="nav-caption nav-tools">HERRAMIENTAS</span><a class="nav-link" data-page="watch" data-workspace-tool href="/watch.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-watch"/></svg><span class="nav-label">Ver juntos</span></a><a class="nav-link" data-page="vpn" data-workspace-tool href="/vpn.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-vpn"/></svg><span class="nav-label">Red privada</span></a><a class="nav-link" data-page="speedtest" data-workspace-tool href="/speedtest.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-speedtest"/></svg><span class="nav-label">Velocidad</span></a>
   <a class="nav-link" data-page="virtual-disk" data-workspace-tool href="/virtual-disk.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-virtual-disk"/></svg><span class="nav-label">Disco virtual</span></a>
   <button class="nav-link nav-more" id="navMore" type="button" data-open-tools aria-haspopup="dialog" aria-controls="mobileToolsDialog"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="20" cy="12" r="2.5"/></svg><span class="nav-label">Más</span></button>
   <a class="nav-link" data-page="settings" href="/settings.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span class="nav-label">Ajustes</span></a>
-</nav><div class="update-notice update-notice-menu" id="menuUpdateNotice" hidden>
-  <span class="update-notice-dot" aria-hidden="true"></span>
-  <div class="update-notice-copy"><div role="status" aria-live="polite" aria-atomic="true"><strong id="menuUpdateTitle">Actualización disponible</strong><span id="menuUpdateDetail"></span></div>
+</nav>
+<button id="menuUpdateTrigger" class="btn ghost update-notice-trigger" type="button" popovertarget="menuUpdateNotice" aria-haspopup="dialog" aria-label="Actualización disponible" title="Actualización disponible" hidden>
+  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+  <span class="update-notice-trigger-label">Actualización</span>
+</button>
+<span class="sr-only update-notice-desktop-status" id="menuUpdateAnnouncement" role="status"></span>
+<div class="update-notice update-notice-menu" id="menuUpdateNotice" popover role="dialog" aria-labelledby="menuUpdateTitle" hidden>
+  <div class="update-notice-copy">
+    <div class="update-notice-heading">
+      <strong id="menuUpdateTitle">Actualización disponible</strong>
+      <button class="btn ghost update-notice-close" type="button" popovertarget="menuUpdateNotice" popovertargetaction="hide" aria-label="Cerrar detalles de actualización" autofocus>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <span id="menuUpdateDetail"></span>
     <progress id="menuUpdateProgress" max="1" value="0" hidden aria-label="Descarga de actualización"></progress>
   </div>
   <button class="btn accent" id="menuUpdateInstall" type="button">Instalar y reiniciar</button>
-</div><div class="sidebar-bottom" id="selfPresenceArea"><button class="sidebar-device" id="selfPresenceButton" type="button" aria-haspopup="dialog" aria-controls="userPresenceDialog" aria-label="Configurar estado"><span class="self-presence-avatar"><span class="avatar" id="sidebarAvatar">Q</span><span class="user-presence-dot" id="sidebarPresenceDot" aria-hidden="true"></span></span><span class="self-presence-copy"><strong id="sidebarNodeName">Este dispositivo</strong><span id="sidebarPresenceText">Tu estado</span></span></button><p>Una conexión más cercana.</p></div></aside>
+</div><div class="sidebar-bottom" id="selfPresenceArea"><button class="sidebar-device" id="selfPresenceButton" type="button" aria-haspopup="dialog" aria-controls="userPresenceDialog" aria-labelledby="sidebarPresenceAction sidebarNodeName sidebarPresenceText"><span id="sidebarPresenceAction" class="sr-only">Configurar estado</span><span class="self-presence-avatar" aria-hidden="true"><span class="avatar" id="sidebarAvatar">Q</span><span class="user-presence-dot" id="sidebarPresenceDot" aria-hidden="true"></span></span><span class="self-presence-copy"><strong id="sidebarNodeName">Este dispositivo</strong> <span id="sidebarPresenceText">Tu estado</span></span></button></div></aside>
 <div id="spaContainer" tabindex="-1">
 <svg class="presence-icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
   <symbol id="presence-icon-available" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8 12 2.5 2.5L16 9"/></symbol>
@@ -185,6 +241,13 @@
   <!-- @include views/watch.html -->
   <!-- @include views/virtual-disk.html -->
   <!-- @include views/settings.html -->
+  <script>
+    const initialView = document.getElementById('view-' + document.body.dataset.page);
+    if (initialView.id !== 'view-dashboard') {
+      document.getElementById('view-dashboard').classList.add('hidden');
+      initialView.classList.remove('hidden');
+    }
+  </script>
   <dialog id="privacyOverlay" class="privacy-overlay" aria-label="Privacidad de QuicNet">
     <div class="privacy-overlay-header"><button class="btn ghost" type="button" id="closePrivacyOverlay" autofocus>Cerrar</button></div>
     <iframe id="privacyOverlayContent" title="Privacidad de QuicNet"></iframe>
@@ -201,59 +264,54 @@
         <div class="field"><label for="savedNetworkType">Transporte</label><select class="select" id="savedNetworkType"><option>Wan</option><option>Tor</option></select></div>
       </div>
       <div class="field space-top"><label for="savedCertHash">Huella del certificado (Base64)</label><input class="input mono" id="savedCertHash" autocomplete="off" spellcheck="false" autocapitalize="none" aria-required="true"></div>
-      <div class="field space-top"><label for="savedAddresses">Direcciones IP</label><p class="inline-help" id="savedAddressesHelp">Separadas por comas, espacios o saltos de línea.</p><textarea class="textarea mono compact-area" id="savedAddresses" aria-describedby="savedAddressesHelp" spellcheck="false" autocapitalize="none" placeholder="203.0.113.10&#10;198.51.100.20"></textarea></div>
-      <div class="field space-top"><label for="savedOnion">Dirección Onion</label><input class="input mono" id="savedOnion" spellcheck="false" autocapitalize="none" placeholder="example.onion"></div>
-      <div class="field space-top"><label for="savedPorts">Puertos</label><p class="inline-help" id="savedPortsHelp">Uno (443), varios (5000, 5002) o un rango (5000-5010).</p><input class="input mono" id="savedPorts" aria-describedby="savedPortsHelp" aria-required="true" placeholder="443, 5000-5010"></div>
+      <div class="field space-top" id="savedOnionField" hidden><label for="savedOnion">Dirección Onion</label><input class="input mono" id="savedOnion" spellcheck="false" autocapitalize="none" placeholder="example.onion"></div>
       <label class="check-line space-top"><input id="savedAutoConnect" type="checkbox"><span>Reconectar al iniciar</span></label>
-      <label class="check-line space-top" id="savedContinuousWanOption">
-        <input id="savedContinuousWanSearch" type="checkbox" aria-labelledby="savedContinuousWanLabel" aria-describedby="savedContinuousWanHelp">
-        <span><strong id="savedContinuousWanLabel">Búsqueda continua</strong><small id="savedContinuousWanHelp">Con la reconexión activada, busca este contacto por sus direcciones guardadas incluso sin descubrimiento, con hasta 25 segundos entre intentos.</small></span>
-      </label>
+      <details class="saved-peer-advanced space-top" id="savedPeerAdvanced">
+        <summary>Opciones avanzadas de conexión</summary>
+        <div class="saved-peer-advanced-body">
+          <div class="form-grid two-col" id="savedAddressFields">
+            <div class="field"><label for="savedAddressMode">Tipo de dirección</label><select class="select" id="savedAddressMode"><option value="Single">Una IP</option><option value="Multiple">Varias IP</option></select></div>
+            <div class="field"><label for="savedAddresses">Direcciones IP</label><textarea class="textarea mono compact-area" id="savedAddresses" aria-describedby="savedAddressesHelp" spellcheck="false" autocapitalize="none" rows="2"></textarea><p class="inline-help" id="savedAddressesHelp"></p></div>
+          </div>
+          <div class="form-grid two-col">
+            <div class="field"><label for="savedPortMode">Tipo de puerto</label><select class="select" id="savedPortMode"><option value="Single">Un puerto</option><option value="Multiple">Lista de puertos</option><option value="Range">Rango de puertos</option></select></div>
+            <div class="field"><label for="savedPorts">Puertos</label><input class="input tabular" id="savedPorts" aria-describedby="savedPortsHelp" aria-required="true"><p class="inline-help" id="savedPortsHelp"></p></div>
+          </div>
+          <label class="check-line saved-peer-advanced-choice">
+            <input id="savedLockEndpoints" type="checkbox" aria-labelledby="savedLockEndpointsLabel" aria-describedby="savedLockEndpointsHelp">
+            <span><strong id="savedLockEndpointsLabel">Bloquear direcciones y puertos guardados</strong><small id="savedLockEndpointsHelp">El descubrimiento puede seguir mostrando el contacto. Sus direcciones y puertos guardados solo cambian cuando los editas aquí.</small></span>
+          </label>
+          <label class="check-line saved-peer-advanced-choice" id="savedContinuousWanOption">
+            <input id="savedContinuousWanSearch" type="checkbox" aria-labelledby="savedContinuousWanLabel" aria-describedby="savedContinuousWanHelp">
+            <span><strong id="savedContinuousWanLabel">Búsqueda continua</strong><small id="savedContinuousWanHelp">Con la reconexión activada, busca este contacto por sus direcciones guardadas incluso sin descubrimiento, con hasta 25 segundos entre intentos.</small></span>
+          </label>
+        </div>
+      </details>
       <div class="modal-error hidden" id="savedPeerModalError" role="alert" aria-atomic="true"></div>
     </div>
     <div class="modal-foot"><button class="btn" id="cancelSavedPeerBtn">Cancelar</button><button class="btn primary" id="saveSavedPeerBtn">Guardar cambios</button></div>
   </div>
 </div>
 
-<div class="modal-backdrop hidden" id="stunModal">
-  <div class="modal-card stun-modal-card" role="dialog" aria-modal="true" aria-labelledby="stunModalTitle">
-    <div class="modal-head">
-      <div>
-        <h2 id="stunModalTitle">Direcciones públicas detectadas</h2>
-        <p id="stunModalSubtitle">Respuestas recibidas de los servidores STUN.</p>
-      </div>
-      <button class="btn sm ghost" id="closeStunModalBtn">Cerrar</button>
-    </div>
-    <div class="modal-body">
-      <div class="stun-modal-stats" id="stunModalStats"></div>
-      <div class="table-wrap borderless stun-modal-table-wrap">
-        <table class="data-table stun-modal-table">
-          <thead>
-            <tr>
-              <th style="width:50px">#</th>
-              <th>Endpoint</th>
-              <th style="width:130px">STUN Hits</th>
-              <th style="width:70px">Acciones</th>
-            </tr>
-          </thead>
-          <tbody id="stunModalList"></tbody>
-        </table>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn" id="copyAllStunBtn">Copiar todo</button>
-      <button class="btn primary" id="closeStunModalFootBtn">Cerrar</button>
-    </div>
+<dialog id="stunModal" class="stun-diagnostics-dialog" aria-labelledby="stunModalTitle">
+  <header class="diagnostics-heading">
+    <h2 id="stunModalTitle">Respuestas STUN</h2>
+    <button class="btn sm ghost" id="closeStunModalBtn" type="button" autofocus>Cerrar</button>
+  </header>
+  <dl class="stun-facts" id="stunModalStats"></dl>
+  <ul class="stun-values stun-endpoints" id="stunModalList" role="list"></ul>
+  <p id="stunCopyStatus" class="stun-copy-status" role="status"></p>
+  <div class="dialog-actions">
+    <button class="btn primary" id="copyAllStunBtn" type="button">Copiar todo</button>
   </div>
-</div>
+</dialog>
 
 <!-- Screen Share Configuration Modal (Video Codec, FPS, Bitrate, Resolution) -->
 <div id="screenShareSettingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mediaSettingsTitle">
   <div class="modal-card media-studio">
     <div class="modal-head">
       <div>
-        <span class="eyebrow">ESTUDIO DE LLAMADAS</span><h2 id="mediaSettingsTitle">Ajustes de la llamada</h2>
-        <p>Controla cómo compartes y cómo recibes. Todos los detalles, en un solo lugar.</p>
+        <h2 id="mediaSettingsTitle">Ajustes de la llamada</h2>
       </div>
       <button class="btn sm ghost" id="closeScreenModalBtn" aria-label="Cerrar ajustes">&times;</button>
     </div>
@@ -263,11 +321,8 @@
         <button class="btn" id="mediaAudioTab" role="tab" aria-selected="false" aria-controls="mediaAudioPanel" tabindex="-1">Audio y dispositivos</button>
       </div>
       <section id="mediaAudioPanel" class="hidden" role="tabpanel" aria-labelledby="mediaAudioTab">
-        <section class="section">
-          <div class="section-head">
-            <h2>Dispositivos de audio</h2>
-          </div>
-          <div class="section-body">
+        <section class="studio-section audio-device-panel" aria-labelledby="audioDeviceHeading">
+          <h3 id="audioDeviceHeading">Dispositivos de audio</h3>
             <div class="audio-device-settings">
               <div class="audio-device-column">
                 <div class="field">
@@ -281,8 +336,8 @@
                   </div>
                 </div>
                 <div class="toolbar">
-                  <button class="btn" id="testMicBtn">Probar micrófono</button>
-                  <button class="btn ghost" id="retryVoiceAudioBtn">Reintentar micrófono</button>
+                  <button class="btn" id="testMicBtn" type="button">Probar micrófono</button>
+                  <button class="btn ghost" id="retryVoiceAudioBtn" type="button" hidden>Reintentar micrófono</button>
                 </div>
               </div>
               <div class="audio-device-column">
@@ -293,18 +348,27 @@
                 <div class="field">
                   <div class="audio-volume-heading">
                     <label for="masterVolumeSlider">Volumen de salida</label>
-                    <span id="masterVolumeLabel" class="mono">100%</span>
+                    <span id="masterVolumeLabel" class="tabular">100%</span>
                   </div>
                   <input type="range" id="masterVolumeSlider" min="0" max="200" step="5" value="100">
+                  <div class="audio-volume-scale" aria-hidden="true"><span>0 %</span><span>Nivel normal</span><span>200 %</span></div>
                 </div>
               </div>
             </div>
             <div class="audio-device-feedback">
               <p class="inline-help" id="voiceAudioStatus" role="status">El micrófono se abrirá al llamar o al iniciar una prueba.</p>
-              <p class="inline-help">Los cambios de dispositivo y volumen se aplican al instante.</p>
             </div>
-          </div>
         </section>
+        <section class="studio-section outgoing-tone" aria-labelledby="outgoingToneHeading">
+          <h3 id="outgoingToneHeading">Tono de llamada saliente</h3>
+          <p class="inline-help">Suena al inicio de la espera, cuando el contacto tiene la invitación pendiente.</p>
+          <div class="outgoing-tone-controls">
+            <label><input id="outgoingToneEnabled" type="checkbox" disabled> Activado</label>
+            <button class="btn" id="outgoingTonePreview" type="button" disabled>Escuchar tono</button>
+          </div>
+          <p class="inline-help" id="outgoingToneStatus" role="status"></p>
+        </section>
+        <details class="media-block"><summary>Diagnóstico de audio</summary><p class="inline-help">Motor de audio <strong id="audioBackendBadge">Consultando…</strong></p></details>
         <section class="section opus-settings" id="opusModal" aria-labelledby="opusSettingsTitle">
           <div class="opus-settings-copy">
             <h3 id="opusSettingsTitle">Calidad de voz (Opus)</h3>
@@ -330,22 +394,41 @@
         </section>
       </section>
       <section id="mediaVideoPanel" role="tabpanel" aria-labelledby="mediaVideoTab">
-      <div class="media-detection"><span id="mediaDetectionStatus" role="status" aria-live="polite">Consultando el equipo…</span><button class="btn sm" id="refreshMediaCapabilitiesBtn">Volver a detectar</button></div>
-      <details class="media-block" open><summary>Quién puede recibir cada códec</summary><p class="inline-help">Hardware ★ · Software ✓ · No compatible × · Pendiente ·. Se prepara una vez en cada dispositivo y se comparte desde caché. El detalle indica el tamaño probado; el perfil final se valida al recibir vídeo.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Participante</th><th>H.264</th><th>HEVC</th><th>VP9</th><th>AV1</th></tr></thead><tbody id="nativeDecoderMatrix"></tbody></table></div></details>
-
-      <section id="ffmpegInstallationGuide" class="ffmpeg-install-guide hidden" aria-label="Instalación de FFmpeg" aria-live="polite"></section>
-      <section class="studio-section"><div class="studio-section-heading"><span class="studio-step">01</span><div><h3>Calidad de la transmisión</h3><p>Equilibra detalle, fluidez y uso de red.</p></div></div>
-      <p class="inline-help">Empieza con la resolución y la fluidez que necesitas. Elige el códec debajo y abre «Afinar la codificación» para cambiar sus presets.</p><div class="field space-top">
-        <label for="screenResolutionSelect">Resolución máxima</label>
-        <select class="select" id="screenResolutionSelect"><option value="native">Original · pendiente de detectar la fuente</option></select>
-      </div>
-
-      <div class="split-2 space-top">
+      <section id="ffmpegInstallationGuide" class="capture-setup hidden" aria-labelledby="captureSetupTitle"></section>
+      <section class="studio-section playback-settings" id="nativePlaybackSettings" aria-labelledby="nativePlaybackTitle">
+        <div class="studio-section-heading"><div><h3 id="nativePlaybackTitle">Reproducción de vídeo</h3><p>Se aplica en este dispositivo a los vídeos que recibes.</p></div></div>
+        <div class="field"><label for="nativePlaybackPreset">Prioridad de reproducción</label>
+          <select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription">
+            <option value="0">Menor latencia</option><option value="80" selected>Equilibrada</option><option value="350">Mayor fluidez</option><option value="custom">Personalizada</option>
+          </select>
+          <p class="inline-help" id="nativePlaybackDescription">80 ms de búfer para absorber variaciones breves de la red.</p>
+        </div>
+        <div class="form-grid space-top" id="nativePlaybackManual" hidden>
+          <div class="field"><label for="nativePlaybackBuffer">Búfer de reproducción (ms)</label><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required></div>
+          <div class="field"><label for="nativePlaybackFrames">Fotogramas en espera</label><input class="input" id="nativePlaybackFrames" type="number" min="2" max="96" value="16" required></div>
+        </div>
+        <details class="playback-advanced"><summary>Decodificación</summary>
+          <div class="field space-top"><label for="screenDecoderAccelerationSelect">Motor de reproducción</label>
+            <select class="select" id="screenDecoderAccelerationSelect"><option value="auto">Automático · hardware o software</option><option value="hardware">Solo hardware</option><option value="software">Software FFmpeg</option></select>
+            <p class="inline-help" id="screenDecoderHelp" role="status">En automático se usa la aceleración disponible para el vídeo recibido.</p>
+          </div>
+        </details>
+        <p id="nativePlaybackStatus" class="inline-help" role="status"></p>
+      </section>
+      <section class="studio-section space-top"><div class="studio-section-heading"><h3>Calidad de la transmisión</h3></div>
+      <div class="screen-quality-controls">
+        <div class="field">
+          <label for="screenContentSelect">Modo de calidad</label>
+          <select class="select" id="screenContentSelect"><option value="auto">Automática</option><option value="detail">Manual · nitidez</option><option value="motion">Manual · fluidez</option></select>
+        </div>
+        <div class="field">
+          <label for="screenResolutionSelect">Resolución máxima</label>
+          <select class="select" id="screenResolutionSelect"><option value="native">Original</option></select>
+        </div>
         <div class="field">
           <label for="screenFpsSelect">FPS objetivo</label>
-          <select class="select" id="screenFpsSelect"><option value="60">60 FPS</option></select><p class="inline-help" id="screenFpsHelp">Ritmo de envío solicitado; se muestra también el ritmo real del codificador.</p>
+          <select class="select" id="screenFpsSelect"><option value="60">60 FPS</option></select>
         </div>
-
         <div class="field">
           <label for="screenBitrateSelect">Uso máximo de datos</label>
           <select class="select" id="screenBitrateSelect">
@@ -359,10 +442,12 @@
           </select>
         </div>
       </div>
-
+      <div data-screen-quality="settings"></div>
       </section>
-<section class="studio-section space-top" id="videoFormatDetails" aria-labelledby="videoFormatHeading">
-        <div class="studio-section-heading"><span class="studio-step">02</span><div><h3 id="videoFormatHeading">Códec de vídeo</h3><p>Elige el formato y si quieres codificar con GPU o CPU.</p></div></div>
+      <details class="advanced-settings space-top" id="videoFormatDetails">
+        <summary>Codificación avanzada</summary>
+        <div class="studio-section-heading space-top"><div><h3>Códec de vídeo</h3><p>GPU y CPU indican cómo codifica tu equipo. Cada opción muestra la aceleración de los receptores.</p></div></div>
+        <button class="btn sm" id="screenAutomaticCodec" type="button" aria-pressed="true">Elegir códec automáticamente</button>
         <select id="screenCodecSelect" hidden aria-hidden="true" tabindex="-1"><option value="h264:gpu">H.264 · GPU</option></select>
         <div id="screenCodecPicker"><div class="codec-choice-grid" id="screenCodecOptions" role="group" aria-label="Códec y procesamiento"></div></div>
         <p class="inline-help" id="screenNativeStatus">Consultando los codificadores disponibles…</p>
@@ -370,8 +455,7 @@
           <label><input type="checkbox" id="androidRemoteScreenCapture"> Compartir toda la pantalla para permitir solicitudes de control remoto</label>
           <button class="btn sm" type="button" id="androidRemoteAccessibility">Configurar accesibilidad en Android</button>
         </div>
-        <p class="inline-help" id="screenCodecCompatibility" role="status">La compatibilidad de los participantes está en la tabla de estos ajustes.</p>
-      </section>
+        <p class="inline-help" id="screenCodecCompatibility"></p>
       <details class="advanced-settings space-top" id="videoEncodingDetails"><summary>Afinar la codificación</summary><p class="inline-help">Escoge un preset y revisa sus valores antes de aplicar los cambios.</p>
       <div class="field space-top" id="screenEncoderField" hidden><label for="screenEncoderSelect" id="screenEncoderLabel">Codificador que produce ese formato</label>
           <select class="select" id="screenEncoderSelect"></select>
@@ -401,80 +485,79 @@
       </div>
       </details>
 
-      <details class="advanced-settings space-top"><summary>Decodificación en este dispositivo</summary>
-        <div class="field space-top"><label for="screenDecoderAccelerationSelect">Procesamiento de los vídeos que ves</label>
-          <select class="select" id="screenDecoderAccelerationSelect"><option value="auto">Automático · hardware → software</option><option value="hardware">Solo hardware</option><option value="software">Solo software FFmpeg</option></select>
-          <p class="inline-help" id="screenDecoderHelp" role="status">El modo real se confirma con los fotogramas recibidos. «Solo hardware» muestra un error si el dispositivo no puede decodificar el perfil.</p>
-        </div>
       </details>
-
-
-      <details class="media-block" open><summary>Latencia de recepción</summary><div class="form-grid">
-        <div class="field"><label for="nativePlaybackPreset">Uso</label><select class="select" id="nativePlaybackPreset"><option value="0">Juego / conversación · inmediato</option><option value="80">Película · 80 ms</option><option value="custom">Personalizado</option></select></div>
-        <div class="field"><label for="nativePlaybackBuffer">Buffer de reproducción (ms)</label><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="250" value="0"></div>
-        <div class="field"><label for="nativePlaybackFrames">Máximo de paquetes en espera</label><input class="input" id="nativePlaybackFrames" type="number" min="2" max="32" value="4"></div>
-      </div><p class="inline-help">0 ms presenta lo recibido inmediatamente. Un buffer mayor programa la presentación usando las marcas de tiempo del vídeo. La cola tiene un límite adicional de 16 MiB; al saturarse espera un fotograma clave para recuperarse.</p></details>
-      <details class="media-block"><summary>Diagnóstico del motor seleccionado</summary><p class="inline-help">Windows prueba los codificadores con vídeo sintético. Android consulta los componentes MediaCodec y valida su apertura al compartir. La recepción se comprueba decodificando muestras reales a 640×360. Estas pruebas no garantizan el rendimiento del perfil final.</p><div class="table-wrap"><table class="data-table media-capabilities"><thead><tr><th>Códec</th><th id="mediaGpuColumn">GPU</th><th id="mediaCpuColumn">CPU</th><th id="mediaBrowserColumn">Motor nativo</th><th>Recibir en este dispositivo</th></tr></thead><tbody id="mediaCodecMatrix"></tbody></table></div><p class="inline-help">H.264 prioriza interoperabilidad. HEVC, VP9 y AV1 ofrecen alternativas de compresión; compara su rendimiento con tu contenido. El perfil exacto se negocia con los receptores al iniciar.</p></details>
-      <div class="opus-specs-grid space-top">
-        <div class="opus-spec-item">
-          <label>Formatos disponibles</label>
-          <strong id="modalHwAccelStatus">Comprobando…</strong>
-        </div>
-        <div class="opus-spec-item">
-          <label>FPS de la captura</label>
-          <strong id="modalEffectiveFps">Se informa al compartir</strong>
-        </div>
-        <div class="opus-spec-item">
-          <label>Consumo de datos</label>
-          <strong>Preferencia estable</strong>
-        </div>
-      </div>
-
-      <p class="inline-help space-top">
-        La calidad disponible depende de tu equipo, de la conexión y de los participantes. Si una opción no es compatible, te indicaremos el motivo.
-      </p>
+      <details class="media-block"><summary>Diagnóstico de vídeo</summary>
+        <h3 class="space-top">Este dispositivo</h3>
+        <div class="media-detection"><span id="mediaDetectionStatus" role="status">Consultando el equipo…</span><button class="btn sm" id="refreshMediaCapabilitiesBtn" type="button">Volver a detectar</button></div>
+        <div class="table-wrap"><table class="data-table media-capabilities"><thead><tr><th>Códec</th><th id="mediaGpuColumn">GPU</th><th id="mediaCpuColumn">CPU</th><th id="mediaBrowserColumn">Motor nativo</th><th>Recibir en este dispositivo</th></tr></thead><tbody id="mediaCodecMatrix"></tbody></table></div>
+        <h3 class="space-top">Participantes</h3>
+        <p class="inline-help">La comprobación básica usa una muestra de 640×360. El rendimiento del perfil seleccionado se comprueba durante la reproducción.</p>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Participante</th><th>H.264</th><th>HEVC</th><th>VP9</th><th>AV1</th></tr></thead><tbody id="nativeDecoderMatrix"></tbody></table></div>
+      </details>
           </section>
 
     </div>
     <div class="modal-foot">
-      <button class="btn primary" id="saveScreenModalBtn">Aplicar ajustes de vídeo</button>
+      <p id="screenQualitySaveStatus" class="inline-help" role="status"></p>
+      <button class="btn primary" id="saveScreenModalBtn" type="button">Guardar para la próxima vez</button>
+      <button class="btn primary" id="applyScreenModalBtn" type="button" hidden>Aplicar a esta transmisión</button>
     </div>
   </div>
 </div>
 
 <div id="screenNativeCaptureModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="screenNativeCaptureTitle">
   <div class="modal-card capture-picker">
-    <div class="modal-head"><div><span class="eyebrow">COMPARTIR PANTALLA</span><h2 id="screenNativeCaptureTitle">Elige qué quieres compartir</h2><p>Busca una pantalla o ventana y comprueba su imagen antes de transmitir.</p></div>
+    <div class="modal-head"><h2 id="screenNativeCaptureTitle">Compartir pantalla o ventana</h2>
       <button class="btn ghost" id="screenNativeCaptureCancel">Cancelar</button></div>
     <div class="modal-body">
       <div class="capture-picker-toolbar">
         <label class="field" for="screenCaptureSearch">Buscar por nombre
-          <input class="input" id="screenCaptureSearch" type="search" placeholder="Pantalla, navegador, aplicación…" autocomplete="off" data-dialog-autofocus aria-controls="screenCaptureGallery"></label>
-        <button class="btn" id="screenCaptureRefresh">Actualizar fuentes</button>
+          <input class="input" id="screenCaptureSearch" type="search" placeholder="Pantalla o ventana" autocomplete="off" data-dialog-autofocus aria-controls="screenCaptureGallery"></label>
+        <button class="btn" id="screenCaptureRefresh" aria-label="Actualizar fuentes">Actualizar</button>
       </div>
       <div class="toolbar" aria-label="Filtrar fuentes">
         <button class="btn" id="screenCaptureAll">Todas</button><button class="btn" id="screenCaptureDisplays">Pantallas</button><button class="btn" id="screenCaptureWindows">Ventanas</button>
       </div>
-      <p class="capture-keyboard-help"><span id="screenCaptureResults" role="status"></span><span>Escribe para buscar · ↑ ↓ ← → moverse · Enter elegir · Esc cancelar</span></p>
-      <div class="capture-picker-layout space-top">
+      <p class="capture-keyboard-help"><span id="screenCaptureResults" role="status"></span><span>Flechas para recorrer las fuentes · Enter para compartir</span></p>
+      <div class="capture-picker-layout">
         <div class="capture-gallery" id="screenCaptureGallery" role="listbox" aria-label="Fuentes de captura"></div>
         <aside class="capture-selected" aria-label="Fuente seleccionada">
-          <h3>Fuente seleccionada</h3><img id="screenCapturePreview" alt="Vista previa de la fuente seleccionada">
+          <div class="capture-preview-frame"><img id="screenCapturePreview" alt="Vista previa de la fuente seleccionada"></div>
           <p id="screenCaptureSelection" role="status">Selecciona una pantalla o ventana.</p>
-          <div class="capture-encoding"><span class="eyebrow">CONFIGURACIÓN DE ENVÍO</span><strong id="screenCaptureEncodingSummary"></strong><button class="btn" id="screenCaptureEncodingBtn" type="button">Configurar codificación</button></div>
-          <p class="inline-help">La vista previa se actualiza mientras eliges. Las ventanas minimizadas o protegidas pueden no estar disponibles. El navegador ofrece su propio selector para capturar también audio del sistema.</p>
         </aside>
+          <section class="capture-encoding" id="screenCaptureQuality" aria-label="Calidad de la transmisión">
+            <label class="field capture-content">Modo de calidad<select class="select" id="screenCaptureContentSelect"><option value="auto">Automática</option><option value="detail">Manual · nitidez</option><option value="motion">Manual · fluidez</option></select></label>
+            <div class="screen-quality-controls">
+              <label class="field">Resolución máxima<select class="select" id="screenCaptureResolutionSelect"></select></label>
+              <label class="field">FPS objetivo<select class="select" id="screenCaptureFpsSelect"></select></label>
+            </div>
+            <div data-screen-quality="picker"></div>
+            <p id="screenCaptureEncodingSummary" class="inline-help"></p><button class="btn" id="screenCaptureEncodingBtn" type="button">Configurar codificación</button>
+          </section>
       </div>
     </div>
     <div class="modal-foot">
       <button class="btn" id="screenNativeCaptureWeb">Elegir con el navegador</button>
-      <button class="btn primary" id="screenNativeCaptureStart" disabled>Compartir fuente seleccionada</button>
+      <button class="btn" id="screenCaptureQualityJump" type="button" aria-controls="screenCaptureQuality" aria-label="Ir a los ajustes de calidad">Calidad</button>
+      <button class="btn primary" id="screenNativeCaptureStart" disabled>Compartir</button>
     </div>
   </div>
 </div>
+<template id="screenQualitySummary">
+  <div class="screen-quality-summary">
+    <dl>
+      <div><dt>Tu selección</dt><dd data-quality-selected></dd></div>
+      <div><dt>Recomendado para esta llamada</dt><dd data-quality-recommended>Cargando capacidades…</dd></div>
+      <div data-quality-output hidden><dt>Envío actual</dt><dd></dd></div>
+    </dl>
+    <button class="btn sm" type="button" data-quality-apply hidden>Usar recomendación</button>
+    <p class="inline-help" data-quality-message role="status"></p>
+    <details data-quality-people hidden><summary>Por destinatario</summary><ul></ul></details>
+  </div>
+</template>
 <div id="avatarCropModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle">
 <div class="modal-card avatar-crop-dialog">
-<div class="modal-head"><div><span class="eyebrow">TU FOTO DE PERFIL</span><h2 id="avatarCropTitle">Hazla tuya</h2><p>Arrastra la imagen y ajusta el encuadre.</p></div><button class="btn ghost" id="avatarCropClose" type="button" aria-label="Cancelar recorte">×</button></div>
+<div class="modal-head"><div><h2 id="avatarCropTitle">Recortar foto de perfil</h2><p>Arrastra la imagen y ajusta el encuadre.</p></div><button class="btn ghost" id="avatarCropClose" type="button" aria-label="Cancelar recorte">×</button></div>
 <div class="modal-body avatar-crop-body">
 <div class="avatar-crop-stage"><canvas id="avatarCropCanvas" width="512" height="512" tabindex="0" aria-label="Encuadre cuadrado. Arrastra para mover la foto o utiliza las flechas del teclado."></canvas><div class="avatar-crop-guides" aria-hidden="true"></div></div>
 <div class="avatar-crop-tools"><label for="avatarCropZoom">Zoom <output id="avatarCropZoomValue">100 %</output></label><input id="avatarCropZoom" type="range" min="1" max="4" step="0.01" value="1"><div class="toolbar"><button class="btn sm" id="avatarCropRotate" type="button">Girar 90°</button><button class="btn sm" id="avatarCropReset" type="button">Centrar</button></div></div>
@@ -489,7 +572,7 @@
 </div>
 <div class="modal-foot"><button class="btn" id="avatarCropCancel" type="button">Cancelar</button><button class="btn accent" id="avatarCropSave" type="button">Guardar foto</button></div>
 </div></div>
-<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="add-contact-heading"><h2 id="addContactTitle">Añadir contacto</h2><button class="btn" id="closeAddContact" type="button" autofocus>Cerrar</button></div><div class="invitation-content" id="connectArea"><section class="section connect-card" id="invitationShare" hidden><div class="section-body"><div id="invitationProfile"></div><p>Envía tu invitación a alguien que conozcas para que pueda encontrarte.</p><button class="btn primary" id="shareInvitationBtn" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0) scale(.9)"/></svg>Copiar invitación</button><span class="inline-help" id="invitationHint">Preparando invitación…</span><div class="field space-top" id="invitationManualCopy" hidden><label for="invitationCopyValue">Copia esta invitación manualmente</label><textarea class="input" id="invitationCopyValue" readonly rows="3"></textarea></div></div></section>
+<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="add-contact-heading"><h2 id="addContactTitle">Añadir contacto</h2><button class="btn" id="closeAddContact" type="button" autofocus>Cerrar</button></div><div class="invitation-content" id="connectArea"><section class="section connect-card" id="invitationShare" hidden><div class="section-body"><div id="invitationProfile"></div><p>Envía tu invitación a alguien que conozcas para que pueda encontrarte.</p><button class="btn primary" id="shareInvitationBtn" disabled><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-copy"/></svg>Copiar invitación</button><span class="inline-help" id="invitationHint" role="status">Preparando invitación…</span><div class="field space-top" id="invitationManualCopy" hidden><label for="invitationCopyValue">Copia esta invitación manualmente</label><textarea class="input mono" id="invitationCopyValue" readonly rows="3"></textarea></div></div></section>
 <section class="section connect-card" id="invitationReceive" hidden><div class="section-body"><p>Pega el código que te han enviado. Busca su dispositivo y revisa su identidad antes de permitir mensajes. Las llamadas y la red privada tienen permisos propios.</p><label class="invitation-label" for="tokenInput">Código o enlace de invitación</label><div class="manual-connect"><input class="input" id="tokenInput" placeholder="Código QP://…" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn" id="pasteClipboardBtn" type="button">Pegar</button></div><div class="connect-footer"><button class="btn primary" id="connectTokenBtn">Buscar contacto</button><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><span id="connectFeedback" class="inline-help" role="status"></span><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div></div></section></div>
 </dialog>
 <dialog id="mobileToolsDialog" class="permission-dialog mobile-tools-dialog" aria-labelledby="mobileToolsTitle">
