@@ -9,9 +9,7 @@ using QuicPunch.Helpers;
 using QuicNet.Protocols;
 using QuicNet.Settings;
 using QuicNet.WebUi;
-using QuicNet.Watch.Protocols;
-using QuicNet.Watch.Services;
-using QuicNet.Watch.Web;
+using QuicNet.Watch;
 using QuicNet.Vpn;
 using QuicPunch.Vpn.Broker;
 
@@ -22,6 +20,26 @@ internal static class Program
     [STAThread]
     private static async Task Main(string[] args)
     {
+        if (args is ["--version", TemporaryDesktopSession.LaunchArgument])
+        {
+            Console.WriteLine("quicnet-temporary-v1");
+            return;
+        }
+        if (args is [TemporaryDesktopSession.LaunchArgument])
+        {
+            Environment.ExitCode = await TemporaryDesktopSession.RunAsync();
+            return;
+        }
+        bool temporary = args is [TemporaryDesktopSession.ChildArgument, _];
+        if (temporary)
+        {
+            TemporaryDesktopSession.ConfigureChild(args[1]);
+            args = [];
+        }
+        MsQuicNativeLoader.EnsureLoaded();
+        if (!temporary)
+            Diagnostics.CoreErrorReporter.Start(QuicPunch.QuicPunch.AppDataPath, typeof(Program).Assembly);
+        QuicNet.Video.X11RemoteInput.InitializeThreads();
         AppDomain.CurrentDomain.UnhandledException += (s, e) =>
         {
             Console.WriteLine($"[FATAL UNHANDLED EXCEPTION] {e.ExceptionObject}");
@@ -35,6 +53,21 @@ internal static class Program
         if (args.FirstOrDefault() == "--vpn-broker-service")
         {
             WindowsBrokerService.Run(args.Length > 1 ? args[1] : VpnBrokerConfiguration.DefaultPath);
+            return;
+        }
+        if (args.FirstOrDefault() == "--disk-host-service")
+        {
+            WindowsBrokerService.RunService("QuicNetDiskHost", VirtualDiskHost.RunAsync);
+            return;
+        }
+        if (args.FirstOrDefault() == "--disk-host")
+        {
+            using var diskStop = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; diskStop.Cancel(); };
+            using var termination = OperatingSystem.IsLinux() ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; diskStop.Cancel(); }) : null;
+            try { await VirtualDiskHost.RunAsync(diskStop.Token); }
+            catch (OperationCanceledException) when (diskStop.IsCancellationRequested) { }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
             return;
         }
         if (args.FirstOrDefault() == "--vpn-broker")
@@ -51,8 +84,10 @@ internal static class Program
         if (args.FirstOrDefault() == "--release-smoke-test") { await ReleaseSmokeTest.RunAsync(); return; }
         if (args.FirstOrDefault() == "--version" && args.Contains("--channel")) { Console.WriteLine(QuicNet.Updates.ReleaseIdentity.Channel); return; }
         if (args.FirstOrDefault() == "--version") { Console.WriteLine($"{QuicNet.Updates.ReleaseIdentity.Version} ({QuicNet.Updates.ReleaseIdentity.Build}) AOT={!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported}"); return; }
-        string? updateHealth = args.Length == 2 && args[0] == "--update-health" ? args[1] : null;
-        if (updateHealth != null) args = [];
+        string? updateHealth = args.Length >= 2 && args[0] == "--update-health" ? args[1] : null;
+        if (updateHealth != null) args = args[2..];
+        bool browserMode = args.Contains("--browser", StringComparer.Ordinal);
+        if (browserMode) args = args.Where(arg => arg != "--browser").ToArray();
         Console.OutputEncoding = Encoding.UTF8;
         bool startup = args.FirstOrDefault() == "--startup";
         if (startup) args = [];
@@ -67,12 +102,8 @@ internal static class Program
             return;
         }
 
-        TryRegisterProtocolHandler();
+        if (!temporary) TryRegisterProtocolHandler();
 
-        string preferencesPath = Path.Combine(QuicPunch.QuicPunch.AppDataPath, "ui-settings.json");
-        var preferencesStore = new AppPreferencesStore(preferencesPath);
-        AppPreferences preferences = preferencesStore.Snapshot();
-        if (startup && !preferences.StartWithSystem) return;
         Directory.CreateDirectory(QuicPunch.QuicPunch.AppDataPath);
         FileStream instance;
         string instanceUrl = Path.Combine(QuicPunch.QuicPunch.AppDataPath, "desktop-url.txt");
@@ -89,97 +120,124 @@ internal static class Program
         }
         using var instanceLock = instance;
 
+        var preferencesStore = AppPreferencesStore.OpenForApp(QuicPunch.QuicPunch.AppDataPath);
+        if (temporary)
+            preferencesStore.Update(p => p.RouterPortMappingMode = QuicPunch.Discovery.PortMapping.RouterPortMappingMode.Disabled);
+        Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
+        AppPreferences preferences = preferencesStore.Snapshot();
+        if (startup && (!preferences.OnboardingCompleted || !preferences.StartWithSystem)) return;
+
         using var cts = new CancellationTokenSource();
-        var qcc = new QuicPunch.QuicPunch(cts, null, null)
+        ConsoleCancelEventHandler cancelSession = (_, e) => { e.Cancel = true; cts.Cancel(); };
+        if (temporary) Console.CancelKeyPress += cancelSession;
+        using var terminationRegistration = temporary && OperatingSystem.IsLinux()
+            ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; cts.Cancel(); })
+            : null;
+        var qcc = new QuicPunch.QuicPunch(cts.Token, updateIpReputationOnlyWithWan: true)
         {
             SharePeers = true,
-            WanEnabled = preferences.WanEnabled
+            WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled
         };
-        LocalUserProfile.Apply(qcc, preferences);
-        qcc.Discovery.WanNostrDiscoveryEnabled = preferences.WanNostrDiscoveryEnabled;
-        qcc.Discovery.TorNostrDiscoveryEnabled = preferences.TorNostrDiscoveryEnabled;
+        qcc.ReputationFilter!.ReputationBlockingEnabled = preferences.ReputationBlockingEnabled;
+        qcc.PortMappingMode = preferences.RouterPortMappingMode;
+        if (temporary)
+            qcc.DefaultTorRuntimeOptions = new()
+            {
+                InstallDirectory = Path.Combine(qcc.NodeAppDataPath, "tor-runtime"),
+                DataDirectory = Path.Combine(qcc.NodeAppDataPath, "tor-data")
+            };
+        else
+            _ = DesktopUpdateIdle.ObserveStunActivityAsync(qcc, cts.Token);
 
         QuicPunch.QuicPunch.EnableLogging = true;
         QuicPunch.QuicPunch.LogHandler = msg => { Console.WriteLine(msg); WebUiServer.LogEvent(msg); };
         QuicPunch.QuicPunch.ErrorHandler = msg => { Console.Error.WriteLine(msg); WebUiServer.LogEvent(msg); };
 
-        await qcc.Discovery.SetWanPeerDiscoveryEnabledAsync(preferences.WanNostrDiscoveryEnabled, cts.Token);
-        await qcc.Discovery.SetTorPeerDiscoveryEnabledAsync(preferences.TorNostrDiscoveryEnabled, cts.Token);
-        await qcc.StartAsync(cts.Token);
+        Task StartNodeAsync(AppPreferences selected)
+        {
+            LocalUserProfile.Apply(qcc, selected);
+            qcc.WanEnabled = selected.WanEnabled;
+            qcc.Discovery.WanNostrDiscoveryEnabled = selected.WanNostrDiscoveryEnabled;
+            qcc.Discovery.TorNostrDiscoveryEnabled = selected.TorNostrDiscoveryEnabled;
+            return qcc.StartAsync(cts.Token);
+        }
+        if (preferences.OnboardingCompleted) await StartNodeAsync(preferences);
 
-        var lanHandler = new VirtualLanHandler();
-        if (preferences.LanAutoAssign)
-            lanHandler.ConfigureAutoAssignment(qcc.CertManager.CertPublicHash, qcc.PoolId);
-        else if (!lanHandler.ConfigureManualAddress(preferences.LanIp, preferences.LanSubnetMask))
-            lanHandler.ConfigureAutoAssignment(qcc.CertManager.CertPublicHash, qcc.PoolId);
-        lanHandler.SetMtu(preferences.LanMtu);
-        using var vpnStore = new VpnConfigurationStore(Path.Combine(qcc.NodeAppDataPath, "vpn.json"), new VpnConfiguration {
-            Enabled = preferences.LanEnabled, AutoAssign = preferences.LanAutoAssign,
-            LocalAddress = lanHandler.LocalIp.ToString(), SubnetMask = lanHandler.SubnetMask, Mtu = lanHandler.Mtu });
-        await using var vpnController = new VpnController(qcc, lanHandler, vpnStore, cts.Token);
+        var lanHandler = temporary ? null : new VirtualLanHandler();
+        using var vpnStore = lanHandler == null ? null : ConfigureVpn(lanHandler, qcc, preferences);
+        await using var vpnController = lanHandler == null || vpnStore == null ? null
+            : new VpnController(qcc, lanHandler, vpnStore, cts.Token, () => qcc.IsStarted);
 
         var chatHandler = new ChatHandler();
         using var voiceCallHandler = new VoiceCallHandler(qcc);
         using var speedTestHandler = new SpeedTestHandler();
-        using var watchControlHandler = new WatchControlHandler();
-        using var watchMediaHandler = new MediaTransferHandler();
 
         qcc.RegisterProtocol(chatHandler);
         qcc.RegisterProtocol(voiceCallHandler);
+        qcc.RegisterProtocol(voiceCallHandler.VirtualDevices);
         qcc.RegisterProtocol(speedTestHandler);
-        qcc.RegisterProtocol(lanHandler);
-        qcc.RegisterProtocol(watchControlHandler);
-        qcc.RegisterProtocol(watchMediaHandler);
+        if (lanHandler != null) qcc.RegisterProtocol(lanHandler);
 
-        using var watchLibrary = new MediaLibrary(watchMediaHandler, Path.Combine(qcc.NodeAppDataPath, "watch-media-cache"));
-        var watchRooms = new RoomCoordinator(watchControlHandler, watchLibrary, qcc.CurrentPeer?.Id
-            ?? throw new InvalidOperationException("The local peer identity is unavailable."));
-        var watchConnector = new PeerConnector(qcc, watchControlHandler, watchMediaHandler, cts.Token);
-        await using var watchWeb = new WatchWebServer(qcc, watchControlHandler, watchMediaHandler, watchLibrary, watchRooms, watchConnector, cts);
+        await using var watch = temporary ? null : new WatchApplication(qcc, cts);
+        var watchWeb = watch?.Web;
 
-        var webUi = new WebUiServer(qcc, chatHandler, lanHandler, voiceCallHandler, speedTestHandler, preferencesStore, cts, watchWeb);
-        using var updater = new QuicNet.Updates.AutoUpdateService(qcc.NodeAppDataPath, OperatingSystem.IsLinux() ? "linux-x64" : "win-x64",
-            WindowsAutoUpdate.InstallAsync, getIdleTime: DesktopUpdateIdle.GetIdleTime);
+        var webUi = new WebUiServer(qcc, chatHandler, lanHandler, voiceCallHandler, speedTestHandler, preferencesStore, cts, watchWeb,
+            startAfterOnboarding: StartNodeAsync, temporary: temporary);
+        var zoneWorkspace = vpnController == null ? null : new VpnZoneWorkspace(qcc, () => vpnController.Configuration, vpnController.Compile,
+            QuicPunch.Vpn.Routing.VpnRouteManager.ReadSystemPrefixes);
+        await using var zoneProtocol = zoneWorkspace == null ? null : new VpnZoneProtocol(qcc, zoneWorkspace, cts.Token);
+        if (zoneWorkspace != null && vpnController != null)
+        {
+            zoneWorkspace.PrimaryView = vpnController.GetPrimaryZone;
+            zoneWorkspace.EditPrimary = vpnController.EditPrimaryZone;
+            webUi.SetVpnZones(zoneWorkspace);
+        }
+        using var updater = temporary ? null : new QuicNet.Updates.AutoUpdateService(qcc.NodeAppDataPath, OperatingSystem.IsLinux() ? "linux-x64" : "win-x64",
+            WindowsAutoUpdate.InstallAsync, getIdleTime: DesktopUpdateIdle.GetIdleTime,
+            canStartAutomaticInstallation: System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? _ => false : null,
+            manualInstallationMessage: "Esta compilación de desarrollo no se actualiza automáticamente. Descarga y abre la versión de escritorio desde https://cdn.gato.ovh/QuicNet/.",
+            executablePath: OperatingSystem.IsLinux() ? Environment.ProcessPath : null,
+            userInstaller: WindowsAutoUpdate.CanInstallForUser ? WindowsAutoUpdate.InstallForUserAsync : null);
         webUi.Updates = updater;
         webUi.Start();
-        File.WriteAllText(instanceUrl, webUi.Url);
-        using var appPlatform = new DesktopAppPlatform(webUi.Url, qcc.NodeAppDataPath, cts);
+        using var appPlatform = temporary ? null : new DesktopAppPlatform(qcc.NodeAppDataPath, cts);
         webUi.AppPlatform = appPlatform;
-        try { if (appPlatform.StartupSupported) appPlatform.SetStartWithSystem(preferencesStore.Snapshot().StartWithSystem); }
+        try { if (preferences.OnboardingCompleted && appPlatform?.StartupSupported == true) appPlatform.SetStartWithSystem(preferences.StartWithSystem); }
         catch (Exception ex) { WebUiServer.LogEvent("No se pudo aplicar el inicio automático: " + ex.Message); }
-        if (updateHealth != null) File.WriteAllText(updateHealth, "ready");
-        updater.Start(cts.Token);
-        DesktopWindowManager.ShowWindow(webUi.Url, qcc.NodeAppDataPath, cts, watchWeb,
-            () => preferencesStore.Snapshot().RunInBackground, startup && preferences.RunInBackground,
-            open => appPlatform.OpenWindow = open);
-
-        if (preferences.TorEnabled)
+        File.WriteAllText(instanceUrl, webUi.Url);
+        updater?.Start(cts.Token);
+        if (updateHealth != null && updater != null) webUi.ArmUpdateStartup(() =>
         {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    WebUiServer.LogEvent("[TOR] Restoring Tor from the previous session...");
-                    await qcc.StartTorAsync(preferences.TorVirtualPort, cancellationToken: cts.Token);
-                    WebUiServer.LogEvent($"[TOR] Hidden service ready at {qcc.TorOnionAddress}");
-                }
-                catch (Exception ex)
-                {
-                    WebUiServer.LogEvent($"[TOR] Automatic startup failed: {ex.Message}");
-                }
-            });
-        }
-
-        string myToken = qcc.GetToken();
-        Console.WriteLine($"Your public endpoints: {string.Join(", ", qcc.CurrentPeer?.Addresses ?? [])}\n");
-        if (string.IsNullOrEmpty(myToken))
+            File.WriteAllText(updateHealth, "ready");
+            updater.ReportDesktopStartup();
+        });
+        if (browserMode)
         {
-            Console.WriteLine("Your WAN token is not available yet. Start WAN or wait for endpoint discovery.\n");
+            appPlatform?.SetWindowOpener(route => DesktopWindowManager.OpenBrowser(
+                route == null ? webUi.Url : new Uri(new Uri(webUi.Url), route).AbsoluteUri));
+            DesktopWindowManager.OpenBrowser(webUi.Url);
         }
         else
+            DesktopWindowManager.ShowWindow(webUi.Url, qcc.NodeAppDataPath, cts, watchWeb,
+                () => !temporary && preferencesStore.Snapshot().RunInBackground, startup && preferences.RunInBackground,
+                appPlatform == null ? null : appPlatform.SetWindowOpener,
+                setFfmpegPicker: picker => webUi.FfmpegExecutablePicker = picker, temporary: temporary);
+
+        if (preferences.OnboardingCompleted) _ = webUi.RestoreTorAsync();
+
+        if (preferences.OnboardingCompleted)
         {
-            Console.WriteLine($"Your token: {myToken}\n");
-            Console.WriteLine($"Share this URI for quick connection: qp://{myToken}\n");
+            string myToken = qcc.GetToken();
+            Console.WriteLine($"Your public endpoints: {string.Join(", ", qcc.CurrentPeer?.Addresses ?? [])}\n");
+            if (string.IsNullOrEmpty(myToken))
+            {
+                Console.WriteLine("Your WAN token is not available yet. Start WAN or wait for endpoint discovery.\n");
+            }
+            else
+            {
+                Console.WriteLine($"Your token: {myToken}\n");
+                Console.WriteLine($"Share this URI for quick connection: qp://{myToken}\n");
+            }
         }
 
         qcc.OnPeerAvailable += peer => Console.WriteLine($"Peer available: {peer.Name}");
@@ -188,6 +246,11 @@ internal static class Program
         {
             try
             {
+                if (!qcc.IsStarted)
+                {
+                    await Task.Delay(1000, cts.Token).ConfigureAwait(false);
+                    continue;
+                }
                 Console.WriteLine("\nSelect a trusted peer to open an application, or use the web console.");
                 Console.WriteLine("0: Enter token manually");
                 var trustedPeers = qcc.AvailablePeers.Values.Where(qcc.IsTrustedPeer).ToArray();
@@ -244,24 +307,34 @@ internal static class Program
             catch (OperationCanceledException) when (cts.Token.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
+                Diagnostics.CoreErrorReporter.Report("Consola de escritorio", ex);
                 Console.WriteLine($"Console loop error: {ex.Message}");
                 try { await Task.Delay(1000, cts.Token); } catch (OperationCanceledException) { break; }
             }
         }
 
         try { webUi.Stop(); } catch { }
-        try { await vpnController.DisposeAsync(); } catch { }
+        try { if (vpnController != null) await vpnController.DisposeAsync(); } catch { }
         try { await qcc.DisposeAsync(); } catch { }
-        try { await watchWeb.DisposeAsync(); } catch { }
-        try { watchLibrary.Dispose(); } catch { }
-        try { watchControlHandler.Dispose(); } catch { }
-        try { watchMediaHandler.Dispose(); } catch { }
-        try { lanHandler.Dispose(); } catch { }
-        Environment.Exit(0);
+        try { if (watch != null) await watch.DisposeAsync(); } catch { }
+        try { lanHandler?.Dispose(); } catch { }
+        if (temporary) Console.CancelKeyPress -= cancelSession;
+        Environment.Exit(temporary ? Environment.ExitCode : 0);
     }
 
-    private static void TryRegisterProtocolHandler()
+    private static VpnConfigurationStore ConfigureVpn(VirtualLanHandler lanHandler, QuicPunch.QuicPunch qcc, AppPreferences preferences)
     {
+        if (preferences.LanAutoAssign || !lanHandler.ConfigureManualAddress(preferences.LanIp, preferences.LanSubnetMask))
+            lanHandler.ConfigureAutoAssignment(qcc.CertManager.CertPublicHash, qcc.PoolId);
+        lanHandler.SetMtu(preferences.LanMtu);
+        return new VpnConfigurationStore(Path.Combine(qcc.NodeAppDataPath, "vpn.json"), new VpnConfiguration {
+            Enabled = preferences.LanEnabled, AutoAssign = preferences.LanAutoAssign,
+            LocalAddress = lanHandler.LocalIp.ToString(), SubnetMask = lanHandler.SubnetMask, Mtu = lanHandler.Mtu });
+    }
+
+    internal static void TryRegisterProtocolHandler()
+    {
+        if (DesktopIntegration.IsDevelopmentBuild) return;
         const string scheme = "qp";
         string exe = Environment.ProcessPath ?? Assembly.GetExecutingAssembly().Location;
 
@@ -298,6 +371,7 @@ internal static class Program
             }
             catch (Exception ex)
             {
+                Diagnostics.CoreErrorReporter.Report("Registrar protocolo de Windows", ex);
                 Console.Error.WriteLine($"Protocol setup failed: {ex.Message}");
             }
         }
