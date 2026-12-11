@@ -36,9 +36,9 @@ dotnet run --project QuicPunch.NativeBuilder -c Release
 
 The RID defaults to the current x64 host. It can be explicit with `-- --rid win-x64` or `-- --rid linux-x64`. Native linking is platform-specific, so each RID is built on its matching OS. The `Native MsQuic PQC` workflow builds both from the same project and publishes separate workflow artifacts.
 
-On Windows the temporary checkout lives under the short `NativeBuild/` directory because OpenSSL's Perl-generated build paths can otherwise exceed legacy `MAX_PATH` limits. Linux uses `.artifacts/native-builder/`. Both caches are ignored by git.
+Windows uses a short directory under `C:\qp_nb` because OpenSSL's Perl-generated build paths can exceed legacy `MAX_PATH` limits. Linux uses `.artifacts/native-builder/` or `QUICNET_NATIVE_BUILD_CACHE`. The source cache is keyed by the MsQuic and OpenSSL commits.
 
-The lock file pins MsQuic commit `80a065112426bce68c1da42d026478d3e40fd45e`, whose OpenSSL submodule was `3.5.9-dev` when verified. The builder clones all submodules, applies [`QuicPunch.NativeBuilder/msquic-openssl-pqc.patch`](../../QuicPunch.NativeBuilder/msquic-openssl-pqc.patch), builds the OpenSSL TLS backend, verifies `ML-KEM-768` and `X25519MLKEM768`, checks that OpenSSL is statically linked into MsQuic, and copies the result under `QuicPunch/runtimes/<rid>/native/`.
+The lock pins MsQuic development commit [`d9c91241`](https://github.com/microsoft/msquic/commit/d9c912419f6e80f2ace5e8aa64ac2fd7fd831e9d), a descendant of the previous 2.7 development pin. The TLS backend independently pins the final [OpenSSL 3.5.9 LTS](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9). The builder applies the local PQC, ACK Frequency and callback patches, verifies the hybrid TLS groups and static OpenSSL linkage, and records source and binary hashes in `native-provenance.json`. Android uses the same source preparation and verifies an ABI-specific manifest at packaging time.
 
 Both generated libraries are deliberately ignored by git. Rebuild them locally or in a trusted release pipeline; do not commit them.
 
@@ -57,4 +57,4 @@ dotnet build .\QuicPunch.slnx -c Release
 
 The handshake test checks that only the application-local `msquic.dll` is loaded and reads `QUIC_HANDSHAKE_INFO.TlsGroup` from the client connection. Success reports IANA TLS NamedGroup `4588`, `X25519MLKEM768`. A single endpoint is sufficient to identify the shared TLS group; MsQuic may release the accepted server connection's TLS context before the application can query it.
 
-The first verified build produced MsQuic `2.7.0.0-private`. Its dependency table contained only Windows system DLLs, while the matching OpenSSL CLI reported `OpenSSL 3.5.9-dev` and listed `ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024`, and `X25519MLKEM768`.
+`--test-quic-optimizations` checks the native bridge with pacing and ECN configuration read back on both endpoints. ECN path capability is reported separately from the configuration. XDP activity still requires verification through Windows datapath tracing.

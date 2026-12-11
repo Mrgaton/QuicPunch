@@ -23,6 +23,7 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
     private X509Certificate2? _peerCertificate;
     private readonly ConcurrentDictionary<MsQuicBridgeStream, byte> _streams = new();
     private readonly object _nativeGate = new();
+    private readonly NativeWaitSignal? _connectionSignal;
     private MsQuicBridgeDatagramChannel? _datagramChannel;
     private readonly CategorizedDatagramProtocol _datagrams = new();
 
@@ -31,6 +32,7 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         _context = context;
         _remote = remote;
         _targetHost = targetHost;
+        _connectionSignal = NativeWaitSignal.TryRegister(context, MsQuicBridgeNative.SetConnectionSignal);
     }
 
     /// <param name="peerCertificateHash">SHA3-256 of the peer's public key (PeerInfo.CertHash).</param>
@@ -66,8 +68,11 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         int status;
         // Normalize mapped IPv4 before selecting the native socket family.
         IPAddress address = remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4() : remote.Address;
-        lock (_nativeGate) status = MsQuicBridgeNative.Connect(Context, address.ToString(), (ushort)remote.Port, localPort, _targetHost);
-        if (status != 0) throw new IOException($"MsQuic connection start failed: 0x{status:X8}.");
+        lock (_nativeGate)
+            status = address.IsIPv6LinkLocal
+                ? MsQuicBridgeNative.ConnectScoped(Context, address.GetAddressBytes(), (uint)address.ScopeId, (ushort)remote.Port, localPort, _targetHost)
+                : MsQuicBridgeNative.Connect(Context, address.ToString(), (ushort)remote.Port, localPort, _targetHost);
+        if (status != 0) throw ConnectionFailure("start", status);
     }
 
     public async Task WaitConnectedAsync(CancellationToken token)
@@ -76,8 +81,10 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         {
             token.ThrowIfCancellationRequested();
             int status;
+            Task? changed;
             lock (_nativeGate)
             {
+                changed = _connectionSignal?.WaitTask;
                 status = MsQuicBridgeNative.WaitConnected(Context, 0);
                 if (status == 0 && _datagramChannel == null)
                 {
@@ -93,9 +100,17 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
                 QuicPunchLog.Info($"[QUIC TLS] Group: {tls.NegotiatedTlsGroupName}; cipher: {NegotiatedCipherSuite}");
                 return;
             }
-            if (status != -3) throw new IOException($"MsQuic TLS handshake failed: 0x{status:X8}.");
-            await Task.Delay(10, token).ConfigureAwait(false);
+            if (status != -3) throw ConnectionFailure("establishment", status);
+            await (changed?.WaitAsync(token) ?? Task.Delay(10, token)).ConfigureAwait(false);
         }
+    }
+
+    internal static IOException ConnectionFailure(string stage, int status)
+    {
+        const int windowsUnreachable = unchecked((int)0x800704D0);
+        const int posixUnreachable = 113;
+        string detail = status is windowsUnreachable or posixUnreachable ? "UDP destination unreachable, " : "";
+        return new IOException($"MsQuic connection {stage} failed ({detail}status 0x{status:X8}).");
     }
 
     public EndPoint? LocalEndPoint
@@ -147,10 +162,11 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
     }
     public bool TryGetTelemetry(out QuicConnectionTelemetry telemetry)
     {
-        ulong[] stats = new ulong[21];
+        ulong[] stats = new ulong[30];
         int result;
         lock (_nativeGate) result = _context == 0 ? 0 : MsQuicBridgeNative.GetStats(_context, stats, stats.Length);
         if (result == 0) { telemetry = null!; return false; }
+        bool extended = result >= 2;
         telemetry = new QuicConnectionTelemetry
         {
             RttMs = stats[0] / 1000.0,
@@ -169,6 +185,15 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
             SendCongestionWindow = (uint)stats[13],
             CongestionAlgorithm = stats[20] <= 1 ? (QuicCongestionAlgorithm)stats[20] : null,
             XdpRequested = MsQuicTuner.IsXdpRequested,
+            EcnCapable = extended ? stats[21] != 0 : null,
+            EcnEnabled = extended && stats[22] <= 1 ? stats[22] != 0 : null,
+            SendEcnCongestionCount = extended ? (uint)stats[23] : 0,
+            SendRetransmittablePackets = extended ? stats[24] : 0,
+            SendPersistentCongestionCount = extended ? (uint)stats[25] : 0,
+            CorrelationId = extended ? stats[26] : null,
+            PacingEnabled = extended && stats[27] <= 1 ? stats[27] != 0 : null,
+            GreaseBitNegotiated = extended ? stats[28] != 0 : null,
+            EncryptionOffloaded = extended ? stats[29] != 0 : null,
             SendCongestionCount = (uint)stats[14],
             RecvValidAckFrames = stats[15],
             RecvReorderedPackets = stats[16],
@@ -185,6 +210,7 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         return true;
     }
     public IQuicDatagramChannel? DatagramChannel => _datagramChannel;
+    internal bool UsesNativeReceiveSignals => _connectionSignal != null && _datagramChannel?.UsesNativeReceiveSignal == true;
     internal unsafe bool TryGetNative<T>(uint parameter, out T value) where T : unmanaged
     {
         T data = default; uint length = (uint)sizeof(T);
@@ -261,8 +287,10 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Task? changed;
             lock (_nativeGate)
             {
+                changed = _connectionSignal?.WaitTask;
                 nint stream = MsQuicBridgeNative.AcceptStream(Context, 0);
                 if (stream != 0)
                 {
@@ -273,7 +301,7 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
                 }
                 if (MsQuicBridgeNative.IsStopped(Context) != 0) throw new IOException("MsQuic connection closed.");
             }
-            await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            await (changed?.WaitAsync(cancellationToken) ?? Task.Delay(10, cancellationToken)).ConfigureAwait(false);
         }
     }
 
@@ -288,6 +316,7 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
             context = _context;
             if (context == 0) return;
             _context = 0;
+            _connectionSignal?.Unregister(context, MsQuicBridgeNative.SetConnectionSignal);
             streams = _streams.Keys.ToArray();
         }
         foreach (MsQuicBridgeStream stream in streams) stream.Abort(QuicAbortDirection.Both, 0);
@@ -334,12 +363,14 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
     private readonly QuicStreamType _type;
     private readonly bool _inbound;
     private readonly object _nativeGate = new();
+    private readonly NativeWaitSignal? _readSignal;
     private ushort _priority16 = 0x7fff;
     private int _writeCompletionStarted;
 
     internal MsQuicBridgeStream(MsQuicBridgeTransport owner, nint stream, QuicStreamType type, bool inbound)
     {
         _owner = owner; _stream = stream; _type = type; _inbound = inbound;
+        _readSignal = NativeWaitSignal.TryRegister(stream, MsQuicBridgeNative.SetStreamReadSignal);
     }
 
     public long Id { get { lock (_nativeGate) return (long)MsQuicBridgeNative.StreamId(Handle); } }
@@ -416,20 +447,23 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         if (buffer.Length == 0) return 0;
-        byte[] temp = new byte[buffer.Length];
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             int count;
-            lock (_nativeGate) count = MsQuicBridgeNative.StreamRead(Handle, temp, temp.Length, 0);
+            Task? changed;
+            lock (_nativeGate)
+            {
+                changed = _readSignal?.WaitTask;
+                count = MsQuicBridgeNative.StreamRead(Handle, buffer.Span);
+            }
             if (count == -3)
             {
-                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                await (changed?.WaitAsync(cancellationToken) ?? Task.Delay(5, cancellationToken)).ConfigureAwait(false);
                 continue;
             }
             if (count < 0) throw new IOException($"MsQuic stream read failed: {count}.");
             if (count == 0) _readsClosed.TrySetResult();
-            else temp.AsMemory(0, count).CopyTo(buffer);
             return count;
         }
     }
@@ -463,6 +497,7 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
         lock (_nativeGate)
         {
             nint handle = Interlocked.Exchange(ref _stream, 0);
+            if (handle != 0) _readSignal?.Unregister(handle, MsQuicBridgeNative.SetStreamReadSignal);
             if (handle != 0) MsQuicBridgeNative.StreamClose(handle);
         }
         _readsClosed.TrySetResult(); _writesClosed.TrySetCanceled();
@@ -472,6 +507,55 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
 
     public override ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
     private nint Handle => Volatile.Read(ref _stream) is var value && value != 0 ? value : throw new ObjectDisposedException(nameof(MsQuicBridgeStream));
+}
+
+// Callbacks complete an asynchronous task without entering a managed transport
+// lock. Taking the task before inspecting native state avoids losing arrivals.
+internal sealed class NativeWaitSignal
+{
+    private static int _unavailable;
+    private GCHandle _handle;
+    private TaskCompletionSource? _waiter;
+    internal delegate void Register(nint native, nint notify, nint state);
+
+    internal Task WaitTask =>
+        (Volatile.Read(ref _waiter) ?? CreateWaiter()).Task;
+
+    private TaskCompletionSource CreateWaiter()
+    {
+        var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Interlocked.CompareExchange(ref _waiter, waiter, null) ?? waiter;
+    }
+
+    internal static unsafe NativeWaitSignal? TryRegister(nint native, Register register)
+    {
+        if (Volatile.Read(ref _unavailable) != 0) return null;
+        var signal = new NativeWaitSignal();
+        signal._handle = GCHandle.Alloc(signal);
+        try
+        {
+            register(native, (nint)(delegate* unmanaged<nint, void>)&Notify, GCHandle.ToIntPtr(signal._handle));
+            return signal;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            signal._handle.Free();
+            Volatile.Write(ref _unavailable, 1);
+            return null;
+        }
+    }
+
+    internal void Unregister(nint native, Register register)
+    {
+        register(native, 0, 0);
+        _handle.Free();
+        Signal();
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Notify(nint state) => ((NativeWaitSignal)GCHandle.FromIntPtr(state).Target!).Signal();
+
+    private void Signal() => Interlocked.Exchange(ref _waiter, null)?.TrySetResult();
 }
 
 internal static partial class MsQuicBridgeNative
@@ -487,6 +571,7 @@ internal static partial class MsQuicBridgeNative
     [LibraryImport(Library, EntryPoint = "qp_create")] internal static partial nint Create(byte[] pfx, uint pfxLength, byte[] expected, uint expectedLength, int server);
     [LibraryImport(Library, EntryPoint = "qp_listen")] internal static partial int Listen(nint context, ushort port);
     [LibraryImport(Library, EntryPoint = "qp_connect", StringMarshalling = StringMarshalling.Utf8)] internal static partial int Connect(nint context, string host, ushort port, ushort localPort, string? serverName);
+    [LibraryImport(Library, EntryPoint = "qp_connect_scoped", StringMarshalling = StringMarshalling.Utf8)] internal static partial int ConnectScoped(nint context, byte[] address, uint scope, ushort port, ushort localPort, string serverName);
     [LibraryImport(Library, EntryPoint = "qp_get_peer_certificate")] private static partial int GetPeerCertificate(nint context, byte[]? output, int capacity);
     internal static byte[]? TryGetPeerCertificate(nint context)
     {
@@ -496,9 +581,15 @@ internal static partial class MsQuicBridgeNative
         return GetPeerCertificate(context, der, der.Length) == der.Length ? der : null;
     }
     [LibraryImport(Library, EntryPoint = "qp_wait_connected")] internal static partial int WaitConnected(nint context, int timeoutMs);
+    [LibraryImport(Library, EntryPoint = "qp_set_connection_signal")] internal static partial void SetConnectionSignal(nint context, nint notify, nint state);
     [LibraryImport(Library, EntryPoint = "qp_open_stream")] internal static partial nint OpenStream(nint context, int bidi);
     [LibraryImport(Library, EntryPoint = "qp_accept_stream")] internal static partial nint AcceptStream(nint context, int timeoutMs);
-    [LibraryImport(Library, EntryPoint = "qp_stream_read")] internal static partial int StreamRead(nint stream, byte[] data, int capacity, int timeoutMs);
+    [LibraryImport(Library, EntryPoint = "qp_stream_read")] private static unsafe partial int StreamRead(nint stream, byte* data, int capacity, int timeoutMs);
+    internal static unsafe int StreamRead(nint stream, Span<byte> buffer)
+    {
+        fixed (byte* data = buffer) return StreamRead(stream, data, buffer.Length, 0);
+    }
+    [LibraryImport(Library, EntryPoint = "qp_set_stream_read_signal")] internal static partial void SetStreamReadSignal(nint stream, nint notify, nint state);
     [LibraryImport(Library, EntryPoint = "qp_stream_start_status")] internal static partial int StreamStartStatus(nint stream);
     [LibraryImport(Library, EntryPoint = "qp_stream_write")] internal static partial int StreamWrite(nint stream, byte[] data, int length);
     [LibraryImport(Library, EntryPoint = "qp_stream_complete")] internal static partial void StreamComplete(nint stream);
@@ -514,19 +605,22 @@ internal static partial class MsQuicBridgeNative
     [LibraryImport(Library, EntryPoint = "qp_close")] internal static partial void Close(nint context);
     [LibraryImport(Library, EntryPoint = "qp_send_datagram")] internal static partial int SendDatagram(nint context, byte[] data, int length);
     [LibraryImport(Library, EntryPoint = "qp_receive_datagram")] internal static partial int ReceiveDatagram(nint context, byte[] data, int capacity, int timeoutMs);
+    [LibraryImport(Library, EntryPoint = "qp_set_datagram_signal")] internal static partial void SetDatagramSignal(nint context, nint notify, nint state);
     [LibraryImport(Library, EntryPoint = "qp_datagram_state")] internal static partial int DatagramState(nint context);
     [LibraryImport(Library, EntryPoint = "qp_get_stats")] internal static partial int GetStats(nint context, [Out] ulong[] output, int capacity);
     [LibraryImport(Library, EntryPoint = "qp_get_tls")] internal static partial int GetTls(nint context, [Out] byte[] alpn, int capacity, out ushort cipher);
     [LibraryImport(Library, EntryPoint = "qp_get_tls_group")] internal static partial uint GetTlsGroup(nint context);
-    [LibraryImport(Library, EntryPoint = "qp_get_address")] private static partial int GetAddress(nint context, int remote, byte[] output, int capacity, out ushort port);
+    [LibraryImport(Library, EntryPoint = "qp_get_endpoint")] private static partial int GetEndpoint(nint context, int remote, [Out] byte[] output, out ushort port, out uint scope);
     internal static IPEndPoint? TryGetAddress(nint context, bool remote)
     {
-        byte[] output = new byte[64];
-        if (GetAddress(context, remote ? 1 : 0, output, output.Length, out ushort port) == 0) return null;
-        int length = Array.IndexOf(output, (byte)0);
-        if (length < 0) length = output.Length;
-        return IPAddress.TryParse(Encoding.ASCII.GetString(output, 0, length), out IPAddress? address)
-            ? new IPEndPoint(address, port) : null;
+        byte[] output = new byte[16];
+        int length = GetEndpoint(context, remote ? 1 : 0, output, out ushort port, out uint scope);
+        return length switch
+        {
+            4 => new IPEndPoint(new IPAddress(output.AsSpan(0, 4)), port),
+            16 => EndpointAddressCodec.Normalize(new IPEndPoint(new IPAddress(output, scope), port)),
+            _ => null
+        };
     }
 }
 
@@ -535,16 +629,21 @@ internal sealed class MsQuicBridgeDatagramChannel : IQuicDatagramChannel
     private readonly nint _context;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _pump;
+    private NativeWaitSignal? _datagramSignal;
     private readonly Channel<(byte[]? Data, IPEndPoint? Address, long Created)> _dispatch =
         Channel.CreateBounded<(byte[]?, IPEndPoint?, long)>(new BoundedChannelOptions(128)
         { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true });
     private readonly object _nativeGate = new();
     private IPEndPoint? _lastRemoteAddress;
+    internal bool UsesNativeReceiveSignal => _datagramSignal != null;
     public MsQuicBridgeDatagramChannel(nint context)
     {
         _context = context;
-        _pump = Task.Factory.StartNew(Pump, CancellationToken.None,
-            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        _datagramSignal = NativeWaitSignal.TryRegister(context, MsQuicBridgeNative.SetDatagramSignal);
+        _pump = _datagramSignal is { } signal
+            ? Task.Run(() => PumpAsync(signal))
+            : Task.Factory.StartNew(() => PumpAsync(null), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         _ = Task.Run(DispatchAsync);
     }
     public bool IsSendEnabled { get { lock (_nativeGate) return !_stop.IsCancellationRequested && MsQuicBridgeNative.DatagramState(_context) > 0; } }
@@ -563,27 +662,38 @@ internal sealed class MsQuicBridgeDatagramChannel : IQuicDatagramChannel
         lock (_nativeGate) return !_stop.IsCancellationRequested &&
             MsQuicBridgeNative.SendDatagram(_context, bytes, bytes.Length) == bytes.Length;
     }
-    private void Pump()
+    private async Task PumpAsync(NativeWaitSignal? signal)
     {
         byte[] buffer = new byte[65535];
-        while (!_stop.IsCancellationRequested)
+        try
         {
-            int length = MsQuicBridgeNative.ReceiveDatagram(_context, buffer, buffer.Length, 250);
-            IPEndPoint? remote = MsQuicBridgeNative.TryGetAddress(_context, remote: true);
-            if (remote != null && !_stop.IsCancellationRequested &&
-                (_lastRemoteAddress == null || !_lastRemoteAddress.Equals(remote)))
+            while (!_stop.IsCancellationRequested)
             {
-                _lastRemoteAddress = remote;
-                _dispatch.Writer.TryWrite((null, remote, Environment.TickCount64));
+                Task? changed = signal?.WaitTask;
+                int length = MsQuicBridgeNative.ReceiveDatagram(_context, buffer, buffer.Length, signal == null ? 250 : 0);
+                IPEndPoint? remote = MsQuicBridgeNative.TryGetAddress(_context, remote: true);
+                if (remote != null && !_stop.IsCancellationRequested && !remote.Equals(_lastRemoteAddress))
+                {
+                    _lastRemoteAddress = remote;
+                    _dispatch.Writer.TryWrite((null, remote, Environment.TickCount64));
+                }
+                if (length == -2) break;
+                if (length <= 0)
+                {
+                    if (changed != null) await changed.WaitAsync(_stop.Token).ConfigureAwait(false);
+                    continue;
+                }
+                byte[] data = buffer.AsSpan(0, length).ToArray();
+                IncomingDatagrams.Writer.TryWrite(data);
+                _dispatch.Writer.TryWrite((data, null, Environment.TickCount64));
             }
-            if (length == -2) break;
-            if (length <= 0) continue;
-            byte[] data = buffer.AsSpan(0, length).ToArray();
-            IncomingDatagrams.Writer.TryWrite(data);
-            _dispatch.Writer.TryWrite((data, null, Environment.TickCount64));
         }
-        IncomingDatagrams.Writer.TryComplete();
-        _dispatch.Writer.TryComplete();
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        finally
+        {
+            IncomingDatagrams.Writer.TryComplete();
+            _dispatch.Writer.TryComplete();
+        }
     }
     private async Task DispatchAsync()
     {
@@ -608,7 +718,11 @@ internal sealed class MsQuicBridgeDatagramChannel : IQuicDatagramChannel
         _stop.Cancel();
         _dispatch.Writer.TryComplete();
         await _pump.ConfigureAwait(false);
-        lock (_nativeGate) { }
+        lock (_nativeGate)
+        {
+            _datagramSignal?.Unregister(_context, MsQuicBridgeNative.SetDatagramSignal);
+            _datagramSignal = null;
+        }
     }
     public void Dispose() => _stop.Cancel();
 }

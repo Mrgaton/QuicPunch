@@ -4,6 +4,7 @@ namespace QuicNet.Serialization;
 
 [JsonSerializable(typeof(global::QuicNet.Video.FfmpegInstallationStatus))]
 [JsonSerializable(typeof(global::QuicNet.Video.FfmpegInstallOption))]
+[JsonSerializable(typeof(global::QuicNet.Video.FfmpegInstallResult))]
 [JsonSerializable(typeof(global::QuicNet.Protocols.ScreenTransmissionSettings))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage1))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage10))]
@@ -35,6 +36,8 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage34))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage4))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage5))]
+[JsonSerializable(typeof(OutgoingVoiceAttempt[]))]
+[JsonSerializable(typeof(OutgoingCallToneSettings))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage6))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage7))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.VoiceApiModuleMessage8))]

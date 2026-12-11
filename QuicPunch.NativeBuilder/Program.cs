@@ -15,7 +15,18 @@ internal static partial class NativeBuilder
     {
         try
         {
-            string rid = ParseRid(args);
+            bool prepareSource = args is ["--prepare-source"];
+            if (args is ["--record-android", var androidRid, var ndk])
+            {
+                NativeBuildProvenance.RecordAndroid(FindRepositoryRoot(), androidRid, ndk);
+                return 0;
+            }
+            if (args is ["--verify-android", var verifyRid])
+            {
+                NativeBuildProvenance.VerifyAndroid(FindRepositoryRoot(), verifyRid);
+                return 0;
+            }
+            string rid = ParseRid(prepareSource ? [] : args);
             string repositoryRoot = FindRepositoryRoot();
             BuildLock buildLock = await ReadLockAsync();
             // OpenSSL's Windows Perl generator still creates paths that can exceed MAX_PATH.
@@ -23,7 +34,7 @@ internal static partial class NativeBuilder
             string artifactsRoot = OperatingSystem.IsWindows()
                 ? @"C:\qp_nb"
                 : Environment.GetEnvironmentVariable("QUICNET_NATIVE_BUILD_CACHE") ?? Path.Combine(repositoryRoot, ".artifacts", "native-builder");
-            string sourceDirectory = Path.Combine(artifactsRoot, "msquic");
+            string sourceDirectory = Path.Combine(artifactsRoot, $"m{buildLock.MsQuicCommit[..8]}-{buildLock.OpenSslCommit[..8]}");
 
             ValidateHost(rid);
             Toolchain tools = DiscoverToolchain(rid);
@@ -32,24 +43,35 @@ internal static partial class NativeBuilder
             // Serialize checkout, linking and artifact copies in the shared cache.
             await using FileStream buildLease = await AcquireBuildLeaseAsync(Path.Combine(artifactsRoot, "builder.lock"));
 
-            await CheckoutSourcesAsync(tools, buildLock, sourceDirectory);
+            CheckoutSources(tools, buildLock, sourceDirectory);
             RemoveRelocatedBuildCache(sourceDirectory);
             ApplyPqcPatch(tools, sourceDirectory, repositoryRoot);
             ApplyCallbackQueryPatch(tools, sourceDirectory, repositoryRoot);
             ApplyAckFrequencyPatch(tools, sourceDirectory, repositoryRoot);
-            ApplyMsvcFastFailPatch(tools, sourceDirectory, repositoryRoot);
-            VerifyPinnedOpenSsl(sourceDirectory, buildLock.MinimumOpenSslVersion);
+            VerifyPinnedOpenSsl(sourceDirectory, buildLock.OpenSslVersion);
+            if (prepareSource)
+            {
+                Console.WriteLine($"MSQUIC_SOURCE={sourceDirectory}");
+                return 0;
+            }
             BuildMsQuic(tools, sourceDirectory, rid);
             BuildOpenSslCli(tools, sourceDirectory, rid);
 
             string builtLibrary = FindBuiltLibrary(sourceDirectory, rid);
             VerifyNativeDependencies(tools, builtLibrary, rid);
             VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups);
-            string destination = CopyArtifact(repositoryRoot, builtLibrary, rid);
-            BuildTransportBridge(tools, repositoryRoot, sourceDirectory, rid);
+            string bridge = BuildTransportBridge(tools, repositoryRoot, sourceDirectory, rid);
+            string destinationDirectory = Path.Combine(repositoryRoot, "QuicPunch", "runtimes", rid, "native");
+            Directory.CreateDirectory(destinationDirectory);
+            string destination = CopyIfChanged(builtLibrary, destinationDirectory, out string hash);
+            CopyIfChanged(bridge, destinationDirectory, out string bridgeHash);
+            NativeBuildProvenance.RecordDesktop(repositoryRoot, rid, destinationDirectory,
+                Run(tools.CMake, ["--version"], repositoryRoot, tools.Path, captureOutput: true).Split('\n')[0].Trim(),
+                Path.GetFileName(builtLibrary), Path.GetFileName(bridge));
 
-            await using FileStream libraryStream = File.OpenRead(destination);
-            string hash = Convert.ToHexString(await SHA256.HashDataAsync(libraryStream));
+            string verification = Path.Combine(repositoryRoot, "QuicPunch", "obj", "native", rid, "verified.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(verification)!);
+            await File.WriteAllLinesAsync(verification, [hash, bridgeHash]);
             Console.WriteLine($"Built and verified {destination}");
             Console.WriteLine($"SHA256: {hash}");
             return 0;
@@ -77,7 +99,7 @@ internal static partial class NativeBuilder
         }
     }
 
-    private static void BuildTransportBridge(Toolchain tools, string root, string source, string rid)
+    private static string BuildTransportBridge(Toolchain tools, string root, string source, string rid)
     {
         string platform = rid == WindowsRid ? "windows" : "linux";
         string openssl = Path.Combine(source, "build", platform, "x64_openssl", "_deps", "opensslquic-build", "openssl");
@@ -91,8 +113,7 @@ internal static partial class NativeBuilder
         Run(tools.CMake, arguments, root, tools.Path);
         Run(tools.CMake, ["--build", output, "--config", "Release"], root, tools.Path);
         string name = rid == WindowsRid ? "qp_transport.dll" : "libqp_transport.so";
-        string artifact = Path.Combine(output, rid == WindowsRid ? "Release" : "", name);
-        File.Copy(artifact, Path.Combine(root, "QuicPunch", "runtimes", rid, "native", name), true);
+        return Path.Combine(output, rid == WindowsRid ? "Release" : "", name);
     }
 
     private static string ParseRid(string[] args)
@@ -103,7 +124,7 @@ internal static partial class NativeBuilder
         if (args.Length == 2 && args[0] == "--rid" && args[1] is WindowsRid or LinuxRid)
             return args[1];
 
-        throw new ArgumentException("Usage: dotnet run --project QuicPunch.NativeBuilder -- [--rid win-x64|linux-x64]");
+        throw new ArgumentException("Usage: dotnet run --project QuicPunch.NativeBuilder -- [--rid win-x64|linux-x64 | --prepare-source]");
     }
 
     private static void ValidateHost(string rid)
@@ -163,7 +184,7 @@ internal static partial class NativeBuilder
         return new Toolchain(shell, git, cmake, path);
     }
 
-    private static async Task CheckoutSourcesAsync(Toolchain tools, BuildLock buildLock, string sourceDirectory)
+    private static void CheckoutSources(Toolchain tools, BuildLock buildLock, string sourceDirectory)
     {
         if (!Directory.Exists(Path.Combine(sourceDirectory, ".git")))
         {
@@ -173,11 +194,19 @@ internal static partial class NativeBuilder
 
         Run(tools.Git, ["-C", sourceDirectory, "fetch", "--depth", "1", "origin", buildLock.MsQuicCommit], null, tools.Path);
         Run(tools.Git, ["-C", sourceDirectory, "checkout", "--detach", buildLock.MsQuicCommit], null, tools.Path);
-        // Tests/tools/perf are disabled below. OpenSSL's nested submodules are
-        // fuzz corpora and interop test suites, not inputs to the static library.
+        // Keep the TLS dependency on its separately pinned production revision.
+        // The OpenSSL test submodules aren't inputs to the static library.
         Run(tools.Git, ["-C", sourceDirectory, "submodule", "update", "--init", "--depth", "1", "--",
-            "submodules/clog", "submodules/openssl"], null, tools.Path);
-        await Task.CompletedTask;
+            "submodules/clog"], null, tools.Path);
+        if (OperatingSystem.IsWindows())
+            Run(tools.Git, ["-C", sourceDirectory, "submodule", "update", "--init", "--depth", "1", "--",
+                "submodules/xdp-for-windows"], null, tools.Path);
+        string openSslDirectory = Path.Combine(sourceDirectory, "submodules", "openssl");
+        string gitMetadata = Path.Combine(openSslDirectory, ".git");
+        if (!Directory.Exists(gitMetadata) && !File.Exists(gitMetadata))
+            Run(tools.Git, ["clone", "--filter=blob:none", "--no-checkout", buildLock.OpenSslRepository, openSslDirectory], null, tools.Path);
+        Run(tools.Git, ["-C", openSslDirectory, "fetch", "--depth", "1", "origin", buildLock.OpenSslCommit], null, tools.Path);
+        Run(tools.Git, ["-C", openSslDirectory, "checkout", "--detach", buildLock.OpenSslCommit], null, tools.Path);
     }
 
     private static void ApplyPqcPatch(Toolchain tools, string sourceDirectory, string repositoryRoot)
@@ -211,15 +240,6 @@ internal static partial class NativeBuilder
         Run(tools.Git, ["-C", sourceDirectory, "apply", patch], null, tools.Path);
     }
 
-    private static void ApplyMsvcFastFailPatch(Toolchain tools, string sourceDirectory, string repositoryRoot)
-    {
-        string source = File.ReadAllText(Path.Combine(sourceDirectory, "src", "inc", "quic_platform_winuser.h"));
-        if (source.Contains("MSVC 19.52 LTCG", StringComparison.Ordinal)) return;
-        string patch = Path.Combine(repositoryRoot, "QuicPunch.NativeBuilder", "msquic-msvc-fastfail.patch");
-        Run(tools.Git, ["-C", sourceDirectory, "apply", "--check", patch], null, tools.Path);
-        Run(tools.Git, ["-C", sourceDirectory, "apply", patch], null, tools.Path);
-    }
-
     private static void RemoveRelocatedBuildCache(string sourceDirectory)
     {
         string buildDirectory = Path.Combine(sourceDirectory, "build");
@@ -238,15 +258,16 @@ internal static partial class NativeBuilder
         Directory.Delete(buildDirectory, recursive: true);
     }
 
-    private static void VerifyPinnedOpenSsl(string sourceDirectory, string minimumVersion)
+    private static void VerifyPinnedOpenSsl(string sourceDirectory, string expectedVersion)
     {
         string versionFile = Path.Combine(sourceDirectory, "submodules", "openssl", "VERSION.dat");
         string text = File.ReadAllText(versionFile);
         int major = ReadVersionPart(text, "MAJOR");
         int minor = ReadVersionPart(text, "MINOR");
-        Version actual = new(major, minor);
-        if (actual < Version.Parse(minimumVersion))
-            throw new InvalidDataException($"MsQuic pins OpenSSL {actual}, but {minimumVersion} or newer is required.");
+        int patch = ReadVersionPart(text, "PATCH");
+        Version actual = new(major, minor, patch);
+        if (actual != Version.Parse(expectedVersion) || !Regex.IsMatch(text, @"(?m)^PRE_RELEASE_TAG=\r?$"))
+            throw new InvalidDataException($"Expected the final OpenSSL {expectedVersion}, but the source reports {actual} or a prerelease.");
 
         Console.WriteLine($"MsQuic OpenSSL submodule version: {actual}");
     }
@@ -346,15 +367,29 @@ internal static partial class NativeBuilder
         Console.WriteLine($"Verified ML-KEM-768 and TLS groups {expectedGroups}.");
     }
 
-    private static string CopyArtifact(string repositoryRoot, string library, string rid)
+    private static string CopyIfChanged(string source, string destinationDirectory, out string hash)
     {
-        string destinationDirectory = Path.Combine(repositoryRoot, "QuicPunch", "runtimes", rid, "native");
-        Directory.CreateDirectory(destinationDirectory);
-        string destination = Path.Combine(destinationDirectory, Path.GetFileName(library));
-        File.Copy(library, destination, overwrite: true);
-        // The verified output also records that changes to the builder were handled;
-        // a no-op native link may otherwise retain an older timestamp indefinitely.
-        File.SetLastWriteTimeUtc(destination, DateTime.UtcNow);
+        string destination = Path.Combine(destinationDirectory, Path.GetFileName(source));
+        using var artifact = File.OpenRead(source);
+        hash = Convert.ToHexString(SHA256.HashData(artifact));
+        if (File.Exists(destination))
+        {
+            using var existing = File.OpenRead(destination);
+            if (Convert.ToHexString(SHA256.HashData(existing)) == hash)
+                return destination;
+        }
+
+        // An interrupted copy must not leave a native library that looks ready to package.
+        string pending = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.Copy(source, pending);
+            File.Move(pending, destination, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(pending);
+        }
         return destination;
     }
 
@@ -475,6 +510,8 @@ internal static partial class NativeBuilder
     private sealed record BuildLock(
         string MsQuicRepository,
         string MsQuicCommit,
-        string MinimumOpenSslVersion,
+        string OpenSslRepository,
+        string OpenSslCommit,
+        string OpenSslVersion,
         string TlsGroups);
 }

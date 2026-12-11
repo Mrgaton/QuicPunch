@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -18,6 +19,8 @@ public sealed class PortMappingCoordinator : IPortMapper
     private readonly PcpPortMapper _pcp;
     private readonly NatPmpPortMapper _natPmp;
     private readonly UpnpPortMapper _upnp;
+    private readonly RouterPortMappingMode _mode;
+    private readonly ConcurrentDictionary<string, RouterPortMappingAttempt> _attempts = new();
 
     private IPortMapper? _activeMapper;
     private PortMappingResult? _lastResult;
@@ -25,15 +28,35 @@ public sealed class PortMappingCoordinator : IPortMapper
 
     public string ProtocolName => _activeMapper?.ProtocolName ?? "Composite (PCP/NAT-PMP/UPnP)";
     public IPortMapper? ActiveMapper => _activeMapper;
+    internal RouterPortMappingMode? ActiveMode => _activeMapper switch
+    {
+        PcpPortMapper => RouterPortMappingMode.Pcp,
+        NatPmpPortMapper => RouterPortMappingMode.NatPmp,
+        UpnpPortMapper => RouterPortMappingMode.Upnp,
+        _ => null
+    };
     public PortMappingResult? LastResult => _lastResult;
     public UpnpPortMapper UpnpMapper => _upnp;
 
     public PortMappingCoordinator(IPAddress? gatewayAddress = null, IPAddress? localClientAddress = null)
+        : this(RouterPortMappingMode.Automatic, gatewayAddress, localClientAddress) { }
+
+    internal PortMappingCoordinator(RouterPortMappingMode mode,
+        IPAddress? gatewayAddress = null, IPAddress? localClientAddress = null)
     {
+        _mode = mode;
         _pcp = new PcpPortMapper(gatewayAddress, localClientAddress);
         _natPmp = new NatPmpPortMapper(gatewayAddress);
         _upnp = new UpnpPortMapper();
     }
+
+    internal RouterPortMappingAttempt[] GetAttempts() => _attempts.Values.ToArray();
+
+    private void RecordAttempt(IPortMapper mapper, string outcome) =>
+        _attempts[mapper.ProtocolName] = new(mapper.ProtocolName, outcome, DateTimeOffset.UtcNow);
+
+    private bool CanTry(RouterPortMappingMode method, IPortMapper mapper, IPortMapper? excluded) =>
+        !ReferenceEquals(excluded, mapper) && (_mode == RouterPortMappingMode.Automatic || _mode == method);
 
     public async Task<PortMappingResult> TryMapPortAsync(
         int internalPort,
@@ -63,6 +86,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 var renewed = await activeMapper
                     .TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, ct)
                     .ConfigureAwait(false);
+                RecordAttempt(activeMapper, renewed.Success ? "mapped" : "failed");
                 if (renewed.Success)
                 {
                     _lastResult = renewed;
@@ -77,10 +101,12 @@ public sealed class PortMappingCoordinator : IPortMapper
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                RecordAttempt(activeMapper, "timeout");
                 throw;
             }
             catch (Exception ex)
             {
+                RecordAttempt(activeMapper, "failed");
                 failedRenewalMapper = activeMapper;
                 lastFailure = PortMappingResult.Failed(activeMapper.ProtocolName, $"Renewal failed: {ex.Message}");
                 _activeMapper = null;
@@ -90,7 +116,7 @@ public sealed class PortMappingCoordinator : IPortMapper
         }
 
         // 1. Try PCP (RFC 6887) - Fastest, modern standard.
-        if (!ReferenceEquals(failedRenewalMapper, _pcp))
+        if (CanTry(RouterPortMappingMode.Pcp, _pcp, failedRenewalMapper))
         {
             try
             {
@@ -98,6 +124,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 pcpCts.CancelAfter(TimeSpan.FromMilliseconds(500));
 
                 var pcpResult = await _pcp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, pcpCts.Token).ConfigureAwait(false);
+                RecordAttempt(_pcp, pcpResult.Success ? "mapped" : "failed");
                 if (pcpResult.Success)
                 {
                     _activeMapper = _pcp;
@@ -109,18 +136,20 @@ public sealed class PortMappingCoordinator : IPortMapper
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                RecordAttempt(_pcp, "timeout");
                 lastFailure = PortMappingResult.Failed(_pcp.ProtocolName, "PCP attempt timed out.");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                RecordAttempt(_pcp, "failed");
                 lastFailure = PortMappingResult.Failed(_pcp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] PCP attempt notice: {ex.Message}");
             }
         }
 
         // 2. Try NAT-PMP (RFC 6886) - Fast binary protocol on port 5351.
-        if (!ReferenceEquals(failedRenewalMapper, _natPmp))
+        if (CanTry(RouterPortMappingMode.NatPmp, _natPmp, failedRenewalMapper))
         {
             try
             {
@@ -128,6 +157,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 natPmpCts.CancelAfter(TimeSpan.FromMilliseconds(500));
 
                 var natPmpResult = await _natPmp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, natPmpCts.Token).ConfigureAwait(false);
+                RecordAttempt(_natPmp, natPmpResult.Success ? "mapped" : "failed");
                 if (natPmpResult.Success)
                 {
                     _activeMapper = _natPmp;
@@ -139,22 +169,25 @@ public sealed class PortMappingCoordinator : IPortMapper
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                RecordAttempt(_natPmp, "timeout");
                 lastFailure = PortMappingResult.Failed(_natPmp.ProtocolName, "NAT-PMP attempt timed out.");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                RecordAttempt(_natPmp, "failed");
                 lastFailure = PortMappingResult.Failed(_natPmp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] NAT-PMP attempt notice: {ex.Message}");
             }
         }
 
         // 3. Fall back to UPnP IGD (SSDP discovery + XML/SOAP control).
-        if (!ReferenceEquals(failedRenewalMapper, _upnp))
+        if (CanTry(RouterPortMappingMode.Upnp, _upnp, failedRenewalMapper))
         {
             try
             {
                 var upnpResult = await _upnp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, ct).ConfigureAwait(false);
+                RecordAttempt(_upnp, upnpResult.Success ? "mapped" : "failed");
                 if (upnpResult.Success)
                 {
                     _activeMapper = _upnp;
@@ -164,9 +197,14 @@ public sealed class PortMappingCoordinator : IPortMapper
                 }
                 lastFailure = upnpResult;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                RecordAttempt(_upnp, "timeout");
+                throw;
+            }
             catch (Exception ex)
             {
+                RecordAttempt(_upnp, "failed");
                 lastFailure = PortMappingResult.Failed(_upnp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] UPnP attempt notice: {ex.Message}");
             }

@@ -25,7 +25,7 @@
     return node;
   };
 
-  document.addEventListener('DOMContentLoaded', () => {
+  function init() {
     el('startSpeedTestBtn')?.addEventListener('click', startTest);
     el('cancelSpeedTestBtn')?.addEventListener('click', cancelTest);
     el('speedTestPeerSelect')?.addEventListener('change', updateReadiness);
@@ -100,8 +100,10 @@
       });
     }
     updateEstimate(); updateReadiness(); renderHistory();
-    syncStatus();
-  });
+    if (document.body?.dataset.page === 'speedtest' || !document.readyState) syncStatus();
+  }
+  if (document.readyState && document.readyState !== 'loading') init();
+  else document.addEventListener('DOMContentLoaded', init, { once: true });
 
   async function syncStatus() {
     const version = revision;
@@ -152,7 +154,7 @@
     setText('speedTestStartHelp', !hasContacts ? 'Añade un contacto de confianza en Inicio para hacer una prueba.' : !option ? 'Selecciona un contacto para habilitar la prueba.' : 'Todo listo. Conectaremos con el contacto si hace falta.');
     hide('speedTestStartHelp', isRunning);
     if (state === 'idle') {
-      setText('speedTestResultContext', option ? 'Este equipo ↔ ' + option.textContent.replace(/ \([\d.]+ ms\)$/, '') : 'Velocidad de transferencia y tiempo de respuesta.');
+      setText('speedTestResultContext', option ? 'Este equipo ↔ ' + option.textContent.replace(/ \([\d.]+ ms\)$/, '') : '');
       setText('speedTestStatusNotice', option ? 'Todo listo. Pulsa «Iniciar prueba» para medir tu conexión.' : !hasContacts ? 'Necesitas un contacto de confianza para medir la conexión.' : 'Selecciona un contacto e inicia tu primera prueba.');
     }
   }

@@ -71,12 +71,25 @@ QP_EXPORT int qp_initialize(int request_xdp) {
 }
 typedef struct qp_chunk { struct qp_chunk* next; size_t size, offset; unsigned char data[]; } qp_chunk;
 typedef struct qp_send { QUIC_BUFFER buffer; unsigned char data[]; } qp_send;
+typedef void (*qp_notify)(void* state);
+
+typedef struct qp_signal {
+    qp_notify notify;
+    void* state;
+} qp_signal;
+
+// The caller holds the object's mutex. Unregistering waits for any callback
+// already running, so managed code can then release the callback's state.
+static void signal_waiter(const qp_signal* signal) {
+    if (signal->notify) signal->notify(signal->state);
+}
 
 struct qp_stream {
     qp_context* owner;
     HQUIC handle;
     pthread_mutex_t mutex;
     pthread_cond_t condition;
+    qp_signal read_signal;
     qp_chunk *head, *tail;
     size_t buffered_bytes;
     size_t pending_send_bytes;
@@ -90,6 +103,8 @@ struct qp_context {
     HQUIC registration, configuration, listener, connection;
     pthread_mutex_t mutex;
     pthread_cond_t condition;
+    qp_signal connection_signal;
+    qp_signal datagram_signal;
     qp_stream *streams_head, *streams_tail;
     qp_datagram_queue datagrams;
     size_t pending_datagram_bytes;
@@ -118,6 +133,24 @@ static void release_datagram_send(void* context) {
 }
 
 QP_EXPORT void qp_stream_close(qp_stream* s);
+
+QP_EXPORT void qp_set_connection_signal(qp_context* q, qp_notify notify, void* state) {
+    pthread_mutex_lock(&q->mutex);
+    q->connection_signal = (qp_signal){ notify, state };
+    pthread_mutex_unlock(&q->mutex);
+}
+
+QP_EXPORT void qp_set_stream_read_signal(qp_stream* s, qp_notify notify, void* state) {
+    pthread_mutex_lock(&s->mutex);
+    s->read_signal = (qp_signal){ notify, state };
+    pthread_mutex_unlock(&s->mutex);
+}
+
+QP_EXPORT void qp_set_datagram_signal(qp_context* q, qp_notify notify, void* state) {
+    pthread_mutex_lock(&q->mutex);
+    q->datagram_signal = (qp_signal){ notify, state };
+    pthread_mutex_unlock(&q->mutex);
+}
 
 // Matches Sha3Crypto.Hash256(X509Certificate.GetPublicKey()): the hash covers the
 // subjectPublicKey BIT STRING contents (for EC keys, the uncompressed point).
@@ -162,6 +195,7 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
         s->start_status = event->START_COMPLETE.Status;
         if (QUIC_FAILED(event->START_COMPLETE.Status)) {
             s->stopped = 1;
+            signal_waiter(&s->read_signal);
         }
         pthread_cond_broadcast(&s->condition);
         pthread_mutex_unlock(&s->mutex);
@@ -181,6 +215,7 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
         int pause_receive = s->buffered_bytes >= 4 * 1024 * 1024 && !s->receive_paused;
         if (pause_receive) s->receive_paused = 1;
         if (event->RECEIVE.Flags & QUIC_RECEIVE_FLAG_FIN) s->eof = 1;
+        signal_waiter(&s->read_signal);
         pthread_cond_broadcast(&s->condition);
         pthread_mutex_unlock(&s->mutex);
         if (pause_receive) s->owner->api->StreamReceiveSetEnabled(handle, FALSE);
@@ -199,6 +234,7 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
         pthread_mutex_lock(&s->mutex);
         s->eof = 1;
         if (event->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE) s->stopped = 1;
+        signal_waiter(&s->read_signal);
         pthread_cond_broadcast(&s->condition);
         pthread_mutex_unlock(&s->mutex);
     } else if (event->Type == QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE) {
@@ -284,6 +320,7 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         } else if (q->connection == h) {
             q->error = QUIC_STATUS_BAD_CERTIFICATE;
         }
+        signal_waiter(&q->connection_signal);
         pthread_cond_broadcast(&q->condition);
         pthread_mutex_unlock(&q->mutex);
         // The return value of CONNECTED is ignored by MsQuic, so close explicitly.
@@ -322,6 +359,7 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         pthread_mutex_lock(&q->mutex);
         if (q->streams_tail) q->streams_tail->next = s; else q->streams_head = s;
         q->streams_tail = s;
+        signal_waiter(&q->connection_signal);
         pthread_cond_broadcast(&q->condition);
         pthread_mutex_unlock(&q->mutex);
     } else if (event->Type == QUIC_CONNECTION_EVENT_DATAGRAM_STATE_CHANGED) {
@@ -335,10 +373,16 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         const QUIC_BUFFER* b = event->DATAGRAM_RECEIVED.Buffer;
         if (b && b->Length && b->Length <= 65535) {
             pthread_mutex_lock(&q->mutex);
-            if (!q->stopped && qp_datagram_enqueue(&q->datagrams, b->Buffer, b->Length, monotonic_ms()))
+            if (!q->stopped && qp_datagram_enqueue(&q->datagrams, b->Buffer, b->Length, monotonic_ms())) {
+                signal_waiter(&q->datagram_signal);
                 pthread_cond_broadcast(&q->condition);
+            }
             pthread_mutex_unlock(&q->mutex);
         }
+    } else if (event->Type == QUIC_CONNECTION_EVENT_PEER_ADDRESS_CHANGED) {
+        pthread_mutex_lock(&q->mutex);
+        signal_waiter(&q->datagram_signal);
+        pthread_mutex_unlock(&q->mutex);
     } else if (event->Type == QUIC_CONNECTION_EVENT_DATAGRAM_SEND_STATE_CHANGED) {
         if (QUIC_DATAGRAM_SEND_STATE_IS_FINAL(event->DATAGRAM_SEND_STATE_CHANGED.State))
             release_datagram_send(event->DATAGRAM_SEND_STATE_CHANGED.ClientContext);
@@ -349,6 +393,8 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
             (unsigned long long)event->SHUTDOWN_INITIATED_BY_TRANSPORT.ErrorCode);
         q->error = event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status;
         q->stopped = 1;
+        signal_waiter(&q->connection_signal);
+        signal_waiter(&q->datagram_signal);
         pthread_cond_broadcast(&q->condition);
         pthread_mutex_unlock(&q->mutex);
     } else if (event->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER ||
@@ -358,6 +404,8 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
                 (unsigned long long)event->SHUTDOWN_INITIATED_BY_PEER.ErrorCode);
         pthread_mutex_lock(&q->mutex);
         q->stopped = 1;
+        signal_waiter(&q->connection_signal);
+        signal_waiter(&q->datagram_signal);
         pthread_cond_broadcast(&q->condition);
         pthread_mutex_unlock(&q->mutex);
     }
@@ -521,25 +569,12 @@ QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
     return 0;
 }
 
-// host must be a literal IP address. server_name is only sent as SNI, matching the
-// desktop client's disguise host; NULL or empty falls back to the address.
-QP_EXPORT int qp_connect(qp_context* q, const char* host, unsigned short port,
-        unsigned short local_port, const char* server_name) {
-    if (!q || !host || q->connection) return -1;
-    QUIC_ADDR remote = {0};
-    int family;
-    if (inet_pton(AF_INET, host, &remote.Ipv4.sin_addr) == 1) {
-        family = AF_INET;
-        remote.Ipv4.sin_family = AF_INET; remote.Ipv4.sin_port = htons(port);
-    } else if (inet_pton(AF_INET6, host, &remote.Ipv6.sin6_addr) == 1) {
-        family = AF_INET6;
-        remote.Ipv6.sin6_family = AF_INET6; remote.Ipv6.sin6_port = htons(port);
-    } else {
-        return -1;
-    }
+static int qp_connect_address(qp_context* q, const QUIC_ADDR* remote, unsigned short local_port, const char* sni) {
+    if (!q || !sni || q->connection) return -1;
+    int family = QuicAddrGetFamily(remote);
     QUIC_STATUS status = q->api->ConnectionOpen(q->registration, connection_event, q, &q->connection);
     if (QUIC_FAILED(status)) { q->connection = NULL; return (int)status; }
-    status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_REMOTE_ADDRESS, sizeof(remote), &remote);
+    status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_REMOTE_ADDRESS, sizeof(*remote), remote);
     if (QUIC_FAILED(status)) return (int)status;
     if (local_port) {
         QUIC_ADDR local = {0};
@@ -548,11 +583,41 @@ QP_EXPORT int qp_connect(qp_context* q, const char* host, unsigned short port,
         status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_LOCAL_ADDRESS, sizeof(local), &local);
         if (QUIC_FAILED(status)) return (int)status;
     }
+    if (family == AF_INET6 && remote->Ipv6.sin6_scope_id != 0) {
+        uint32_t scope = remote->Ipv6.sin6_scope_id;
+        status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_LOCAL_INTERFACE, sizeof(scope), &scope);
+        if (QUIC_FAILED(status)) return (int)status;
+    }
     // With the remote address already set, MsQuic uses the name only for SNI.
-    const char* sni = server_name && *server_name ? server_name : host;
     status = q->api->ConnectionStart(q->connection, q->configuration,
-        family == AF_INET ? QUIC_ADDRESS_FAMILY_INET : QUIC_ADDRESS_FAMILY_INET6, sni, port);
+        family == AF_INET ? QUIC_ADDRESS_FAMILY_INET : QUIC_ADDRESS_FAMILY_INET6, sni, QuicAddrGetPort(remote));
     return QUIC_FAILED(status) ? (int)status : 0;
+}
+
+// The original literal-address entry point remains available to the native probe.
+QP_EXPORT int qp_connect(qp_context* q, const char* host, unsigned short port,
+        unsigned short local_port, const char* server_name) {
+    if (!host) return -1;
+    QUIC_ADDR remote = {0};
+    if (inet_pton(AF_INET, host, &remote.Ipv4.sin_addr) == 1) {
+        remote.Ipv4.sin_family = AF_INET; remote.Ipv4.sin_port = htons(port);
+    } else if (inet_pton(AF_INET6, host, &remote.Ipv6.sin6_addr) == 1) {
+        remote.Ipv6.sin6_family = AF_INET6; remote.Ipv6.sin6_port = htons(port);
+    } else {
+        return -1;
+    }
+    return qp_connect_address(q, &remote, local_port, server_name && *server_name ? server_name : host);
+}
+
+QP_EXPORT int qp_connect_scoped(qp_context* q, const unsigned char address[16], uint32_t scope,
+        unsigned short port, unsigned short local_port, const char* server_name) {
+    if (!address || scope == 0 || address[0] != 0xfe || (address[1] & 0xc0) != 0x80) return -1;
+    QUIC_ADDR remote = {0};
+    remote.Ipv6.sin6_family = AF_INET6;
+    remote.Ipv6.sin6_port = htons(port);
+    remote.Ipv6.sin6_scope_id = scope;
+    memcpy(&remote.Ipv6.sin6_addr, address, 16);
+    return qp_connect_address(q, &remote, local_port, server_name);
 }
 
 // Copies the pinned peer certificate (DER). Returns its length, the negated
@@ -573,7 +638,7 @@ QP_EXPORT int qp_wait_connected(qp_context* q, int timeout_ms) {
     if (!q) return -1;
     pthread_mutex_lock(&q->mutex);
     struct timespec deadline = deadline_ms(timeout_ms);
-    while (!q->connected && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
+    while (timeout_ms > 0 && !q->connected && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
     int result = q->connected ? 0 : (q->stopped ? (q->error ? q->error : -2) : -3);
     pthread_mutex_unlock(&q->mutex);
     return result;
@@ -605,7 +670,7 @@ QP_EXPORT qp_stream* qp_accept_stream(qp_context* q, int timeout_ms) {
     if (!q) return NULL;
     pthread_mutex_lock(&q->mutex);
     struct timespec deadline = deadline_ms(timeout_ms);
-    while (!q->streams_head && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
+    while (timeout_ms > 0 && !q->streams_head && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
     qp_stream* s = q->streams_head;
     if (s) {
         q->streams_head = s->next;
@@ -620,7 +685,7 @@ QP_EXPORT int qp_stream_read(qp_stream* s, unsigned char* data, int capacity, in
     if (!s || !data || capacity <= 0) return -1;
     pthread_mutex_lock(&s->mutex);
     struct timespec deadline = deadline_ms(timeout_ms);
-    while (!s->head && !s->eof && !s->stopped && pthread_cond_timedwait(&s->condition, &s->mutex, &deadline) != ETIMEDOUT) {}
+    while (timeout_ms > 0 && !s->head && !s->eof && !s->stopped && pthread_cond_timedwait(&s->condition, &s->mutex, &deadline) != ETIMEDOUT) {}
     int result = (!s->head && !s->eof && !s->stopped) ? -3 : 0;
     if (s->head) {
         qp_chunk* c = s->head;
@@ -692,6 +757,7 @@ QP_EXPORT void qp_stream_abort(qp_stream* s, uint64_t error) {
     if (!s) return;
     pthread_mutex_lock(&s->mutex);
     s->stopped = 1;
+    signal_waiter(&s->read_signal);
     pthread_cond_broadcast(&s->condition);
     pthread_mutex_unlock(&s->mutex);
     s->owner->api->StreamShutdown(s->handle,
@@ -791,7 +857,7 @@ QP_EXPORT int qp_receive_datagram(qp_context* q, unsigned char* data, int capaci
     if (!q || !data || capacity <= 0) return -1;
     pthread_mutex_lock(&q->mutex);
     struct timespec deadline = deadline_ms(timeout_ms);
-    while (!q->datagrams.head && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
+    while (timeout_ms > 0 && !q->datagrams.head && !q->stopped && pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
     int result = q->stopped ? -2 : -3;
     if (!q->stopped) result = qp_datagram_dequeue(&q->datagrams, data, (size_t)capacity, monotonic_ms());
     pthread_mutex_unlock(&q->mutex);
@@ -806,24 +872,41 @@ QP_EXPORT int qp_datagram_state(qp_context* q) {
     return state;
 }
 
-QP_EXPORT int qp_get_address(qp_context* q, int remote,
-        char* output, int capacity, unsigned short* port) {
-    if (!q || !q->connection || !output || capacity < 16 || !port) return 0;
+QP_EXPORT int qp_get_endpoint(qp_context* q, int remote, unsigned char address[16],
+        unsigned short* port, uint32_t* scope) {
+    if (!q || !q->connection || !address || !port || !scope) return 0;
     QUIC_ADDR addr = {0};
     uint32_t length = sizeof(addr);
     QUIC_STATUS status = q->api->GetParam(q->connection,
         remote ? QUIC_PARAM_CONN_REMOTE_ADDRESS : QUIC_PARAM_CONN_LOCAL_ADDRESS,
         &length, &addr);
     if (QUIC_FAILED(status)) return 0;
-    const void* ip = NULL;
+    *port = QuicAddrGetPort(&addr);
+    *scope = 0;
     if (QuicAddrGetFamily(&addr) == AF_INET) {
-        ip = &addr.Ipv4.sin_addr;
-        *port = ntohs(addr.Ipv4.sin_port);
-    } else if (QuicAddrGetFamily(&addr) == AF_INET6) {
-        ip = &addr.Ipv6.sin6_addr;
-        *port = ntohs(addr.Ipv6.sin6_port);
-    } else return 0;
-    return inet_ntop(QuicAddrGetFamily(&addr), ip, output, capacity) != NULL;
+        memcpy(address, &addr.Ipv4.sin_addr, 4);
+        return 4;
+    }
+    if (QuicAddrGetFamily(&addr) != AF_INET6) return 0;
+    memcpy(address, &addr.Ipv6.sin6_addr, 16);
+    if (address[0] == 0xfe && (address[1] & 0xc0) == 0x80) {
+        *scope = addr.Ipv6.sin6_scope_id;
+        if (remote && !*scope) {
+            QUIC_ADDR local = {0};
+            length = sizeof(local);
+            if (QUIC_SUCCEEDED(q->api->GetParam(q->connection, QUIC_PARAM_CONN_LOCAL_ADDRESS, &length, &local)))
+                *scope = local.Ipv6.sin6_scope_id;
+        }
+    }
+    return 16;
+}
+
+QP_EXPORT int qp_get_address(qp_context* q, int remote, char* output, int capacity, unsigned short* port) {
+    if (!output || capacity < 16) return 0;
+    unsigned char address[16];
+    uint32_t scope;
+    int length = qp_get_endpoint(q, remote, address, port, &scope);
+    return length != 0 && inet_ntop(length == 4 ? AF_INET : AF_INET6, address, output, capacity) != NULL;
 }
 
 QP_EXPORT int qp_get_stats(qp_context* q, uint64_t* output, int capacity) {
@@ -854,8 +937,21 @@ QP_EXPORT int qp_get_stats(qp_context* q, uint64_t* output, int capacity) {
     if (capacity > 20) {
         QUIC_SETTINGS settings = {0};
         uint32_t settings_length = sizeof(settings);
-        output[20] = QUIC_SUCCEEDED(q->api->GetParam(q->connection, QUIC_PARAM_CONN_SETTINGS,
-            &settings_length, &settings)) ? settings.CongestionControlAlgorithm : UINT64_MAX;
+        int settings_valid = QUIC_SUCCEEDED(q->api->GetParam(q->connection, QUIC_PARAM_CONN_SETTINGS,
+            &settings_length, &settings));
+        output[20] = settings_valid ? settings.CongestionControlAlgorithm : UINT64_MAX;
+        if (capacity >= 30) {
+            output[21] = stats.EcnCapable;
+            output[22] = settings_valid ? settings.EcnEnabled : UINT64_MAX;
+            output[23] = stats.SendEcnCongestionCount;
+            output[24] = stats.SendRetransmittablePackets;
+            output[25] = stats.SendPersistentCongestionCount;
+            output[26] = stats.CorrelationId;
+            output[27] = settings_valid ? settings.PacingEnabled : UINT64_MAX;
+            output[28] = stats.GreaseBitNegotiated;
+            output[29] = stats.EncryptionOffloaded;
+            return 2;
+        }
     }
     return 1;
 }
