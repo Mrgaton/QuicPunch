@@ -26,7 +26,18 @@ try{
   await page.goto(url);await page.waitForFunction(()=>window.QP?.userPresence);
   await page.waitForFunction(()=>!document.getElementById('appBehaviorFields').disabled);
   await page.evaluate(async value=>{window.presenceFixture={...await QP.getStatus(),presence:value};window.updatePresenceFixture=()=>{QP.state.status=presenceFixture;QP.emit('status_updated',presenceFixture);};updatePresenceFixture();},presence);
-  if(width>920)await page.click('#selfPresenceButton');
+  if(width>920){
+    const presenceButton=page.locator('#selfPresenceButton');
+    await page.locator('#navCollapseBtn').press('Enter');
+    await expectPresenceName();
+    await page.locator('#navCollapseBtn').press('Enter');
+    await expectPresenceName();
+    await presenceButton.click();
+    async function expectPresenceName() {
+      const nodeName=await page.locator('#sidebarNodeName').textContent();
+      assert.ok(await page.getByRole('button',{name:`Configurar estado ${nodeName} Disponible`,exact:true}).isVisible());
+    }
+  }
   else {await page.evaluate(()=>QP.navigate('settings'));await page.click('#profilePresenceButton');}
   await page.locator('#userPresenceDialog').waitFor({state:'visible'});
   assert.equal(await page.locator('#presenceAvailable').getAttribute('aria-pressed'),'true');

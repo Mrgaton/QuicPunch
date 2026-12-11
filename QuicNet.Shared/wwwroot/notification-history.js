@@ -14,6 +14,12 @@
   }
 
   let sequence = 0;
+  function setUnread(unread) {
+    opener.toggleAttribute('data-unread', unread);
+    if (unread) opener.setAttribute('aria-description', 'Hay novedades');
+    else opener.removeAttribute('aria-description');
+  }
+
   function add({id, type, message, timestamp}) {
     if (typeof message !== 'string' || !message.trim() || (id && history.has(id))) return false;
     const key = id || sequence + 1;
@@ -50,7 +56,9 @@
   }
 
   function addLive(entry) {
-    if (add(entry) && dialog.open) render();
+    if (!add(entry)) return;
+    if (dialog.open) render();
+    else setUnread(true);
   }
 
   function addServerNotice(entry) {
@@ -65,14 +73,20 @@
 
   QP.on('notice_history', addLive);
   QP.on('notification', entry => {
-    if (addServerNotice(entry) && dialog.open) render();
+    if (!addServerNotice(entry)) return;
+    if (dialog.open) render();
+    else setUnread(true);
   });
   QP.on('status_updated', status => {
     let changed = false;
     for (const entry of status.notifications || []) changed = addServerNotice(entry) || changed;
-    if (changed && dialog.open) render();
+    if (changed) {
+      if (dialog.open) render();
+      else setUnread(true);
+    }
   });
   opener.addEventListener('click', () => {
+    setUnread(false);
     render();
     dialog.showModal();
   });

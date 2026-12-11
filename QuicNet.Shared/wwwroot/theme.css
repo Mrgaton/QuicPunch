@@ -1,5 +1,6 @@
 /* WAN is the default palette. Tor is applied when the exclusive mode is ready. */
 :root {
+  --icon-stroke: 1.75;
   --wan-bg: #0e1b2c;
   --wan-surface: #152840;
   --wan-accent: #80d4ff;
@@ -56,6 +57,72 @@ button[data-connection-mode=tor] {
 :root[data-connection-mode=both] {
   --connection-bg-image: linear-gradient(115deg, var(--wan-bg), var(--tor-bg));
   --connection-surface-image: linear-gradient(160deg, var(--wan-surface), var(--tor-surface));
+}
+
+/* Neutral work surfaces let messages and files lead. Connection accents remain inherited. */
+:where(.chat-workspace, body[data-page="virtual-disk"] #spaContainer, #chatNewDialog, .chat-dialog) {
+  --bg: #14171c;
+  --surface: #1b1f26;
+  --surface-2: #252b34;
+  --surface-3: #303844;
+  --text: #e7ebf1;
+  --text-strong: #f5f7fa;
+  --muted: #b7c0cc;
+  --muted-2: #a4afbe;
+  --line: #353d49;
+  --line-strong: #697789;
+  --accent-soft: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  color: var(--text);
+}
+
+@supports (color: oklch(50% 0.1 250)) {
+  :root {
+    --wan-bg: oklch(22% 0.033 250);
+    --wan-surface: oklch(26% 0.038 250);
+    --wan-accent: oklch(84% 0.106 227);
+    --tor-bg: oklch(22% 0.027 305);
+    --tor-surface: oklch(26% 0.039 305);
+    --tor-accent: oklch(84% 0.094 306);
+  }
+
+  :root, button[data-connection-mode=wan] {
+    --surface-2: oklch(30% 0.042 250);
+    --surface-3: oklch(35% 0.044 250);
+    --text: oklch(94% 0.015 249);
+    --text-strong: oklch(98% 0.008 249);
+    --muted: oklch(83% 0.034 248);
+    --muted-2: oklch(76% 0.037 248);
+    --accent-hover: oklch(90% 0.085 227);
+    --accent-soft: oklch(32% 0.053 241);
+    --on-accent: oklch(25% 0.044 248);
+    --line: oklch(85% 0.05 250 / 22%);
+    --line-strong: oklch(68% 0.045 250);
+    --accent-border: oklch(77% 0.089 227 / 62%);
+  }
+
+  :root[data-connection-mode=tor],
+  [data-onboarding-palette=tor],
+  button[data-connection-mode=tor] {
+    --surface-2: oklch(30% 0.046 305);
+    --surface-3: oklch(35% 0.05 305);
+    --text: oklch(94% 0.019 305);
+    --text-strong: oklch(98% 0.01 305);
+    --muted: oklch(83% 0.039 305);
+    --muted-2: oklch(76% 0.048 305);
+    --accent-hover: oklch(91% 0.064 306);
+    --accent-soft: oklch(33% 0.064 305);
+    --on-accent: oklch(25% 0.047 305);
+    --line: oklch(85% 0.06 305 / 22%);
+    --line-strong: oklch(68% 0.058 305);
+    --accent-border: oklch(77% 0.082 306 / 62%);
+  }
+}
+
+@supports (background: linear-gradient(90deg in oklch, red, blue)) {
+  :root[data-connection-mode=both] {
+    --connection-bg-image: linear-gradient(115deg in oklch, var(--wan-bg), var(--tor-bg));
+    --connection-surface-image: linear-gradient(160deg in oklch, var(--wan-surface), var(--tor-surface));
+  }
 }
 
 /* Status meanings keep the same colors across connection modes. */

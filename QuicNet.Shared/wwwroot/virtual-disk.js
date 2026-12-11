@@ -4,23 +4,54 @@
   let cancelled = false, polling = false;
   let navigating = false;
   let pathContext = null;
+  let byPerson = false, accessDraft = null, fileForGrant = null;
+  let sharesRendered, filesRendered;
+  let automaticPending = false;
+  let contactsLoaded = false;
   const android = () => !!window.__qp_is_android || QP.state.status?.platform === 'android';
-  const canWrite = () => !navigating && selected && (!peer || selected.writable) && !exploring;
+  const canWrite = () => !navigating && selected && !selected.singleFile && !selected.volumeUnavailable && (!peer || selected.writable) && !exploring;
+  const depositing = () => !!peer && !!selected?.uploadOnly;
+  const permissionLabel = share => share.uploadOnly ? 'Solo depósito' : share.writable ? 'Lectura y escritura' : 'Solo lectura';
+  const unavailable = 'El disco está desconectado. El acceso sigue guardado.';
+  const fileSize = new Intl.NumberFormat('es', {maximumFractionDigits:1});
+  const sizeLabel = bytes => {
+    const exponent = Math.min(3, Math.floor(Math.log(Math.max(1, bytes)) / Math.log(1024)));
+    return fileSize.format(bytes / 1024 ** exponent) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][exponent];
+  };
   const node = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; };
-  const status = (text, error = false) => { $('diskStatus').textContent = text; $('diskStatus').dataset.error = String(error); };
+  const status = (text, error = false) => {
+    const region = $('diskStatus');
+    if (region.textContent !== text) region.textContent = text;
+    region.dataset.error = String(error);
+  };
   const button = (text, fn) => { const b = node('button', text, 'btn sm'); b.type = 'button'; b.addEventListener('click', () => run(fn)); return b; };
+  function showSharing(open) {
+    $('diskQuickPanel').hidden = !open;
+    $('diskShareToggle').setAttribute('aria-expanded', String(open));
+    $('diskShareToggleLabel').textContent = open ? 'Cerrar opciones' : 'Compartir archivos';
+  }
+  const expiresAfter = input => Number(input.value) ? new Date(Date.now() + Number(input.value) * 3600000).toISOString() : null;
+  const recipientName = hash => [...$('diskRecipient').options].find(o => o.value === hash)?.textContent || 'Contacto autorizado';
+  const filteredContact = () => {
+    const hash = $('diskPersonFilter').value;
+    return QP.state.status?.savedPeers?.find(p => p.certHash === hash && p.isTrusted !== false);
+  };
   async function run(fn) { try { await fn(); } catch (e) { status(e.message, true); } }
   async function op(request, target = peer) {
-    const result = await QP.api('/api/virtual-disk/operation', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:target || null,request})});
+    const result = await QP.api('/api/virtual-disk/operation', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:target || null,request})}).catch(error => {
+      error.code ??= error.details?.code;
+      throw error;
+    });
     if (!result.success) { const error = Error(result.error || 'Operación denegada'); error.code = result.code; throw error; }
     return result;
   }
   function contacts(snapshot) {
     const devices = $('diskDevice'), recipients = $('diskRecipient');
-    if (!devices || busy || navigating) return;
+    if (!snapshot || !devices || busy || navigating) return;
+    contactsLoaded = true;
     const trusted = [...new Map([...(snapshot?.peers || []), ...(snapshot?.savedPeers || [])].filter(p => p.isTrusted !== false && p.certHash).map(p => [p.certHash,p])).values()];
-    const old = devices.value, recipient = recipients.value;
-    devices.replaceChildren(new Option('Este dispositivo', '')); recipients.replaceChildren(new Option('Selecciona un contacto…', ''));
+    const old = devices.value, recipient = recipients.value, person = $('diskPersonFilter').value;
+    devices.replaceChildren(new Option('Este dispositivo', '')); recipients.replaceChildren(new Option('Elige un contacto', ''));
     trusted.forEach(p => { devices.add(new Option(p.name || p.savedName || 'Contacto', p.id)); recipients.add(new Option(p.name || p.savedName || 'Contacto', p.certHash)); });
     if ([...devices.options].some(o => o.value === old)) devices.value = old;
     else if (old && peer === old) {
@@ -31,6 +62,9 @@
     }
     if ([...recipients.options].some(o => o.value === recipient)) recipients.value = recipient;
     if (!trusted.length) recipients.replaceChildren(new Option('No hay contactos autorizados', ''));
+    $('diskGrantRecipient').replaceChildren(...[...recipients.options].map(o => o.cloneNode(true)));
+    $('diskPersonFilter').replaceChildren(new Option('Todos los contactos', ''), ...[...recipients.options].filter(o => o.value).map(o => o.cloneNode(true)));
+    if ([...$('diskPersonFilter').options].some(o => o.value === person)) $('diskPersonFilter').value = person;
     controls();
   }
   async function refresh(refreshFiles = false) {
@@ -46,14 +80,12 @@
       if (!selected) { path = ''; $('diskFiles').replaceChildren(node('p','El acceso ha caducado o ha sido revocado.')); }
     }
     renderShares(); controls();
-    if (!exploring && !selected) status(shares.length ? 'Selecciona una carpeta compartida.' : peer
-      ? 'No hay carpetas compartidas. Pide al contacto que comparta una carpeta desde su dispositivo.'
-      : 'Para compartir desde este dispositivo, selecciona un contacto en Enviar y recibir.');
-    else status(exploring ? 'Exploración de administrador.' : !peer ? 'Puedes añadir archivos. El contacto tiene acceso de '+(selected.writable ? 'lectura y escritura.' : 'solo lectura.') : selected.writable ? 'Lectura y escritura.' : 'Solo lectura.');
-    if (refreshFiles && selected && !exploring && skip <= 200) await list();
+    if (!exploring && !selected) status('');
+    else status(exploring ? 'Exploración de administrador.' : selected.volumeUnavailable ? unavailable : permissionLabel(selected) + (peer ? '.' : ' para el contacto.'));
+    if (refreshFiles && selected && !exploring && skip <= 200) await list(false, true);
   }
   async function pollVisibleDisk() {
-    if (document.hidden || document.body.dataset.page !== 'virtual-disk' || busy || navigating || polling) return;
+    if (document.hidden || document.body.dataset.page !== 'virtual-disk' || busy || navigating || polling || $('diskAccessDialog').open) return;
     polling = true;
     try { await run(() => refresh(true)); }
     finally { polling = false; }
@@ -71,25 +103,73 @@
     const contact = [...(QP.state.status?.peers || []), ...(QP.state.status?.savedPeers || [])].find(p => p.id === requested && p.isTrusted !== false);
     if (contact?.certHash) {
       peer = ''; $('diskDevice').value = ''; $('diskRecipient').value = contact.certHash;
+      showSharing(true);
       generation++; selected = null; exploring = !android(); path = '';
       await refresh(); if (exploring) await list(); status('Elige archivos o una carpeta para compartir con '+(contact.name || 'este contacto')+'.');
     } else await refresh();
   }
   function renderShares() {
+    const person = byPerson && !peer ? $('diskPersonFilter').value : '';
+    const snapshot = JSON.stringify([peer, byPerson, person, selected?.id, busy, navigating, android(), shares, shares.map(s => recipientName(s.recipient))]);
+    if (snapshot === sharesRendered) return;
+    sharesRendered = snapshot;
     $('diskShares').replaceChildren();
-    if (!shares.length) $('diskShares').append(node('p', 'Sin carpetas compartidas.', 'muted'));
-    shares.forEach(s => {
+    const visible = shares.filter(s => !person || s.recipient === person);
+    if (!peer) {
+      visible.sort((a, b) => {
+        const byName = (a.name || '').localeCompare(b.name || '', 'es');
+        return byPerson
+          ? recipientName(a.recipient).localeCompare(recipientName(b.recipient), 'es') || a.recipient.localeCompare(b.recipient) || byName
+          : byName || (a.root || '').localeCompare(b.root || '', 'es') || recipientName(a.recipient).localeCompare(recipientName(b.recipient), 'es');
+      });
+    }
+    if (!visible.length) {
+      const empty = node('p', '', 'disk-empty-state disk-empty-folder');
+      empty.append(
+        node('strong', person ? 'Sin accesos vigentes' : 'Aún no hay recursos compartidos'),
+        node('span', person ? 'Selecciona otro contacto.' : peer
+          ? 'Pide al contacto que comparta una carpeta contigo.'
+          : 'Comparte archivos o selecciona otro equipo.')
+      );
+      $('diskShares').append(empty);
+    }
+    let group;
+    visible.forEach(s => {
+      if (byPerson && !peer && group !== s.recipient) {
+        group = s.recipient;
+        $('diskShares').append(node('h3', recipientName(group), 'disk-person-heading'));
+      }
       const row = node('div', '', 'disk-share'); row.dataset.selected = String(selected?.id === s.id);
       const choose = button(s.name, async () => { if (busy) return; await navigate('', s, false); }); choose.classList.add('disk-name');
+      if (selected?.id === s.id) choose.setAttribute('aria-current', 'true');
       choose.disabled = busy || navigating;
-      choose.append(node('small', (s.writable ? 'Lectura y escritura' : 'Solo lectura') + (s.allowDelete ? ' · Permite borrar' : '') + (s.expiresUtc ? ' · Hasta ' + new Date(s.expiresUtc).toLocaleString() : '')));
+      choose.append(node('small', permissionLabel(s) + (s.allowDelete ? ' · Permite borrar' : '') + (s.expiresUtc ? ' · Hasta ' + new Date(s.expiresUtc).toLocaleString() : ' · Hasta revocar')));
+      if (s.volumeUnavailable) choose.append(node('small', 'Disco desconectado', 'disk-offline'));
       if (!peer) {
-        const recipient = [...$('diskRecipient').options].find(o => o.value === s.recipient)?.textContent || 'Contacto autorizado';
-        choose.append(node('small', 'Para: '+recipient), node('small', s.root || ''));
+        if (!byPerson) choose.append(node('small', 'Para '+recipientName(s.recipient)));
+        choose.append(node('small', s.root || ''));
       }
       row.append(choose);
-      if (!peer || s.administratorGrant) row.append(button('Revocar', async () => { if (busy || navigating) return; await op({operation:'revoke',shareId:s.id}); await refresh(); }));
-      if (!android()) row.append(button('Montar unidad', async () => {
+      if (!peer) row.append(button('Editar acceso', () => {
+        if (busy || navigating) return;
+        accessDraft = s;
+        $('diskAccessTarget').textContent = s.name + ' · ' + recipientName(s.recipient) + ' · ' + permissionLabel(s);
+        $('diskAccessPermission').value = s.uploadOnly ? 'deposit' : s.writable ? 'write' : 'read';
+        $('diskAccessPermission').options.namedItem('diskDepositPermission').hidden = !s.uploadOnly;
+        $('diskAccessPermission').disabled = !!(s.singleFile || s.uploadOnly);
+        $('diskAccessDelete').checked = s.allowDelete;
+        $('diskAccessDelete').disabled = !s.writable || s.uploadOnly;
+        $('diskAccessExpiry').value = 'keep';
+        $('diskAccessDialog').showModal();
+      }));
+      if (!peer || s.administratorGrant) row.append(button('Revocar', async () => {
+        if (busy || navigating) return;
+        const target = peer;
+        if (!await QP.confirmAction({title:'¿Revocar el acceso?',message:'Se cerrarán las transferencias abiertas de «' + s.name + '».',confirmLabel:'Revocar acceso',danger:true})) return;
+        await op({operation:'revoke',shareId:s.id},target);
+        if (target === peer) await refresh();
+      }));
+      if (!android() && !s.volumeUnavailable && (!peer || !s.uploadOnly)) row.append(button('Montar unidad', async () => {
         const result = await QP.api('/api/virtual-disk/mount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:peer||null,shareId:s.id,native:!window.__qp_is_android})});
         if (result.success === false || !result.mountUrl) throw Error(result.error || 'No se pudo conectar la unidad. Puedes abrir los archivos desde esta vista.');
         mountUrl = result.mountUrl; $('diskMountPanel').hidden = false; $('diskMountPath').value = result.nativePath || result.mountUrl;
@@ -103,63 +183,115 @@
     // Polls must not replace an unfinished path, including after focus moves away.
     const context = JSON.stringify([peer, selected?.id, exploring, path, generation]);
     if (context !== pathContext) { $('diskPath').value = path; pathContext = context; }
-    $('diskGrantPanel').hidden = !exploring;
-    $('diskQuickPanel').hidden = !!peer;
+    $('diskGrantPanel').hidden = !exploring || (!path && !fileForGrant);
+    $('diskGrantJump').hidden = $('diskGrantPanel').hidden;
+    $('diskGrantJump').disabled = locked;
+    $('diskGrantRemoteHelp').hidden = !peer;
+    $('diskGrantRecipientField').hidden = !!peer;
+    $('diskGrantRecipient').value = $('diskRecipient').value;
+    $('diskGrantRecipient').disabled = locked;
+    $('diskShareToggle').hidden = !!peer;
+    $('diskConnect').hidden = !peer;
+    if (peer && !$('diskQuickPanel').hidden) showSharing(false);
+    $('diskOrganize').hidden = !!peer;
+    $('diskPersonFilterField').hidden = !byPerson;
+    $('diskByResource').setAttribute('aria-pressed', String(!byPerson));
+    $('diskByPerson').setAttribute('aria-pressed', String(byPerson));
+    const contact = filteredContact();
+    const isAdmin = contact?.profile === 'administrator';
+    $('diskAutomaticPanel').hidden = !byPerson || !!peer || !contact;
+    $('diskAutomatic').disabled = locked || automaticPending || isAdmin;
+    if (!automaticPending) $('diskAutomatic').checked = isAdmin || !!contact?.automaticPermissions?.includes('virtual-disk');
+    $('diskAutomaticHelp').textContent = isAdmin ? 'Ya puede conectar por su perfil de administrador.' : 'Se aplican los permisos de cada recurso.';
     $('diskPickFolder').hidden = !android();
     $('diskUploadLabel').hidden = !canWrite() || locked;
-    $('diskFolderUploadLabel').hidden = !canWrite() || locked || android();
+    $('diskFolderUploadLabel').hidden = !canWrite() || locked || android() || depositing();
     $('diskDropHint').hidden = !canWrite() || android();
-    $('diskMkdir').hidden = !canWrite() || locked;
-    const canBrowse = !!selected || exploring, hasRecipient = !!$('diskRecipient').value;
+    $('diskMkdir').hidden = !canWrite() || locked || depositing();
+    const canBrowse = (!!selected && !selected.singleFile && !depositing()) || exploring, hasRecipient = !!$('diskRecipient').value;
     $('diskPathForm').hidden = !canBrowse;
     $('diskUp').hidden = !canBrowse;
     $('diskUp').disabled = locked || !canBrowse || !path;
-    $('diskGrant').disabled = !path;
-    $('diskAllowDelete').disabled = $('diskPermission').value !== 'write';
-    for (const id of ['diskDevice','diskRecipient','diskSend','diskReceive','diskPickFolder','diskExplore','diskRefresh','diskConnect','diskPath','diskGrant']) $(id).disabled = locked || (id === 'diskGrant' && !path);
+    const file = exploring ? fileForGrant : null;
+    $('diskGrantJump').textContent = file ? 'Compartir este archivo' : 'Compartir esta ubicación';
+    $('diskFilesLocation').textContent = exploring ? 'Exploración del equipo' : selected?.name || '';
+    $('diskFilesLocation').hidden = !selected && !exploring;
+    $('diskPermission').disabled = !!file || locked;
+    $('diskAllowDelete').disabled = !!file || $('diskPermission').value !== 'write' || locked;
+    $('diskGrantScope').textContent = file ? file.name + ' · Solo lectura'
+      : 'Incluye los archivos y subcarpetas actuales y futuros de ' + path + '.';
+    $('diskGrant').textContent = file ? 'Compartir este archivo' : 'Compartir carpeta seleccionada';
+    for (const id of ['diskDevice','diskRecipient','diskExchangeExpiry','diskSend','diskReceive','diskPickFolder','diskExplore','diskRefresh','diskConnect','diskPath']) $(id).disabled = locked;
     $('diskPath').disabled = locked || !canBrowse;
     $('diskGo').disabled = locked || !canBrowse;
     for (const id of ['diskSend','diskReceive','diskPickFolder']) $(id).disabled = locked || !hasRecipient;
-    $('diskGrant').disabled = locked || !path || (!peer && !hasRecipient);
+    $('diskGrant').disabled = locked || !(file?.path || path) || (!peer && !hasRecipient);
     const hasAvailableRecipients = hasRecipient || [...$('diskRecipient').options].some(option => option.value);
-    $('diskRecipientHelp').textContent = hasAvailableRecipients ? ''
+    $('diskRecipientHelp').textContent = !contactsLoaded || hasRecipient ? '' : hasAvailableRecipients
+      ? 'Selecciona un contacto para compartir archivos o activar la recepción.'
       : 'Necesitas un contacto autorizado para compartir o activar la recepción.';
-    $('diskRecipientActions').hidden = hasAvailableRecipients;
+    $('diskRecipientActions').hidden = hasAvailableRecipients || !contactsLoaded;
+    $('diskRecipient').disabled = locked || !contactsLoaded;
     $('diskReviewContacts').hidden = !(QP.state.status?.peers || []).some(contact => contact.isTrusted === false);
-    $('diskConnect').textContent = peer ? 'Conectar' : 'Ver mis carpetas';
     $('diskCancel').hidden = !busy; $('diskCancel').disabled = cancelled;
   }
   async function navigate(nextPath, nextShare = selected, nextExploring = exploring) {
     if (busy || navigating || (!nextShare && !nextExploring)) return;
-    const previous = {path, selected, exploring, nodes: Array.from($('diskFiles').childNodes)};
+    const active = document.activeElement;
+    const enteredFromList = $('diskShares').contains(active) || $('diskFiles').contains(active);
+    const previous = {path, selected, exploring, fileForGrant, nodes: Array.from($('diskFiles').childNodes)};
     const epoch = ++generation;
-    path = nextPath; selected = nextShare; exploring = nextExploring;
+    path = nextPath; selected = nextShare; exploring = nextExploring; fileForGrant = null;
     navigating = true;
     $('diskFiles').replaceChildren(node('p', 'Cargando archivos…', 'muted'));
     controls();
-    try { await list(); if (epoch === generation) renderShares(); }
+    try {
+      await list();
+      if (epoch === generation && enteredFromList) {
+        const heading = $('diskFilesTitle');
+        heading.focus({preventScroll:true});
+        if (matchMedia('(max-width: 700px)').matches) heading.scrollIntoView({block:'nearest'});
+      }
+    }
     catch (error) {
       if (epoch === generation) {
-        path = previous.path; selected = previous.selected; exploring = previous.exploring;
+        path = previous.path; selected = previous.selected; exploring = previous.exploring; fileForGrant = previous.fileForGrant;
         $('diskFiles').replaceChildren(...previous.nodes); controls(); renderShares();
       }
       throw error;
     }
     finally { navigating = false; controls(); renderShares(); }
   }
-  async function list(append = false) {
+  async function list(append = false, keepStable = false) {
     if (!exploring && !selected) return;
-    if (!append) skip = 0;
+    if (selected?.volumeUnavailable) {
+      filesRendered = null;
+      $('diskFiles').replaceChildren(node('p', unavailable, 'muted'));
+      $('diskMore').hidden = true;
+      controls();
+      return;
+    }
     const epoch = generation;
-    const result = await op({operation:exploring?'explore':'list',shareId:selected?.id,path,skip});
+    const result = await op({operation:exploring?'explore':'list',shareId:selected?.id,path,skip:append ? skip : 0});
     if (epoch !== generation) return;
-    if (!append) $('diskFiles').replaceChildren();
     const entries = result.entries || [];
+    const snapshot = append ? null : JSON.stringify([epoch, selected?.writable, selected?.allowDelete, selected?.uploadOnly, android(), result.more, entries]);
+    if (keepStable && snapshot === filesRendered) return;
+    filesRendered = snapshot;
+    if (!append) { skip = 0; $('diskFiles').replaceChildren(); }
     for (const entry of entries) {
       const row = node('div', '', 'disk-file');
-      const name = node(entry.directory?'button':'span', (entry.directory?'📁 ':'')+entry.name, 'disk-name');
+      const name = node(entry.directory ? 'button' : 'span', entry.name, 'disk-name');
+      if (entry.directory) name.classList.add('disk-folder-name');
       if (entry.directory) { name.type = 'button'; name.addEventListener('click', () => run(() => navigate(entry.path))); }
       row.append(name);
+      if (!entry.directory && Number.isFinite(entry.length)) row.append(node('span', sizeLabel(entry.length), 'disk-file-size'));
+      if (!entry.directory && exploring && (!android() || peer)) row.append(button('Elegir archivo', () => {
+        fileForGrant = entry;
+        controls();
+        $('diskGrantPanel').scrollIntoView({block:'nearest'});
+        $('diskExpiry').focus({preventScroll:true});
+      }));
       if (!entry.directory && !exploring) {
         if (android()) {
           const destinationPeer = peer, shareId = selected.id;
@@ -194,7 +326,7 @@
       }));
       $('diskFiles').append(row);
     }
-    if (!entries.length && !append) $('diskFiles').append(node('p','La carpeta está vacía.','muted'));
+    if (!entries.length && !append) $('diskFiles').append(node('p', depositing() ? 'Puedes dejar archivos en esta bandeja. Solo el propietario ve su contenido.' : 'La carpeta está vacía.','muted'));
     skip += entries.length; $('diskMore').hidden = !result.more; controls();
   }
   async function upload(files) {
@@ -231,7 +363,7 @@
           row.dataset.state = 'active'; row.textContent = relative+' · Enviando';
           try { transfer = (await op({operation:'begin-write',shareId,path:destination,length:file.size},target)).transferId; }
           catch (e) {
-            if (e.code !== 'Conflict' || !await QP.confirmAction({
+            if (depositing() || e.code !== 'Conflict' || !await QP.confirmAction({
               title: '¿Reemplazar el archivo?',
               message: `Ya existe «${relative}» en la carpeta de destino.`,
               confirmLabel: 'Reemplazar archivo',
@@ -277,16 +409,52 @@
     if (busy) throw Error('Espera a que termine el envío actual.');
     const recipient = $('diskRecipient').value;
     if (!recipient) throw Error('Añade o autoriza un contacto antes de compartir.');
+    const expiry = $('diskExchangeExpiry');
+    const expiresUtc = expiresAfter(expiry), duration = expiry.selectedOptions[0].textContent;
     busy = true; controls(); $('diskCancel').hidden = true;
     try {
-      const reply = await op({operation,recipient,expiresUtc:new Date(Date.now()+86400000).toISOString()},'');
+      const reply = await op({operation,recipient,expiresUtc},'');
       peer = ''; $('diskDevice').value = ''; generation++; selected = reply.shares[0]; exploring = false; path = '';
       await refresh(); await list();
-      status(operation === 'inbox' ? 'Recepción activada durante 24 horas. El contacto puede conectar y enviar archivos a esta carpeta.' : 'Carpeta de envío lista. Elige los archivos que quieres compartir.');
+      status(operation === 'deposit-inbox' ? 'Recepción activada ' + (expiresUtc ? 'durante ' : '') + duration.toLowerCase() + '. El contacto puede depositar archivos en esta carpeta.' : 'Carpeta de envío lista. Elige los archivos que quieres compartir.');
     } finally { busy = false; controls(); }
   }
-  document.addEventListener('DOMContentLoaded', () => {
+  function init() {
     contacts(QP.state.status); controls();
+    $('diskShareToggle').addEventListener('click', () => showSharing($('diskQuickPanel').hidden));
+    for (const [id, value] of [['diskByResource', false], ['diskByPerson', true]]) {
+      $(id).addEventListener('click', () => { byPerson = value; controls(); renderShares(); });
+    }
+    $('diskPersonFilter').addEventListener('change', () => { controls(); renderShares(); });
+    $('diskAutomatic').addEventListener('change', () => run(async () => {
+      const contact = filteredContact(), allowed = $('diskAutomatic').checked;
+      if (!contact || automaticPending) return;
+      automaticPending = true;
+      $('diskPersonFilter').disabled = true;
+      controls();
+      try {
+        await QP.api('/api/peer/automatic-permission', {method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({certHash:contact.certHash,permission:'virtual-disk',allowed})});
+        await QP.getStatus(true);
+        status(allowed ? 'El contacto puede conectar sin confirmación.' : 'Las nuevas conexiones del contacto requieren confirmación.');
+      } finally {
+        automaticPending = false;
+        $('diskPersonFilter').disabled = false;
+        controls();
+      }
+    }));
+    $('diskAccessCancel').addEventListener('click', () => $('diskAccessDialog').close());
+    $('diskAccessPermission').addEventListener('change', () => {
+      $('diskAccessDelete').disabled = $('diskAccessPermission').value !== 'write';
+    });
+    $('diskAccessForm').addEventListener('submit', event => {
+      event.preventDefault();
+      const expiry = $('diskAccessExpiry'), writable = $('diskAccessPermission').value === 'write';
+      const request = {operation:'update-grant',shareId:accessDraft.id,writable,allowDelete:writable && $('diskAccessDelete').checked,
+        expiresUtc:expiry.value === 'keep' ? accessDraft.expiresUtc ?? null : expiresAfter(expiry)};
+      $('diskAccessDialog').close();
+      run(async () => { await op(request, ''); await refresh(true); status('Acceso actualizado.'); });
+    });
     QP.on('status_updated', contacts);
     QP.on('view_changed', ({page,url}) => {
       clearInterval(poll); poll = null;
@@ -294,20 +462,37 @@
     });
     document.addEventListener('visibilitychange', pollVisibleDisk);
     if (document.body.dataset.page === 'virtual-disk') { run(() => enter()); poll = setInterval(pollVisibleDisk, 5000); }
-    $('diskDevice').addEventListener('change', () => { peer = $('diskDevice').value; generation++; selected = null; exploring = false; path = ''; $('diskFiles').replaceChildren(node('p','Selecciona una carpeta compartida para ver sus archivos.','muted')); $('diskShares').replaceChildren(); controls(); if (!peer) run(refresh); else status('Pulsa Conectar. Si no eres administrador, el propietario debe aceptar la conexión y compartir una carpeta.'); });
+    $('diskDevice').addEventListener('change', () => {
+      peer = $('diskDevice').value;
+      generation++; selected = null; exploring = false; path = ''; fileForGrant = null;
+      shares = []; sharesRendered = null;
+      $('diskFiles').replaceChildren();
+      $('diskShares').replaceChildren();
+      $('diskExplore').hidden = true;
+      controls();
+      if (!peer) run(refresh);
+      else status('Pulsa Conectar. Si el contacto no ha autorizado las conexiones automáticas, tendrá que aceptar la solicitud.');
+    });
     $('diskRecipient').addEventListener('change', controls);
-    $('diskConnect').addEventListener('click', () => run(async () => { if (!peer) return refresh(); await QP.api('/api/virtual-disk/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:peer})}); status('Conectando; espera la aceptación del propietario si es necesaria.'); }));
+    $('diskGrantRecipient').addEventListener('change', () => {
+      $('diskRecipient').value = $('diskGrantRecipient').value;
+      controls();
+    });
+    $('diskConnect').addEventListener('click', () => run(async () => { if (!peer) return; await QP.api('/api/virtual-disk/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:peer})}); status('Conectando; espera la aceptación del propietario si es necesaria.'); }));
     $('diskRefresh').addEventListener('click', () => run(async () => { await refresh(); if (selected || exploring) await list(); }));
     $('diskExplore').addEventListener('click', () => run(() => navigate('', null, true)));
     $('diskUp').addEventListener('click', () => run(() => navigate(exploring ? path.replace(/[\\/]+$/,'').replace(/[^\\/]+$/,'') : path.split('/').slice(0,-1).join('/'))));
     $('diskPathForm').addEventListener('submit', e => { e.preventDefault(); run(() => navigate($('diskPath').value)); });
     $('diskMore').addEventListener('click', () => run(() => list(true)));
+    $('diskGrantJump').addEventListener('click', () => $('diskGrantTitle').focus());
     $('diskPermission').addEventListener('change', controls);
     $('diskGrantForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
       if (busy) return;
-      const hours = Number($('diskExpiry').value);
-      await op({operation:'grant',path,recipient:$('diskRecipient').value,writable:$('diskPermission').value==='write',allowDelete:$('diskAllowDelete').checked,expiresUtc:hours?new Date(Date.now()+hours*3600000).toISOString():null}); await refresh();
-      status('Carpeta compartida. Selecciónala para acceder a sus archivos.');
+      const file = fileForGrant;
+      const writable = !file && $('diskPermission').value === 'write';
+      await op({operation:file ? 'grant-file' : 'grant',path:file?.path ?? path,recipient:$('diskRecipient').value,writable,allowDelete:writable && $('diskAllowDelete').checked,expiresUtc:expiresAfter($('diskExpiry'))});
+      await refresh();
+      status(file ? 'Archivo compartido.' : 'Carpeta compartida. Selecciónala para acceder a sus archivos.');
     }); });
     for (const id of ['diskUpload','diskFolderUpload']) $(id).addEventListener('change', () => run(() => upload($(id).files)));
     for (const [buttonId, inputId] of [['diskUploadLabel','diskUpload'], ['diskFolderUploadLabel','diskFolderUpload']])
@@ -321,7 +506,7 @@
       if (!files.length) return;
       await run(async () => { await prepareExchange('outbox'); await upload(files); });
     });
-    $('diskReceive').addEventListener('click', () => run(() => prepareExchange('inbox')));
+    $('diskReceive').addEventListener('click', () => run(() => prepareExchange('deposit-inbox')));
     $('diskAddContact').addEventListener('click', event => QP.openContactInvitation(event.currentTarget));
     $('diskReviewContacts').addEventListener('click', () => {
       QP.navigate('dashboard');
@@ -333,10 +518,12 @@
       if (busy) return;
       const reply = await QP.api('/api/virtual-disk/pick-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       if (!reply.success) throw Error(reply.error || 'No se seleccionó una carpeta.');
-      generation++; selected = null; exploring = true; path = reply.nativePath;
+      generation++; selected = null; exploring = true; path = reply.nativePath; fileForGrant = null;
       $('diskFiles').replaceChildren(node('p','Carpeta seleccionada. Elige los permisos y pulsa Compartir carpeta seleccionada.'));
+      showSharing(false);
       controls(); status('Android ha autorizado esta carpeta. Revisa con quién quieres compartirla.');
-      $('diskGrantPanel').scrollIntoView({behavior:'smooth',block:'nearest'});
+      $('diskGrantTitle').focus({preventScroll:true});
+      $('diskGrantPanel').scrollIntoView({block:'nearest'});
     }));
     const drop = $('diskFiles');
     drop.addEventListener('dragover', e => { if (canWrite() && !busy) { e.preventDefault(); drop.classList.add('disk-dragging'); } });
@@ -376,5 +563,7 @@
     });
     $('diskAuditRefresh').addEventListener('click', () => run(async () => { const reply = await op({operation:'audit'},''); const rows = (reply.audit || []).slice(-50).reverse().map(a => node('p',new Date(a.utc).toLocaleString()+' · '+a.actor+' · '+a.operation+' · '+a.path+' · '+(a.success?'Correcto':'Denegado'))); $('diskAudit').replaceChildren(...(rows.length ? rows : [node('p','Todavía no hay actividad de archivos en este dispositivo.','muted')])); }));
     $('diskUnmount').addEventListener('click', () => run(async () => { if (mountUrl) await QP.api('/api/virtual-disk/unmount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:mountUrl})}); mountUrl = null; $('diskMountPanel').hidden = true; }));
-  });
+  }
+  if (document.readyState && document.readyState !== 'loading') init();
+  else document.addEventListener('DOMContentLoaded', init, { once: true });
 })();

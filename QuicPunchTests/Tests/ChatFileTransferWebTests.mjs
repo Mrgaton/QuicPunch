@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {Script, createContext} from 'node:vm';
 import assert from 'node:assert/strict';
-import {attachApp} from '../Fixtures/WebAppRuntime.mjs';
+import {attachApp,loadChatDrafts} from '../Fixtures/WebAppRuntime.mjs';
 
 const source = readFileSync(new URL('../../QuicNet.Shared/wwwroot/chat.js', import.meta.url), 'utf8');
 let resolveRequest;
@@ -12,6 +12,7 @@ const context = createContext({
   QP: {toast() {}, api() {return new Promise(resolve => {resolveRequest = resolve; });}}
 });
 attachApp(context);
+loadChatDrafts(context);
 new Script(source + `
 renderChat = () => {};
 globalThis.fileTest = {
@@ -65,16 +66,20 @@ console.log('PASS pause and resume preserve large offsets, conversation identity
 class Element {
   constructor(tag, cls, text) { this.tagName = tag; this.className = cls; this.textContent = text || ''; this.dataset = {}; this.style = {}; this.children = []; this.classList = {add() {}, remove() {}}; }
   append(...nodes) {this.children.push(...nodes);}
+  prepend(...nodes) {this.children.unshift(...nodes);}
   appendChild(node) {this.children.push(node); return node;}
+  setAttribute() {}
   addEventListener() {}
 }
 context.QP.el = (tag, cls, text) => new Element(tag, cls, text);
+context.QP.button = (label, cls) => new Element('button', cls, label);
+context.document.createElementNS = (_, tag) => new Element(tag);
 context.QP.clear = element => {element.children = [];};
 api.peer('alice');
 api.onRealtimeFilePaused({peerId: 'alice', fileId: 'card', received: 10, total: 20, percent: 50});
 const card = api.createFileCardDom({fileId: 'card', name: 'large.bin', size: 20}, {isMe: false});
 const actions = card.children[0].children[2];
-assert.equal(actions.children[0].textContent, '▶ Reanudar');
+assert.equal(actions.children[0].textContent, 'Reanudar');
 assert.equal(actions.children[1].title, 'Descartar descarga');
 const loading = api.loadConversation('alice');
 resolveRequest({messages: [], downloads: [{peerId: 'alice', fileId: 'saved', name: 'large.bin', received: 237 * 1024 ** 3, total: 300 * 1024 ** 3, percent: 79, status: 'paused'}]});

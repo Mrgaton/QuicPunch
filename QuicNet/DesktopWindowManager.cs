@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Photino.NET;
 using QuicNet.Watch.Services;
@@ -21,68 +23,159 @@ public sealed class PhotinoWatchFilePicker(PhotinoWindow window) : IWatchFilePic
 
 public static class DesktopWindowManager
 {
+    private const string WindowsIconResource = "QuicNet.Assets.quicnet.ico";
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("libgtk-3.so.0", EntryPoint = "gtk_init_check")]
+    private static extern int GtkInitCheck(nint argc, nint argv);
+
+    internal static void OpenBrowser(string url)
+    {
+        Console.WriteLine($"[WebUI] QuicNet en el navegador: {new Uri(url).GetLeftPart(UriPartial.Path)}");
+        try { using var browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine("[WebUI] No se pudo abrir el navegador predeterminado: " + ex.Message);
+        }
+    }
+
     public static void ShowWindow(string url, string nodeAppDataPath, CancellationTokenSource cts, WatchWebServer? watchWeb = null,
-        Func<bool>? keepRunning = null, bool startMinimized = false, Action<Action>? registerOpen = null)
+        Func<bool>? keepRunning = null, bool startMinimized = false, Action<Action<string?>>? registerOpen = null,
+        Action<Func<Task<string?>>?>? setFfmpegPicker = null, bool temporary = false)
     {
         var thread = new Thread(() =>
         {
             try
             {
-                if (OperatingSystem.IsLinux() && QuicPunch.Helpers.NativeAssetBundle.Prepare() is { } native)
-                    System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(native, "Photino.Native.so"));
+                if (OperatingSystem.IsLinux())
+                {
+                    if (QuicPunch.Helpers.NativeAssetBundle.Prepare() is { } native)
+                        NativeLibrary.Load(Path.Combine(native, "Photino.Native.so"));
+                    if (GtkInitCheck(0, 0) == 0) throw new InvalidOperationException("GTK no pudo abrir la sesión gráfica.");
+                }
                 var window = new PhotinoWindow()
-                    .SetTitle("QuicNet")
+                    .SetTitle(temporary ? "QuicNet · Sesión temporal" : "QuicNet")
+                    .SetContextMenuEnabled(true)
                     .SetUseOsDefaultSize(false);
+                if (temporary) window.SetTemporaryFilesPath(Path.Combine(nodeAppDataPath, "webview"));
+                if (OperatingSystem.IsWindows())
+                    window.SetZoom(115);
 
                 string statePath = Path.Combine(nodeAppDataPath, "window_state.json");
                 Directory.CreateDirectory(nodeAppDataPath);
+                if (PrepareWindowIcon(nodeAppDataPath) is { } iconPath)
+                    window.SetIconFile(iconPath);
+
                 WindowStateConfig state = LoadWindowState(statePath);
                 window.SetSize(state.Width >= 700 ? state.Width : 1320, state.Height >= 500 ? state.Height : 860);
                 if (state.Left >= 0 && state.Top >= 0) window.SetLocation(new System.Drawing.Point(state.Left, state.Top));
                 else window.Center();
                 if (state.IsMaximized && !startMinimized) window.SetMaximized(true);
                 if (startMinimized) window.SetMinimized(true);
-                registerOpen?.Invoke(() => window.Invoke(() => window.SetMinimized(false)));
+
+                bool navigationReady = false;
+                string? pendingRoute = null;
+                void NavigateToNotice()
+                {
+                    if (!navigationReady || pendingRoute == null) return;
+                    window.SendWebMessage("quicnet:navigate:" + pendingRoute);
+                    pendingRoute = null;
+                }
 
                 if (watchWeb != null)
                 {
                     watchWeb.SetFilePicker(new PhotinoWatchFilePicker(window));
                 }
 
+                LinuxVideoHost? linuxVideo = null;
                 window.RegisterWindowCreatedHandler((_, _) =>
                 {
-                    if (OperatingSystem.IsWindows()) QuicNet.Video.NativeVideoRuntime.Instance.Attach(new WindowsVideoHost(window));
+                    if (OperatingSystem.IsLinux())
+                        setFfmpegPicker?.Invoke(async () =>
+                        {
+                            string[] paths = await window.ShowOpenFileAsync("Elegir el ejecutable FFmpeg",
+                                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), false, []).ConfigureAwait(false);
+                            return paths.FirstOrDefault();
+                        });
+                    registerOpen?.Invoke(route => window.Invoke(() =>
+                    {
+                        if (cts.IsCancellationRequested) return;
+                        window.SetMinimized(false);
+                        if (OperatingSystem.IsWindows()) SetForegroundWindow(window.WindowHandle);
+                        if (route == null) return;
+                        pendingRoute = route;
+                        NavigateToNotice();
+                    }));
+                    if (OperatingSystem.IsWindows())
+                    {
+                        QuicNet.Video.NativeVideoRuntime.Instance.Attach(new WindowsVideoHost(window));
+                        if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = new DesktopSessionClipboard(window, window.WindowHandle);
+                    }
+                    else if (OperatingSystem.IsLinux() && LinuxVideoHost.FindForWindow(window.Title) is { } host)
+                    {
+                        linuxVideo = host;
+                        QuicNet.Video.NativeVideoRuntime.Instance.Attach(host);
+                        if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = new DesktopSessionClipboard(window, 0);
+                    }
                 });
-                window.Load(url);
+                window.RegisterWebMessageReceivedHandler((_, message) =>
+                {
+                    if (message == "quicnet:video-fullscreen:on") window.FullScreen = true;
+                    else if (message == "quicnet:video-fullscreen:off") window.FullScreen = false;
+                    else if (message == "quicnet:navigation:ready")
+                    {
+                        navigationReady = true;
+                        NavigateToNotice();
+                    }
+                    else if (message == "quicnet:navigation:loading") navigationReady = false;
+                });
+                window.Load(startMinimized ? url + (url.Contains('?') ? "&" : "?") + "background=1" : url);
 
                 window.WindowClosing += (_, _) =>
                 {
+                    if (temporary)
+                    {
+                        cts.Cancel();
+                        return false;
+                    }
+                    if (window.FullScreen) window.FullScreen = false;
                     SaveWindowState(statePath, window);
                     if (!cts.IsCancellationRequested && keepRunning?.Invoke() == true)
                     {
                         window.SetMinimized(true);
                         return true;
                     }
-                    try { cts.Cancel(); } catch { }
-                    _ = Task.Run(async () =>
+                    setFfmpegPicker?.Invoke(null);
+                    if (linuxVideo != null)
                     {
-                        await Task.Delay(1000).ConfigureAwait(false);
-                        Environment.Exit(0);
-                    });
+                        QuicNet.Video.NativeVideoRuntime.Instance.DetachAsync().GetAwaiter().GetResult();
+                        linuxVideo.Dispose();
+                    }
+                    if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = null;
+                    try { cts.Cancel(); } catch { }
+                    ScheduleExit();
                     return false;
                 };
                 window.WaitForClose();
                 try { cts.Cancel(); } catch { }
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(1000).ConfigureAwait(false);
-                    Environment.Exit(0);
-                });
+                if (!temporary) ScheduleExit();
             }
             catch (Exception ex)
             {
+                setFfmpegPicker?.Invoke(null);
+                if (temporary)
+                {
+                    Console.Error.WriteLine("[WebUI] No se pudo abrir la ventana temporal: " + ex.Message);
+                    Environment.ExitCode = 1;
+                    cts.Cancel();
+                    return;
+                }
                 Console.WriteLine($"[WebUI] Native window unavailable ({ex.Message}). Opening browser.");
-                try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
+                registerOpen?.Invoke(route => OpenBrowser(route == null ? url : new Uri(new Uri(url), route).AbsoluteUri));
+                OpenBrowser(url);
             }
         });
 
@@ -90,6 +183,49 @@ public static class DesktopWindowManager
             thread.SetApartmentState(ApartmentState.STA);
         thread.IsBackground = true;
         thread.Start();
+    }
+
+    private static void ScheduleExit() => _ = Task.Run(async () =>
+    {
+        await Task.Delay(1000).ConfigureAwait(false);
+        Environment.Exit(0);
+    });
+
+    internal static string? PrepareWindowIcon(string nodeAppDataPath)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return null;
+
+        bool windows = OperatingSystem.IsWindows();
+        using Stream? asset = windows
+            ? typeof(DesktopWindowManager).Assembly.GetManifestResourceStream(WindowsIconResource)
+            : typeof(WebUiServer).Assembly.GetManifestResourceStream("QuicNet.wwwroot.quicnet-icon.png");
+        if (asset == null) return null;
+
+        try
+        {
+            using var buffer = new MemoryStream();
+            asset.CopyTo(buffer);
+            byte[] bytes = buffer.ToArray();
+            string hash = Convert.ToHexString(SHA256.HashData(bytes));
+            string extension = windows ? ".ico" : ".png";
+            string path = Path.GetFullPath(Path.Combine(nodeAppDataPath, $"quicnet-{hash}{extension}"));
+            if (File.Exists(path)) return path;
+
+            string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temporaryPath, bytes);
+                File.Move(temporaryPath, path, overwrite: true);
+            }
+            finally { File.Delete(temporaryPath); }
+
+            return path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            WebUiServer.LogEvent("[WebUI] Could not prepare the QuicNet window icon: " + ex.Message);
+            return null;
+        }
     }
 
     private static WindowStateConfig LoadWindowState(string path)

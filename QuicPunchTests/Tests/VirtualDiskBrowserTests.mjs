@@ -10,14 +10,20 @@ try {
  const page = await browser.newPage({viewport:{width:1280,height:900}}), errors=[], operations=[];
  page.on('pageerror',e=>errors.push(e.message));
  let administrator=true, granted=false, revoked=false, slowWrite=false, failWrite=false;
+ let automaticPermission;
+ await page.route('**/api/peer/automatic-permission',async route=>{
+   automaticPermission=route.request().postDataJSON();
+   await route.fulfill({json:{success:true}});
+ });
  const share={id:'00000000-0000-0000-0000-000000000123',name:'Documentos <img src=x>',recipient:'test',root:'C:\\Documentos',writable:true,allowDelete:false};
  await page.route('**/api/virtual-disk/**',async route=>{
    const req=route.request(), body=req.postDataJSON() || {}, operation=body.request?.operation; operations.push(body);
    let result={success:true};
    if(operation==='shares')result={success:true,canExplore:administrator,shares:granted&&!revoked?[share]:[]};
-   else if(operation==='explore') result={success:true,canExplore:true,entries:body.request.path?[{name:'Proyecto',path:'C:\\Documentos\\Proyecto',directory:true}]:[{name:'C:\\',path:'C:\\',directory:true}]};
-   else if(operation==='grant'){granted=true;result={success:true,shares:[share]};}
-   else if(operation==='outbox' || operation==='inbox'){granted=true;share.writable=operation==='inbox';result={success:true,shares:[share]};}
+   else if(operation==='explore') result={success:true,canExplore:true,entries:body.request.path?[{name:'Proyecto',path:'C:\\Documentos\\Proyecto',directory:true},{name:'Nota local.txt',path:'C:\\Nota local.txt',directory:false}]:[{name:'C:\\',path:'C:\\',directory:true}]};
+   else if(operation==='grant'){granted=true;share.recipient=body.request.recipient;result={success:true,shares:[share]};}
+   else if(operation==='update-grant'){Object.assign(share, {writable:body.request.writable,allowDelete:body.request.allowDelete,expiresUtc:body.request.expiresUtc});}
+   else if(operation==='outbox' || operation==='deposit-inbox'){granted=true;share.recipient=body.request.recipient;share.writable=share.uploadOnly=operation==='deposit-inbox';result={success:true,shares:[share]};}
    else if(operation==='list')result={success:true,entries:[{name:'Nota <script>alert(1)</script>.txt',path:'nota.txt',directory:false},{name:'Fotos',path:'Fotos',directory:true}]};
    else if(operation==='begin-write')result={success:true,transferId:'00000000-0000-0000-0000-000000000456'};
    else if(operation==='commit')result={success:true,version:'verified'};
@@ -29,12 +35,20 @@ try {
  });
  await page.goto(url); await page.waitForFunction(()=>window.QP?.state.status);
  await page.getByRole('link',{name:'Disco virtual'}).click();
+ assert.equal(await page.locator('#diskQuickPanel').isVisible(),false);
  await page.locator('#diskExplore').click();
- await page.getByRole('button',{name:'📁 C:\\',exact:true}).click();
+ await page.getByRole('button',{name:'C:\\',exact:true}).click();
  await page.waitForFunction(()=>document.getElementById('diskPath').value==='C:\\');
  assert.equal(await page.locator('#diskPath').inputValue(),'C:\\');
+ await page.getByRole('button',{name:'Elegir archivo',exact:true}).click();
+ await page.locator('#diskGrantRecipient').selectOption({index:1});
+ await page.locator('#diskGrant').click();
+ await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('Archivo compartido'));
+ assert.ok(operations.some(o=>o.request?.operation==='grant-file' && o.request.path==='C:\\Nota local.txt' && !o.request.writable));
+ await page.locator('#diskExplore').click();
+ await page.getByRole('button',{name:'C:\\',exact:true}).click();
  // Local sharing requires an explicit recipient before the grant can be submitted.
- await page.locator('#diskRecipient').selectOption({index:1});
+ await page.locator('#diskGrantRecipient').selectOption({index:1});
  await page.locator('#diskPermission').selectOption('write');
  await page.locator('#diskGrant').click();
  await page.getByRole('button',{name:/Documentos <img/}).click();
@@ -53,7 +67,7 @@ try {
    {name:'empty.txt',mimeType:'text/plain',buffer:Buffer.alloc(0)},
    {name:'two.txt',mimeType:'text/plain',buffer:Buffer.from('second')}
  ]);
- await page.waitForFunction(()=>document.getElementById('diskTransfer').textContent.includes('3 de 3'));
+ await page.waitForFunction(()=>document.getElementById('diskTransfer').textContent.includes('3 de 3 archivos guardados y verificados'));
  const multiple=operations.slice(beforeMultiple).filter(o=>o.request?.operation==='begin-write');
  assert.deepEqual(multiple.map(o=>o.request.length),[150000,0,6]);
  assert.equal(await page.locator('#diskQueue [data-state=done]').count(),3);
@@ -62,7 +76,7 @@ try {
  writeFileSync(folder+'/root.txt','root'); writeFileSync(folder+'/nested/empty.txt','');
  const beforeFolder=operations.length;
  await page.locator('#diskFolderUpload').setInputFiles(folder);
- await page.waitForFunction(()=>document.getElementById('diskTransfer').textContent.includes('2 de 2'));
+ await page.waitForFunction(()=>document.getElementById('diskTransfer').textContent.includes('2 de 2 archivos guardados y verificados'));
  const folderOps=operations.slice(beforeFolder);
  assert.ok(folderOps.some(o=>o.request?.operation==='mkdir' && o.request.path==='upload-folder/nested'),'Directory structure was lost');
  assert.ok(folderOps.some(o=>o.request?.operation==='begin-write' && o.request.path==='upload-folder/nested/empty.txt'),'Relative file path was lost');
@@ -88,14 +102,40 @@ try {
  await page.waitForFunction(()=>document.querySelector('#diskQueue [data-state=done]')?.textContent.includes('send-from-phone.pdf'));
  assert.ok(operations.some(o=>o.request?.operation==='outbox' && o.request.recipient),'Quick send did not create a recipient-scoped outbox');
  assert.equal(share.writable,false,'Quick send gave recipient write access');
+ await page.locator('#diskShareToggle').click();
  await page.locator('#diskReceive').click();
+ await page.locator('#diskShareToggle').click();
  await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('Recepción activada'));
- assert.ok(operations.some(o=>o.request?.operation==='inbox' && o.request.expiresUtc),'Reception has no expiry');
+ assert.ok(operations.some(o=>o.request?.operation==='deposit-inbox' && o.request.expiresUtc),'Reception has no expiry');
+ await page.locator('#diskByPerson').click();
+ assert.ok(await page.locator('.disk-person-heading').isVisible());
+ await page.locator('#diskPersonFilter').selectOption({index:2});
+ await page.getByText('Sin accesos vigentes', {exact:true}).waitFor();
+ await page.locator('#diskPersonFilter').selectOption({index:1});
+ await page.locator('#diskAutomatic').check();
+ await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('sin confirmación'));
+ assert.deepEqual(automaticPermission,{certHash:share.recipient,permission:'virtual-disk',allowed:true});
+ await page.getByRole('button',{name:'Editar acceso',exact:true}).click();
+ assert.equal(await page.locator('#diskAccessPermission').inputValue(),'deposit');
+ assert.ok(await page.locator('#diskAccessPermission').isDisabled());
+ await page.locator('#diskAccessExpiry').selectOption('0');
+ await page.getByRole('button',{name:'Guardar acceso',exact:true}).click();
+ await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('Acceso actualizado'));
+ assert.ok(operations.some(o=>o.request?.operation==='update-grant' && o.request.shareId===share.id && o.request.expiresUtc===null && !o.request.writable));
+ await page.locator('#diskByResource').click();
+ share.volumeUnavailable=true;
+ await page.locator('#diskRefresh').click();
+ await page.locator('#diskRefresh').click();
+ await page.locator('#diskFiles').getByText('El disco está desconectado. El acceso sigue guardado.').waitFor();
+ assert.ok(await page.locator('#diskUploadLabel').isHidden());
+ share.volumeUnavailable=false;
  await page.evaluate(()=>{window.__qp_is_android=true;});
  await page.locator('#diskRefresh').click();
+ await page.locator('#diskShareToggle').click();
  await page.locator('#diskPickFolder').click();
  await page.waitForFunction(()=>document.getElementById('diskPath').value.startsWith('content://'));
  await page.locator('#diskGrant').click();
+ await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('Carpeta compartida'));
  assert.ok(operations.some(o=>o.request?.operation==='grant' && o.request.path.startsWith('content://')),'Android tree was not shared');
  await page.getByRole('button',{name:/Documentos <img/}).click();
  await page.getByRole('button',{name:'Guardar en el móvil',exact:true}).click();
@@ -108,12 +148,30 @@ try {
  mkdirSync(fileURLToPath(new URL('../../.artifacts/virtual-disk/',import.meta.url)),{recursive:true});
  for(const width of [1280,390]){
    await page.setViewportSize({width,height:900});
+   await page.evaluate(()=>window.scrollTo(0,0));
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Disk view overflowed mobile viewport');
    await page.screenshot({path:fileURLToPath(new URL('../../.artifacts/virtual-disk/'+width+'.png',import.meta.url)),fullPage:true});
  }
  await page.getByRole('button',{name:'Revocar',exact:true}).click();
+ await page.getByRole('button',{name:'Revocar acceso',exact:true}).click();
  await page.waitForFunction(()=>document.getElementById('diskFiles').textContent.includes('revocado'));
  assert.equal(await page.locator('#diskUploadLabel').isVisible(),false);
+ await page.evaluate(() => {
+   const current = QP.state.status;
+   const snapshot = {...current, savedPeers:[], peers:[{...current.peers[0], isTrusted:false}]};
+   QP.state.status = snapshot;
+   QP.emit('status_updated', snapshot);
+ });
+ await page.locator('#diskShareToggle').click();
+ await page.waitForFunction(() => document.getElementById('diskRecipientHelp').textContent.includes('contacto autorizado'));
+ assert.ok(await page.locator('#diskSend').isDisabled());
+ await page.locator('#diskAddContact').click();
+ await page.locator('#addContactDialog').waitFor();
+ await page.keyboard.press('Escape');
+ await page.locator('#diskReviewContacts').click();
+ const review = page.locator('[data-contact-filter="review"]');
+ assert.equal(await review.getAttribute('aria-pressed'), 'true');
+ assert.ok(await review.evaluate(element => document.activeElement === element));
  assert.deepEqual(errors,[]);
  console.log('PASS disk UI: batch and empty uploads, cancellation, failures, quick send/receive, Android tree picker/save, escaping, revocation and desktop/mobile layout');
 } finally { await closeBrowserFixture(browser, server); }
