@@ -231,7 +231,10 @@ internal static class Program
         // nobody's UID is distribution policy, not a Linux ABI constant.
         string owner = VpnCommand.Run("id", "-u", "nobody").Trim();
         Check(uint.TryParse(owner, out uint uid) && uid != 0, "Tests require an unprivileged nobody account.");
-        await File.WriteAllTextAsync(policy, JsonSerializer.Serialize(new VpnBrokerConfiguration { Owner = owner }, BrokerWire.Json));
+        await File.WriteAllTextAsync(policy, JsonSerializer.Serialize(new VpnBrokerConfiguration {
+            Owner = owner, AllowedAddresses = ["10.0.0.0/24", "10.77.0.0/24", "192.168.20.0/24"],
+            AllowedDestinations = ["10.0.0.0/24", "10.77.0.0/24", "192.168.20.0/24"],
+            AllowZoneRouting = true, AllowedRoutes = ["10.0.0.0/24", "198.51.100.0/24"] }, BrokerWire.Json));
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var host = VpnBrokerHost.RunAsync(policy, stop.Token);
         try
@@ -245,13 +248,18 @@ internal static class Program
                 Check(await unauthorized.ReceiveAsync(closed, SocketFlags.None, stop.Token) == 0, "Wrong UID accepted by broker.");
             }
             var info = new ProcessStartInfo("runuser") { UseShellExecute = false };
-            foreach (string argument in new[] { "-u", "nobody", "--", Environment.ProcessPath!, typeof(Program).Assembly.Location, "--broker-client", owner }) info.ArgumentList.Add(argument);
+            foreach (string argument in new[] { "-u", "nobody", "--", Environment.ProcessPath! }) info.ArgumentList.Add(argument);
+            // Keep the selected runtime when integration is run with dotnet --fx-version.
+            var frameworkDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+            foreach (string argument in new[] { "--fx-version", Path.GetFileName(frameworkDirectory), typeof(Program).Assembly.Location, "--broker-client", owner }) info.ArgumentList.Add(argument);
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 using var client = Process.Start(info) ?? throw new Exception("Cannot launch unprivileged client.");
                 await client.WaitForExitAsync(stop.Token);
                 Check(client.ExitCode == 0, "Unprivileged broker client failed.");
-                while (Directory.Exists("/sys/class/net/qp-tun0")) await Task.Delay(20, stop.Token);
+                while (System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().Any(adapter =>
+                    adapter.Name == "qp-tun0" || adapter.Name.StartsWith("qzone", StringComparison.Ordinal)))
+                    await Task.Delay(20, stop.Token);
             }
         }
         finally
@@ -275,5 +283,35 @@ internal static class Program
         udp.Bind(new IPEndPoint(IPAddress.Parse("10.0.0.1"), 0));
         await Exchange(session, udp, "10.0.0.1", "10.0.0.2");
         Console.WriteLine("[PASS] Unprivileged application exchanges real packets through the root broker.");
+
+        static BrokerVpnAdapter Zone(string address)
+        {
+            var zone = new BrokerVpnAdapter(Guid.NewGuid());
+            zone.SetIpAddress(IPAddress.Parse(address), "255.255.255.0");
+            zone.SetAccess([address + "/32"], false);
+            return zone;
+        }
+        using var games = Zone("10.77.0.1");
+        using var services = Zone("192.168.20.1");
+        services.SetRoutes(["198.51.100.0/24"]);
+        using var gamesSession = games.StartSession();
+        using var servicesSession = services.StartSession();
+        services.SetMtu(1377);
+        string links = VpnCommand.Run("ip", "-o", "link", "show", "dev", services.Name);
+        Check(services.Mtu == 1377 && links.Contains("mtu 1377"), "broker confirms the live zone MTU in the Linux interface");
+        Check(VpnRouteManager.ReadSystemPrefixes().Any(route => route == ("192.168.20.0/24", services.Name)),
+            "Linux routing table inspection finds the active service-zone route");
+        using var overlapping = Zone("10.77.0.3");
+        Reject<UnauthorizedAccessException>(() => overlapping.StartSession());
+        using var gamesUdp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using var servicesUdp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        gamesUdp.Bind(new IPEndPoint(IPAddress.Parse("10.77.0.1"), 0));
+        servicesUdp.Bind(new IPEndPoint(IPAddress.Parse("192.168.20.1"), 0));
+        await Exchange(gamesSession, gamesUdp, "10.77.0.1", "10.77.0.2");
+        await Exchange(servicesSession, servicesUdp, "192.168.20.1", "192.168.20.2");
+        await Exchange(servicesSession, servicesUdp, "192.168.20.1", "198.51.100.2");
+        games.Dispose();
+        await Exchange(servicesSession, servicesUdp, "192.168.20.1", "192.168.20.2");
+        Console.WriteLine("[PASS] Two zones and the legacy VPN coexist in the broker, overlapping routes are denied, and closing one zone preserves the other.");
     }
 }

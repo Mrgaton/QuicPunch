@@ -12,9 +12,11 @@ La paleta lila se aplica al estado real Solo Tor, después de que Tor esté acti
 
 ## Aviso de privacidad del descubrimiento Tor
 
-El descubrimiento Nostr por Tor está desactivado por defecto, independientemente del servicio Tor. Activar el servicio o cambiar de modo de conexión no activa el descubrimiento. La interfaz presenta un aviso breve y exige marcar «He leído el aviso y acepto el riesgo de perder el anonimato» antes de habilitar el botón de activación. Cancelar o pulsar Escape no envía ninguna solicitud de activación. Desactivar es inmediato y no exige confirmación.
+El descubrimiento Nostr por Tor está desactivado por defecto, independientemente del servicio Tor. La interfaz exige marcar «Acepto publicar estos datos en Nostr» antes de habilitar el botón de activación. Cancelar o pulsar Escape deja el descubrimiento desactivado. El interruptor permite desactivarlo de inmediato.
 
-El aviso explica que publicar la dirección onion y el nombre del dispositivo permite cotejar nombres y horarios con los anuncios WAN y potencialmente vincular la identidad Tor con la IP pública. Las claves separadas no eliminan la correlación de los datos publicados. Los relays pueden conservar copias después de desactivar la opción. No se afirma una probabilidad cuantificada de desanonimización. El texto se apoya en las recomendaciones de [seguridad operacional de servicios onion](https://community.torproject.org/onion-services/advanced/opsec/) y la explicación del Proyecto Tor sobre [correlación y análisis temporal](https://support.torproject.org/about-tor/security/attacks-on-onion-routing/).
+El aviso explica qué publican los anuncios a través de Tor. La invitación contiene la dirección onion, el puerto y la huella del certificado. El anuncio usa el seudónimo del certificado y tiene una hora de publicación. Si también se anuncian endpoints WAN, comparar los horarios puede facilitar la asociación con la IP pública publicada por WAN. Los relays pueden conservar copias después de desactivar la opción. [Correlación y análisis temporal en Tor](https://support.torproject.org/about-tor/security/attacks-on-onion-routing/)
+
+Al abrir una conexión Tor, los mensajes de negociación intercambian el certificado seudónimo y los metadatos necesarios para identificar la sesión, incluida la dirección onion del transporte. El nombre de perfil y las direcciones IP quedan fuera de esos mensajes. La foto de perfil no se sincroniza por Tor. Antes de aceptar, la interfaz muestra «Contacto Tor» o el alias local y permite comparar la huella del certificado. El patrón visual se activa después de aceptar. El patrón se calcula a partir de la huella en cada dispositivo.
 
 `AppPreferencesStore` conserva `TorDiscoveryRiskAcknowledged`, inicialmente falso, junto a `TorNostrDiscoveryEnabled`. Una configuración antigua que tenía el descubrimiento habilitado sin esta aceptación se carga con el descubrimiento apagado; el servicio Tor y las identidades existentes no cambian. La aceptación explícita se conserva al reiniciar y se borra al desactivar, de modo que una nueva activación requiere leer el aviso otra vez.
 
@@ -28,7 +30,7 @@ El aviso explica que publicar la dirección onion y el nombre del dispositivo pe
 
 El uso cuenta periodos de actividad de un minuto al enviar mensajes o completar conexiones de aplicación, evitando escribir en disco por cada mensaje. Los anuncios, pings y refrescos de la interfaz no incrementan ese contador.
 
-La localidad se consulta en la base GeoIP local existente. Los contactos desconectados usan la última IP observada, con la etiqueta «Última IP» y la fecha de su última conexión; si aún no existe esa observación se pueden consultar las direcciones guardadas/anunciadas. La interfaz muestra una aproximación de la IP, no la ubicación física de la persona. Las conexiones Tor no guardan una IP de relay como ubicación y mantienen su localidad oculta.
+La localidad aproximada aparece junto al nombre y se consulta en la base GeoIP local. En los contactos desconectados se usa la última IP observada, indicada en el texto de ayuda de la localidad. Si aún no existe esa observación se pueden consultar las direcciones guardadas o anunciadas. Junto al estado aparece el último uso o, si corresponde, la última conexión. Las conexiones Tor mantienen su localidad oculta y evitan guardar la IP del relay como ubicación.
 
 ## Descubrimiento recíproco
 

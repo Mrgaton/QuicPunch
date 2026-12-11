@@ -30,17 +30,22 @@ try {
     pushIdentity();
   }, hashes);
   const card = index => page.locator(`[data-contact-key="${hashes[index]}"]`);
-  const waitMarks = () => page.waitForFunction(() => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === 6);
+  const waitMarks = (count = 5) => page.waitForFunction(count => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === count, count);
+  const all = page.locator('[data-contact-filter=all]');
+  const review = page.locator('[data-contact-filter=review]');
   await waitMarks();
   const capsuleSignature = locator => locator.evaluate(node => JSON.stringify([node.dataset.identityVersion,node.dataset.edge,node.dataset.pattern,node.getAttribute('style')]));
   const signature = index => capsuleSignature(card(index).locator('.ci'));
   const original = await signature(0);
-  assert.notEqual(original, await signature(5), 'Copied names and initials must not copy the certificate mark');
   assert.equal(await card(0).locator('.ci-name').textContent(), 'Ana');
   assert.equal(await card(0).locator('.ci-avatar').count(), 1, 'Avatar and name share a single capsule');
   assert.equal(await card(0).locator('.identity-symbol').count(), 0);
-  assert.match(await card(5).textContent(), /Mismo nombre · otra identidad/);
   assert.equal(await card(0).getByText('Mismo nombre · otra identidad').count(), 0);
+  await review.click();
+  await waitMarks(1);
+  assert.notEqual(original, await signature(5), 'Copied names and initials must not copy the certificate mark');
+  assert.match(await card(5).textContent(), /Mismo nombre · otra identidad/);
+  await all.click();
   await page.evaluate(() => {identityFixture.savedPeers[0].name = 'Ana · nuevo nombre'; pushIdentity();});
   await waitMarks(); assert.equal(await signature(0), original);
   await page.evaluate(() => {identityFixture.savedPeers[0].name = 'Ana'; pushIdentity();});
@@ -60,9 +65,11 @@ try {
   await dialog.screenshot({path:'.artifacts/identity/details.png'});
   await page.keyboard.press('Escape');
   assert.equal(await card(0).locator('.identity-mark').evaluate(node => node === document.activeElement), true);
+  await review.click();
   await card(5).locator('.identity-mark').click();
   assert.match(await dialog.locator('.identity-name-warning').textContent(), /certificado es distinto/);
   await page.keyboard.press('Escape');
+  await all.click();
   for (const width of [768,390,320]) {
     await page.setViewportSize({width,height:900});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Identity row overflows at ' + width);
