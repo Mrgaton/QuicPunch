@@ -10,6 +10,7 @@ namespace QuicPunch.Vpn.Broker;
 
 internal static class BrokerTransport
 {
+    private const int MaximumSessions = 33;
     [DllImport("libc")] internal static extern uint getuid();
     [DllImport("libc", SetLastError = true)] private static extern int chown(string path, uint owner, uint group);
     [DllImport("libc", SetLastError = true)] private static extern int getsockopt(int fd, int level, int option, out Credentials value, ref uint length);
@@ -55,6 +56,17 @@ internal static class BrokerTransport
     }
     internal static async Task ServeAsync(VpnBrokerConfiguration config, Func<Stream, Task> session, CancellationToken ct)
     {
+        var clients = new HashSet<Task>();
+        try
+        {
+            if (OperatingSystem.IsWindows()) await ServeWindowsAsync(config, session, clients, ct);
+            else await ServeLinuxAsync(config, session, clients, ct);
+        }
+        finally { await Task.WhenAll(clients); }
+    }
+
+    private static async Task ServeWindowsAsync(VpnBrokerConfiguration config, Func<Stream, Task> session, HashSet<Task> clients, CancellationToken ct)
+    {
         if (OperatingSystem.IsWindows())
         {
             var owner = new SecurityIdentifier(config.Owner);
@@ -62,17 +74,29 @@ internal static class BrokerTransport
             security.SetAccessRuleProtection(true, false);
             security.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
             security.AddAccessRule(new(owner, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            bool first = true;
             while (!ct.IsCancellationRequested)
             {
-                using var pipe = NamedPipeServerStreamAcl.Create(PipeName(config.Owner), PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 65536, 65536, security);
-                await pipe.WaitForConnectionAsync(ct);
-                bool authorized = false;
-                pipe.RunAsClient(() => { if (OperatingSystem.IsWindows()) { using var identity = WindowsIdentity.GetCurrent(true); authorized = identity?.User == owner; } });
-                if (authorized) await session(pipe);
+                await WaitForSlotAsync(clients, ct);
+                var pipe = NamedPipeServerStreamAcl.Create(PipeName(config.Owner), PipeDirection.InOut, MaximumSessions,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None), 65536, 65536, security);
+                first = false;
+                try
+                {
+                    await pipe.WaitForConnectionAsync(ct);
+                    bool authorized = false;
+                    pipe.RunAsClient(() => { if (OperatingSystem.IsWindows()) { using var identity = WindowsIdentity.GetCurrent(true); authorized = identity?.User == owner; } });
+                    if (authorized) { clients.Add(RunClientAsync(pipe, session, ct)); continue; }
+                }
+                catch (IOException) when (!ct.IsCancellationRequested) { }
+                catch { pipe.Dispose(); throw; }
+                pipe.Dispose();
             }
-            return;
         }
+    }
+
+    private static async Task ServeLinuxAsync(VpnBrokerConfiguration config, Func<Stream, Task> session, HashSet<Task> clients, CancellationToken ct)
+    {
         uint uid = uint.Parse(config.Owner);
         Directory.CreateDirectory("/run/quicnet");
         File.SetUnixFileMode("/run/quicnet", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
@@ -82,19 +106,36 @@ internal static class BrokerTransport
         listener.Bind(new UnixDomainSocketEndPoint(path));
         if (chown(path, uid, uint.MaxValue) != 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        listener.Listen(1);
+        listener.Listen(MaximumSessions);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                using var client = await listener.AcceptAsync(ct);
+                await WaitForSlotAsync(clients, ct);
+                var client = await listener.AcceptAsync(ct);
                 // A rejected local connection must not stop the service for its authorized owner.
                 try { RequireUid(client, uid); }
-                catch (UnauthorizedAccessException) { continue; }
-                using var stream = new NetworkStream(client, ownsSocket: false);
-                await session(stream);
+                catch (UnauthorizedAccessException) { client.Dispose(); continue; }
+                clients.Add(RunClientAsync(new NetworkStream(client, ownsSocket: true), session, ct));
             }
         }
         finally { File.Delete(path); }
     }
+
+    private static async Task WaitForSlotAsync(HashSet<Task> clients, CancellationToken ct)
+    {
+        clients.RemoveWhere(task => task.IsCompleted);
+        if (clients.Count < MaximumSessions) return;
+        var completed = await Task.WhenAny(clients).WaitAsync(ct);
+        clients.Remove(completed);
+    }
+
+    private static Task RunClientAsync(Stream client, Func<Stream, Task> session, CancellationToken ct) => Task.Run(async () =>
+    {
+        using (client)
+        {
+            try { await session(client); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }
+    });
 }

@@ -144,10 +144,51 @@ internal static class ConnectivitySecurityTests
         QuicPunchConnection.UpdateQuicEndPoint(peerB, migrated);
         Check(peerB.QuicEndPoint!.Equals(migrated) && epB.Equals(peerB.ActiveEndPoint), "QUIC migration preserves the control route");
 
+        await TestLanClockProof(b, c);
         await TestPunchRejection(a, b, peerB);
+        await TestLocalPunchPreference(a, b, peerB);
         await TestPunchAndQuic(a, b, null, runQuic: false);
         await TestPunchAndQuic(a, b, RandomNumberGenerator.GetBytes(32), runQuic: true);
         Console.WriteLine("CONNECTIVITY SECURITY: all regression checks passed");
+    }
+
+    private static async Task TestLanClockProof(QP expected, QP wrongIdentity)
+    {
+        Fixtures.LoopbackOnlyNetwork.Configure();
+        await using var receiver = await Node("lan-clock");
+        using var transport = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var endpoint = (IPEndPoint)transport.Client.LocalEndPoint!;
+        using (var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            receiver.Discovery.LanDiscoveryPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+        receiver.Discovery.IncludeLanLoopback = true;
+        await receiver.StartWanAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        receiver.ProbeLanControl(expected.CurrentPeer.Id, expected.CurrentPeer.CertHash, endpoint, null);
+        var challenge = await transport.ReceiveAsync(timeout.Token);
+        using var packet = new BinaryReader(new MemoryStream(challenge.Buffer));
+        packet.BaseStream.Position = QP.MagicHeader.Length + 1 + 32;
+        var flags = new ConnectionFlags(packet.ReadByte());
+        EndpointAddressCodec.ReadList(packet);
+        PortAdvertisementCodec.ReadDiscovery(packet, flags, "LAN test");
+        PortAdvertisementCodec.ReadHostPort(packet, flags);
+        packet.ReadBytes(packet.ReadByte());
+        packet.ReadBytes(packet.ReadUInt16());
+        packet.ReadInt64();
+        byte[] nonce = packet.ReadBytes(24);
+
+        byte[] response = expected.GenerateHelloPayload(MessageType.LanChallengeReply, true, nonce);
+        byte[] wrongSigner = wrongIdentity.GenerateHelloPayload(MessageType.LanChallengeReply, true, nonce);
+        var otherPort = new IPEndPoint(endpoint.Address, endpoint.Port == 65535 ? 65534 : endpoint.Port + 1);
+        await receiver.ProcessIncomingPacketAsync(wrongSigner, endpoint, QP.TransportType.Wan);
+        await receiver.ProcessIncomingPacketAsync(response, otherPort, QP.TransportType.Wan);
+        Check(receiver.AvailablePeers.IsEmpty, "LAN proof must match certificate and UDP endpoint");
+        await receiver.ProcessIncomingPacketAsync(response, endpoint, QP.TransportType.Wan);
+        var peer = receiver.AvailablePeers[expected.CurrentPeer.Id];
+        var clock = peer.LocalLinkClock;
+        Check(clock?.Endpoint.Equals(endpoint) == true, "valid LAN proof proves the original route");
+        await receiver.ProcessIncomingPacketAsync(response, endpoint, QP.TransportType.Wan);
+        Check(ReferenceEquals(peer.LocalLinkClock, clock), "LAN proof replay cannot refresh the clock");
     }
 
     private static async Task TestPunchRejection(QP a, QP b, PeerInfo peerB)
@@ -207,6 +248,55 @@ internal static class ConnectivitySecurityTests
             a.CertManager.Curve, password, secondTimeout.Token);
         await attacker.SendAsync(answer, target);
         Check(await second == null, "captured response cannot nominate a later attempt");
+    }
+
+    private static async Task TestLocalPunchPreference(QP a, QP b, PeerInfo peerB)
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var publicPath = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var localAddress = IPAddress.Parse("127.0.0.2");
+        using var localPath = new UdpClient(new IPEndPoint(localAddress, 0));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var target = (IPEndPoint)receiver.Client.LocalEndPoint!;
+        var publicEndpoint = (IPEndPoint)publicPath.Client.LocalEndPoint!;
+        var localEndpoint = (IPEndPoint)localPath.Client.LocalEndPoint!;
+        byte[] password = RandomNumberGenerator.GetBytes(32);
+        bool IsOnLocalLink(IPAddress address) => address.Equals(localAddress);
+
+        foreach (bool localResponds in new[] { true, false })
+        {
+            Guid connection = Guid.NewGuid();
+            var pending = QuicPunchConnection.ReceiveHoleLoopAsync(receiver, connection, a.CurrentPeer, peerB,
+                a.CertManager.Curve, password, timeout.Token, isOnLocalLink: IsOnLocalLink);
+            await VerifyPath(publicPath, connection);
+            if (localResponds)
+            {
+                Check(!pending.IsCompleted, "a verified public path leaves time for the direct local route");
+                await VerifyPath(localPath, connection);
+            }
+            Check(Equals(await pending, localResponds ? localEndpoint : publicEndpoint), localResponds
+                ? "a verified direct route wins even if the public probe replied first"
+                : "the verified public route is retained when the local route does not reply");
+        }
+
+        var diagnostic = MsQuicBridgeTransport.ConnectionFailure("establishment", unchecked((int)0x800704D0));
+        Check(diagnostic.Message.Contains("UDP destination unreachable") && diagnostic.Message.Contains("0x800704D0"),
+            "MsQuic reports an unreachable UDP destination with the original native status");
+
+        async Task VerifyPath(UdpClient path, Guid connection)
+        {
+            await path.SendAsync(CreateProbe(Guid.Empty), target, timeout.Token);
+            var packet = await path.ReceiveAsync(timeout.Token);
+            if (!ConnectivityProbe.TryVerify(packet.Buffer, connection, b.CurrentPeer, a.CurrentPeer,
+                password, out var challenge, out _))
+                throw new InvalidOperationException("Expected an authenticated route challenge.");
+            await path.SendAsync(CreateProbe(challenge), target, timeout.Token);
+            for (int i = 0; i < 4; i++)
+                await path.ReceiveAsync(timeout.Token);
+
+            byte[] CreateProbe(Guid echo) => ConnectivityProbe.Create(connection, Guid.NewGuid(), echo,
+                b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password);
+        }
     }
 
     private static async Task TestPunchAndQuic(QP a, QP b, byte[]? password, bool runQuic)

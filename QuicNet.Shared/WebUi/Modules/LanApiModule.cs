@@ -16,6 +16,7 @@ internal sealed class LanApiModule
     private readonly QuicPunch.QuicPunch _qcc;
     private readonly IVirtualLanHandler? _lanHandler;
     private readonly AppPreferencesStore _preferences;
+    internal VpnZoneWorkspace? Zones { get; set; }
 
     public LanApiModule(QuicPunch.QuicPunch qcc, IVirtualLanHandler? lanHandler, AppPreferencesStore preferences)
     {
@@ -360,6 +361,58 @@ exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
 
     public async Task<bool> HandleRequestAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
+        if (path == "/api/vpn/zones/invitation" && req.HttpMethod == "POST" && Zones is { } invites)
+        {
+            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            string? code = body.RootElement.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(invites.PreviewInvitation(code),
+                WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
+            return true;
+        }
+        if (path == "/api/vpn/zones/migration" && Zones is { } migration)
+        {
+            var options = WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web));
+            if (req.HttpMethod == "GET")
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(migration.PreviewMigration(), options)).ConfigureAwait(false);
+            else if (req.HttpMethod == "POST")
+            {
+                using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                if (!body.RootElement.TryGetProperty("revision", out var revision) || !revision.TryGetInt64(out long expected) ||
+                    !body.RootElement.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True)
+                    throw new InvalidDataException("Confirma los cambios de acceso antes de preparar la migración.");
+                string? fingerprint = body.RootElement.TryGetProperty("fingerprint", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(migration.PrepareMigration(expected, fingerprint), options)).ConfigureAwait(false);
+            }
+            else return false;
+            return true;
+        }
+        if (path == "/api/vpn/zones/mtu" && req.HttpMethod == "POST" && Zones?.OptimizeMtu is { } optimize)
+        {
+            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            var id = WebUiContext.ParseGuid(body.RootElement, "id");
+            if (!body.RootElement.TryGetProperty("revision", out var revision) || !revision.TryGetInt64(out long expected))
+                throw new InvalidDataException("Falta la revisión de la zona.");
+            var mtu = await optimize(id, expected).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(mtu, WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
+            return true;
+        }
+        if (path == "/api/vpn/zones" && Zones is { } zones)
+        {
+            var options = WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web));
+            if (req.HttpMethod == "GET")
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(zones.GetView(), options)).ConfigureAwait(false);
+            else if (req.HttpMethod == "POST")
+            {
+                using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                var command = body.RootElement.Deserialize<VpnZoneCommand>(options) ?? throw new InvalidDataException("Faltan los datos de la zona.");
+                var result = command.Action == "request-address" && zones.RequestAddress is { } requestAddress
+                    ? await requestAddress(command.Id, command.Revision, command.Address ?? "").ConfigureAwait(false)
+                    : zones.Execute(command);
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(result, options)).ConfigureAwait(false);
+            }
+            else return false;
+            return true;
+        }
         if (path == "/api/vpn/config" && _lanHandler?.Control is { } control)
         {
             if (req.HttpMethod == "POST")

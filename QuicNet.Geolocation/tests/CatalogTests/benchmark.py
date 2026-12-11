@@ -69,7 +69,7 @@ def main():
             export_legacy(args.data/(name+'.bin'), baseline/(name+'.bin'), name=='asn')
         shutil.copy2(args.data/'manifest.json', baseline/'manifest.json')
     subprocess.run(['dotnet','build',str(HERE),'-c','Release','-v','quiet'], check=True)
-    dll = HERE/'bin/Release/net10.0/QuicNet.CatalogTests.dll'
+    dll = HERE/'bin/Release/net11.0/QuicNet.CatalogTests.dll'
     samples = HERE/'obj/benchmark-addresses.txt'
     subprocess.run(['dotnet',str(dll),'samples',str(baseline),str(samples)], check=True)
     subprocess.run(['dotnet',str(dll),'verify',str(baseline),str(args.data)], check=True)

@@ -76,6 +76,17 @@ public static class IpReputationFilterTests
                 if (!cachedFilter.IsBlocked(v6Mapped))
                     throw new Exception("IPv4-mapped IPv6 ::ffff:1.2.3.4 should be detected and blocked.");
 
+                cachedFilter.ReputationBlockingEnabled = false;
+                if (cachedFilter.IsBlocked(v6Mapped))
+                    throw new Exception("Disabling reputation blocking should bypass the cached feed.");
+                var manualIp = IPAddress.Parse("198.51.100.42");
+                cachedFilter.AddToBlacklist(manualIp);
+                if (!cachedFilter.IsBlocked(manualIp))
+                    throw new Exception("Disabling reputation blocking should preserve explicit manual blocks.");
+                cachedFilter.ReputationBlockingEnabled = true;
+                if (!cachedFilter.IsBlocked(v6Mapped))
+                    throw new Exception("Re-enabling reputation blocking should reuse the cached feed.");
+
                 // Clean random IP
                 if (cachedFilter.IsBlocked(IPAddress.Parse("8.8.8.8")))
                     throw new Exception("8.8.8.8 should not be blocked.");

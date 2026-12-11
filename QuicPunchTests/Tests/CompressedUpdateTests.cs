@@ -25,6 +25,7 @@ internal static class CompressedUpdateTests
         try
         {
             string input=Path.Combine(root,"input"),packed=Path.Combine(root,"input.zst"),output=Path.Combine(root,"output");
+            await VerifyLegacyFrameAsync(Path.Combine(root, "legacy.zst"), output);
             byte[] bytes=Enumerable.Range(0,150000).Select(i=>(byte)(i%173)).ToArray();
             await File.WriteAllBytesAsync(input,bytes);
             await UpdateCompression.CompressAsync(input,packed);
@@ -62,5 +63,28 @@ internal static class CompressedUpdateTests
                 try{UpdateManifest.Parse(manifest,new Uri(ReleaseIdentity.FeedUrl),"win-x64",key);throw new Exception("Unsafe compressed metadata accepted");}catch(InvalidDataException){}
         }
         finally{Directory.Delete(root,true);}
+    }
+
+    private static async Task VerifyLegacyFrameAsync(string packed, string output)
+    {
+        // Produced by the former release tool using ZstdSharp.Port 0.8.8 and a 128 MiB window.
+        byte[] frame = Convert.FromHexString(
+            "28B52FFD008815020002040E11A06F3837FB84ECDB90A38139420A555C031D3A34E0977074948795F4D330FB56F9F97F93955DD2B74DB1FF4991F24567B9E377811A2501010040EFA08628");
+        byte[] expected = "QuicNet legacy update fixture written with ZstdSharp.Port 0.8.8."u8.ToArray();
+        byte[] payload = Enumerable.Range(0, 8).SelectMany(_ => expected).ToArray();
+
+        await File.WriteAllBytesAsync(packed, frame);
+        await UpdateCompression.DecompressAsync(packed, output, payload.Length);
+        Check((await File.ReadAllBytesAsync(output)).AsSpan().SequenceEqual(payload),
+            "An update compressed by the former release tool no longer decompresses");
+
+        frame[5] = 0x90; // The window descriptor now requests 256 MiB.
+        await File.WriteAllBytesAsync(packed, frame);
+        try
+        {
+            await UpdateCompression.DecompressAsync(packed, output, payload.Length);
+            throw new Exception("A Zstandard frame exceeding the window limit was accepted");
+        }
+        catch (IOException) { } // The .NET decoder reports a window limit violation as an I/O error.
     }
 }

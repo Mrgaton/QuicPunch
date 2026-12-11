@@ -61,6 +61,15 @@ namespace QuicPunch.Security
         public bool IsTrusted(PeerInfo? peer) =>
             peer != null && peer.TryGetCertificateHash(out var certHash) && IsTrusted(certHash);
 
+        internal bool IsExplicitlyDenied(byte[] certHash)
+        {
+            lock (_trustGate)
+            {
+                if (_revoked.Contains(Convert.ToHexString(certHash))) return true;
+                return _peerStoreProvider()?.TryGet(certHash, out var saved) == true && saved is { Trusted: false };
+            }
+        }
+
         public bool IsTrusted(Guid peerId)
         {
             var peer = _peerByIdResolver(peerId);

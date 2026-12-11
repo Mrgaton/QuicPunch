@@ -13,10 +13,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Drawing.Common" Version="11.0.0-rc.2.26504.105" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\QuicPunch\QuicPunch.csproj" />
     <ProjectReference Include="..\QuicPunch.Vpn\QuicPunch.Vpn.csproj" />
     <ProjectReference Include="..\QuicNet\QuicNet.csproj" />

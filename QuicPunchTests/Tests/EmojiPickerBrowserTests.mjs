@@ -9,7 +9,8 @@ try {
   browser = await launchBrowser();
   const page = await browser.newPage({viewport:{width:1600, height:1000}}), errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(url + 'chat.html?peer=00000000-0000-0000-0000-000000000001');
+  const chatPath = '/chat.html?peer=00000000-0000-0000-0000-000000000001';
+  await page.goto(new URL(chatPath, url).href);
   await page.waitForFunction(() => !document.getElementById('emojiBtn').disabled);
   const button = page.locator('#emojiBtn'), picker = page.locator('#emojiPopover'), search = page.locator('#emojiSearch');
   const input = page.locator('#messageInput');
@@ -50,7 +51,7 @@ try {
   assert.equal(await picker.isVisible(), false, 'Losing window focus must dismiss');
   await button.click(); await page.evaluate(() => QP.navigate('dashboard'));
   await picker.waitFor({state:'hidden'});
-  await page.evaluate(() => QP.navigate('chat'));
+  await page.evaluate(path => QP.navigate(path), chatPath);
   for (const viewport of [{width:2560,height:1440}, {width:1280,height:720}, {width:720,height:450}]) {
     await page.setViewportSize(viewport); await button.click();
     const popup = await picker.boundingBox(), anchor = await button.boundingBox();

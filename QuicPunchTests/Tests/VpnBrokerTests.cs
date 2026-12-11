@@ -9,11 +9,26 @@ internal static class VpnBrokerTests
 {
     public static async Task RunAsync()
     {
+        var zone = new BrokerRequest("10.0.0.10", "255.255.255.0", 1420, [], InboundDestinations: ["10.0.0.10/32"], ZoneId: Guid.NewGuid());
+        var adminPolicy = new VpnBrokerConfiguration { AllowForwarding = true };
+        adminPolicy.ValidateRequest(zone);
+        foreach (var invalid in new[] { zone with { Forwarding = true }, zone with { Routes = ["10.0.0.45/32"] },
+            zone with { InboundDestinations = ["10.0.0.0/24"] }, zone with { ZoneId = Guid.Empty } })
+        {
+            try { adminPolicy.ValidateRequest(invalid); throw new Exception("A zone may not exceed its own connected interface policy."); }
+            catch (InvalidDataException) { }
+        }
+        if (System.Text.Json.JsonSerializer.Serialize(zone with { ZoneId = null }, BrokerWire.Json).Contains("zoneId"))
+            throw new Exception("Legacy broker sessions must preserve their original request format.");
+        Console.WriteLine("[PASS] private zones cannot request forwarding, gateways or other local destination addresses");
         if (OperatingSystem.IsWindows())
         {
             var physical = VpnRouteManager.InspectWindowsRoute(System.Net.IPAddress.Loopback);
             if (physical.InterfaceIndex == 0 || string.IsNullOrEmpty(physical.InterfaceName) || !System.Net.IPAddress.TryParse(physical.Gateway, out _))
                 throw new Exception("Native physical route inspection returned an invalid route.");
+            var routes = VpnRouteManager.ReadSystemPrefixes();
+            if (!routes.Any(route => route.Interface == physical.InterfaceName && route.Prefix.StartsWith("127.", StringComparison.Ordinal)))
+                throw new Exception("Native route enumeration did not expose the loopback routes.");
             Console.WriteLine("[PASS] physical IPv4 route is inspected through the native API without modifying the routing table");
         }
         string name = "quicnet-vpn-test-" + Guid.NewGuid().ToString("N");
