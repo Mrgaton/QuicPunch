@@ -47,7 +47,7 @@ public sealed partial class PeerStore
                 ? peer with { LastUsedUtc = now, UsageCount = peer.UsageCount == long.MaxValue ? long.MaxValue : peer.UsageCount + 1 }
                 : peer with { LastConnectedUtc = now,
                     LastAuthenticatedActivityUtc = peer.LastAuthenticatedActivityUtc > now ? peer.LastAuthenticatedActivityUtc : now,
-                    LastKnownIp = tor ? null : address?.ToString() ?? peer.LastKnownIp };
+                    LastKnownIp = tor ? null : !peer.LockEndpoints && address is not null && EndpointAddressCodec.CanAdvertise(address) ? address.ToString() : peer.LastKnownIp };
             _peers[updated.Key] = updated;
             UpdateCacheLocked();
         }

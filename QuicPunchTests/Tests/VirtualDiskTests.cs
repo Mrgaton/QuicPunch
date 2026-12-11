@@ -24,7 +24,9 @@ public static class VirtualDiskTests
         {
             Console.WriteLine("Testing disk host permissions and transactions...");
             await ServiceTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
+            VolumeBindingTests(directory);
             VirtualDiskDocumentsTests.Run(directory);
+            await HostModeTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
             Console.WriteLine("Testing duplex disk protocol...");
             await WireTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
             Console.WriteLine("Testing local HTTP and WebDAV bridge...");
@@ -32,6 +34,64 @@ public static class VirtualDiskTests
             Console.WriteLine("PASS virtual disk: host ACLs, administrator scope, concurrent snapshots/writes, integrity, revocation, traversal, wire and HTTP/WebDAV");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task HostModeTests(string directory)
+    {
+        string profile = Path.Combine(directory, "headless");
+        Directory.CreateDirectory(profile);
+        AppPreferencesStore.OpenForApp(profile).Update(p =>
+        {
+            p.OnboardingCompleted = true;
+            p.WanEnabled = false;
+            p.TorEnabled = false;
+        });
+        using var stop = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task host = QuicNet.VirtualDiskHost.RunAsync(profile, started.SetResult, stop.Token);
+        try
+        {
+            await (await Task.WhenAny(started.Task, host).WaitAsync(TimeSpan.FromSeconds(7)));
+            Check(!host.IsCompleted, "Headless disk host exited during startup");
+            try
+            {
+                using var second = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await QuicNet.VirtualDiskHost.RunAsync(profile, () => throw new Exception("A second disk host acquired the same profile"), second.Token);
+                throw new Exception("A second disk host acquired the same profile");
+            }
+            catch (IOException) { }
+            Check(!File.Exists(Path.Combine(profile, "desktop-url.txt")), "Disk host advertised a desktop admin listener");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await host; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        using var released = File.Open(Path.Combine(profile, "desktop.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private static void VolumeBindingTests(string directory)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string storage = Path.Combine(directory, "volume-acl");
+        Guid share;
+        using (var disk = new VirtualDiskService(storage, _ => true, _ => false))
+        {
+            share = Ok(disk.Execute(null, new("grant", Path: directory, Recipient: "friend"))).Shares!.Single().Id;
+            Check(!Ok(disk.Execute("friend", new("shares"))).Shares!.Single().VolumeUnavailable, "A connected local volume was marked unavailable");
+            Ok(disk.Execute("friend", new("list", ShareId: share)));
+        }
+
+        string data = Path.Combine(storage, "virtual-disks.json");
+        var stored = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(data))!.AsArray()[0]!.AsObject();
+        Check(stored["volume"]?.GetValue<string>() is { Length: > 0 }, "A local Windows grant failed to store its volume identity");
+        stored["volume"] = Guid.NewGuid().ToString();
+        File.WriteAllText(data, new System.Text.Json.Nodes.JsonArray(stored.DeepClone()).ToJsonString());
+
+        using var reloaded = new VirtualDiskService(storage, _ => true, _ => false);
+        Check(Ok(reloaded.Execute("friend", new("shares"))).Shares!.Single().VolumeUnavailable, "Persisted access hid a missing volume");
+        Check(reloaded.Execute("friend", new("list", ShareId: share)).Code == "VolumeUnavailable", "The host served a different volume at a previously shared path");
     }
 
     private static async Task ServiceTests(string directory)
@@ -55,6 +115,31 @@ public static class VirtualDiskTests
         foreach (string path in new[] { "../secret", "x/../../secret", "first.txt:stream", "..\\secret", root, "first.txt.", "first.txt ", ".quicnet-upload-test" })
             Check(!disk.Execute("friend", new("open-read", ShareId: readShare, Path: path)).Success, "Unsafe path accepted: " + path);
         Check(!disk.Execute("friend", new("begin-write", ShareId: readShare, Path: "new.txt", Length: 1)).Success, "Read-only share accepted a write");
+        Guid fileShare = Ok(disk.Execute(null, new("grant-file", Path: Path.Combine(root, "first.txt"), Recipient: "friend"))).Shares![0].Id;
+        File.WriteAllText(Path.Combine(root, "private.txt"), "private");
+        Check(Ok(disk.Execute("friend", new("list", ShareId: fileShare))).Entries!.Single().Name == "first.txt", "Single-file grant listed sibling files");
+        Check(!disk.Execute("friend", new("open-read", ShareId: fileShare, Path: "private.txt")).Success, "Single-file grant allowed a sibling read");
+        Check(!disk.Execute(null, new("update-grant", ShareId: fileShare, Writable: true)).Success, "Single-file grant became writable");
+        var singleRead = Ok(disk.Execute("friend", new("open-read", ShareId: fileShare, Path: "first.txt")));
+        Ok(disk.Execute("friend", new("close", TransferId: singleRead.TransferId)));
+        Check(!disk.Execute("admin", new("update-grant", ShareId: readShare, Writable: true)).Success, "Remote administrator changed another person's grant");
+        Ok(disk.Execute(null, new("update-grant", ShareId: readShare, Writable: true, AllowDelete: true)));
+        var downgraded = Ok(disk.Execute("friend", new("begin-write", ShareId: readShare, Path: "downgraded.txt", Length: 0)));
+        var downgradedLease = Ok(disk.Execute("friend", new("lock", ShareId: readShare, Path: "first.txt")));
+        var updated = Ok(disk.Execute(null, new("update-grant", ShareId: readShare))).Shares!.Single();
+        Check(updated.Id == readShare && !updated.Writable && !updated.AllowDelete, "Editing a grant lost its identity or kept delete permission");
+        Check(!disk.Execute("friend", new("commit", TransferId: downgraded.TransferId)).Success, "Downgraded transfer published a file");
+        Check(!disk.Execute("friend", new("unlock", ShareId: readShare, Path: "first.txt", LeaseId: downgradedLease.LeaseId)).Success, "Downgrade retained a file lease");
+        var deposit = Ok(disk.Execute(null, new("deposit-inbox", Recipient: "friend"))).Shares!.Single();
+        File.WriteAllText(Path.Combine(deposit.Root!, "private.txt"), "private");
+        Check(deposit.UploadOnly && Ok(disk.Execute("friend", new("list", ShareId: deposit.Id))).Entries!.Length == 0, "Deposit inbox exposed existing names");
+        Check(!disk.Execute("friend", new("open-read", ShareId: deposit.Id, Path: "private.txt")).Success, "Deposit inbox let a sender open private content");
+        Check(!disk.Execute("friend", new("begin-write", ShareId: deposit.Id, Path: "private.txt", Version: Convert.ToHexString(SHA256.HashData("private"u8)))).Success,
+            "Deposit inbox let a sender replace a file");
+        Check(!disk.Execute("friend", new("mkdir", ShareId: deposit.Id, Path: "subfolder")).Success, "Only flat deposits should be accepted");
+        var depositWrite = Ok(disk.Execute("friend", new("begin-write", ShareId: deposit.Id, Path: "delivery.txt")));
+        Ok(disk.Execute("friend", new("commit", TransferId: depositWrite.TransferId)));
+        Check(Ok(disk.Execute(null, new("list", ShareId: deposit.Id))).Entries!.Any(e => e.Name == "delivery.txt"), "Owner could not see the deposit");
         try
         {
             if (OperatingSystem.IsWindows())
@@ -107,7 +192,14 @@ public static class VirtualDiskTests
         await Task.Delay(200);
         Check(!disk.Execute("friend", new("list", ShareId: expired)).Success, "Expired grant remained usable");
         using (var reload = new VirtualDiskService(storage, trusted.Contains, admins.Contains))
-            Check(Ok(reload.Execute("friend", new("shares"))).Shares!.Any(s => s.Id == readShare), "Share did not persist");
+        {
+            var permanent = Ok(reload.Execute("friend", new("shares"))).Shares!.Single(s => s.Id == readShare);
+            Check(permanent.ExpiresUtc == null && !permanent.Writable && !permanent.AllowDelete, "The updated permanent grant did not persist");
+            Directory.CreateDirectory(Path.Combine(root, "future"));
+            File.WriteAllText(Path.Combine(root, "future", "added.txt"), "added after granting");
+            Check(Ok(reload.Execute("friend", new("list", ShareId: readShare, Path: "future"))).Entries!.Single().Name == "added.txt",
+                "A permanent folder grant failed to include newly added descendants");
+        }
         trusted.Remove("friend"); Check(!disk.Execute("friend", new("list", ShareId: readShare)).Success, "Untrusted contact kept filesystem access");
         Check(!Directory.EnumerateFiles(root, ".quicnet-upload-*").Any(), "Temporary uploads leaked after failure/revocation");
         Check(Ok(disk.Execute(null, new("audit"))).Audit!.Any(a => !a.Success), "Denied accesses were not recorded");

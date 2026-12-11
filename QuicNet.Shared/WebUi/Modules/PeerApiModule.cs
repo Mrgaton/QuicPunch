@@ -3,8 +3,10 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using QuicPunch;
+using QuicPunch.Discovery.PortMapping;
 using QuicPunch.Helpers;
 using QuicNet.Protocols;
+using QuicNet.Serialization;
 using QuicNet.Settings;
 
 namespace QuicNet.WebUi.Modules;
@@ -20,10 +22,65 @@ internal sealed class PeerApiModule
     private readonly WebUiWebSocketHub _hub;
     private readonly CancellationTokenSource _cts;
     private readonly QuicNet.Networking.ConnectionModeController _connectionModes;
-    private readonly SemaphoreSlim _torDiscoveryChanges = new(1, 1);
+    private readonly SemaphoreSlim _discoveryChanges = new(1, 1);
+
+    internal async Task SetDiscoveryAsync(string type, bool enabled, bool pendingOnly = false)
+    {
+        await _discoveryChanges.WaitAsync(_cts.Token).ConfigureAwait(false);
+        try
+        {
+            bool tor = type == "tor";
+            var previous = _preferences.Snapshot();
+            if (pendingOnly && (tor ? previous.TorDiscoveryChoiceMade : previous.WanDiscoveryChoice.HasValue)) return;
+
+            void Save(AppPreferences preferences, bool? choice)
+            {
+                if (tor)
+                {
+                    preferences.TorDiscoveryChoiceMade = choice.HasValue;
+                    preferences.TorDiscoveryRiskAcknowledged = preferences.TorNostrDiscoveryEnabled = choice == true;
+                }
+                else
+                {
+                    preferences.WanDiscoveryChoice = choice;
+                    preferences.WanNostrDiscoveryEnabled = choice == true;
+                }
+            }
+
+            _preferences.Update(p => Save(p, enabled));
+            try
+            {
+                if (tor) await _qcc.Discovery.SetTorPeerDiscoveryEnabledAsync(enabled, _cts.Token).ConfigureAwait(false);
+                else if (_qcc.IsWanStarted)
+                    await _qcc.Discovery.SetWanPeerDiscoveryEnabledAsync(enabled, _cts.Token).ConfigureAwait(false);
+                else
+                {
+                    _qcc.Discovery.WanNostrDiscoveryEnabled = enabled;
+                    if (!enabled) await _qcc.Discovery.StopWanNostrDiscoveryAsync().ConfigureAwait(false);
+                }
+            }
+            catch when (enabled)
+            {
+                if (tor) _qcc.Discovery.TorNostrDiscoveryEnabled = previous.TorNostrDiscoveryEnabled;
+                else _qcc.Discovery.WanNostrDiscoveryEnabled = previous.WanNostrDiscoveryEnabled;
+                _preferences.Update(p => Save(p, tor
+                    ? previous.TorDiscoveryChoiceMade ? previous.TorNostrDiscoveryEnabled : null
+                    : previous.WanDiscoveryChoice));
+                throw;
+            }
+
+            WebUiServer.LogEvent($"[DISCOVERY] {type.ToUpperInvariant()} Nostr discovery {(enabled ? "enabled" : "disabled")}");
+            WebUiServer.BroadcastStatusUpdate();
+        }
+        finally { _discoveryChanges.Release(); }
+    }
+
+    private readonly object _wanPreferencesGate = new();
+    private readonly SemaphoreSlim _routerPortChanges = new(1, 1);
 
     public ConcurrentDictionary<Guid, WebUiServer.PendingPetitionItem> PendingPetitions { get; } = new();
     public ConcurrentDictionary<(Guid PeerId, Guid ProtocolId), Guid> InFlightConnections { get; } = new();
+    private readonly ConcurrentDictionary<Guid, OutgoingVoiceAttempt> _outgoingVoice = new();
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _connectionCancellations = new();
     public ConcurrentQueue<WebUiServer.ClipboardItem> ClipboardItems { get; } = new();
 
@@ -49,16 +106,25 @@ internal sealed class PeerApiModule
             () => { var p = _preferences.Snapshot(); return (p.WanEnabled, p.TorEnabled); },
             (wan, tor) => { _preferences.Update(p => { p.WanEnabled = wan; p.TorEnabled = tor; }); _qcc.WanEnabled = wan; },
             async (enabled, port, ct) => {
-                if (enabled) { await _qcc.StartWanAsync((ushort)port, ct); await _qcc.Mailbox.StartAsync(_qcc.Discovery.NostrRelays, _cts.Token); }
+                if (enabled) { await _qcc.StartWanAsync((ushort)port, _cts.Token, ct); ct.ThrowIfCancellationRequested(); await _qcc.StartMailboxRelaysAsync(_cts.Token); }
                 else { await _qcc.Mailbox.StopAsync(); await _qcc.StopWanAsync(); }
             },
             async (enabled, port, ct) => {
-                if (enabled) { await _qcc.StartTorAsync(port > 0 ? port : _preferences.Snapshot().TorVirtualPort, cancellationToken: ct); await _qcc.Mailbox.StartAsync(_qcc.Discovery.NostrRelays, _cts.Token); }
+                if (enabled)
+                {
+                    var saved = _preferences.Snapshot();
+                    var transport = Enum.TryParse<TorTransportMode>(saved.TorTransportMode, out var mode) ? mode : TorTransportMode.AutoCascade;
+                    await _qcc.StartTorAsync(port > 0 ? port : saved.TorVirtualPort, null, null, _cts.Token, ct, transport);
+                    ct.ThrowIfCancellationRequested();
+                    await _qcc.StartMailboxRelaysAsync(_cts.Token);
+                }
                 else { await _qcc.Mailbox.StopAsync(); await _qcc.StopTorAsync(); }
             },
             () => WebUiServer.BroadcastStatusUpdate());
+        _qcc.TorBootstrapChanged += () => WebUiServer.BroadcastStatusUpdate();
 
         _qcc.Manager.HandshakeRequested += HandleHandshakeRequestAsync;
+        _voiceHandler.OnCallEstablished += peer => _outgoingVoice.TryRemove(peer.Id, out _);
         _qcc.OnPeerAvailable += peer =>
         {
             WebUiServer.LogEvent($"[DISCOVERY] Peer available: {peer.Name} ({peer.Id})");
@@ -70,6 +136,12 @@ internal sealed class PeerApiModule
             _hub.Broadcast("peer_network_disconnected", new global::QuicNet.Serialization.PeerApiModuleMessage1(peer.Id.ToString(), peer.Name));
         };
     }
+
+    internal Task RestoreTorAsync() => _connectionModes.RestoreTorAsync(_cts.Token);
+    internal Task RecoverTorAsync() => _connectionModes.RecoverTorAsync(_cts.Token);
+    internal QuicNet.Networking.ConnectionModeTransition? ConnectionMode => _connectionModes.Status;
+    internal bool TorBridgesAvailable => !OperatingSystem.IsAndroid() ||
+        (_qcc.DefaultTorRuntimeOptions?.InstallDirectory is { } directory && TorRuntimeManager.FindLyrebirdExecutable(directory) != null);
 
     public Task<HandshakeDecision> HandleHandshakeRequestAsync(HandshakeRequest request, CancellationToken ct)
     {
@@ -103,7 +175,8 @@ internal sealed class PeerApiModule
             return samePeer.Tcs.Task;
 
         var tcs = new TaskCompletionSource<HandshakeDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PendingPetitions[request.Id] = new WebUiServer.PendingPetitionItem(request.Id, request.ProtocolId, protocolName, peerName, peerId, tcs);
+        bool showNotice = WebUiServer.Instance?.Notifications?.AllowsInApp(request.ProtocolId == _voiceHandler.ProtocolId ? "calls" : "system", Convert.ToHexString(peer.CertHash)) ?? true;
+        PendingPetitions[request.Id] = new WebUiServer.PendingPetitionItem(request.Id, request.ProtocolId, protocolName, peerName, peerId, tcs, showNotice);
         if (request.ProtocolId == _voiceHandler.ProtocolId)
         {
             WebUiServer.Instance?.Notifications?.RingIncomingCall(request.Id, Convert.ToHexString(peer.CertHash), tcs.Task);
@@ -111,13 +184,16 @@ internal sealed class PeerApiModule
                 Convert.ToHexString(peer.CertHash), request.Id.ToString("N"), playSound: false);
         }
         WebUiServer.LogEvent($"[PETITION] {protocolName} request from {peerName}");
-        bool showNotice = WebUiServer.Instance?.Notifications?.AllowsInApp(request.ProtocolId == _voiceHandler.ProtocolId ? "calls" : "system", Convert.ToHexString(peer.CertHash)) ?? true;
         _hub.Broadcast("petition_received", new global::QuicNet.Serialization.PeerApiModuleMessage2(request.Id.ToString(), peerId.ToString(), peerName, request.ProtocolId.ToString(), protocolName, showNotice));
+        if (!tcs.Task.IsCompleted && !ct.IsCancellationRequested) request.ConfirmPending?.Invoke();
 
         ct.Register(() =>
         {
             if (PendingPetitions.TryRemove(request.Id, out var expired))
+            {
                 expired.Tcs.TrySetResult(new HandshakeDecision(false, null, CancellationToken.None));
+                WebUiServer.BroadcastStatusUpdate();
+            }
         });
         return tcs.Task;
     }
@@ -162,16 +238,23 @@ internal sealed class PeerApiModule
 
     public (bool Reused, bool InProgress) StartProtocolConnection(PeerInfo peer, Guid protocolId)
     {
+        var result = StartTrackedProtocolConnection(peer, protocolId);
+        return (result.Reused, result.InProgress);
+    }
+
+    private (bool Reused, bool InProgress, Guid? AttemptId) StartTrackedProtocolConnection(PeerInfo peer, Guid protocolId)
+    {
         bool connected = protocolId == _chatHandler.ProtocolId && ChatHandler.ActiveChats.ContainsKey(peer.Id)
             || protocolId == _voiceHandler.ProtocolId && VoiceCallHandler.ActiveCalls.ContainsKey(peer.Id)
             || (_lanHandler != null && protocolId == _lanHandler.ProtocolId && _lanHandler.HasActivePeer(peer.Id))
             || protocolId == _speedTestHandler.ProtocolId && SpeedTestHandler.ActiveSessions.ContainsKey(peer.Id)
             || _qcc.HasActiveProtocolSession(peer.Id, protocolId);
-        if (connected) return (true, false);
+        if (connected) return (true, false, null);
 
         var key = (peer.Id, protocolId);
-        if (InFlightConnections.ContainsKey(key) || _qcc.IsConnectionInFlight(peer.Id, protocolId))
-            return (false, true);
+        if (InFlightConnections.TryGetValue(key, out var existing)) return (false, true, existing);
+        if (_qcc.HasLogicalProtocolSession(peer.Id, protocolId)) return (true, false, null);
+        if (_qcc.IsConnectionInFlight(peer.Id, protocolId)) return (false, true, null);
 
         Guid attemptId = Guid.NewGuid();
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
@@ -179,17 +262,25 @@ internal sealed class PeerApiModule
         if (!InFlightConnections.TryAdd(key, attemptId))
         {
             _connectionCancellations.TryRemove(attemptId, out _); cancellation.Dispose();
-            return (false, true);
+            return (false, true, InFlightConnections.TryGetValue(key, out existing) ? existing : null);
         }
 
         ClearPeerPetitions(peer.Id, protocolId);
+        bool isVoice = protocolId == _voiceHandler.ProtocolId;
+        if (isVoice) PublishAttempt("connecting");
         _ = Task.Run(async () =>
         {
+            string? voiceResult = null;
+            string? reason = null;
+            using var tone = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+            bool toneStarted = false;
             try
             {
                 QuicPunchLog.Info($"[APP] Starting {ResolveProtocolName(protocolId)} with {peer.Name} (attempt {attemptId}).");
-                await _qcc.InitQuicConnection(protocolId, peer, 0, cancellation.Token).ConfigureAwait(false);
+                await _qcc.InitQuicConnection(protocolId, peer, 0, cancellation.Token,
+                    isVoice ? PendingChanged : null, isVoice ? Established : null).ConfigureAwait(false);
                 _qcc.RecordPeerUsage(peer.Id);
+                if (isVoice && _outgoingVoice.ContainsKey(peer.Id)) voiceResult = "call-ended";
             }
             catch (Exception ex)
             {
@@ -201,28 +292,135 @@ internal sealed class PeerApiModule
                     string err = $"Failed to connect {protoName} with {peerName}: {ex.Message}";
                     QuicPunchLog.Info($"[APP] {err} (attempt {attemptId}).");
                     WebUiServer.LogEvent($"[APP] {err}");
-                    WebUiServer.AddNotification("error", err);
+                    if (!isVoice) WebUiServer.AddNotification("error", err);
                 }
-                if (protocolId == _voiceHandler.ProtocolId)
-                    _hub.Broadcast("voice_signal", new global::QuicNet.Serialization.VoiceApiModuleMessage5(peer.Id.ToString(), cancelled ? "call-ended" : "call-failed"));
+                if (isVoice && _outgoingVoice.ContainsKey(peer.Id))
+                {
+                    voiceResult = cancelled ? "call-cancelled" : "call-failed";
+                    reason = ex switch
+                    {
+                        QuicPunch.SessionRejectedException => "El destinatario no aceptó la invitación.",
+                        QuicPunch.SessionConsentExpiredException when toneStarted => "La invitación caducó sin respuesta.",
+                        TimeoutException => "Se agotó el tiempo para conectar con el contacto.",
+                        UnauthorizedAccessException => "El contacto no autorizó la llamada.",
+                        _ => "No se pudo conectar con el contacto."
+                    };
+                }
             }
             finally
             {
+                tone.Cancel();
+                if (isVoice) _outgoingVoice.TryRemove(peer.Id, out _);
                 InFlightConnections.TryRemove(new KeyValuePair<(Guid PeerId, Guid ProtocolId), Guid>(key, attemptId));
                 _connectionCancellations.TryRemove(attemptId, out _); cancellation.Dispose();
             }
+            if (voiceResult != null)
+                _hub.Broadcast("voice_signal", new VoiceApiModuleMessage5(peer.Id.ToString(), voiceResult, attemptId, reason));
+
+            void Established()
+            {
+                if (!_outgoingVoice.TryRemove(peer.Id, out _)) return;
+                tone.Cancel();
+                _hub.Broadcast("voice_signal", new VoiceApiModuleMessage5(peer.Id.ToString(), "call-accepted", attemptId));
+            }
+
+            void PendingChanged(bool pending)
+            {
+                if (!pending) { if (toneStarted) tone.Cancel(); return; }
+                if (cancellation.IsCancellationRequested || !_outgoingVoice.ContainsKey(peer.Id)) return;
+                PublishAttempt("pending");
+                if (toneStarted) return;
+                toneStarted = true;
+                _ = WebUiServer.Instance?.Notifications?.PlayOutgoingToneAsync(preview: false, tone.Token);
+            }
         });
-        return (false, false);
+        return (false, false, attemptId);
+
+        void PublishAttempt(string state)
+        {
+            var attempt = new OutgoingVoiceAttempt(peer.Id.ToString(), attemptId, state);
+            _outgoingVoice[peer.Id] = attempt;
+            _hub.Broadcast("voice_signal", new VoiceApiModuleMessage5(attempt.peerId, "call-" + state, attemptId));
+        }
     }
 
-    internal void CancelPendingConnection(Guid peerId, Guid protocolId)
+    internal bool CancelPendingConnection(Guid peerId, Guid protocolId, Guid? expectedAttempt = null)
     {
-        if (InFlightConnections.TryGetValue((peerId, protocolId), out var attempt) && _connectionCancellations.TryGetValue(attempt, out var cancellation))
-            try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
+        if (!InFlightConnections.TryGetValue((peerId, protocolId), out var attempt) ||
+            (expectedAttempt.HasValue && attempt != expectedAttempt) || !_connectionCancellations.TryGetValue(attempt, out var cancellation)) return false;
+        try { cancellation.Cancel(); return true; } catch (ObjectDisposedException) { return false; }
     }
 
     public async Task<bool> HandleRequestAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
+        if (path == "/api/voice/outgoing" && req.HttpMethod == "GET")
+        {
+            await WebUiContext.WriteJsonAsync(resp, _outgoingVoice.Values.ToArray()).ConfigureAwait(false);
+            return true;
+        }
+        if (path is "/api/wan/router-ports" or "/api/wan/router-ports/retry")
+        {
+            if (req.HttpMethod != "POST")
+            {
+                resp.StatusCode = 405;
+                resp.Headers["Allow"] = "POST";
+                return true;
+            }
+
+            await _routerPortChanges.WaitAsync(_cts.Token).ConfigureAwait(false);
+            try
+            {
+                if (path.EndsWith("/retry", StringComparison.Ordinal))
+                    await _qcc.RetryRouterPortMappingAsync(_cts.Token).ConfigureAwait(false);
+                else
+                {
+                    using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                    if (body.RootElement.ValueKind != JsonValueKind.Object ||
+                        !body.RootElement.TryGetProperty("mode", out var value) || value.ValueKind != JsonValueKind.String)
+                        throw new InvalidDataException("Selecciona un método de apertura de puertos.");
+                    var mode = value.GetString() switch
+                    {
+                        "automatic" => RouterPortMappingMode.Automatic,
+                        "pcp" => RouterPortMappingMode.Pcp,
+                        "natpmp" => RouterPortMappingMode.NatPmp,
+                        "upnp" => RouterPortMappingMode.Upnp,
+                        "disabled" => RouterPortMappingMode.Disabled,
+                        _ => throw new InvalidDataException("Método de apertura de puertos desconocido.")
+                    };
+                    _preferences.Update(p => p.RouterPortMappingMode = mode);
+                    await _qcc.SetRouterPortMappingModeAsync(mode, _cts.Token).ConfigureAwait(false);
+                }
+                WebUiServer.BroadcastStatusUpdate();
+            }
+            finally { _routerPortChanges.Release(); }
+            resp.StatusCode = 204;
+            return true;
+        }
+        if (path == "/api/wan/preferences")
+        {
+            if (req.HttpMethod != "POST")
+            {
+                resp.StatusCode = 405;
+                resp.Headers["Allow"] = "POST";
+                return true;
+            }
+
+            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            if (body.RootElement.ValueKind != JsonValueKind.Object ||
+                !body.RootElement.TryGetProperty("reputationBlockingEnabled", out var value) ||
+                value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Indica si quieres activar el bloqueo por reputación.");
+
+            bool enabled = value.GetBoolean();
+            lock (_wanPreferencesGate)
+            {
+                _preferences.Update(p => p.ReputationBlockingEnabled = enabled);
+                if (_qcc.ReputationFilter is { } filter) filter.ReputationBlockingEnabled = enabled;
+            }
+            WebUiServer.BroadcastStatusUpdate();
+            resp.StatusCode = 204;
+            return true;
+        }
         if (path == "/api/peer/profile" && req.HttpMethod == "POST")
         {
             using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
@@ -264,42 +462,18 @@ internal sealed class PeerApiModule
                 ? (typeEl.GetString() ?? "wan").ToLowerInvariant()
                 : "wan";
 
-            if (type == "tor")
+            if (type is not ("wan" or "tor")) throw new InvalidDataException("Tipo de descubrimiento no válido.");
+            string acknowledgement = type == "tor" ? "acknowledgeTorPrivacyRisk" : "acknowledgeWanPrivacyRisk";
+            if (enabled && (!doc.RootElement.TryGetProperty(acknowledgement, out var risk) || risk.ValueKind != JsonValueKind.True))
             {
-                if (enabled && (!doc.RootElement.TryGetProperty("acknowledgeTorPrivacyRisk", out var risk) || risk.ValueKind != JsonValueKind.True))
-                {
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false,
-                        "Lee y acepta el aviso de privacidad antes de activar el descubrimiento Tor: tus anuncios pueden vincularse con tu identidad WAN y tu IP pública."), 409).ConfigureAwait(false);
-                    return true;
-                }
-                await _torDiscoveryChanges.WaitAsync(_cts.Token).ConfigureAwait(false);
-                try
-                {
-                    // Persist explicit consent before any announcement can be published.
-                    _preferences.Update(p => { p.TorDiscoveryRiskAcknowledged = enabled; p.TorNostrDiscoveryEnabled = enabled; });
-                    try { await _qcc.Discovery.SetTorPeerDiscoveryEnabledAsync(enabled, _cts.Token).ConfigureAwait(false); }
-                    catch
-                    {
-                        _qcc.Discovery.TorNostrDiscoveryEnabled = false;
-                        _preferences.Update(p => { p.TorNostrDiscoveryEnabled = false; p.TorDiscoveryRiskAcknowledged = false; });
-                        await _qcc.Discovery.StopTorNostrDiscoveryAsync().ConfigureAwait(false);
-                        throw;
-                    }
-                    WebUiServer.LogEvent($"[DISCOVERY] Tor Nostr discovery {(enabled ? "enabled with privacy acknowledgement" : "disabled")}");
-                    WebUiServer.BroadcastStatusUpdate();
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage6(true, "tor", enabled, _qcc.Discovery.TorNostrDiscovery?.IsRunning ?? false)).ConfigureAwait(false);
-                }
-                finally { _torDiscoveryChanges.Release(); }
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false,
+                    "Lee y acepta el aviso de privacidad antes de activar el descubrimiento público."), 409).ConfigureAwait(false);
+                return true;
             }
-            else
-            {
-                if (_qcc.IsWanStarted) await _qcc.Discovery.SetWanPeerDiscoveryEnabledAsync(enabled, _cts.Token).ConfigureAwait(false);
-                else { _qcc.Discovery.WanNostrDiscoveryEnabled = enabled; await _qcc.Discovery.StopWanNostrDiscoveryAsync().ConfigureAwait(false); }
-                _preferences.Update(p => p.WanNostrDiscoveryEnabled = enabled);
-                WebUiServer.LogEvent($"[DISCOVERY] WAN Nostr discovery {(enabled ? "enabled" : "disabled")}");
-                WebUiServer.BroadcastStatusUpdate();
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage6(true, "wan", enabled, _qcc.Discovery.WanNostrDiscovery?.IsRunning ?? false)).ConfigureAwait(false);
-            }
+
+            await SetDiscoveryAsync(type, enabled).ConfigureAwait(false);
+            bool running = (type == "tor" ? _qcc.Discovery.TorNostrDiscovery : _qcc.Discovery.WanNostrDiscovery)?.IsRunning ?? false;
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage6(true, type, enabled, running)).ConfigureAwait(false);
             return true;
         }
 
@@ -394,6 +568,13 @@ internal sealed class PeerApiModule
 
             string name = doc.RootElement.TryGetProperty("name", out var nEl) ? nEl.GetString()?.Trim() ?? "" : "";
             string onion = doc.RootElement.TryGetProperty("onionAddress", out var oEl) ? oEl.GetString()?.Trim() ?? "" : "";
+            PortMode? portMode = doc.RootElement.TryGetProperty("portMode", out var mode) ? (mode.ValueKind == JsonValueKind.String ? mode.GetString() : null) switch
+            {
+                "Single" => PortMode.Single,
+                "Multiple" => PortMode.Multiple,
+                "Range" => PortMode.Range,
+                _ => throw new InvalidDataException("Elige un puerto, una lista o un rango.")
+            } : null;
             List<ushort> ports = new();
             if (doc.RootElement.TryGetProperty("ports", out var pEl))
             {
@@ -401,11 +582,13 @@ internal sealed class PeerApiModule
                 {
                     foreach (var item in pEl.EnumerateArray())
                     {
-                        if (item.TryGetInt32(out var pVal) && pVal >= 1 && pVal <= 65535)
+                        if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var pVal) && pVal >= 1 && pVal <= 65535)
                             ports.Add((ushort)pVal);
+                        else if (portMode.HasValue)
+                            throw new InvalidDataException("Usa puertos enteros del 1 al 65535.");
                     }
                 }
-                else if (pEl.ValueKind == JsonValueKind.String)
+                else if (pEl.ValueKind == JsonValueKind.String && !portMode.HasValue)
                 {
                     var str = pEl.GetString() ?? "";
                     foreach (var part in str.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -425,21 +608,64 @@ internal sealed class PeerApiModule
                     }
                 }
             }
+            if (portMode switch
+            {
+                PortMode.Single => ports.Count != 1,
+                PortMode.Multiple => ports.Distinct().Count() is < 2 or > PortAdvertisementCodec.MaxExplicitPorts,
+                PortMode.Range => ports.Count != 2 || ports[0] >= ports[1],
+                _ => false
+            })
+                throw new InvalidDataException($"Introduce un puerto, dos extremos en orden ascendente o una lista de 2 a {PortAdvertisementCodec.MaxExplicitPorts} puertos distintos, según el modo elegido.");
             ports = ports.Distinct().OrderBy(p => p).ToList();
             if (ports.Count == 0)
                 ports.Add(443);
 
             bool autoConnect = !doc.RootElement.TryGetProperty("autoConnect", out var acEl) || acEl.GetBoolean();
+            bool? continuousWanSearch = null;
+            if (doc.RootElement.TryGetProperty("continuousWanSearch", out var continuous))
+            {
+                if (continuous.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("Indica si quieres activar la búsqueda continua para este contacto.");
+                continuousWanSearch = continuous.GetBoolean();
+            }
+            bool? lockEndpoints = null;
+            if (doc.RootElement.TryGetProperty("lockEndpoints", out var locked))
+            {
+                if (locked.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("Indica si quieres bloquear las direcciones y los puertos guardados.");
+                lockEndpoints = locked.GetBoolean();
+            }
             string netTypeStr = doc.RootElement.TryGetProperty("networkType", out var ntEl) ? ntEl.GetString() ?? "" : "";
 
             var addressesRaw = doc.RootElement.TryGetProperty("addresses", out var aEl) ? aEl.GetString() ?? "" : "";
-            var addresses = addressesRaw
-                .Split(new[] { '\r', '\n', ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(s => IPAddress.TryParse(s, out var ip) ? ip : null)
-                .Where(ip => ip != null && Utilities.IsValidPeerAddress(ip))
-                .Select(ip => ip!)
-                .Distinct()
-                .ToList();
+            string? addressMode = null;
+            if (doc.RootElement.TryGetProperty("addressMode", out var addressModeElement))
+            {
+                if (addressModeElement.ValueKind != JsonValueKind.String ||
+                    (addressMode = addressModeElement.GetString()) is not ("Single" or "Multiple"))
+                    throw new InvalidDataException("Elige una dirección IP o varias.");
+            }
+            var addresses = new List<IPAddress>();
+            foreach (var literal in addressesRaw.Split(['\r', '\n', ',', ';', ' ', '\t'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (IPAddress.TryParse(literal, out var ip) &&
+                    (addressMode != null ? EndpointAddressCodec.CanAdvertise(ip) : Utilities.IsValidPeerAddress(ip)))
+                {
+                    if (addressMode != null) ip = EndpointAddressCodec.Normalize(ip);
+                    if (!addresses.Contains(ip)) addresses.Add(ip);
+                }
+                else if (addressMode != null)
+                    throw new InvalidDataException($"«{literal}» no es una dirección IP válida para guardar.");
+            }
+            if (string.IsNullOrEmpty(onion) && (addressMode switch
+            {
+                "Single" => addresses.Count != 1,
+                "Multiple" => addresses.Count < 2,
+                null => addresses.Count == 0,
+                _ => true
+            }))
+                throw new InvalidDataException("Introduce el número de direcciones IP distintas que indica el modo elegido.");
 
             if (addresses.Count == 0 && !string.IsNullOrEmpty(onion))
             {
@@ -453,17 +679,25 @@ internal sealed class PeerApiModule
             if (_qcc.PeerStore == null)
                 throw new InvalidOperationException("PeerStore is not initialized.");
 
+            if (netTypeStr == "Tor" && string.IsNullOrWhiteSpace(onion))
+                throw new InvalidDataException("Introduce la dirección .onion del contacto Tor.");
+            if (_qcc.PeerStore.TryGet(certHash, out var existing) && existing != null &&
+                (existing.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrEmpty(existing.OnionAddress)) !=
+                (networkType == QuicPunch.QuicPunch.NetworkType.Tor))
+                throw new InvalidDataException("Usa el certificado de la otra red para añadir ese contacto por separado.");
+
             _qcc.TrustPeer(certHash);
             bool saved = _qcc.PeerStore.AddOrUpdate(
                 addresses: addresses,
                 portArray: ports.ToArray(),
                 certificate: certHash,
-                ecdhPublicKey: null,
                 name: string.IsNullOrEmpty(name) ? null : name,
                 onionAddress: string.IsNullOrEmpty(onion) ? null : onion,
                 autoConnect: autoConnect,
-                save: true,
-                networkType: networkType);
+                networkType: networkType,
+                continuousWanSearch: networkType == QuicPunch.QuicPunch.NetworkType.Tor ? false : continuousWanSearch,
+                portMode: portMode,
+                lockEndpoints: lockEndpoints);
 
             WebUiServer.LogEvent($"[PEER STORE] Saved peer updated: {name} ({Convert.ToBase64String(certHash)})");
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage10(true, saved)).ConfigureAwait(false);
@@ -511,9 +745,17 @@ internal sealed class PeerApiModule
             string certHashStr = doc.RootElement.GetProperty("certHash").GetString()?.Trim() ?? "";
             byte[] certHash = WebUiContext.ParseCertHash(certHashStr);
             bool autoConnect = doc.RootElement.GetProperty("autoConnect").GetBoolean();
+            bool? continuousWanSearch = null;
+            if (doc.RootElement.TryGetProperty("continuousWanSearch", out var continuous))
+            {
+                if (continuous.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("Indica si quieres activar la búsqueda continua para este contacto.");
+                continuousWanSearch = continuous.GetBoolean();
+            }
 
             if (_qcc.PeerStore == null) throw new InvalidOperationException("PeerStore is not initialized.");
-            bool toggled = _qcc.PeerStore.ToggleAutoConnect(certHash, autoConnect, save: true);
+            bool toggled = _qcc.PeerStore.ToggleAutoConnect(certHash, autoConnect, save: true,
+                continuousWanSearch: continuousWanSearch);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage12(toggled, autoConnect)).ConfigureAwait(false);
             return true;
         }
@@ -563,11 +805,31 @@ internal sealed class PeerApiModule
             return true;
         }
 
+        if (path == "/api/local-network/invitations" && req.HttpMethod == "GET")
+        {
+            var codes = _qcc.GetLocalInvitationCodes().Select(item => new global::QuicNet.Serialization.LocalInvitationCode(item.Address, item.Code)).ToArray();
+            await WebUiContext.WriteJsonAsync(resp, codes).ConfigureAwait(false);
+            return true;
+        }
+
         if (path == "/api/connect-token" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             string token = doc.RootElement.GetProperty("token").GetString()?.Trim() ?? "";
             if (token.Length == 0) throw new InvalidDataException("Token is required.");
+
+            if (QuicPunch.QuicPunch.IsLocalInvitation(token))
+            {
+                if (!_qcc.IsWanStarted)
+                {
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ConnectionTokenTransportError(false,
+                        "Activa la conexión directa para usar la invitación local.", "wan"), 409).ConfigureAwait(false);
+                    return true;
+                }
+                await _qcc.FindPeerFromInvitationAsync(token, _cts.Token).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage16(true, true)).ConfigureAwait(false);
+                return true;
+            }
 
             try
             {
@@ -726,8 +988,9 @@ internal sealed class PeerApiModule
                     return true;
                 }
             }
-            var result = StartProtocolConnection(peer, protocolId);
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage19(true, result.Reused, result.InProgress)).ConfigureAwait(false);
+            var result = StartTrackedProtocolConnection(peer, protocolId);
+            await WebUiContext.WriteJsonAsync(resp, new PeerApiModuleMessage19(true, result.Reused, result.InProgress,
+                protocolId == _voiceHandler.ProtocolId ? result.AttemptId : null)).ConfigureAwait(false);
             return true;
         }
 
@@ -775,8 +1038,24 @@ internal sealed class PeerApiModule
         {
             using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             string mode = doc.RootElement.GetProperty("mode").GetString() ?? "";
-            await _connectionModes.SetModeAsync(mode, _cts.Token).ConfigureAwait(false);
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(true)).ConfigureAwait(false);
+            var (accepted, _) = _connectionModes.RequestMode(mode, _cts.Token);
+            await WebUiContext.WriteJsonAsync(resp, accepted, 202).ConfigureAwait(false);
+            return true;
+        }
+
+        if (path == "/api/tor-transport" && req.HttpMethod == "POST")
+        {
+            using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            string? name = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("mode", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (!Enum.TryParse<TorTransportMode>(name, out var mode) || name != mode.ToString())
+                throw new InvalidDataException("Elige Automático, Directa, Snowflake u obfs4.");
+            if (mode is TorTransportMode.Snowflake or TorTransportMode.Obfs4 && !TorBridgesAvailable)
+                throw new InvalidDataException("Este paquete de QuicNet no incluye los puentes de Tor.");
+
+            var (accepted, _) = _connectionModes.SetTorTransport(() => _preferences.Update(p => p.TorTransportMode = name), _cts.Token);
+            WebUiServer.BroadcastStatusUpdate();
+            await WebUiContext.WriteJsonAsync(resp, accepted, 202).ConfigureAwait(false);
             return true;
         }
 

@@ -26,7 +26,7 @@ public sealed class VirtualDiskService : IDisposable
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private sealed class Transfer(string? actor, Guid share, string path, Stream stream, bool writing,
-        string? version, long length, string? temporary = null, Guid leaseId = default)
+        string? version, long length, string? temporary = null, Guid leaseId = default, string? destination = null)
     {
         public readonly string? Actor = actor;
         public readonly Guid Share = share;
@@ -37,10 +37,15 @@ public sealed class VirtualDiskService : IDisposable
         public readonly long Length = length;
         public readonly string? Temporary = temporary;
         public readonly Guid LeaseId = leaseId;
+        public readonly string? Destination = destination;
         public DateTime Touched = DateTime.UtcNow;
         public readonly IncrementalHash ReceivedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     }
     private sealed record Lease(string? Actor, Guid Share, string Path, DateTime ExpiresUtc, string? Version);
+
+    internal static VirtualDiskService ForNode(QuicPunch.QuicPunch node) => new(node.NodeAppDataPath,
+        hash => { try { return node.IsTrustedPeer(Convert.FromBase64String(hash)); } catch (FormatException) { return false; } },
+        hash => { try { return node.PeerStore?.IsAdministrator(Convert.FromBase64String(hash)) == true; } catch (FormatException) { return false; } });
 
     public VirtualDiskService(string storageDirectory, Func<string, bool> trusted, Func<string, bool> administrator)
     {
@@ -81,8 +86,8 @@ public sealed class VirtualDiskService : IDisposable
             {
                 Audit(actor, request, false);
                 // Do not leak absolute paths or OS diagnostics to a remote caller.
-                string code = ex is UnauthorizedAccessException ? "Denied" : ex is DiskConflictException ? "Conflict" : ex is DiskLockedException ? "Locked" : "Failed";
-                return new(false, actor == null || ex is DiskConflictException or DiskLockedException ? ex.Message : code == "Denied"
+                string code = ex is UnauthorizedAccessException ? "Denied" : ex is DiskConflictException ? "Conflict" : ex is DiskLockedException ? "Locked" : ex is VolumeUnavailableException ? "VolumeUnavailable" : "Failed";
+                return new(false, actor == null || ex is DiskConflictException or DiskLockedException or VolumeUnavailableException ? ex.Message : code == "Denied"
                     ? "Acceso no autorizado o permiso revocado." : "Operación no disponible; revisa la ruta, los permisos o si el archivo está en uso.", code);
             }
         }
@@ -109,36 +114,65 @@ public sealed class VirtualDiskService : IDisposable
                 return List(CheckedAbsolute(r.Path), true, r.Skip);
             case "outbox":
             case "inbox":
+            case "deposit-inbox":
                 if (actor != null) throw new UnauthorizedAccessException();
                 if (!_trusted(r.Recipient)) throw new UnauthorizedAccessException();
+                bool isInbox = r.Operation != "outbox";
+                bool depositInbox = r.Operation == "deposit-inbox";
                 // Each sender gets a separate inbox, never access to other contacts' files.
-                string inbox = r.Operation == "inbox"
+                string inbox = isInbox
                     ? System.IO.Path.Combine(InboxPath, Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(r.Recipient)))[..16])
                     : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_store)!, "Sent files", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8]);
                 Directory.CreateDirectory(inbox);
-                if (r.Operation == "inbox" && _shares.Values.FirstOrDefault(s => s.Root == inbox && s.Recipient == r.Recipient && !s.AdministratorGrant) is { } existing)
+                if (isInbox && _shares.Values.FirstOrDefault(s => s.Root == inbox && s.Recipient == r.Recipient && !s.AdministratorGrant) is { } existing)
                 {
                     if (r.ExpiresUtc is DateTime until && until.ToUniversalTime() <= DateTime.UtcNow) throw new ArgumentException("La autorización ya ha caducado.");
-                    var renewed = existing with { ExpiresUtc = r.ExpiresUtc?.ToUniversalTime(), Writable = true, AllowDelete = false };
+                    var renewed = existing with { ExpiresUtc = r.ExpiresUtc?.ToUniversalTime(), Writable = !depositInbox, AllowDelete = false, UploadOnly = depositInbox };
                     _shares[existing.Id] = renewed;
                     try { Save(); } catch { _shares[existing.Id] = existing; throw; }
+                    if (renewed.UploadOnly != existing.UploadOnly || existing.ExpiresUtc <= DateTime.UtcNow) CloseRemoteAccess(existing.Id);
                     return new(true, Shares: [View(renewed, true)]);
                 }
-                return ExecuteCore(null, r with { Operation = "grant", Path = inbox, Writable = r.Operation == "inbox", AllowDelete = false });
+                return ExecuteCore(null, r with { Operation = depositInbox ? "grant-deposit" : "grant", Path = inbox, Writable = isInbox && !depositInbox, AllowDelete = false });
             case "grant":
+            case "grant-file":
+            case "grant-deposit":
             {
                 if (!admin) throw new UnauthorizedAccessException();
+                bool singleFile = r.Operation == "grant-file";
+                bool uploadOnly = r.Operation == "grant-deposit";
+                if (uploadOnly && (actor != null || r.Writable || IsDocumentRoot(r.Path) || Documents != null && !r.Path.StartsWith(InboxPath + System.IO.Path.DirectorySeparatorChar, PathComparison)))
+                    throw new UnauthorizedAccessException();
+                if (singleFile && (r.Writable || IsDocumentRoot(r.Path) || Documents != null)) throw new UnauthorizedAccessException();
                 if (Documents != null && actor != null && !IsDocumentRoot(r.Path)) throw new UnauthorizedAccessException();
                 string recipient = actor ?? r.Recipient;
                 if (!_trusted(recipient)) throw new UnauthorizedAccessException();
                 string root = IsDocumentRoot(r.Path) ? DocumentStore.ValidateRoot(r.Path, r.Writable) : CheckedAbsolute(r.Path);
-                if (!IsDocumentRoot(root) && !Directory.Exists(root)) throw new IOException("Selecciona una carpeta o un disco.");
+                if (singleFile ? !File.Exists(root) : !IsDocumentRoot(root) && !Directory.Exists(root))
+                    throw new IOException(singleFile ? "Selecciona un archivo." : "Selecciona una carpeta o un disco.");
                 if (r.ExpiresUtc is DateTime expiry && expiry.ToUniversalTime() <= DateTime.UtcNow) throw new ArgumentException("La autorización ya ha caducado.");
-                if (_shares.Count >= 256) throw new IOException("Límite de carpetas compartidas alcanzado.");
+                var expired = _shares.Values.Where(s => s.ExpiresUtc <= DateTime.UtcNow).ToArray();
+                if (_shares.Count - expired.Length >= 256) throw new IOException("Límite de recursos compartidos alcanzado.");
+                string? volume = null;
+                if (OperatingSystem.IsWindows() && !IsDocumentRoot(root))
+                {
+                    string drive = System.IO.Path.GetPathRoot(root)!;
+                    volume = WindowsDiskVolume.Identify(drive);
+                    if (volume == null && (string.Equals(root, drive, PathComparison) || new DriveInfo(drive).DriveType == DriveType.Removable))
+                        throw new IOException("No se pudo identificar el disco de forma segura.");
+                }
                 var share = new StoredDiskShare(Guid.NewGuid(), root, recipient, r.Writable, r.Writable && r.AllowDelete,
-                    r.ExpiresUtc?.ToUniversalTime(), actor != null);
+                    r.ExpiresUtc?.ToUniversalTime(), actor != null, singleFile, uploadOnly, volume);
+                foreach (var oldShare in expired) _shares.Remove(oldShare.Id);
                 _shares.Add(share.Id, share);
-                try { Save(); } catch { _shares.Remove(share.Id); throw; }
+                try { Save(); }
+                catch
+                {
+                    _shares.Remove(share.Id);
+                    foreach (var oldShare in expired) _shares.Add(oldShare.Id, oldShare);
+                    throw;
+                }
+                foreach (var oldShare in expired) CloseShareAccess(oldShare.Id);
                 return new(true, Shares: [View(share, actor == null)]);
             }
             case "revoke":
@@ -147,13 +181,43 @@ public sealed class VirtualDiskService : IDisposable
                 if (_shares.Remove(r.ShareId, out var old))
                 {
                     try { Save(); } catch { _shares.Add(old.Id, old); throw; }
-                    foreach (var id in _transfers.Where(t => t.Value.Share == r.ShareId).Select(t => t.Key).ToArray()) Close(id);
+                    CloseShareAccess(r.ShareId);
                 }
                 return new(true);
+            }
+            case "update-grant":
+            {
+                if (actor != null || !_shares.TryGetValue(r.ShareId, out var current) || !_trusted(current.Recipient))
+                    throw new UnauthorizedAccessException();
+                DateTime? expiry = r.ExpiresUtc?.ToUniversalTime();
+                if (expiry <= DateTime.UtcNow) throw new ArgumentException("La autorización ya ha caducado.");
+                if ((current.SingleFile || current.UploadOnly) && r.Writable) throw new UnauthorizedAccessException();
+                if (IsDocumentRoot(current.Root) && r.Writable && !current.Writable)
+                    DocumentStore.ValidateRoot(current.Root, true);
+                var updated = current with { Writable = r.Writable, AllowDelete = r.Writable && r.AllowDelete, ExpiresUtc = expiry };
+                _shares[current.Id] = updated;
+                try { Save(); } catch { _shares[current.Id] = current; throw; }
+                if (current.ExpiresUtc <= DateTime.UtcNow)
+                    CloseShareAccess(current.Id);
+                else if (current.Writable && !updated.Writable)
+                    CloseRemoteAccess(current.Id, writersOnly: true);
+                return new(true, Shares: [View(updated, true)]);
             }
             case "list":
             {
                 var share = Authorize(actor, r.ShareId);
+                if (actor != null && share.UploadOnly)
+                {
+                    if (r.Path.Length != 0) throw new UnauthorizedAccessException();
+                    CheckedAbsolute(CurrentRoot(share));
+                    return new(true, Entries: []);
+                }
+                if (share.SingleFile)
+                {
+                    if (r.Path.Length != 0 || r.Skip < 0) throw new UnauthorizedAccessException();
+                    var file = new FileInfo(CheckedAbsolute(CurrentRoot(share)));
+                    return new(true, Entries: r.Skip == 0 ? [new(file.Name, file.Name, false, file.Length, file.LastWriteTimeUtc)] : []);
+                }
                 string resolved = Resolve(share, r.Path);
                 return IsDocumentRoot(share.Root) ? DocumentStore.List(share.Root, r.Path, r.Skip) : List(resolved, false, r.Skip, r.Path);
             }
@@ -161,6 +225,7 @@ public sealed class VirtualDiskService : IDisposable
             {
                 EnsureTransferCapacity(actor);
                 var share = Authorize(actor, r.ShareId);
+                if (actor != null && share.UploadOnly) throw new UnauthorizedAccessException();
                 string path = Resolve(share, r.Path);
                 var stream = OpenRead(path);
                 try
@@ -189,6 +254,8 @@ public sealed class VirtualDiskService : IDisposable
                 if (_transfers.Values.Where(t => t.Writing).Sum(t => t.Length) + r.Length > 2 * MaxFileBytes)
                     throw new IOException("El límite de almacenamiento reservado para transferencias está ocupado.");
                 var share = Authorize(actor, r.ShareId, write: true);
+                if (actor != null && share.UploadOnly && (r.Version != null || r.LeaseId != Guid.Empty || r.Path.Contains('/')))
+                    throw new UnauthorizedAccessException();
                 if (IsDocumentRoot(share.Root)) DocumentStore.ValidateRoot(share.Root, true);
                 string path = Resolve(share, r.Path, allowMissingLeaf: true);
                 if (string.IsNullOrEmpty(r.Path.Trim('/')) || path.Equals(share.Root, PathComparison)) throw new UnauthorizedAccessException();
@@ -200,7 +267,7 @@ public sealed class VirtualDiskService : IDisposable
                 string temp = System.IO.Path.Combine(IsDocumentRoot(path) ? System.IO.Path.GetDirectoryName(_store)! : System.IO.Path.GetDirectoryName(path)!, ".quicnet-upload-" + Guid.NewGuid().ToString("N"));
                 var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
                 var id = Guid.NewGuid();
-                _transfers.Add(id, new(actor, r.ShareId, r.Path, stream, true, expected, r.Length, temp, r.LeaseId));
+                _transfers.Add(id, new(actor, r.ShareId, r.Path, stream, true, expected, r.Length, temp, r.LeaseId, path));
                 try { SaveJournal(); }
                 catch { Close(id); throw; }
                 return new(true, TransferId: id);
@@ -253,6 +320,7 @@ public sealed class VirtualDiskService : IDisposable
             case "mkdir":
             {
                 var share = Authorize(actor, r.ShareId, write: true);
+                if (actor != null && share.UploadOnly) throw new UnauthorizedAccessException();
                 string target = Resolve(share, r.Path, allowMissingLeaf: true);
                 CheckLease(actor, target, r.LeaseId);
                 if (FileExists(target) || DirectoryExists(target)) throw new DiskConflictException();
@@ -276,6 +344,7 @@ public sealed class VirtualDiskService : IDisposable
             case "lock":
             {
                 var share = Authorize(actor, r.ShareId, write: true);
+                if (actor != null && share.UploadOnly) throw new UnauthorizedAccessException();
                 string path = Resolve(share, r.Path, allowMissingLeaf: true);
                 if (IsDocumentRoot(path)) throw new IOException("El proveedor de Android no admite bloqueos WebDAV. Usa la vista de archivos.");
                 if (Directory.Exists(path)) throw new IOException("Solo se admiten bloqueos de archivos.");
@@ -305,9 +374,18 @@ public sealed class VirtualDiskService : IDisposable
 
     private StoredDiskShare Authorize(string? actor, Guid id, bool write = false)
     {
-        if (!_shares.TryGetValue(id, out var share) || !Active(share) || (actor != null && share.Recipient != actor) || (write && actor != null && !share.Writable))
+        if (!_shares.TryGetValue(id, out var share) || !Active(share) || (actor != null && share.Recipient != actor) ||
+            (write && (share.SingleFile || (actor != null && !share.Writable && !share.UploadOnly))))
             throw new UnauthorizedAccessException();
         return share;
+    }
+
+    private void CloseRemoteAccess(Guid share, bool writersOnly = false) => CloseShareAccess(share, remoteOnly: true, writersOnly);
+
+    private void CloseShareAccess(Guid share, bool remoteOnly = false, bool writersOnly = false)
+    {
+        foreach (var id in _transfers.Where(t => t.Value.Share == share && (!remoteOnly || t.Value.Actor != null) && (!writersOnly || t.Value.Writing)).Select(t => t.Key).ToArray()) Close(id);
+        foreach (var id in _leases.Where(l => l.Value.Share == share && (!remoteOnly || l.Value.Actor != null)).Select(l => l.Key).ToArray()) _leases.Remove(id);
     }
 
     private Transfer GetTransfer(string? actor, Guid id, bool writing)
@@ -317,7 +395,9 @@ public sealed class VirtualDiskService : IDisposable
         {
             var share = Authorize(actor, transfer.Share, write: writing);
             if (writing && IsDocumentRoot(share.Root)) DocumentStore.ValidateRoot(share.Root, true);
-            Resolve(share, transfer.Path, allowMissingLeaf: writing);
+            string resolved = Resolve(share, transfer.Path, allowMissingLeaf: writing);
+            if (writing && !string.Equals(resolved, transfer.Destination, PathComparison))
+                throw new IOException("La ubicación ha cambiado. Vuelve a iniciar el envío.");
         }
         catch { Close(id); throw; }
         transfer.Touched = DateTime.UtcNow;
@@ -326,6 +406,11 @@ public sealed class VirtualDiskService : IDisposable
 
     private string Resolve(StoredDiskShare share, string relative, bool allowMissingLeaf = false)
     {
+        if (share.SingleFile)
+        {
+            if (!relative.Equals(System.IO.Path.GetFileName(share.Root), PathComparison)) throw new UnauthorizedAccessException();
+            return CheckedAbsolute(CurrentRoot(share));
+        }
         if (System.IO.Path.IsPathRooted(relative) || relative.Contains('\\') || relative.Contains(':') || relative.Contains('\0') || relative.Length > 4096) throw new UnauthorizedAccessException();
         var parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Any(p => p is "." or ".." || p.EndsWith('.') || p.EndsWith(' ') || p.StartsWith(".quicnet-", StringComparison.OrdinalIgnoreCase)))
@@ -338,9 +423,10 @@ public sealed class VirtualDiskService : IDisposable
             // The fragment is internal only; callers can never submit arbitrary document IDs.
             return share.Root + "#" + Uri.EscapeDataString(normalized);
         }
-        string root = CheckedAbsolute(share.Root);
+        string root = CheckedAbsolute(CurrentRoot(share));
         string combined = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, System.IO.Path.Combine(new[] { "" }.Concat(parts).ToArray())));
-        if (!combined.Equals(root, PathComparison) && !combined.StartsWith(System.IO.Path.TrimEndingDirectorySeparator(root) + System.IO.Path.DirectorySeparatorChar, PathComparison))
+        string prefix = System.IO.Path.EndsInDirectorySeparator(root) ? root : root + System.IO.Path.DirectorySeparatorChar;
+        if (!combined.Equals(root, PathComparison) && !combined.StartsWith(prefix, PathComparison))
             throw new UnauthorizedAccessException();
         return CheckedAbsolute(combined, allowMissingLeaf);
     }
@@ -491,8 +577,20 @@ public sealed class VirtualDiskService : IDisposable
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
-    private DiskShare View(StoredDiskShare s, bool owner) => new(s.Id, IsDocumentRoot(s.Root) ? DocumentStore.GetName(s.Root) : System.IO.Path.GetDirectoryName(s.Root) == InboxPath ? "Bandeja de recepción" : System.IO.Path.GetFileName(s.Root) is { Length: > 0 } name ? name : s.Root,
-        s.Recipient, s.Writable, s.AllowDelete, s.ExpiresUtc, owner ? s.Root : null, s.AdministratorGrant);
+    private static string CurrentRoot(StoredDiskShare share) => share.Volume == null ? share.Root
+        : WindowsDiskVolume.Resolve(share.Root, share.Volume) ?? throw new VolumeUnavailableException();
+
+    private sealed class VolumeUnavailableException() : IOException("El disco original está desconectado. El acceso sigue guardado.");
+
+    private DiskShare View(StoredDiskShare s, bool owner)
+    {
+        string? root = s.Volume == null ? s.Root : WindowsDiskVolume.Resolve(s.Root, s.Volume);
+        string name = IsDocumentRoot(s.Root) ? DocumentStore.GetName(s.Root)
+            : System.IO.Path.GetDirectoryName(s.Root) == InboxPath ? "Bandeja de recepción"
+            : System.IO.Path.GetFileName(s.Root) is { Length: > 0 } leaf ? leaf : s.Root;
+        return new(s.Id, name, s.Recipient, s.Writable || s.UploadOnly, s.AllowDelete, s.ExpiresUtc, owner ? root ?? s.Root : null,
+            s.AdministratorGrant, s.SingleFile, s.UploadOnly, root == null);
+    }
     private void Save()
     {
         string temp = _store + "." + Guid.NewGuid().ToString("N") + ".tmp";

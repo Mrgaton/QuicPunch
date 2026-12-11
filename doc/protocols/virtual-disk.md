@@ -4,7 +4,10 @@ QuicNet exposes a folder or volume through a dedicated authenticated peer sessio
 
 ## Authority and consent
 
-- The owner selects a trusted recipient, a folder or volume, read-only or read/write access, optional deletion, and an expiration. Defaults: read-only, no deletion, 24 hours.
+- The owner selects a trusted recipient, a file, folder or volume, and an expiration. Folder access applies to current and future descendants. File grants expose a single file in read-only mode on desktop. Folder defaults are read-only, no deletion and 24 hours. **Hasta revocar** persists a grant indefinitely.
+- The **Recursos** and **Personas** views show the same grants from the device and contact perspectives. The owner can change a grant's duration or folder permissions without changing its ID. Downgrading write access closes that grant's open remote uploads and releases its remote file locks.
+- **Activar recepción** creates a per-contact inbox in **Solo depósito** mode. The sender can deliver new files through Disco virtual. Only the owner can list and read the contents through this grant. Senders can neither overwrite existing files nor upload a directory tree. An older inbox stays in its previous mode until the owner reactivates reception.
+- On Windows, new grants to identifiable local volumes remember the volume GUID and follow it when the drive letter changes. The grant remains visible if the volume is disconnected. Existing path-based entries can be re-created to bind them to a volume.
 - Only the local owner or a trusted contact whose locally saved profile is **Administrator** can explore the host filesystem. Assigning that profile authorizes exploration of all locations accessible to the QuicNet process, and sharing them without another prompt. It does not elevate the process above OS filesystem permissions.
 - An administrator creating a share remotely can only grant it to its own authenticated certificate. A request cannot impersonate another recipient or declare itself an administrator.
 - Friends cannot enumerate drives, inspect arbitrary absolute paths or grant shares. Session acceptance and the `virtual-disk` automatic session permission only permit connecting; they never grant exploration or access to an unshared folder.
@@ -36,6 +39,27 @@ The local UI creates an unpredictable 256-bit capability for one peer/share. The
 On Windows, **Montar unidad** runs `net use * <local UNC> /persistent:no` without elevation or firewall/registry changes. The WebClient service must already be available. A failed automatic mount returns the private address for a local WebDAV client. Unmounting invalidates the capability and removes a mapping created by QuicNet. Stopping QuicNet invalidates all its capabilities. Android uses the built-in explorer; mounting into Android's system filesystem is not implemented.
 
 Supported methods: OPTIONS, PROPFIND (finite depth), GET, HEAD, PUT, MKCOL, DELETE, file LOCK and UNLOCK. PUT to an existing file requires an expected ETag or a valid host-side lease, whose content version supplies that precondition. Permission revocation applies to mounted access too. The adapter does not advertise full WebDAV class 2 compliance: directory locks, MOVE/COPY and arbitrary PROPPATCH properties are not supported. Some editors using save-by-rename need these operations; use the built-in upload workflow in that case. Native metadata caching and filesystem I/O buffering remain controlled by the OS client.
+
+## Servidor de disco sin interfaz
+
+Configura primero el perfil con la aplicación de escritorio. En **Disco virtual**, crea los accesos y activa **Personas → Conectar sin confirmación** para cada contacto que necesite conectarse automáticamente. Los permisos de sesión y los de lectura y escritura se comprueban por separado.
+
+Cierra QuicNet y ejecuta `QuicNet --disk-host` con el mismo usuario. El proceso carga la identidad, contactos y accesos guardados, y escucha el protocolo de disco virtual sin abrir el panel de administración HTTP. Para cambiar los accesos localmente, detén el servidor y abre la interfaz con el mismo perfil.
+
+En Windows, el punto de entrada para el administrador de servicios es `QuicNet.exe --disk-host-service` y el nombre del servicio es `QuicNetDiskHost`. Configura su inicio automático con la cuenta del perfil preparado, que necesita el derecho de iniciar sesión como servicio y acceso a los recursos compartidos. En Linux, configura el supervisor para ejecutar `QuicNet --disk-host` con la cuenta que preparó el perfil y reiniciar el proceso al fallar.
+
+Ejemplo de registro desde PowerShell con privilegios administrativos y el ejecutable ya instalado. [Documentación de New-Service](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/new-service)
+
+```powershell
+$diskHostExe = 'C:\ruta\a\QuicNet.exe'
+$diskHostAccount = Get-Credential
+New-Service -Name 'QuicNetDiskHost' -DisplayName 'QuicNet Disco virtual' `
+    -BinaryPathName ('"{0}" --disk-host-service' -f $diskHostExe) `
+    -Credential $diskHostAccount -StartupType Automatic
+Start-Service -Name 'QuicNetDiskHost'
+```
+
+El servidor y la aplicación de escritorio usan un bloqueo exclusivo del perfil. En el equipo receptor se sigue usando la aplicación para explorar, transferir o montar una unidad.
 
 ## Validation
 

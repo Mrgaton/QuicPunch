@@ -38,7 +38,9 @@ public static class WindowsBrokerService
         }
     }
     public static bool IsRunning => RunningProcessId != 0;
-    public static void Run(string path)
+    public static void Run(string path) => RunService(ServiceName, stop => VpnBrokerHost.RunAsync(path, stop));
+
+    public static void RunService(string serviceName, Func<CancellationToken, Task> run)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         _main = (_, _) =>
@@ -51,18 +53,18 @@ public static class WindowsBrokerService
                 if (command is 1 or 5) { status.State = 3; status.Controls = 0; SetServiceStatus(handle, ref status); stop.Cancel(); }
                 else SetServiceStatus(handle, ref status);
             };
-            handle = RegisterServiceCtrlHandlerW(ServiceName, _control);
+            handle = RegisterServiceCtrlHandlerW(serviceName, _control);
             if (handle == IntPtr.Zero) return;
             SetServiceStatus(handle, ref status);
             try
             {
                 status.State = 4; status.Controls = 5; status.WaitHint = 0; SetServiceStatus(handle, ref status);
-                VpnBrokerHost.RunAsync(path, stop.Token).GetAwaiter().GetResult();
+                run(stop.Token).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex) { Console.Error.WriteLine(ex); status.Win32Exit = 1; }
             finally { status.State = 1; status.Controls = 0; SetServiceStatus(handle, ref status); }
         };
-        if (!StartServiceCtrlDispatcherW([new() { Name = ServiceName, Main = _main }, new()])) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!StartServiceCtrlDispatcherW([new() { Name = serviceName, Main = _main }, new()])) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 }

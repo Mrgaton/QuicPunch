@@ -1,0 +1,89 @@
+.network-diagnostics-panel { container: network-diagnostics / inline-size; }
+#view-settings .diagnostics-tabs { padding: 10px 16px; }
+.diagnostics-sessions, .diagnostics-stun, .diagnostics-logs { padding: 18px 22px 22px; }
+.diagnostics-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.diagnostics-heading h2, .telemetry-chart-toolbar h2 { margin: 0; font-size: 15px; }
+.diagnostics-heading .status-dot.on { background: var(--ok); }
+.diagnostics-heading .btn, .stun-diagnostics-dialog .btn { min-height: 44px; }
+.diagnostics-empty { margin: 0; color: var(--muted); font-size: 13px; }
+.quic-sessions, .stun-values { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.quic-sessions { display: grid; gap: 8px; }
+.quic-session { border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.quic-session > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, .7fr) minmax(0, 1fr) repeat(2, minmax(0, 1fr)) 18px;
+  align-items: start;
+  gap: 8px 14px;
+  padding: 12px 14px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: inherit;
+}
+.quic-session > summary::-webkit-details-marker { display: none; }
+.quic-session > summary:hover, .quic-session[open] > summary { background: var(--surface-2); }
+.quic-session > summary:focus-visible { outline-offset: -2px; }
+.quic-session-chevron { align-self: center; color: var(--muted); }
+.quic-session[open] .quic-session-chevron { transform: rotate(180deg); }
+.quic-session-peer, .quic-session-metric { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.quic-session-peer > strong, .quic-session-metric > strong { color: var(--text-strong); font-size: 14px; }
+.quic-session-metric { font-variant-numeric: tabular-nums; }
+.quic-session-metric > :is(span, small), .quic-session-peer code, .quic-session-route { color: var(--muted); font-size: 12px; }
+.quic-session-route { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin-top: 3px; }
+.quic-session-route [data-transport="wan"] { color: var(--accent); background: var(--accent-soft); }
+.quic-session-route [data-transport="tor"] { color: #d7bcff; background: #362844; }
+.quic-session-metric > .quic-loss-high { color: var(--warn); }
+.quic-session-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 14px 20px;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+}
+.quic-session-details h3, .stun-addresses h3 { margin: 0 0 6px; font-size: 14px; }
+.quic-session-details dl, .stun-facts { margin: 0; }
+.quic-session-details dl > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  padding: 4px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.quic-session-details dt, .stun-facts dt { color: var(--muted); }
+.quic-session-details dd, .stun-facts dd { margin: 0; font-variant-numeric: tabular-nums; min-width: 0; }
+.network-diagnostics-panel .telemetry-chart-toolbar { border-top: 1px solid var(--line); }
+.stun-values > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.stun-values code { font-size: 13px; }
+.stun-endpoints > li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.stun-endpoints code { flex: 1 1 13rem; min-width: 0; }
+.stun-response-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stun-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 12px 16px; padding: 14px 0; }
+.stun-facts dt { font-size: 12px; }
+.stun-facts dd { margin-top: 3px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.stun-addresses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 28px; padding-top: 14px; border-top: 1px solid var(--line); }
+.diagnostics-logs .log-list { max-height: 380px; overflow: auto; overflow-wrap: anywhere; }
+.stun-diagnostics-dialog { --dialog-width: 660px; }
+.stun-diagnostics-dialog .stun-facts { border-block: 1px solid var(--line); }
+.stun-copy-status { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.stun-copy-status:empty { margin: 0; }
+@container network-diagnostics (max-width: 660px) {
+  .quic-session > summary { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-right: 36px; position: relative; }
+  .quic-session-peer { grid-column: 1 / -1; padding-bottom: 6px; }
+  .quic-session-chevron { position: absolute; top: 14px; right: 12px; }
+}
+@container network-diagnostics (max-width: 520px) {
+  .diagnostics-sessions, .diagnostics-stun, .diagnostics-logs { padding: 14px; }
+  .stun-addresses { grid-template-columns: minmax(0, 1fr); }
+}

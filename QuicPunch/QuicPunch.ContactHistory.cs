@@ -4,11 +4,12 @@ public partial class QuicPunch
 {
     internal void RefreshSavedConnectionEndpoint(PeerInfo peer)
     {
-        if (peer.ActiveTransport == TransportType.Tor || peer.QuicEndPoint?.Address is not { } address) return;
+        if (peer.ActiveTransport == TransportType.Tor || peer.QuicEndPoint?.Address is not { } address ||
+            !Helpers.EndpointAddressCodec.CanAdvertise(address)) return;
         try
         {
             if (peer.TryGetCertificateHash(out var hash) && PeerStore?.TryGet(hash, out var saved) == true &&
-                saved != null && saved.LastKnownIp != address.ToString())
+                saved is { LockEndpoints: false } && saved.LastKnownIp != address.ToString())
                 PeerStore.RecordConnection(hash, address);
         }
         catch (Exception ex) { QuicPunchLog.Info($"[CONTACT HISTORY] Could not save migrated endpoint: {ex.Message}"); }
@@ -17,6 +18,7 @@ public partial class QuicPunch
     /// <summary>Find the invited device without granting application trust before identity review.</summary>
     public Task FindPeerFromInvitationAsync(string token, CancellationToken cancellationToken = default)
     {
+        if (IsLocalInvitation(token.Trim())) return FindPeerFromLocalInvitationAsync(token.Trim(), cancellationToken);
         var peer = Helpers.Utilities.DecodeEndpointToken(token);
         return PeerInterrogationCore(peer, cancellationToken, ownsPeer: peer.Addresses is { Length: > 0 }, useDiscoveryBudget: false);
     }

@@ -10,7 +10,7 @@ try {
   page.on('pageerror',error=>errors.push(error.message));
   const alice='00000000-0000-0000-0000-000000000001',bob='00000000-0000-0000-0000-000000000002';
   await page.goto(url+'chat.html?peer='+alice);
-  await page.waitForFunction(()=>document.getElementById('chatPeerMeta').textContent.includes('Conectado'));
+  await page.waitForFunction(peerId => isChatConnected(peerId), alice);
   const input=page.locator('#messageInput');
   await input.fill('Mensaje original');await page.locator('#sendBtn').click();
   await page.waitForFunction(()=>document.getElementById('messages').textContent.includes('Entregado'));

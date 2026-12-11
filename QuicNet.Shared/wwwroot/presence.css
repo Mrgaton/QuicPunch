@@ -1,5 +1,6 @@
 [data-user-presence] { --user-presence-color:var(--muted-2); --user-presence-symbol:none; }
 [data-user-presence=available] { --user-presence-color:#56caa0; }
+[data-user-presence=discovered] { --user-presence-color:#8ab4ff; }
 [data-user-presence=connecting] { --user-presence-color:var(--accent); }
 [data-user-presence=afk] { --user-presence-color:#e5af4a; --user-presence-symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='8' fill='%23e5af4a'/%3E%3Cpath d='M8 3.5V8l3 1.8' fill='none' stroke='%231b272e' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 [data-user-presence=dnd] { --user-presence-color:#ed8293; --user-presence-symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='8' fill='%23db596f'/%3E%3Cpath d='M4.5 8h7' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"); }
