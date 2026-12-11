@@ -15,7 +15,7 @@ internal static class ConnectivityProbe
     internal const int PacketSize = SignedSize + QuicPunchHolePacket.SignatureSize;
 
     internal static byte[] Create(Guid connectionId, Guid challenge, Guid echo,
-        PeerInfo sender, PeerInfo recipient, ECDsa key, byte[]? passwordHash)
+        PeerInfo sender, PeerInfo recipient, ECDsa key, byte[]? passwordHash, long? timestamp = null)
     {
         byte[] packet = new byte[PacketSize];
         BinaryPrimitives.WriteUInt32LittleEndian(packet, Magic);
@@ -23,7 +23,7 @@ internal static class ConnectivityProbe
         challenge.TryWriteBytes(packet.AsSpan(20, 16));
         echo.TryWriteBytes(packet.AsSpan(36, 16));
         if (!QuicPunchHolePacket.TryWritePacket(packet.AsSpan(ProofOffset), sender.Id, recipient.Id,
-            sender.CertHash, recipient.CertHash, key, passwordHash ?? []))
+            sender.CertHash, recipient.CertHash, key, passwordHash ?? [], overrideTicks: timestamp))
             throw new CryptographicException("Cannot create connectivity identity proof.");
         key.SignData(packet.AsSpan(0, SignedSize), packet.AsSpan(SignedSize), HashAlgorithmName.SHA256,
             DSASignatureFormat.IeeeP1363FixedFieldConcatenation);

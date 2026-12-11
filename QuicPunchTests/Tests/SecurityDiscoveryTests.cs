@@ -741,7 +741,8 @@ namespace QuicPunchTests.Tests;
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: tempDirA, listeningPort: 41892) { Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                bool allowLanA = false;
+                using var qpA = new QuicPunch.QuicPunch(appDataPath: tempDirA, listeningPort: 41892) { LocalNetworkAccessAllowed = () => Volatile.Read(ref allowLanA), Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
                 using var qpB = new QuicPunch.QuicPunch(appDataPath: tempDirB, listeningPort: 52713) { Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
 
                 // An installed node may already own the standard discovery port.
@@ -751,10 +752,18 @@ namespace QuicPunchTests.Tests;
                 beaconPort.Close();
                 qpA.Discovery.LanDiscoveryPort = discoveryPort;
                 qpB.Discovery.LanDiscoveryPort = discoveryPort;
+                qpA.Discovery.IncludeLanLoopback = qpB.Discovery.IncludeLanLoopback = true;
                 qpA.EnableUpnp = qpB.EnableUpnp = false;
                 qpA.Discovery.NostrRelays = qpB.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
                 await qpA.StartAsync();
                 await qpB.StartAsync();
+                if (!qpA.IsWanStarted || qpA.Discovery.IsLanDiscoveryListening)
+                    throw new Exception("Denied local access must prevent LAN listening while WAN remains active.");
+
+                Volatile.Write(ref allowLanA, true);
+                await qpA.RefreshLocalNetworkAccessAsync(CancellationToken.None);
+                if (!qpA.Discovery.IsLanDiscoveryListening)
+                    throw new Exception("Granting local access did not start the discovery listener.");
 
                 await qpA.SendLocalLanDiscoveryAsync();
                 await qpB.SendLocalLanDiscoveryAsync();
@@ -782,6 +791,11 @@ namespace QuicPunchTests.Tests;
 
                 if (peerAInB.ActiveEndPoint == null || peerAInB.ActiveEndPoint.Port != qpA.LocalDiscoveryPort)
                     throw new Exception($"Node B mapped Node A to port {peerAInB.ActiveEndPoint?.Port}, expected {qpA.LocalDiscoveryPort}");
+
+                Volatile.Write(ref allowLanA, false);
+                await qpA.RefreshLocalNetworkAccessAsync(CancellationToken.None);
+                if (qpA.Discovery.IsLanDiscoveryListening || !qpA.IsWanStarted)
+                    throw new Exception("Revoking local access must stop LAN listening without stopping WAN.");
 
                 Console.WriteLine("PASSED");
             }

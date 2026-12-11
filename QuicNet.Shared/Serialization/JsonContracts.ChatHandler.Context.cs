@@ -6,6 +6,7 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage1))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage10))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage2))]
+[JsonSerializable(typeof(global::QuicNet.Serialization.ChatReadFrame))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage3))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage4))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatHandlerMessage5))]

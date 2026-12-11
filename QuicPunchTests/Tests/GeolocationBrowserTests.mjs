@@ -34,14 +34,14 @@ try{
  await page.waitForFunction(()=>[...document.querySelectorAll('.country-flag')].every(img=>img.complete&&img.naturalWidth>0));
  assert.equal(await card(1).locator('.country-flag').getAttribute('alt'),'España');
  assert.match(await card(1).locator('.country-flag').getAttribute('src'),/\/flags\/es\.svg$/);
- assert.match(await card(1).locator('.contact-location').innerText(),/Madrid/);
- assert.ok(!(await card(1).locator('.contact-location').innerText()).includes('España'),'Country text was not replaced by its flag');
+ assert.equal(await card(1).locator('.ci .country-flag').count(),1);
+ assert.doesNotMatch(await card(1).locator('.contact-location').getAttribute('title'),/Madrid/);
  assert.match(await card(2).locator('.contact-location').getAttribute('title'),/Reino Unido.*IP anunciada/);
  assert.equal(await card(3).locator('.country-flag').getAttribute('alt'),'Japón');
  assert.equal(await card(4).locator('.country-flag').count(),0,'Tor exposed a country flag');
- assert.match(await card(4).locator('.contact-location').innerText(),/Tor/);
+ assert.equal(await card(4).locator('.contact-location').isVisible(),false);
  assert.equal(await card(5).locator('.country-flag').count(),0);
- assert.match(await card(6).locator('.contact-location').innerText(),/Preparando (ubicación|base de localidades)/);
+ assert.equal(await card(6).locator('.contact-location').isVisible(),false);
  assert.match(await card(7).locator('.contact-location').innerText(),/País sin bandera/);
  assert.equal(await card(8).locator('.country-flag').count(),0,'Invalid country code generated an asset URL');
  mkdirSync(fileURLToPath(new URL('../../.artifacts/geolocation/',import.meta.url)),{recursive:true});
@@ -51,5 +51,5 @@ try{
   await page.screenshot({path:fileURLToPath(new URL('../../.artifacts/geolocation/'+theme+'-'+width+'.png',import.meta.url)),fullPage:true});
  }
  assert.deepEqual(errors,[]);assert.deepEqual(external,[],'Country display requested a remote resource');
- console.log('PASS local country flags: all bundled assets, ES/GB/JP, accessible country names, city/region, unknown/missing code fallback, Tor/local exclusions, offline resources and mobile/dark');
+ console.log('PASS local country flags: bundled assets, ES/GB/JP, accessible country names, Tor/local exclusions, fallback and responsive layout');
 }finally{await closeBrowserFixture(browser, server);}

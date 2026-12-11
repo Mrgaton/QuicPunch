@@ -18,6 +18,32 @@ Las llamadas que requieren aceptación reproducen un doble tono de 1,3 segundos,
 
 Se puede configurar: activación global, avisos del sistema, avisos dentro de la app, sonido, tres tonos y volumen, vista previa privada, avisos mientras la app tiene foco, no molestar indefinido o temporal, horario silencioso y reglas independientes de aviso/ventana/sonido por función y contacto. Las reglas de contacto usan la huella del certificado y se conservan tras reconectar. Los permisos y canales de Android tienen prioridad; silenciar avisos no rechaza llamadas ni revoca confianza. Las solicitudes siguen accesibles desde Inicio y las sesiones desde Llamadas.
 
-API local protegida por CSRF: `GET/POST /api/app/preferences`, `POST /api/notifications/test`, `POST /api/notifications/presence`. El estado de foco caduca si el cliente desaparece. Los cambios del host y la persistencia se validan; un fallo del registro de inicio no guarda una preferencia incorrecta.
+La API local aplica la protección CSRF a las acciones de guardado, presencia, prueba de notificaciones y apertura de los ajustes de batería. El estado de foco caduca si el cliente desaparece. Los cambios del host y la persistencia se validan. Si falla el registro de inicio, se conserva la preferencia anterior.
 
-Verificación: `--test-notifications`, `--test-webui-security`, `--test-aot-json`, pruebas web y `AppBehaviorBrowserTests.mjs`. La compilación de escritorio usa la configuración `Test` para evitar los binarios `Debug` bloqueados por una instancia abierta. El código Android se comprueba también contra las referencias Android 37 instaladas; el SDK actual informa `NETSDK1147` al intentar compilar el proyecto APK, por lo que faltan la compilación APK completa y las pruebas de reinicio/notificaciones en un teléfono.
+La verificación incluye `--test-notifications`, `--test-webui-security`, `--test-aot-json`, pruebas web y `AppBehaviorBrowserTests.mjs`. La compilación de escritorio usa la configuración `Test` para evitar los binarios `Debug` bloqueados por una instancia abierta. Se compilaron los APK Debug ARM64 y x64 con el SDK Android 37 y JDK 25. Quedan pendientes las pruebas de reinicio y recepción de avisos en un teléfono físico.
+
+## Consumo de QuicNet en Android
+
+En **Ajustes → Inicio y segundo plano → Batería en Android** se abre la ficha de QuicNet. Entra en **Batería** para consultar la estimación que calcula el teléfono. El nombre del apartado puede variar según el fabricante.
+
+Con «Continuar en segundo plano» activo, el servicio recibe mensajes y peticiones, reintenta los envíos pendientes e inicia conexiones cuando encuentra al destinatario. La página solo envía el latido de presencia mientras tiene foco. Cada túnel QUIC tiene un único bucle de latido periódico y la bandeja de salida consulta primero qué contactos tienen mensajes pendientes. Solo carga el texto de un contacto cuando hay un chat conectado con él.
+
+Android espera avisos del puente MsQuic para conexiones, lecturas y datagramas. El puente anterior comprobaba la lectura cada 5 ms y los flujos entrantes cada 10 ms mientras esperaba datos. Las lecturas copian directamente al búfer del consumidor, y el receptor de datagramas ya no ocupa un hilo dedicado por túnel. Las bibliotecas nativas antiguas conservan su mecanismo de espera.
+
+Mientras la interfaz está oculta, Android revisa el mantenimiento de pares cada 2 s y envía el latido del túnel cada 10 s si no tiene sesiones de aplicación. El descubrimiento Nostr conserva las suscripciones y los anuncios. Sus WebSocket pasan de un latido cada 10 s a uno cada 30 s. El buzón Nostr permanece apagado mientras el chat del host utilice entrega directa y bandeja de salida local. Así se evitan hasta cinco conexiones adicionales y el temporizador de reintentos de ese buzón. [Consumo de la radio móvil](https://developer.android.com/develop/connectivity/network-ops/network-access-optimization)
+
+Mide con el mismo teléfono, versión de Android, red, contactos y duración. Toma lecturas al abrir, después de dejar la app en segundo plano y tras varios ciclos de abrir y volver a Inicio. Compara el PSS (memoria proporcional) del proceso de la app y del renderizador de WebView por separado. Si Tor está activo, incluye su proceso en la comparación. Para batería, compara el consumo estimado, el tiempo de CPU, los bloqueos de suspensión y la actividad de radio durante intervalos equivalentes con la pantalla apagada. [Memoria en Android](https://developer.android.com/topic/performance/memory/guide/tools-overview) · [Estadísticas de batería con ADB](https://developer.android.com/tools/dumpsys#batterystats)
+
+```powershell
+adb shell dumpsys meminfo -a org.quicpunch.androidprobe
+adb shell dumpsys activity processes
+adb shell dumpsys batterystats org.quicpunch.androidprobe
+```
+
+En una prueba con el emulador Android 17 x64, APK Debug, WAN activo y Tor apagado, el proceso principal ocupó 537 MiB de PSS con Ajustes abierto y 536 MiB con la pantalla apagada. El renderizador WebView ocupó 104 y 107 MiB respectivamente. Al quitar la tarea de Recientes, el renderizador terminó y el servicio siguió activo. Android atribuyó unos 171 MiB del proceso principal al heap nativo y 158 MiB a bibliotecas mapeadas con la interfaz abierta. La prueba no midió consumo físico ni comparó con un APK anterior.
+
+En una comparación posterior de dos APK Debug en ese emulador, con la pantalla apagada y sin contactos guardados, el tiempo de CPU del proceso principal bajó de 5,73 a 1,37 s en sendas muestras de 28 s. La memoria proporcional del proceso principal fue de 532 y 533 MiB. El buzón pasó de tres relés conectados a cero y el descubrimiento siguió activo. La prueba de transporte en el APK actual verificó TLS, flujo entrante, lectura y datagramas mediante eventos nativos. La comparación incluye una muestra por versión y mide CPU en el emulador. El ahorro de batería en un teléfono y la entrega durante Doze necesitan una medición física.
+
+Verifica en Wi-Fi y en datos móviles con dos pares. Prueba la recepción con la pantalla bloqueada, un envío encolado con el destinatario desconectado, la apertura de un túnel nuevo desde cada lado y la recuperación al cambiar de red. Registra el tiempo hasta la entrega y hasta la apertura. Repite la recepción en Doze para distinguir la vida del servicio de la disponibilidad efectiva de red.
+
+Doze puede suspender la red aunque se vea la notificación del servicio. Para mejorar la entrega inmediata en reposo, una opción futura es usar un aviso push de alta prioridad para mensajes o llamadas visibles y abrir el túnel P2P al despertar. Requiere infraestructura de señalización y una prueba de entrega y privacidad. Si ambos pares pueden estar desconectados, también se necesita un mecanismo que conserve la solicitud hasta que tengan red. [Doze y mensajería push en Android](https://developer.android.com/training/monitoring-device-state/doze-standby)

@@ -12,6 +12,7 @@ public sealed record PeerTransportOptions
     public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromMinutes(1);
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
     public TimeSpan HeartbeatTimeout { get; init; } = TimeSpan.FromSeconds(8);
+    internal Func<TimeSpan>? IdleHeartbeatInterval { get; init; }
     public TimeSpan SessionRecoveryWindow { get; init; } = TimeSpan.FromMinutes(1);
     public TimeSpan SessionRetryDelay { get; init; } = TimeSpan.FromMilliseconds(250);
     public TimeSpan SessionMaxRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
