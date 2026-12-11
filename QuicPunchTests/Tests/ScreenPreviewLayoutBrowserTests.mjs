@@ -37,7 +37,10 @@ try {
      const box=s=>{const r=document.querySelector(s).getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};
      return {media:box('.is-local-stream .screen-tile-body'),body:box('.is-local-stream'),header:box('.is-local-stream .screen-tile-header'),room:box('#voiceRoomMedia'),dock:box('.voice-dock'),overflow:document.documentElement.scrollWidth-innerWidth};
     });
-    assert.ok(bounds.media.top>=bounds.room.top&&bounds.media.bottom<=bounds.room.bottom+1&&bounds.media.right<=bounds.dock.left+1,`Preview clipped by the call room at ${JSON.stringify({dpr,viewport,width,height,bounds})}`);
+    const insideRoom = bounds.media.top >= bounds.room.top - 1 && bounds.media.bottom <= bounds.room.bottom + 1 &&
+     bounds.media.left >= bounds.room.left - 1 && bounds.media.right <= bounds.room.right + 1;
+    const clearsDock = bounds.media.right <= bounds.dock.left + 1 || bounds.media.bottom <= bounds.dock.top + 1;
+    assert.ok(insideRoom && clearsDock,`Preview clipped by the call room at ${JSON.stringify({dpr,viewport,width,height,bounds})}`);
     assert.ok(bounds.media.left>=bounds.body.left-1&&bounds.media.right<=bounds.body.right+1&&bounds.media.height>0&&bounds.overflow<=1,'Preview exceeds its viewport');
     assert.ok(bounds.media.top>=bounds.header.bottom-1,'Native surface covers the web controls');
     assert.equal(await page.locator('.is-local-stream canvas,.is-local-stream video').count(),0,'Browser media decoder returned');

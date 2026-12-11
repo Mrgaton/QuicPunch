@@ -52,6 +52,22 @@ public static class TorBypassTests
         }
         finally { File.Delete(packagedExecutable); }
 
+        string portableFixture = Path.Combine(Path.GetTempPath(), "qp_tor_selection_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string name = OperatingSystem.IsWindows() ? "tor.exe" : "tor";
+            string legacy = Path.Combine(portableFixture, "Tor", "older-bundle", "tor");
+            Directory.CreateDirectory(legacy);
+            File.WriteAllText(Path.Combine(legacy, name), "old managed Tor");
+            Assert(TorRuntimeManager.FindPortableTorExecutable(portableFixture) == null,
+                "Old managed bundles cannot shadow the current pin");
+            string portable = Path.Combine(portableFixture, "Tor", name);
+            File.WriteAllText(portable, "explicit portable Tor");
+            Assert(TorRuntimeManager.FindPortableTorExecutable(portableFixture) == portable,
+                "An explicitly placed portable executable remains supported");
+        }
+        finally { Directory.Delete(portableFixture, recursive: true); }
+
         // Test 1: Verify TorBridges defaults
         Console.WriteLine("\n--- Test 1: TorBridges Built-in Configurations ---");
         var snowflakeBridges = TorBridges.GetSnowflakeBridges();
@@ -136,6 +152,14 @@ public static class TorBypassTests
             Assert(obfs4Content.Contains("ClientTransportPlugin obfs4 exec"), "Obfs4 torrc configures obfs4 PT exec");
             Assert(obfs4Content.Contains("Bridge obfs4 "), "Obfs4 torrc contains Bridge obfs4 directives");
             Assert(obfs4Content.Contains("iat-mode=1"), "Obfs4 torrc includes DPI-resistant iat-mode=1 bridge lines");
+            Assert(obfs4Content.Contains($"ClientTransportPlugin obfs4 exec {mockLyrebird}"), "Tor receives the helper path without literal quotes");
+
+            string install = Path.Combine(testDataDir, "Tor Expert Bundle");
+            string torInInstall = Path.Combine(install, "tor", "tor");
+            string lyrebirdInInstall = Path.Combine(install, "tor", "pluggable_transports", "lyrebird");
+            await trm.WriteTorrcAsync(obfs4Torrc, torInInstall, TorTransportTier.Obfs4, lyrebirdInInstall);
+            Assert((await File.ReadAllTextAsync(obfs4Torrc)).Contains($"ClientTransportPlugin obfs4 exec .{Path.DirectorySeparatorChar}pluggable_transports{Path.DirectorySeparatorChar}lyrebird"),
+                "An install path containing spaces uses a relative helper path");
         }
         finally
         {
@@ -203,7 +227,7 @@ public static class TorBypassTests
 
         // Test 8: Live Tor Process execution without library load errors (Exit Code 127)
         Console.WriteLine("\n--- Test 8: Live Tor Executable & Shared Library Verification ---");
-        string expectedTor = Path.Combine(AppContext.BaseDirectory, "Tor", "15.0.19", "linux-x64", "tor", "tor");
+        string expectedTor = Path.Combine(AppContext.BaseDirectory, "Tor", TorRuntimeManager.PinnedBundleVersion, "linux-x64", "tor", "tor");
         if (File.Exists(expectedTor))
         {
             var psi = new System.Diagnostics.ProcessStartInfo
