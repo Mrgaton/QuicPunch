@@ -8,6 +8,8 @@ namespace QuicPunch.Helpers;
 internal static class NativeAssetBundle
 {
     private static string? _directory;
+    internal const string SessionNativeDirectoryName = "native";
+    internal static string? UserDataDirectory { private get; set; }
     internal static string? Prepare()
     {
         if (_directory != null) return _directory;
@@ -15,8 +17,8 @@ internal static class NativeAssetBundle
         var assembly = typeof(NativeAssetBundle).Assembly;
         string[] resources = assembly.GetManifestResourceNames().Where(n => n.StartsWith("QuicNet.Native.", StringComparison.Ordinal)).Order().ToArray();
         if (resources.Length == 0) return null;
-        // Content-addressed files isolate running and staged releases, including the updater helper.
-        using var identity = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        // Content-addressed files isolate installed releases. A temporary session already owns its directory.
+        using var identity = UserDataDirectory == null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         var assets = new List<(string Name, byte[] Bytes)>();
         foreach (string resource in resources)
         {
@@ -24,11 +26,15 @@ internal static class NativeAssetBundle
             using var output = new MemoryStream();
             input.CopyTo(output);
             byte[] bytes = output.ToArray();
-            identity.AppendData(bytes);
+            identity?.AppendData(bytes);
             assets.Add((resource["QuicNet.Native.".Length..], bytes));
         }
-        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "QuicNet", "native", Convert.ToHexString(identity.GetHashAndReset()));
+        string data = UserDataDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (OperatingSystem.IsLinux() && !Path.IsPathFullyQualified(data))
+            data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        if (!Path.IsPathFullyQualified(data)) throw new IOException("No se encuentra el directorio de datos del usuario.");
+        string directory = identity == null ? Path.Combine(data, SessionNativeDirectoryName)
+            : Path.Combine(data, "QuicNet", "native", Convert.ToHexString(identity.GetHashAndReset()));
         Directory.CreateDirectory(directory);
         foreach (var asset in assets)
         {
@@ -41,11 +47,13 @@ internal static class NativeAssetBundle
                 try { File.WriteAllBytes(temporary, asset.Bytes); File.Move(temporary, path, true); }
                 finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }
+            if (OperatingSystem.IsLinux() && asset.Name == "quicnet-screencast")
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
         if (OperatingSystem.IsWindows() && !SetDllDirectory(directory)) throw new IOException("No se pudo configurar la carpeta de bibliotecas nativas.");
         // Explicit full paths prevent a library beside the downloaded EXE from shadowing embedded assets.
         string? mediaOverride = Environment.GetEnvironmentVariable("QUICNET_MEDIA_LIBRARY_DIRECTORY");
-        string[] mediaLibraries = ["avutil-60.dll", "swscale-9.dll", "avcodec-62.dll", "nettt_media.dll"];
+        string[] mediaLibraries = ["avutil-60.dll", "swscale-9.dll", "avcodec-62.dll", "avfilter-11.dll", "nettt_media.dll"];
         if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(mediaOverride))
         {
             // Explicit user opt-in permits replacing LGPL libraries with ABI-compatible builds.
@@ -62,7 +70,9 @@ internal static class NativeAssetBundle
             if (string.IsNullOrWhiteSpace(mediaOverride) || !mediaLibraries.Contains(asset.Name))
                 NativeLibrary.Load(Path.Combine(directory, asset.Name));
         if (OperatingSystem.IsLinux())
-            foreach (var asset in assets.Where(a => a.Name.EndsWith(".so", StringComparison.Ordinal) && !a.Name.Contains("Photino", StringComparison.OrdinalIgnoreCase)))
+            // Optional GUI and FFmpeg dependencies are loaded on first use.
+            foreach (var asset in assets.Where(a => a.Name.EndsWith(".so", StringComparison.Ordinal) &&
+                a.Name is not ("Photino.Native.so" or "libnettt_media.so")))
                 NativeLibrary.Load(Path.Combine(directory, asset.Name));
         return _directory = directory;
     }

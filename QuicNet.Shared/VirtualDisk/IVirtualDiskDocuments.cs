@@ -5,6 +5,8 @@ public interface IVirtualDiskDocuments
 {
     Task<string?> PickFolderAsync(CancellationToken cancellationToken);
     Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, CancellationToken cancellationToken);
+    Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, string mime, CancellationToken cancellationToken)
+        => CreateDownloadAsync(name, cancellationToken);
     string ValidateRoot(string root, bool writable);
     string GetName(string root);
     DiskEntry[] GetRoots();

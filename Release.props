@@ -1,14 +1,22 @@
 <Project>
   <PropertyGroup>
-    <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">1.1.22</ReleaseVersion>
-    <ReleaseNumber Condition="'$(ReleaseNumber)' == ''">24</ReleaseNumber>
+    <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">1.2.10</ReleaseVersion>
+    <ReleaseNumber Condition="'$(ReleaseNumber)' == ''">41</ReleaseNumber>
     <ReleaseChannel Condition="'$(ReleaseChannel)' == ''">stable</ReleaseChannel>
     <Version>$(ReleaseVersion)</Version>
     <InformationalVersion>$(ReleaseVersion)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'QuicNet' or '$(MSBuildProjectName)' == 'QuicPunch.AndroidProbe'">
+    <CoreLogsEnvFile Condition="'$(CoreLogsEnvFile)' == ''">$(MSBuildThisFileDirectory).env</CoreLogsEnvFile>
+    <!-- Read only the category write key. Other .env settings stay out of the application. -->
+    <_CoreLogsPostKey Condition="Exists('$(CoreLogsEnvFile)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(CoreLogsEnvFile)')), '(?m)^CORE_LOGS_POST_KEY[ \t]*=[ \t]*([A-Za-z0-9_-]{43,128})[ \t]*\r?$').Groups[1].Value)</_CoreLogsPostKey>
+  </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="ReleaseNumber" Value="$(ReleaseNumber)" />
     <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(_CoreLogsPostKey)' != ''">
+    <AssemblyMetadata Include="CoreLogsPostKey" Value="$(_CoreLogsPostKey)" />
   </ItemGroup>
 </Project>

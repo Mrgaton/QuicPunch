@@ -32,9 +32,12 @@ internal sealed class AndroidDiskDocuments(Context context) : IVirtualDiskDocume
         });
     }
 
-    public async Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, CancellationToken cancellationToken)
+    public Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, CancellationToken cancellationToken)
+        => CreateDownloadAsync(name, "application/octet-stream", cancellationToken);
+
+    public async Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, string mime, CancellationToken cancellationToken)
     {
-        var result = await Activity.PickDiskDocumentAsync(false, name, cancellationToken);
+        var result = await Activity.PickDiskDocumentAsync(false, name, cancellationToken, mime);
         if (result?.Data is not { } uri) return null;
         return Guard<IVirtualDiskDownload>(() =>
         {

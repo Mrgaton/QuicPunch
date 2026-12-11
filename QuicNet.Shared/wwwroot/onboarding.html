@@ -8,6 +8,7 @@
   <link rel="icon" href="/favicon.ico">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/dialogs.css">
   <link rel="stylesheet" href="/onboarding.css">
   <script defer src="/tor-discovery-warning.js"></script>
   <script defer src="/onboarding.js"></script>
@@ -89,8 +90,8 @@
       </section>
       <section class="onboarding-stage onboarding-privacy-stage" id="privacy-reports" aria-labelledby="privacy-reports-title" hidden>
         <h1 id="privacy-reports-title" tabindex="-1">Informes automáticos de errores</h1>
-        <p>Recomendado. Si QuicNet falla, puede enviar la versión, la plataforma y un resumen técnico del fallo. Puedes cambiar esta preferencia en <strong>Ajustes → Privacidad</strong>.</p>
-        <p id="privacy-report-destination"></p>
+        <p>Recomendado. Si QuicNet falla, puede enviar la versión, la plataforma y detalles técnicos como el mensaje y la traza del error. Se ocultan datos sensibles reconocibles. Puedes cambiar esta preferencia en <strong>Ajustes → Privacidad</strong>.</p>
+        <p id="privacy-report-unavailable" hidden>El envío de informes no está disponible en esta instalación.</p>
         <p id="privacy-report-tor" hidden>Solo Tor pausa los informes. El envío se reanuda al activar WAN.</p>
       </section>
       <section class="onboarding-stage onboarding-privacy-stage" id="privacy-wan" aria-labelledby="privacy-wan-title" hidden>

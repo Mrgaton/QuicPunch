@@ -17,7 +17,10 @@ try {
  const recording=await page.evaluate(async()=>{
   const context=new AudioContext();await context.resume();
   const stream=context.createMediaStreamDestination(),oscillator=context.createOscillator();
-  oscillator.connect(stream);oscillator.start();
+  const gain=context.createGain(),start=context.currentTime;
+  for(const [offset,level] of [[0,0],[.12,.8],[.22,.25],[.33,.75],[.49,0],[.59,0],[.67,.6],[.76,.2],[.86,.8],[.96,.4],[1.08,.7],[1.2,0]])
+   gain.gain.linearRampToValueAtTime(level,start+offset);
+  oscillator.connect(gain);gain.connect(stream);oscillator.start();
   const recorder=new MediaRecorder(stream.stream,{mimeType:'audio/webm;codecs=opus'}),chunks=[];
   const stopped=new Promise(resolve=>recorder.addEventListener('stop',resolve,{once:true}));
   recorder.addEventListener('dataavailable',event=>{if(event.data.size)chunks.push(event.data);});recorder.start(100);
@@ -36,15 +39,35 @@ try {
  const card=page.locator('[data-message-id="legacy-webm"] .chat-voice-card');
  await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] .chat-voice-card')?.dataset.audioState==='ready');
  const total=Number(await card.locator('.chat-audio-progress').getAttribute('max'));
+ const waveform=card.locator('.chat-audio-waveform');
+ const bars=waveform.locator('.chat-audio-waveform-bars:not(.chat-audio-waveform-played) span');
+ const played=waveform.locator('.chat-audio-waveform-played');
+ assert.equal(await waveform.isVisible(),true);
+ assert.equal(await waveform.getAttribute('aria-hidden'),'true');
+ const heights=await bars.evaluateAll(nodes=>nodes.map(bar=>parseFloat(bar.style.height)));
+ assert.equal(heights.length,36);
+ assert.ok(Math.max(...heights)>15&&Math.min(...heights)<5,'Waveform must show both speech peaks and quiet intervals');
+ const clip=()=>played.evaluate(layer=>getComputedStyle(layer).clipPath);
+ const initialClip=await clip();
  assert.ok(total>1&&total<3,`Decoded duration is not the actual recording length: ${total}`);
  assert.equal(await card.locator('.chat-voice-duration').textContent(),'0:02');
  assert.equal(await card.locator('.chat-audio-time').textContent(),'0:00 / 0:02');
  assert.equal(await card.locator('audio').evaluate(audio=>audio.duration===Infinity),true,'Test must exercise the custom finite range over an infinite native duration');
  await card.getByRole('button',{name:'Reproducir nota de voz',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').currentTime>.15);
+ assert.notEqual(await clip(),initialClip,'Playback must reveal the played portion');
  assert.equal(Number(await card.locator('.chat-audio-progress').getAttribute('max')),total,'The progress endpoint grew during playback');
  await card.getByRole('button',{name:'Pausar nota de voz',exact:true}).click();
  await card.locator('.chat-audio-progress').evaluate((input,total)=>{input.value=String(total*.65);input.dispatchEvent(new Event('input',{bubbles:true}));},total);
+ await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').currentTime>.6);
+ const playedPercent=await played.evaluate(layer=>parseFloat(getComputedStyle(layer).getPropertyValue('--audio-progress')));
+ assert.ok(Math.abs(playedPercent-65)<1,'Seeking must update the played portion');
+ const range=card.getByRole('slider',{name:'Posición de la nota de voz'});
+ await range.focus();
+ await page.keyboard.press('Home');
+ await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').currentTime===0);
+ assert.equal(await clip(),initialClip);
+ await range.click({position:{x:(await range.boundingBox()).width*.65,y:12}});
  await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').currentTime>.6);
  assert.equal(Number(await card.locator('.chat-audio-progress').getAttribute('max')),total);
  await card.getByRole('button',{name:'Reproducir nota de voz',exact:true}).click();
@@ -58,6 +81,7 @@ try {
  // Equal actual outer dimensions, including their box model and focusable hit area.
  for(const viewport of [{width:2560,height:1200},{width:1440,height:900},{width:390,height:844},{width:320,height:568}]){
   await page.setViewportSize(viewport);
+  assert.ok((await waveform.boundingBox()).width>=64,`Waveform is too narrow at ${viewport.width}px`);
   const size=await page.evaluate(()=>{
    const search=document.getElementById('chatSearchToggleBtn').getBoundingClientRect();
    const more=document.querySelector('#chatOptionsMenu>summary').getBoundingClientRect();
@@ -91,7 +115,13 @@ try {
  rejectSave=true;await page.locator('#chatHistoryHelp>summary').click();
  await page.getByRole('option',{name:'Borrar tras 1 hora',exact:true}).click();
  await page.waitForFunction(()=>document.getElementById('chatExpirySelect').value==='0'&&!document.getElementById('chatExpirySelect').disabled);
- assert.match(await page.locator('.toast-host').textContent(),/No se pudo guardar/);
+ assert.doesNotMatch(await page.locator('.toast-host').textContent(),/No se pudo guardar/);
+ const conversationUrl = page.url();
+ await page.evaluate(()=>QP.navigate('/'));
+ await page.getByRole('button',{name:'Notificaciones',exact:true}).click();
+ assert.match(await page.locator('#notificationHistoryList').textContent(),/No se pudo guardar/);
+ await page.keyboard.press('Escape');
+ await page.evaluate(url=>QP.navigate(new URL(url).pathname + new URL(url).search),conversationUrl);
  await page.evaluate(()=>document.querySelector('.toast-host').replaceChildren());
  await page.setViewportSize({width:2560,height:1200});
  await page.screenshot({path:'.artifacts/chat-audio-fixed-duration-desktop.png',animations:'disabled'});

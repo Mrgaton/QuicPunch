@@ -15,8 +15,8 @@
   --ci-text-size: 13px;
   --ci-gap: 9px;
   --ci-pad: 7px;
-  --ci-tint: 12%;
-  --ci-pattern-alpha: .30;
+  --ci-tint: 9%;
+  --ci-pattern-alpha: .22;
   --ci-pitch: 24px;
   --ci-angle: 120deg;
   --ci-phase-x: 0px;
@@ -67,26 +67,18 @@
     color-mix(in srgb, var(--ci-secondary) var(--ci-tint), var(--ci-surface)));
   clip-path: var(--ci-inner-clip);
 }
-.ci-body::before,
-.ci-body::after {
+.ci-body::before {
   content: "";
   position: absolute;
   z-index: -1;
+  inset: 0;
   pointer-events: none;
   background-image: var(--ci-pattern);
   background-size: var(--ci-tile);
   background-position: var(--ci-phase-x) var(--ci-phase-y);
-}
-.ci-body::before {
-  inset: 0;
   opacity: var(--ci-pattern-alpha);
-  mask-image: linear-gradient(90deg, #0009, #0002 24%, #0002 58%, #000);
-}
-.ci-body::after {
-  /* Share the first layer's origin so rings/tiles never double at the edge. */
-  inset: 0;
-  opacity: .16;
-  mask-image: linear-gradient(90deg, transparent 80%, #000);
+  mix-blend-mode: multiply;
+  mask-image: linear-gradient(90deg, transparent 28%, #000);
 }
 .ci-avatar {
   display: grid;
@@ -103,6 +95,7 @@
   letter-spacing: -.2px;
 }
 .ci-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ci[data-tor-identity] .ci-avatar { outline: 2px solid var(--tor-accent); outline-offset: 1px; }
 .ci-name { min-width: 0; overflow-wrap: anywhere; }
 
 /* Edge geometry. The diagonal border is made from two nested silhouettes,
@@ -202,8 +195,9 @@
 }
 .ci[data-size="large"] .ci-avatar { border-radius: 9px; font-size: 12px; }
 @media (forced-colors: active) {
+  .ci[data-tor-identity] .ci-avatar { outline-color: Highlight; }
   .ci { border: 1px solid CanvasText; }
-  .ci::before, .ci-body::before, .ci-body::after { display: none; }
+  .ci::before, .ci-body::before { display: none; }
   .ci > .ci-body { background: Canvas; color: CanvasText; clip-path: none; }
 }
 
@@ -215,7 +209,7 @@
 .ci.identity-mark:disabled { cursor:default; opacity:1; }
 @media (forced-colors:active) { .ci.identity-mark { border:1px solid CanvasText; } }
 .ci[data-identity-state=pending] { --ci-accent:var(--muted); --ci-secondary:var(--muted); --ci-tint:0%; }
-.ci[data-identity-state=pending] .ci-body::before,.ci[data-identity-state=pending] .ci-body::after { display:none; }
+.ci[data-identity-state=pending] .ci-body::before { display:none; }
 .ci .ci-name,.home-workspace .contact-list .contact-card-name .ci .ci-name { display:block; font:600 var(--ci-text-size)/1.25 'Segoe UI',system-ui,sans-serif; color:var(--ci-ink); white-space:normal; overflow-wrap:anywhere; text-align:left; }
 .ci .ci-avatar { display:grid; margin:0; color:var(--ci-ink); font:600 11px/1 'Segoe UI',system-ui,sans-serif; }
 .ci[data-size=compact] .ci-avatar { font-size:9px; }

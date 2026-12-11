@@ -94,6 +94,7 @@
       byId('onboarding-no-startup').hidden = settings.startupSupported;
       selection.disabled = false;
       showStep(settings.saved ? 3 : 0, !!settings.saved);
+      if (!embedded) void window.__qp_confirmUpdateStartup?.().catch(() => {});
     } catch (error) {
       showError(error.message);
       reload.hidden = false;
@@ -120,9 +121,7 @@
     notice.hidden = false;
     actions.hidden = false;
     const destination = settings.reportingDestination;
-    byId('privacy-report-destination').textContent = destination
-      ? `Destino de los informes: ${destination}`
-      : 'Esta instalación no tiene un destino configurado para los informes.';
+    byId('privacy-report-unavailable').hidden = !!destination;
     byId('privacy-report-tor').hidden = !settings.soloTor;
     enable.textContent = privacyStep.enable;
     decline.textContent = privacyStep.decline;
@@ -142,7 +141,12 @@
     saving = true;
     showError();
     try {
-      if (acknowledgeTor && !await window.confirmTorDiscoveryRisk()) return;
+      if (acknowledgeTor) {
+        const host = window.frameElement?.id === 'privacyOverlayContent' ? window.parent : window;
+        const accepted = await host.confirmTorDiscoveryRisk();
+        button.focus({preventScroll: true});
+        if (!accepted) return;
+      }
       actions.setAttribute('aria-busy', 'true');
       const response = await request({
         method: 'POST',
