@@ -27,6 +27,7 @@ public sealed class QuicConnection : IAsyncDisposable
     private int _disposed;
     public Guid SessionId => (_transport as Multiplexer.MultiplexedQuicConnectionTransport)?.SessionGuid ?? Guid.Empty;
     public bool IsRecoveredSession => (_transport as Multiplexer.MultiplexedQuicConnectionTransport)?.IsRecoveredSession ?? false;
+    internal bool IsIncomingSession => _transport is Multiplexer.MultiplexedQuicConnectionTransport { IsIncoming: true };
     public bool TransportLost => (_transport as Multiplexer.MultiplexedQuicConnectionTransport)?.TransportLost ?? false;
     internal bool IsTransportClosed => _transport.IsClosed;
 
