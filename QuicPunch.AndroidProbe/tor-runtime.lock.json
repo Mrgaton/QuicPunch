@@ -1,0 +1,17 @@
+{
+  "version": "0.4.9.17",
+  "archiveSha256": "9ffd3a8dab490733e1b29c7966922a9078989cd4ee386201a57d6c39d1403ddc",
+  "librarySha256": {
+    "arm64-v8a": "c8ebb23b3814a16e5763649e1eefec7725720b9dbf3e24a32508a807b8461937",
+    "x86_64": "bb9ea3e598c10645feed23babb8ef9c5b9b648121bc9c30229563fd67b70de20"
+  },
+  "expertBundleVersion": "16.0.1",
+  "expertBundleSha256": {
+    "arm64-v8a": "0091927b9fd72992a88021d55416b23a8380dc39a70c4b73a2cca9ee6a3dbcec",
+    "x86_64": "cdb1b567ffe8f93ed21b5a8ca3cc72571387e8cf16055ce76084bb81ddc56674"
+  },
+  "lyrebirdSha256": {
+    "arm64-v8a": "2b8a44680d958457801a199c73764c7c0b53f7f7ee3ad762cc567c2ac2fb5b9b",
+    "x86_64": "fd685db147ed06d5e65cea228131cc8c8a83a90e59368970e2d86907f8b2865f"
+  }
+}

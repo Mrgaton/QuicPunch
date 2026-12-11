@@ -93,7 +93,9 @@ public sealed partial class SpeedTestHandler
                     OnPhaseStarted?.Invoke(peer, plan.Phase);
                     run = await StartStageAsync(peer, modes[i], plan.DurationSeconds, token).ConfigureAwait(false);
                 }
-                var result = await run.Completion.Task.WaitAsync(TimeSpan.FromSeconds(plan.DurationSeconds + 20), token).ConfigureAwait(false);
+                // Budget for the last data frame, the ordered Complete frame and the peer's summary.
+                TimeSpan phaseTimeout = TimeSpan.FromSeconds(plan.DurationSeconds) + FrameWriteTimeout * 2 + SummaryTimeout;
+                var result = await run.Completion.Task.WaitAsync(phaseTimeout, token).ConfigureAwait(false);
                 plan.Results = [.. plan.Results, result];
                 OnPhaseCompleted?.Invoke(peer, result);
             }

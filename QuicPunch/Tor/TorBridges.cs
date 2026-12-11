@@ -106,23 +106,10 @@ public static class TorBridges
             if (configs.Length == 0)
                 return false;
 
-            string ptConfigPath = configs[0];
-            string json = File.ReadAllText(ptConfigPath);
-            using var doc = JsonDocument.Parse(json);
-
-            if (!doc.RootElement.TryGetProperty("bridges", out var bridgesObj))
-                return false;
-
-            if (bridgesObj.TryGetProperty(transportType, out var list) && list.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in list.EnumerateArray())
-                {
-                    string? s = item.GetString();
-                    if (!string.IsNullOrWhiteSpace(s))
-                        bridges.Add(s.Trim());
-                }
-                return bridges.Count > 0;
-            }
+            using var stream = File.OpenRead(configs[0]);
+            using var doc = JsonDocument.Parse(stream);
+            bridges.AddRange(ReadBridges(doc.RootElement, transportType));
+            return bridges.Count > 0;
         }
         catch
         {
@@ -130,5 +117,22 @@ public static class TorBridges
         }
 
         return false;
+    }
+
+    internal static string[] ReadPackagedBridges(Stream stream)
+    {
+        using var doc = JsonDocument.Parse(stream);
+        return [.. ReadBridges(doc.RootElement, "snowflake"), .. ReadBridges(doc.RootElement, "obfs4")];
+    }
+
+    private static IEnumerable<string> ReadBridges(JsonElement root, string transportType)
+    {
+        if (root.TryGetProperty("bridges", out var bridges) && bridges.TryGetProperty(transportType, out var list) &&
+            list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in list.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } line && !string.IsNullOrWhiteSpace(line))
+                    yield return line.Trim();
+        }
     }
 }

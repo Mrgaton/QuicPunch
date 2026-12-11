@@ -10,6 +10,7 @@ try {
  const url = await server.ready;
  browser = await launchBrowser();
  const page=await browser.newPage({viewport:{width:1366,height:900}}),errors=[],starts=[];
+ let activeProfile, activeOptions, failNextApply=false;
  page.on('pageerror',e=>errors.push(e.message));
  const source=readVoiceSource();
  const bridge=`window.tuningTest={
@@ -24,14 +25,25 @@ try {
  const sources=[{Id:'display:1',Name:'Pantalla de prueba',Width:1920,Height:1080,Kind:'display'},{Id:'hwnd:42',Name:'Editor de prueba',Width:1280,Height:720,Kind:'window'}];
  await page.route('**/api/voice/media-capabilities*',r=>r.fulfill({json:{ffmpeg:{platform:'windows',installed:true,nativeCaptureSupported:true},nativeCaptureAvailable:true,
   nativeEncoders:[{Id:'h264_nvenc',Codec:'h264',Available:true,Hardware:true,Presets:['p1','p2','p3','p4','p5','p6','p7']},{Id:'libx264',Codec:'h264',Available:true,Hardware:false,Presets:['ultrafast','superfast','veryfast','faster','fast','medium','slow']}],sources,displays:[{Id:'1',Width:1920,Height:1080,Primary:true}],frameRates:[30,60],resolutionHeights:[720,1080]}}));
- await page.route('**/api/voice/state',r=>r.fulfill({json:{activeCalls:[{peerId:'00000000-0000-0000-0000-000000000001',screenDecoderCodecMask:63}]}}));
+ await page.route('**/api/voice/state',r=>r.fulfill({json:{activeCalls:[{peerId:'00000000-0000-0000-0000-000000000001',screenDecoderCodecMask:63}],
+  isNativeScreenSharing:!!activeProfile,isScreenSharing:!!activeProfile,nativeEncoder:activeProfile,nativeSettings:activeOptions}}));
  await page.route('**/api/voice/screen-share/sources',r=>r.fulfill({json:{sources}}));
  await page.route('**/api/voice/screen-share/preview?**',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#355566"/></svg>'}));
- await page.route('**/api/voice/screen-share/native-start',r=>{const body=r.request().postDataJSON();starts.push(body);return r.fulfill({json:{profile:{Encoder:body.encoder,Width:1280,Height:720,Fps:body.fps,CodecId:1,CaptureMode:'fixture'}}});});
+ await page.route('**/api/voice/screen-share/native-start',r=>{
+   const body=r.request().postDataJSON();starts.push(body);
+   if(failNextApply){
+     failNextApply=false;activeProfile={...activeProfile,Generation:starts.length};
+     return r.fulfill({status:409,json:{error:'El codificador no pudo abrir el nuevo perfil.'}});
+   }
+   activeOptions=body;
+   activeProfile={Encoder:body.encoder,Width:1280,Height:720,Fps:body.fps,CodecId:1,CaptureMode:'fixture',Generation:starts.length};
+   return r.fulfill({json:{profile:activeProfile}});
+ });
  await page.goto(url+'call.html');await page.waitForFunction(()=>window.tuningTest);await page.evaluate(()=>tuningTest.setup());await page.evaluate(()=>tuningTest.open());
  await page.waitForFunction(()=>document.getElementById('screenEncoderSelect').value==='h264_nvenc');
  assert.equal(await page.locator('#ffmpegInstallationGuide').isHidden(),true);
  assert.equal(await page.locator('#screenSourceSelect,#screenSourcePickerBtn').count(),0);
+ await page.locator('#videoFormatDetails > summary').click();
  await page.getByText('Afinar la codificación',{exact:true}).click();
  const preset=page.locator('#screenEncoderPresetSelect');
  await preset.selectOption('p6');await page.waitForFunction(()=>document.getElementById('screenPresetSelect').disabled);
@@ -51,7 +63,7 @@ try {
  assert.ok((await page.locator('.media-studio').boundingBox()).width > 900,'Settings must use a spacious dialog');
  await page.locator('#screenFpsSelect').selectOption('30');await page.locator('#saveScreenModalBtn').click();
  await page.locator('#screenNativeCaptureModal').waitFor();
- assert.match(await page.locator('#screenCaptureEncodingSummary').textContent(),/30 FPS/);
+ assert.match(await page.locator('[data-screen-quality=picker] [data-quality-selected]').textContent(),/30 FPS/);
  assert.equal(await page.locator('#screenCaptureGallery [aria-selected=true]').getAttribute('data-source-id'),'hwnd:42');
  assert.equal(starts.length,0,'Editing encoder settings must preserve the picker without starting capture');
  await page.locator('#screenCaptureEncodingBtn').click();await page.keyboard.press('Escape');
@@ -61,10 +73,17 @@ try {
  await page.waitForFunction(()=>document.querySelector('.is-local-stream'));
  assert.equal(starts[0].source,'hwnd:42');assert.equal(starts[0].encoderPreset,'p6');
  await page.evaluate(()=>tuningTest.open());await page.waitForFunction(()=>document.getElementById('screenEncoderPresetSelect').value==='p6');
- await preset.selectOption('p2');await page.locator('#saveScreenModalBtn').click();
- await page.locator('#screenShareSettingsModal').waitFor({state:'hidden'});
+ await preset.selectOption('p2');await page.locator('#applyScreenModalBtn').click();
+ await page.locator('#screenQualitySaveStatus').getByText(/Perfil activo · 1280×720/).waitFor();
  assert.equal(starts.length,2);assert.equal(starts[1].source,'hwnd:42');assert.equal(starts[1].encoderPreset,'p2');
+ assert.equal(starts[1].expectedGeneration,1);
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')).encoderPreset),'p6');
  assert.equal(await page.locator('#screenNativeCaptureModal').isHidden(),true,'Applying a preset must keep the active capture source');
+ failNextApply=true;
+ await page.locator('#screenFpsSelect').selectOption('60');await page.locator('#applyScreenModalBtn').click();
+ await page.locator('#screenQualitySaveStatus').getByText(/Perfil anterior restaurado · 1280×720 · 30 FPS/).waitFor();
+ assert.equal(starts[2].expectedGeneration,2);
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')).fps),30);
  await page.evaluate(()=>tuningTest.open());await page.locator('#mediaVideoTab').click();await page.locator('#screenDecoderAccelerationSelect').evaluate(el=>el.closest('details').open=true);
  await page.evaluate(()=>tuningTest.decode());
  const decoder=page.locator('#screenDecoderAccelerationSelect');
@@ -75,7 +94,9 @@ try {
  assert.equal(await preset.inputValue(),'','An encoder switch must clear an incompatible native preset');
  await preset.selectOption('medium');await page.waitForFunction(()=>document.getElementById('screenEncoderPresetHelp').textContent.includes('medium'));
  for(const width of [1366,390]){await page.setViewportSize({width,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));}
- await page.locator('#saveScreenModalBtn').click();await page.locator('#screenShareSettingsModal').waitFor({state:'hidden'});await page.reload();await page.waitForFunction(()=>window.tuningTest);await page.evaluate(()=>tuningTest.setup());await page.evaluate(()=>tuningTest.open());
+ await page.locator('#saveScreenModalBtn').click();await page.locator('#screenQualitySaveStatus').getByText(/Preferencia guardada/).waitFor();
+ activeProfile=activeOptions=undefined;
+ await page.reload();await page.waitForFunction(()=>window.tuningTest);await page.evaluate(()=>tuningTest.setup());await page.evaluate(()=>tuningTest.open());
  await page.waitForFunction(()=>document.getElementById('screenEncoderPresetSelect').value==='medium');
  assert.equal(await page.locator('#screenResolutionSelect option[value="1080"]').count(),1,'An idle settings panel must not keep the resolution limit of the last captured window');
  assert.equal(await decoder.inputValue(),'hardware');

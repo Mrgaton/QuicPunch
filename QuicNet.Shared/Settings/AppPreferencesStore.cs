@@ -1,14 +1,19 @@
 using System.Text.Json;
 using QuicNet.Protocols;
+using QuicPunch.Discovery.PortMapping;
 
 namespace QuicNet.Settings;
 
 internal sealed class AppPreferencesStore
 {
+    internal const string FileName = "ui-settings.json";
+    internal const int PrivacyNoticeVersion = 1;
+    internal const int ErrorReportingNoticeVersion = 1;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly object _sync = new();
     private readonly string _path;
     private AppPreferences _current;
+    private long _errorReportingRevision;
     internal event Action? Changed;
 
     public AppPreferencesStore(string path)
@@ -17,7 +22,38 @@ internal sealed class AppPreferencesStore
         _current = Load(path);
     }
 
+    internal static AppPreferencesStore OpenForApp(string directory)
+    {
+        string path = Path.Combine(directory, FileName);
+        var store = new AppPreferencesStore(path);
+        if (File.Exists(path) || File.Exists(Path.Combine(directory, "wan_identity.bin")) ||
+            File.Exists(Path.Combine(directory, "wan_peerCert.pfx")))
+            return store;
+
+        // Write the pending state before the node creates its local identities.
+        store.Update(p =>
+        {
+            p.OnboardingCompleted = false;
+            p.WanEnabled = false;
+            p.StartWithSystem = false;
+            p.RunInBackground = false;
+        });
+        return store;
+    }
+
     internal string StorageDirectory => Path.GetDirectoryName(Path.GetFullPath(_path))!;
+
+    internal string GetTorDisplayName()
+    {
+        lock (_sync) return _current.TorDisplayName;
+    }
+
+    internal long? ErrorReportingRevision(string endpoint)
+    {
+        lock (_sync)
+            return (!_current.TorEnabled || _current.WanEnabled) && _current.ErrorReportingChoice(endpoint) == true
+                ? _errorReportingRevision : null;
+    }
 
     public AppPreferences Snapshot()
     {
@@ -39,6 +75,11 @@ internal sealed class AppPreferencesStore
             _current = next;
             try { SaveLocked(); }
             catch { _current = previous; throw; }
+            if (next.SendErrorReports != previous.SendErrorReports ||
+                next.ErrorReportingNoticeVersion != previous.ErrorReportingNoticeVersion ||
+                next.ErrorReportingEndpoint != previous.ErrorReportingEndpoint ||
+                (next.TorEnabled && !next.WanEnabled) != (previous.TorEnabled && !previous.WanEnabled))
+                _errorReportingRevision++;
         }
         Changed?.Invoke();
     }
@@ -49,9 +90,19 @@ internal sealed class AppPreferencesStore
         {
             if (File.Exists(path))
             {
-                var value = JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(path), QuicNet.Serialization.SharedJson.Options);
+                using var json = JsonDocument.Parse(File.ReadAllText(path));
+                var value = json.RootElement.Deserialize<AppPreferences>(QuicNet.Serialization.SharedJson.Options);
                 if (value != null)
                 {
+                    // Legacy WAN defaults were on. An explicit off value can be preserved.
+                    var root = json.RootElement;
+                    if (!root.TryGetProperty(nameof(AppPreferences.WanDiscoveryChoice), out _))
+                    {
+                        if (!root.TryGetProperty(nameof(AppPreferences.WanNostrDiscoveryEnabled), out var legacy))
+                            root.TryGetProperty(nameof(AppPreferences.NostrDiscoveryEnabled), out legacy);
+                        if (legacy.ValueKind == JsonValueKind.False) value.WanDiscoveryChoice = false;
+                    }
+                    value.WanNostrDiscoveryEnabled = value.WanDiscoveryChoice == true;
                     Normalize(value);
                     return value;
                 }
@@ -64,16 +115,27 @@ internal sealed class AppPreferencesStore
 
     private static AppPreferences Clone(AppPreferences value) => new()
     {
+        OnboardingCompleted = value.OnboardingCompleted,
+        PrivacyNoticeVersionSeen = value.PrivacyNoticeVersionSeen,
         StartWithSystem = value.StartWithSystem,
         RunInBackground = value.RunInBackground,
         Notifications = value.Notifications.Clone(),
+        OutgoingCallTone = value.OutgoingCallTone,
         ReviewedUntrustedPeers = [.. value.ReviewedUntrustedPeers],
         DisplayName = value.DisplayName,
+        TorDisplayName = value.TorDisplayName,
         PresenceIdleMinutes = value.PresenceIdleMinutes,
         WanNostrDiscoveryEnabled = value.WanNostrDiscoveryEnabled,
+        WanDiscoveryChoice = value.WanDiscoveryChoice,
         TorNostrDiscoveryEnabled = value.TorNostrDiscoveryEnabled,
         TorDiscoveryRiskAcknowledged = value.TorDiscoveryRiskAcknowledged,
+        TorDiscoveryChoiceMade = value.TorDiscoveryChoiceMade,
         WanEnabled = value.WanEnabled,
+        RouterPortMappingMode = value.RouterPortMappingMode,
+        ReputationBlockingEnabled = value.ReputationBlockingEnabled,
+        SendErrorReports = value.SendErrorReports,
+        ErrorReportingNoticeVersion = value.ErrorReportingNoticeVersion,
+        ErrorReportingEndpoint = value.ErrorReportingEndpoint,
         TorEnabled = value.TorEnabled,
         TorVirtualPort = value.TorVirtualPort,
         TorTransportMode = value.TorTransportMode,
@@ -86,6 +148,11 @@ internal sealed class AppPreferencesStore
 
     private static void Normalize(AppPreferences value)
     {
+        if (!Enum.IsDefined(value.RouterPortMappingMode)) value.RouterPortMappingMode = RouterPortMappingMode.Automatic;
+        if (value.SendErrorReports == true &&
+            (value.ErrorReportingNoticeVersion != ErrorReportingNoticeVersion || string.IsNullOrEmpty(value.ErrorReportingEndpoint)))
+            value.SendErrorReports = null;
+        if (value.TorDiscoveryRiskAcknowledged) value.TorDiscoveryChoiceMade = true;
         // Older opt-ins predate the privacy warning and must not publish again silently.
         if (!value.TorDiscoveryRiskAcknowledged) value.TorNostrDiscoveryEnabled = false;
         if (!value.TorNostrDiscoveryEnabled) value.TorDiscoveryRiskAcknowledged = false;
@@ -93,6 +160,8 @@ internal sealed class AppPreferencesStore
         value.Notifications.Validate();
         value.ReviewedUntrustedPeers = (value.ReviewedUntrustedPeers ?? []).Where(hash => !string.IsNullOrWhiteSpace(hash)).Distinct(StringComparer.Ordinal).TakeLast(4096).ToArray();
         value.TorVirtualPort = Math.Clamp(value.TorVirtualPort, 0, ushort.MaxValue);
+        if (!Enum.TryParse<global::QuicPunch.TorTransportMode>(value.TorTransportMode, out var transport) || value.TorTransportMode != transport.ToString())
+            value.TorTransportMode = nameof(global::QuicPunch.TorTransportMode.AutoCascade);
         if (value.LanMtu <= 0 || value.LanMtu == 1500)
             value.LanMtu = IVirtualLanHandler.DefaultDatagramMtu;
         else
@@ -101,6 +170,7 @@ internal sealed class AppPreferencesStore
             value.LanSubnetMask = "255.255.255.0";
         value.LanIp ??= "";
         value.DisplayName = LocalUserProfile.Normalize(value.DisplayName);
+        value.TorDisplayName = LocalUserProfile.Normalize(value.TorDisplayName);
         value.PresenceIdleMinutes = Math.Clamp(value.PresenceIdleMinutes, 1, 60);
     }
 
@@ -115,21 +185,33 @@ internal sealed class AppPreferencesStore
 
 internal sealed class AppPreferences
 {
+    // Preferences written before onboarding was introduced belong to an existing installation.
+    public bool OnboardingCompleted { get; set; } = true;
+    public int PrivacyNoticeVersionSeen { get; set; }
     public bool StartWithSystem { get; set; } = true;
     public bool RunInBackground { get; set; } = true;
     public NotificationPreferences Notifications { get; set; } = new();
+    public bool OutgoingCallTone { get; set; } = true;
     public string[] ReviewedUntrustedPeers { get; set; } = [];
     public string DisplayName { get; set; } = "";
+    public string TorDisplayName { get; set; } = "";
     public int PresenceIdleMinutes { get; set; } = 5;
-    public bool WanNostrDiscoveryEnabled { get; set; } = true;
+    public bool WanNostrDiscoveryEnabled { get; set; }
+    public bool? WanDiscoveryChoice { get; set; }
     public bool TorNostrDiscoveryEnabled { get; set; } = false;
     public bool TorDiscoveryRiskAcknowledged { get; set; } = false;
+    public bool TorDiscoveryChoiceMade { get; set; }
     public bool NostrDiscoveryEnabled
     {
         get => WanNostrDiscoveryEnabled;
         set => WanNostrDiscoveryEnabled = value;
     }
     public bool WanEnabled { get; set; } = true;
+    public bool ReputationBlockingEnabled { get; set; } = true;
+    public RouterPortMappingMode RouterPortMappingMode { get; set; }
+    public bool? SendErrorReports { get; set; }
+    public int ErrorReportingNoticeVersion { get; set; }
+    public string? ErrorReportingEndpoint { get; set; }
     public bool TorEnabled { get; set; } = false;
     public int TorVirtualPort { get; set; }
     public string TorTransportMode { get; set; } = "AutoCascade";
@@ -138,4 +220,20 @@ internal sealed class AppPreferences
     public string LanIp { get; set; } = "";
     public string LanSubnetMask { get; set; } = "255.255.255.0";
     public int LanMtu { get; set; } = IVirtualLanHandler.DefaultDatagramMtu;
+
+    internal bool? ErrorReportingChoice(string? endpoint) => SendErrorReports switch
+    {
+        false => false,
+        true when endpoint != null && ErrorReportingEndpoint == endpoint => true,
+        _ => null
+    };
+
+    internal void ChooseErrorReporting(bool enabled, string? endpoint)
+    {
+        if (enabled && endpoint == null)
+            throw new InvalidDataException("Esta instalación no tiene un destino configurado para los informes.");
+        SendErrorReports = enabled;
+        ErrorReportingNoticeVersion = AppPreferencesStore.ErrorReportingNoticeVersion;
+        ErrorReportingEndpoint = enabled ? endpoint : null;
+    }
 }

@@ -3,19 +3,35 @@
 namespace QuicNet.Serialization;
 
 internal sealed record VoiceApiModuleMessage1(global::System.Guid peerId, global::System.Guid requestId, global::QuicNet.Protocols.ScreenTransmissionSettings settings);
-internal sealed record VoiceApiModuleMessage2(string peerId, string peerName, int width, int height, byte codecId, int fps);
-internal sealed record VoiceApiModuleMessage3(string peerId, string? peerName) { public string? requestId { get; init; } }
+internal sealed record VoiceApiModuleMessage2(string peerId, string peerName, int width, int height, byte codecId, int fps)
+{
+    public string kind { get; init; } = "screen";
+}
+internal sealed record VoiceApiModuleMessage3(string peerId, string? peerName)
+{
+    public string? requestId { get; init; }
+    public bool? forControl { get; init; }
+}
 internal sealed record VoiceApiModuleMessage4(global::System.Guid peerId, global::System.Text.Json.JsonElement config);
-internal sealed record VoiceApiModuleMessage5(string peerId, string signal);
+internal sealed record VoiceApiModuleMessage5(string peerId, string signal, Guid? attemptId = null, string? reason = null);
+internal sealed record OutgoingVoiceAttempt(string peerId, Guid attemptId, string state);
+internal sealed record LogicalVoiceCall(string peerId, Guid sessionId, long startedAtUnixMs, bool reconnecting, string? peerName = null);
+internal sealed record OutgoingCallToneSettings(bool enabled, bool played = false);
 internal sealed record VoiceApiModuleMessage6(bool isLocal, float level, bool speaking);
 internal sealed record VoiceApiModuleMessage7(bool isLocal, string peerId, float level, bool speaking);
 internal sealed record VoiceApiModuleMessage8(string peerId, string? peerName, int width, int height, byte codecId, byte fps, string kind = "screen");
 internal sealed record VoiceApiModuleMessage9(string peerId, string? peerName, uint encoderCodecMask, uint decoderCodecMask) { public uint? decoderHardwarePreferenceMask { get; init; } public bool capabilitiesReceived { get; init; } }
 internal sealed record VoiceApiModuleMessage10(string peerId, string peerName, float volume, bool muted, bool outboundMuted, bool screenShareAllowed, uint screenEncoderCodecMask, uint screenDecoderCodecMask) { public long startedAtUnixMs { get; init; } public uint? screenDecoderHardwarePreferenceMask { get; init; } public bool screenCapabilitiesReceived { get; init; } }
-internal sealed record VoiceApiModuleMessage11(bool isMuted, bool isDeafened, float masterVolume, bool isTestLoopback, string currentInputDevice, string currentOutputDevice, string backendName, bool captureRunning, bool playbackRunning, string? captureError, string? playbackError, int opusBitrate, int requestedOpusBitrate, bool isScreenSharing, bool isNativeScreenSharing, global::System.Nullable<global::System.Guid> screenShareTargetPeerId, global::QuicNet.Video.NativeScreenProfile? nativeEncoder, global::QuicNet.Video.ScreenEncoderOptions? nativeSettings, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage10> activeCalls);
+internal sealed record VoiceApiModuleMessage11(bool isMuted, bool isDeafened, float masterVolume, bool isTestLoopback, string currentInputDevice, string currentOutputDevice, string backendName, bool captureRunning, bool playbackRunning, string? captureError, string? playbackError, int opusBitrate, int requestedOpusBitrate, bool isScreenSharing, bool isNativeScreenSharing, global::System.Nullable<global::System.Guid> screenShareTargetPeerId, global::QuicNet.Video.NativeScreenProfile? nativeEncoder, global::QuicNet.Video.ScreenEncoderOptions? nativeSettings, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage10> activeCalls)
+{
+    public LogicalVoiceCall[] logicalCalls { get; init; } = [];
+}
 internal sealed record VoiceApiModuleMessage12(string reason);
 internal sealed record VoiceApiModuleMessage13(string peerId, string peerName, double bufferedAudioMs, float volume, bool muted, bool outboundMuted, bool isRemoteScreenSharing, bool screenShareAllowed, uint screenEncoderCodecMask, uint screenDecoderCodecMask) { public long startedAtUnixMs { get; init; } public uint? screenDecoderHardwarePreferenceMask { get; init; } public bool screenCapabilitiesReceived { get; init; } }
-internal sealed record VoiceApiModuleMessage14(bool isMuted, bool isDeafened, float masterVolume, bool isTestLoopback, string currentInputDevice, string currentOutputDevice, string backendName, bool captureRunning, bool playbackRunning, string? captureError, string? playbackError, int opusBitrate, int requestedOpusBitrate, bool isScreenSharing, bool isNativeScreenSharing, global::System.Nullable<global::System.Guid> screenShareTargetPeerId, global::QuicNet.Video.NativeScreenProfile? nativeEncoder, global::QuicNet.Video.ScreenEncoderOptions? nativeSettings, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage13> activeCalls);
+internal sealed record VoiceApiModuleMessage14(bool isMuted, bool isDeafened, float masterVolume, bool isTestLoopback, string currentInputDevice, string currentOutputDevice, string backendName, bool captureRunning, bool playbackRunning, string? captureError, string? playbackError, int opusBitrate, int requestedOpusBitrate, bool isScreenSharing, bool isNativeScreenSharing, global::System.Nullable<global::System.Guid> screenShareTargetPeerId, global::QuicNet.Video.NativeScreenProfile? nativeEncoder, global::QuicNet.Video.ScreenEncoderOptions? nativeSettings, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage13> activeCalls)
+{
+    public LogicalVoiceCall[] logicalCalls { get; init; } = [];
+}
 internal sealed record VoiceApiModuleMessage15(string id, string name, bool isDefault);
 internal sealed record VoiceApiModuleMessage16(global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage15> inputs, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage15> outputs, string currentInput, string currentOutput);
 internal sealed record VoiceApiModuleMessage17(string id, string name, global::System.Nullable<bool> gpuAccelerated, global::System.Nullable<int> maxFps, string recommendedBitrate, string description);

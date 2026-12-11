@@ -15,6 +15,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,18 +24,20 @@ namespace QuicPunch;
 
 public sealed class TorRuntimeManager : IAsyncDisposable
 {
-    public const string PinnedBundleVersion = "15.0.19";
-    public const string PinnedTorVersion = "0.4.9.11";
+    public const string PinnedBundleVersion = "16.0.1";
+    public const string PinnedTorVersion = "0.4.9.16";
+
+    private const string BundleRoot = "https://archive.torproject.org/tor-package-archive/torbrowser/" + PinnedBundleVersion;
 
     public const string WindowsX64Url =
-        "https://archive.torproject.org/tor-package-archive/torbrowser/15.0.19/tor-expert-bundle-windows-x86_64-15.0.19.tar.gz";
+        BundleRoot + "/tor-expert-bundle-windows-x86_64-" + PinnedBundleVersion + ".tar.gz";
     public const string WindowsX64Sha256 =
-        "6ac067402c7b4a3dc37887ed3754b3914b67fdc220c966190683e9ccf91abf0f";
+        "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b";
 
     public const string LinuxX64Url =
-        "https://archive.torproject.org/tor-package-archive/torbrowser/15.0.19/tor-expert-bundle-linux-x86_64-15.0.19.tar.gz";
+        BundleRoot + "/tor-expert-bundle-linux-x86_64-" + PinnedBundleVersion + ".tar.gz";
     public const string LinuxX64Sha256 =
-        "5a8f19f5f119b5fa2a8fd799a3a532e3236ad36164241800d6302e32f0e1c2a9";
+        "7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725";
 
     private const long MaxBundleBytes = 128L * 1024 * 1024;
     private const int MaxLogLines = 300;
@@ -135,12 +138,13 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         string parent = Path.GetDirectoryName(installDirectory)
             ?? throw new InvalidOperationException("Tor install directory must have a parent directory.");
 
-        // Fast path: if tor already exists in the application directory or Tor folder, use it immediately
-        if (TryFindPreExistingTorExecutable(installDirectory, out string? preExistingTor))
+        // A portable executable is an explicit local override. Managed version directories use the pinned manifest.
+        if (FindPortableTorExecutable(AppContext.BaseDirectory, _options.InstallDirectory) is { } preExistingTor)
         {
+            EnsureExecutablePermission(preExistingTor);
             _torExecutable = preExistingTor;
             AddLog($"[TOR] Found existing Tor executable at {_torExecutable}");
-            return preExistingTor!;
+            return preExistingTor;
         }
 
         await InstallGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -150,13 +154,6 @@ public sealed class TorRuntimeManager : IAsyncDisposable
             await using FileStream installLock = await AcquireExclusiveFileLockAsync(
                 Path.Combine(parent, ".quicpunch-tor-install.lock"),
                 cancellationToken).ConfigureAwait(false);
-
-            if (TryFindPreExistingTorExecutable(installDirectory, out preExistingTor))
-            {
-                _torExecutable = preExistingTor;
-                AddLog($"[TOR] Found existing Tor executable at {_torExecutable}");
-                return preExistingTor!;
-            }
 
             if (TryValidateExistingInstall(installDirectory, markerPath, bundle, out string? existingTor))
             {
@@ -185,11 +182,12 @@ public sealed class TorRuntimeManager : IAsyncDisposable
                     PinnedTorVersion,
                     bundle.Platform,
                     bundle.Sha256.ToLowerInvariant(),
-                    Path.GetRelativePath(staging, torExecutable));
+                    Path.GetRelativePath(staging, torExecutable),
+                    GetFileSha256(torExecutable));
 
                 await File.WriteAllTextAsync(
                     Path.Combine(staging, ".quicpunch-tor-runtime.json"),
-                    JsonSerializer.Serialize(marker),
+                    JsonSerializer.Serialize(marker, TorRuntimeJsonContext.Default.TorInstallMarker),
                     new UTF8Encoding(false),
                     cancellationToken).ConfigureAwait(false);
 
@@ -645,7 +643,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
                 throw new InvalidOperationException("Snowflake transport requires 'lyrebird' executable.");
 
             sb.AppendLine("UseBridges 1");
-            sb.AppendLine($"ClientTransportPlugin snowflake exec {QuoteTorPath(lyrebirdExecutable)}");
+            sb.AppendLine($"ClientTransportPlugin snowflake exec {TransportExecutableArgument(torExecutable, lyrebirdExecutable)}");
 
             var bridges = TorBridges.GetSnowflakeBridges(InstallDirectory, _options.CustomBridges);
             foreach (var bridge in bridges)
@@ -659,7 +657,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
                 throw new InvalidOperationException("Obfs4 transport requires 'lyrebird' executable.");
 
             sb.AppendLine("UseBridges 1");
-            sb.AppendLine($"ClientTransportPlugin obfs4 exec {QuoteTorPath(lyrebirdExecutable)}");
+            sb.AppendLine($"ClientTransportPlugin obfs4 exec {TransportExecutableArgument(torExecutable, lyrebirdExecutable)}");
 
             var bridges = TorBridges.GetObfs4Bridges(InstallDirectory, _options.CustomBridges);
             foreach (var bridge in bridges)
@@ -880,7 +878,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
             if (!File.Exists(markerPath))
                 return false;
 
-            TorInstallMarker? marker = JsonSerializer.Deserialize<TorInstallMarker>(File.ReadAllText(markerPath));
+            var marker = JsonSerializer.Deserialize(File.ReadAllText(markerPath), TorRuntimeJsonContext.Default.TorInstallMarker);
             if (marker is null ||
                 marker.BundleVersion != PinnedBundleVersion ||
                 marker.TorVersion != PinnedTorVersion ||
@@ -892,7 +890,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
 
             string executable = Path.GetFullPath(Path.Combine(installDirectory, marker.ExecutableRelativePath));
             EnsureInsideRoot(Path.GetFullPath(installDirectory), executable);
-            if (!File.Exists(executable))
+            if (!File.Exists(executable) || !string.Equals(marker.ExecutableSha256, GetFileSha256(executable), StringComparison.OrdinalIgnoreCase))
                 return false;
 
             EnsureExecutablePermission(executable);
@@ -908,89 +906,24 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         }
     }
 
-    private static bool TryFindPreExistingTorExecutable(string installDirectory, out string? torExecutable)
+    private static string GetFileSha256(string path)
     {
-        torExecutable = null;
+        using var file = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(file));
+    }
+
+    internal static string? FindPortableTorExecutable(string appDirectory, string? customInstallDirectory = null)
+    {
         string exeName = OperatingSystem.IsWindows() ? "tor.exe" : "tor";
+        string direct = Path.Combine(appDirectory, exeName);
+        if (File.Exists(direct)) return Path.GetFullPath(direct);
+        string portable = Path.Combine(appDirectory, "Tor", exeName);
+        if (File.Exists(portable)) return Path.GetFullPath(portable);
+        if (string.IsNullOrWhiteSpace(customInstallDirectory) ||
+            File.Exists(Path.Combine(customInstallDirectory, ".quicpunch-tor-runtime.json"))) return null;
 
-        try
-        {
-            // Proactively remove any legacy or corrupt debug folder that causes ld.so errors
-            if (!string.IsNullOrWhiteSpace(installDirectory) && Directory.Exists(installDirectory))
-            {
-                try
-                {
-                    string debugDir = Path.Combine(installDirectory, "debug");
-                    if (Directory.Exists(debugDir))
-                    {
-                        Directory.Delete(debugDir, recursive: true);
-                    }
-                }
-                catch { }
-            }
-
-            // 1. Look directly in AppContext.BaseDirectory (same directory as current binary)
-            string directAppPath = Path.Combine(AppContext.BaseDirectory, exeName);
-            if (File.Exists(directAppPath))
-            {
-                EnsureExecutablePermission(directAppPath);
-                torExecutable = Path.GetFullPath(directAppPath);
-                return true;
-            }
-
-            // 2. Look in AppContext.BaseDirectory/Tor/
-            string appTorPath = Path.Combine(AppContext.BaseDirectory, "Tor", exeName);
-            if (File.Exists(appTorPath))
-            {
-                EnsureExecutablePermission(appTorPath);
-                torExecutable = Path.GetFullPath(appTorPath);
-                return true;
-            }
-
-            // 3. Search in configured installDirectory if directory exists
-            if (!string.IsNullOrWhiteSpace(installDirectory) && Directory.Exists(installDirectory))
-            {
-                string inInstallDir = Path.Combine(installDirectory, exeName);
-                if (File.Exists(inInstallDir))
-                {
-                    EnsureExecutablePermission(inInstallDir);
-                    torExecutable = Path.GetFullPath(inInstallDir);
-                    return true;
-                }
-
-                try
-                {
-                    string found = FindTorExecutable(installDirectory);
-                    if (File.Exists(found))
-                    {
-                        EnsureExecutablePermission(found);
-                        torExecutable = Path.GetFullPath(found);
-                        return true;
-                    }
-                }
-                catch { }
-            }
-
-            // 4. Recursive search in AppContext.BaseDirectory/Tor if present
-            string appTorDir = Path.Combine(AppContext.BaseDirectory, "Tor");
-            if (Directory.Exists(appTorDir))
-            {
-                try
-                {
-                    string found = FindTorExecutable(appTorDir);
-                    if (File.Exists(found))
-                    {
-                        EnsureExecutablePermission(found);
-                        torExecutable = Path.GetFullPath(found);
-                        return true;
-                    }
-                }
-                catch { }
-            }
-        }
-        catch { }
-
-        return false;
+        string custom = Path.Combine(customInstallDirectory, exeName);
+        return File.Exists(custom) ? Path.GetFullPath(custom) : null;
     }
 
     private static TorBundleDescriptor GetBundleForCurrentPlatform()
@@ -1031,6 +964,12 @@ public sealed class TorRuntimeManager : IAsyncDisposable
     {
         if (!Directory.Exists(root))
             return null;
+
+        if (OperatingSystem.IsAndroid())
+        {
+            string packaged = Path.Combine(root, "liblyrebird.so");
+            return File.Exists(packaged) ? packaged : null;
+        }
 
         string expected = OperatingSystem.IsWindows() ? "lyrebird.exe" : "lyrebird";
         string[] candidates = Directory.GetFiles(root, expected, SearchOption.AllDirectories);
@@ -1214,6 +1153,20 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         return port;
     }
 
+    private static string TransportExecutableArgument(string torExecutable, string lyrebirdExecutable)
+    {
+        // Tor splits ClientTransportPlugin into arguments on whitespace and
+        // passes quote characters literally. Both bundled executables share a root.
+        string absolute = Path.GetFullPath(lyrebirdExecutable);
+        if (!absolute.Any(char.IsWhiteSpace)) return absolute;
+
+        string workingDirectory = Path.GetDirectoryName(Path.GetFullPath(torExecutable))!;
+        string relative = Path.GetRelativePath(workingDirectory, absolute);
+        if (relative.Any(char.IsWhiteSpace))
+            throw new InvalidOperationException("Tor requires a Lyrebird executable path without spaces relative to the Tor executable.");
+        return "." + Path.DirectorySeparatorChar + relative;
+    }
+
     private static string QuoteTorPath(string path) =>
         "\"" + Path.GetFullPath(path).Replace('\\', '/').Replace("\"", "\\\"") + "\"";
 
@@ -1303,13 +1256,17 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         string Url,
         string Sha256);
 
-    private sealed record TorInstallMarker(
+    internal sealed record TorInstallMarker(
         string BundleVersion,
         string TorVersion,
         string Platform,
         string Sha256,
-        string ExecutableRelativePath);
+        string ExecutableRelativePath,
+        string ExecutableSha256);
 }
+
+[JsonSerializable(typeof(TorRuntimeManager.TorInstallMarker))]
+internal partial class TorRuntimeJsonContext : JsonSerializerContext { }
 
 public sealed class TorSocksException : IOException
 {

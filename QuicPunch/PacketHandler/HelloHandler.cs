@@ -31,6 +31,8 @@ namespace QuicPunch.PacketHandler
                     return;
 
                 QuicPunchLog.Info($"[HELLO HANDLER] Node '{qc.GetCurrentPeer(transport).Name}' received messageType {(MessageType)messageType} from {remoteEndPoint} over {transport}");
+                bool lanRequest = messageType == (byte)MessageType.LanChallenge;
+                bool lanReply = messageType == (byte)MessageType.LanChallengeReply;
                 var certHash = ReadRequiredBytes(r, qc.GetCurrentPeer(transport).CertHash.Length);
 
                 if ((qc.CurrentPeer.CertHash != null && CryptographicOperations.FixedTimeEquals(certHash, qc.CurrentPeer.CertHash)) ||
@@ -55,7 +57,8 @@ namespace QuicPunch.PacketHandler
                 IPEndPoint targetControlEndPoint;
                 if (remoteEndPoint is IPEndPoint remoteIpEp)
                 {
-                    if (senderControlPort > 0 && (isLanDiscovery || remoteIpEp.Port == qc.Discovery.LanDiscoveryPort || IPAddress.Broadcast.Equals(remoteIpEp.Address)))
+                    if (!lanRequest && !lanReply && senderControlPort > 0 &&
+                        (isLanDiscovery || remoteIpEp.Port == qc.Discovery.LanDiscoveryPort || IPAddress.Broadcast.Equals(remoteIpEp.Address)))
                     {
                         targetControlEndPoint = new IPEndPoint(remoteIpEp.Address, senderControlPort);
                     }
@@ -79,7 +82,7 @@ namespace QuicPunch.PacketHandler
 
                 var remoteTicks = r.ReadInt64();
                 long nowTicks = PreciseTime.GetCorrectTime().Ticks;
-                long diffTicks = nowTicks - remoteTicks;
+                if ((lanRequest || lanReply) && (remoteTicks <= DateTime.MinValue.Ticks || remoteTicks > DateTime.MaxValue.Ticks)) return;
 
                 var challengeNonce = ReadRequiredBytes(r, 24);
                 var passwordConnection = r.ReadByte() > 0;
@@ -98,6 +101,7 @@ namespace QuicPunch.PacketHandler
                 }
                 else if (qc.PasswordHash != null)
                 {
+                    if (lanRequest || lanReply) return;
                     QuicPunchLog.Info("Instance requires password authentication, but peer didn't send proof. Requesting re-authentication from " + remoteEndPoint);
                     var challengePayload = qc.GenerateHelloPayload(MessageType.Interrogation, true, transport: transport, targetPeer: peer);
                     _ = qc.SendResponseAsync(challengePayload, targetControlEndPoint, transport, torChannel);
@@ -109,6 +113,11 @@ namespace QuicPunch.PacketHandler
                 if (ephemeralKeyLen == 0 || ephemeralKeyLen > MaxEphemeralKeyBytes)
                     throw new InvalidDataException($"Invalid ephemeral ECDH key size in Hello: {ephemeralKeyLen}.");
                 byte[] remoteEphemeralKey = ReadRequiredBytes(r, ephemeralKeyLen);
+
+                if (lanRequest && !CryptographicOperations.FixedTimeEquals(ReadRequiredBytes(r, qc.CurrentPeer.CertHash.Length), qc.CurrentPeer.CertHash))
+                    return;
+                if ((lanRequest || lanReply) && r.BaseStream.Length - r.BaseStream.Position != CertManager.SignatureLength)
+                    return;
 
                 int payloadLength = (int)r.BaseStream.Position;
                 byte[] signature = new byte[CertManager.SignatureLength];
@@ -169,8 +178,21 @@ namespace QuicPunch.PacketHandler
                         }
                     }
 
-                    using var pendingChallenge = qc.ConsumePendingChallenge(challengeNonce);
-                    bool isChallengeFresh = pendingChallenge != null;
+                    if (lanRequest)
+                    {
+                        qc.AnswerLanChallenge(peerId, certHash, challengeNonce, targetControlEndPoint, isKnownPeer ? peer : null);
+                        return;
+                    }
+
+                    var lanProof = lanReply ? qc.ConsumeLanChallenge(peerId, challengeNonce, certHash, targetControlEndPoint) : null;
+                    if (lanReply && lanProof == null) return;
+                    using var pendingChallenge = lanReply || isLanDiscovery ? null : qc.ConsumePendingChallenge(challengeNonce);
+                    string? routeProbeId = pendingChallenge?.RouteProbeId;
+                    if (routeProbeId != null && !qc.ActiveInterrogations.ContainsKey(routeProbeId))
+                        return;
+                    bool isChallengeFresh = pendingChallenge != null || lanProof != null;
+                    if (isLanDiscovery && Math.Abs(nowTicks - (decimal)remoteTicks) > TimeSpan.FromSeconds(2).Ticks)
+                        qc.ProbeLanControl(peerId, certHash, targetControlEndPoint, isKnownPeer ? peer : null);
                     // A signed answer to our unexpired one-use challenge proves freshness
                     // without requiring synchronized wall clocks.
                     if (!isChallengeFresh && !PreciseTime.IsTimestampFresh(remoteTicks, nowTicks)) return;
@@ -181,6 +203,18 @@ namespace QuicPunch.PacketHandler
                         return;
                     }
 
+                    string? peerName = Encoding.UTF8.GetString(nameBytes);
+                    if (transport == TransportType.Tor && string.IsNullOrWhiteSpace(peerName))
+                    {
+                        string subject = signingCert.GetNameInfo(X509NameType.SimpleName, false);
+                        peerName = subject.Length == 20 && subject.StartsWith("tor-", StringComparison.Ordinal) &&
+                            subject.AsSpan(4).IndexOfAnyExcept("0123456789abcdef") < 0 ? CertManager.TorDisplayName(signingCert) : null;
+                    }
+                    // A Tor ACK can advertise third-party certificate hashes. Share
+                    // them only after trust and a fresh reply to our own challenge.
+                    bool sharePeers = qc.SharePeers && (transport != TransportType.Tor ||
+                        (isChallengeFresh && qc.IsTrustedPeer(certHash)));
+
                     if (!isKnownPeer)
                     {
                         var peerInfo = new PeerInfo(cert!, ecdhKeyRaw)
@@ -190,7 +224,7 @@ namespace QuicPunch.PacketHandler
                             TorChannel = torChannel,
                             OnionAddress = torChannel?.RemoteOnion,
                             Addresses = addresses,
-                            Name = Encoding.UTF8.GetString(nameBytes),
+                            Name = peerName,
                             NetworkType = Utilities.GetNetworkType(flags),
                             ConnectionFlags = flags,
                             PortArray = portArray,
@@ -206,20 +240,24 @@ namespace QuicPunch.PacketHandler
                             // exact local entropy that was sent in that challenge.
                             pendingChallenge?.ApplyLocalEntropy(peerInfo);
                             peerInfo.InitSession(qc, transport);
-                            peerInfo.MarkSeen();
+                            if (lanProof != null) QuicPunch.RecordLanClock(peerInfo, lanProof, remoteTicks);
+                            peerInfo.MarkAvailabilityConfirmed();
 
                             if (qc.TryAdmitAuthenticatedPeer(peerInfo))
                             {
                                 certTransferred = true;
                                 QuicPunchLog.Info($"[HELLO HANDLER] Node '{qc.GetCurrentPeer(transport).Name}' added peer {peerId} ({peerInfo.Name}) to AvailablePeers!");
                                 qc.RaisePeerAvailable(peerInfo);
-                                qc.CancelMatchingInterrogations(peerInfo);
+                                qc.CancelMatchingInterrogations(peerInfo, routeProbeId);
                                 qc.UpdateSavedPeerIfPresent(peerInfo);
                                 qc.RecordAuthenticatedPeerActivity(peerInfo);
 
-                                var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peerInfo);
-                                _ = qc.SendResponseAsync(responseHello, targetControlEndPoint, transport, torChannel);
-                                _ = qc.SendResponseAsync(qc.GenerateAck(qc.SharePeers, transport), targetControlEndPoint, transport, torChannel);
+                                if (!lanReply)
+                                {
+                                    var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peerInfo);
+                                    _ = qc.SendResponseAsync(responseHello, targetControlEndPoint, transport, torChannel);
+                                    _ = qc.SendResponseAsync(qc.GenerateAck(sharePeers, transport), targetControlEndPoint, transport, torChannel);
+                                }
 
 
                             }
@@ -255,6 +293,7 @@ namespace QuicPunch.PacketHandler
                         // challenge before deriving the replacement session keys.
                         pendingChallenge?.ApplyLocalEntropy(peer);
 
+                        IPEndPoint? previousControlEndPoint = peer.ActiveEndPoint;
                         peer.ActiveEndPoint = targetControlEndPoint;
                         peer.ActiveTransport = transport;
                         if (addresses != null && addresses.Length > 0)
@@ -294,31 +333,38 @@ namespace QuicPunch.PacketHandler
                             }
                         }
 
-                        if (peer.Name == null || peer.Name.Length != nameBytes.Length || peer.Name != Encoding.UTF8.GetString(nameBytes))
-                        {
-                            peer.Name = Encoding.UTF8.GetString(nameBytes);
-                        }
+                        peer.Name = peerName;
 
                         if ((!peer.IsSessionReady || sessionChanged) && peer.EcdhPublicKey != null)
                         {
                             peer.InitSession(qc, transport);
                         }
 
-                        if (messageType == (byte)MessageType.Interrogation || sessionChanged)
+                        if (transport == TransportType.Wan && peer.IsSessionReady && !Equals(previousControlEndPoint, targetControlEndPoint))
+                            qc.OnWanControlRouteChanged(peer.Id, targetControlEndPoint);
+
+                        if (lanProof != null) QuicPunch.RecordLanClock(peer, lanProof, remoteTicks);
+
+                        if (!lanReply && (messageType == (byte)MessageType.Interrogation || sessionChanged))
                         {
                             var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peer);
                             _ = qc.SendResponseAsync(responseHello, targetControlEndPoint, transport, torChannel);
                         }
 
-                        peer.MarkSeen();
-                        qc.CancelMatchingInterrogations(peer);
+                        // Either side can initiate the periodic availability check.
+                        if (messageType == (byte)MessageType.Interrogation || lanProof != null || pendingChallenge?.ExpectedCertHash is { Length: > 0 })
+                            peer.MarkAvailabilityConfirmed();
+                        else
+                            peer.MarkSeen();
+                        qc.CancelMatchingInterrogations(peer, routeProbeId);
                         qc.UpdateSavedPeerIfPresent(peer);
                         qc.RecordAuthenticatedPeerActivity(peer);
 
 
                     }
 
-                    _ = qc.SendResponseAsync(qc.GenerateAck(qc.SharePeers, transport), remoteEndPoint, transport, torChannel);
+                    if (!lanReply)
+                        _ = qc.SendResponseAsync(qc.GenerateAck(sharePeers, transport), remoteEndPoint, transport, torChannel);
                 }
                 finally
                 {

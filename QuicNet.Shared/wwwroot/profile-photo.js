@@ -4,9 +4,11 @@ import { openAvatarMedia, MAX_AVATAR_BYTES } from './avatar-media.js';
 document.addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
   if (!$('profileChoosePhoto')) return;
+  const network = $('profileNetwork');
+  const profilePath = (suffix = '', selection = network?.value) => '/api/profile' + suffix + (selection === 'tor' ? '?network=tor' : '');
   const modal = $('avatarCropModal'), canvas = $('avatarCropCanvas'), preview = $('avatarCropPreview');
   const fileInput = $('profilePhotoFile'), zoomInput = $('avatarCropZoom');
-  let source = null, image = null, rotation = 0, centerX = 0, centerY = 0, zoom = 1, drag = null;
+  let source = null, sourceNetwork, image = null, rotation = 0, centerX = 0, centerY = 0, zoom = 1, drag = null;
   let worker = null, encoding = false, reading = false, uploading = false, previousFocus = null;
   let avatarUrl = '', loadVersion = 0, job = 0, playing = false, previewTimer = 0, previewGeneration = 0;
   let clipStart = 0, clipLength = 3;
@@ -20,8 +22,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function load() {
     const revision = ++loadVersion;
-    try { const profile = await QP.api('/api/profile'); if (revision === loadVersion) setPhoto(profile.avatarUrl); }
-    catch (error) { $('profilePhotoStatus').textContent = error.message; }
+    try { const profile = await QP.api(profilePath()); if (revision === loadVersion) setPhoto(profile.avatarUrl); }
+    catch (error) { if (revision === loadVersion) $('profilePhotoStatus').textContent = error.message; }
   }
   function crop() {
     const width = rotation % 2 ? source.height : source.width, height = rotation % 2 ? source.width : source.height;
@@ -91,10 +93,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function choose(file) {
     if (!file || reading || encoding) return;
+    const selection = network?.value;
     reading = true; $('profileChoosePhoto').disabled = true; $('profilePhotoStatus').textContent = 'Abriendo contenido…';
     try {
-      const media = await openAvatarMedia(file); stopPreview(); source?.close(); source = media; rotation = 0; job++;
+      const media = await openAvatarMedia(file);
+      if (selection !== network?.value) { media.close(); return; }
+      stopPreview(); source?.close(); source = media; sourceNetwork = selection; rotation = 0; job++;
       const frame = await source.frameAt(0); try { image = orient(frame.drawable); } finally { frame.release(); }
+      if (selection !== network?.value) { close(); return; }
       previousFocus = document.activeElement; reset(); clipStart = 0; clipLength = Math.min(3, source.duration || 3);
       $('avatarAnimationControls').classList.toggle('hidden', !source.animated);
       status('El original se queda en tu dispositivo.'); modal.classList.remove('hidden'); canvas.focus();
@@ -174,8 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!(data.buffer instanceof ArrayBuffer) || data.buffer.byteLength > MAX_AVATAR_BYTES) { busy(false); status('El resultado supera los 512 KB. Acorta el fragmento o cambia el encuadre.'); return; }
         status('Guardando avatar…'); uploading = true; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = true;
         try {
-          const profile = await QP.api('/api/profile/avatar', { method: 'POST', headers: { 'Content-Type': 'image/avif' }, body: data.buffer });
-          setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = `Avatar guardado · ${(data.buffer.byteLength / 1024).toFixed(1)} KB`;
+          const profile = await QP.api(profilePath('/avatar', sourceNetwork), { method: 'POST', headers: { 'Content-Type': 'image/avif' }, body: data.buffer });
+          if (sourceNetwork === network?.value) { setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = `Avatar guardado · ${(data.buffer.byteLength / 1024).toFixed(1)} KB`; }
           uploading = false; close(); await QP.getStatus(true);
         } catch (error) { uploading = false; busy(false); status(error.message); }
         finally { uploading = false; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = false; }
@@ -185,10 +191,21 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('profileRemovePhoto').addEventListener('click', async () => {
     if (encoding || reading || !avatarUrl) return;
+    const selection = network?.value;
     $('profileRemovePhoto').disabled = true; $('profileChoosePhoto').disabled = true;
-    try { const profile = await QP.api('/api/profile/avatar/remove', { method: 'POST', body: '{}' }); ++loadVersion; setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = 'Avatar eliminado.'; await QP.getStatus(true); }
-    catch (error) { $('profilePhotoStatus').textContent = error.message; }
+    try {
+      const profile = await QP.api(profilePath('/avatar/remove', selection), { method: 'POST', body: '{}' });
+      if (selection === network?.value) { ++loadVersion; setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = 'Avatar eliminado.'; }
+      await QP.getStatus(true);
+    }
+    catch (error) { if (selection === network?.value) $('profilePhotoStatus').textContent = error.message; }
     finally { $('profileChoosePhoto').disabled = false; $('profileRemovePhoto').disabled = !avatarUrl; }
+  });
+  network?.addEventListener('change', () => {
+    if (source && !reading) close();
+    setPhoto('');
+    $('profilePhotoStatus').textContent = '';
+    load();
   });
   QP.on('view_changed', () => { if (QP.currentPage === 'settings') load(); });
   load();

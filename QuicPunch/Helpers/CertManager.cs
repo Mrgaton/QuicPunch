@@ -308,7 +308,7 @@ namespace QuicPunch.Helpers
                 lock (_lock)
                 {
                     EnsureLoadedLocked();
-                    if (IsTorIdentity) return TorPseudonym(_peerCertificate!);
+                    if (IsTorIdentity) return TorDisplayName(_peerCertificate!);
                     string? upn = _peerCertificate?.GetNameInfo(X509NameType.UpnName, false);
                     if (!string.IsNullOrWhiteSpace(upn))
                         return upn;
@@ -472,6 +472,30 @@ namespace QuicPunch.Helpers
         }
 
         private bool IsTorIdentity => string.Equals(_prefix, "tor", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly string[] TorNameFirst =
+    [
+        "Alba", "Amapola", "Aurora", "Brisa", "Bruma", "Cala", "Cascada", "Cima",
+        "Duna", "Estela", "Isla", "Ladera", "Lluvia", "Loma", "Luna", "Marea",
+        "Neblina", "Niebla", "Nube", "Ola", "Orilla", "Perla", "Pluma", "Pradera",
+        "Ribera", "Roca", "Selva", "Senda", "Sierra", "Sombra", "Vega", "Vereda"
+    ];
+
+    private static readonly string[] TorNameSecond =
+    [
+        "Abedul", "Agua", "Almendro", "Atlas", "Azul", "Bosque", "Canto", "Cedro",
+        "Cielo", "Cobre", "Coral", "Cristal", "Dorado", "Faro", "Helecho", "Jazmin",
+        "Laurel", "Lino", "Mar", "Mirlo", "Musgo", "Norte", "Olivo", "Pino",
+        "Plata", "Roble", "Sal", "Sauce", "Sur", "Trigo", "Valle", "Viento"
+    ];
+
+    internal static string TorDisplayName(X509Certificate2 certificate)
+    {
+        using var key = certificate.GetECDsaPublicKey() ?? throw new CryptographicException("Tor identity requires an ECDSA key.");
+        byte[] hash = SHA256.HashData(key.ExportSubjectPublicKeyInfo());
+        int suffix = ((hash[2] << 8) | hash[3]) % 1000;
+        return FormattableString.Invariant($"{TorNameFirst[hash[0] % TorNameFirst.Length]} {TorNameSecond[hash[1] % TorNameSecond.Length]} {suffix:D3}");
+    }
 
         internal static string TorPseudonym(X509Certificate2 certificate)
         {
