@@ -217,8 +217,11 @@ public sealed class AndroidScreenCaptureService : Service
             var open = PendingIntent.GetActivity(this, 10, new Intent(this, typeof(MainActivity)).PutExtra("quicnetRoute", "/call.html"), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
             var stop = PendingIntent.GetService(this, 11, new Intent(this, typeof(AndroidScreenCaptureService)).SetAction("stop"), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
             bool camera = _capture.Options.Source.StartsWith("camera:", StringComparison.Ordinal);
-            var notice = new Notification.Builder(this, Channel).SetContentTitle(camera ? "Compartiendo tu cámara" : "Compartiendo tu pantalla")
-                .SetContentText("Los participantes de la llamada pueden verla.").SetSmallIcon(Android.Resource.Drawable.IcMenuView)
+            var devices = _capture.Options.VirtualDeviceSession.HasValue ? VoiceCallHandler.Instance?.VirtualDevices.Status.session : null;
+            var notice = new Notification.Builder(this, Channel)
+                .SetContentTitle(devices?.microphone == true ? "Compartiendo cámara y micrófono" :
+                    camera ? "Compartiendo tu cámara" : "Compartiendo tu pantalla")
+                .SetContentText(devices?.peerName ?? "Los participantes de la llamada pueden verla.").SetSmallIcon(Android.Resource.Drawable.IcMenuView)
                 .SetContentIntent(open).SetOngoing(true)
                 .AddAction(new Notification.Action.Builder(null, "Dejar de compartir", stop).Build()).Build();
             StartForeground(5072, notice, camera ? (OperatingSystem.IsAndroidVersionAtLeast(30) ? ForegroundService.TypeCamera : (ForegroundService)0) : ForegroundService.TypeMediaProjection);
@@ -355,7 +358,10 @@ public sealed class AndroidScreenCaptureService : Service
                 await _cameraReady.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
             while (!ct.IsCancellationRequested)
             {
-                if (_capture!.ResumeSignal.Task.IsCompleted && (!VoiceCallHandler.IsLocalScreenSharing || VoiceCallHandler.ActiveCalls.IsEmpty)) break;
+                if (_capture!.ResumeSignal.Task.IsCompleted &&
+                    (_capture.Options.VirtualDeviceSession is { } sessionId
+                        ? VoiceCallHandler.Instance?.VirtualDevices.Status.session?.id != sessionId
+                        : !VoiceCallHandler.IsLocalScreenSharing || VoiceCallHandler.ActiveCalls.IsEmpty)) break;
                 if (sender.IsFaulted) await sender;
                 if (_display is { } display && Volatile.Read(ref _requestedBounds) is { } requested && requested.Size != bounds?.Size)
                 {

@@ -27,6 +27,8 @@ Un administrador acepta automáticamente las sesiones de aplicaciones registrada
 
 `POST /api/peer/profile` configura `certHash` y `profile` (`friend`/`administrator`) mediante la WebUI local protegida por Origin y CSRF. `/api/status` publica el perfil. Importar un token nunca concede el perfil administrador.
 
+En [Dispositivos virtuales](../protocols/virtual-devices.md), el administrador puede solicitar la cámara y el micrófono incluso fuera de una llamada. Un amigo debe obtener permiso para cada sesión aunque tenga autorización automática de voz o pantalla. El dispositivo que comparte conserva los controles para detener la captura.
+
 En [Disco virtual](../protocols/virtual-disk.md), el administrador también puede explorar todos los discos y carpetas accesibles para el proceso y compartírselos sin una nueva aceptación. Un amigo necesita una carpeta compartida por el propietario; aceptar la sesión abre la selección local de carpeta y no comparte automáticamente el disco. Los permisos de lectura, escritura, borrado y caducidad se validan en el equipo que comparte en cada operación.
 
 ## Control remoto de pantalla en una llamada

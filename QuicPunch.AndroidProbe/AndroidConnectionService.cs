@@ -19,6 +19,8 @@ public sealed class AndroidConnectionService : Service
     private static readonly int WebPort = HasProductionUpdater ? 5071 : 5072;
     private const string ChannelId = "quicpunch-connections";
     private const string StopAction = "org.quicpunch.androidprobe.STOP";
+    private const string StopDevicesAction = "org.quicpunch.androidprobe.STOP_DEVICES";
+    private const int DevicesNotice = 5073;
     private bool _started, _microphoneAllowed;
     private WebUiServer? _server;
     private QuicNet.Updates.AutoUpdateService? _updater;
@@ -164,6 +166,13 @@ public sealed class AndroidConnectionService : Service
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
+        if (intent?.Action == StopDevicesAction)
+        {
+            if (Guid.TryParse(intent.GetStringExtra("session"), out var session))
+                try { _voiceCallHandler?.VirtualDevices.Respond(session, "stop"); } catch (ArgumentException) { }
+            if (!_started) StopSelf();
+            return StartCommandResult.NotSticky;
+        }
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
         if (FilesDir?.AbsolutePath is { } dataDirectory)
             QuicNet.Diagnostics.CoreErrorReporter.Start(dataDirectory, typeof(AndroidConnectionService).Assembly);
@@ -276,12 +285,15 @@ public sealed class AndroidConnectionService : Service
         _qcc.RegisterProtocol(_chatHandler);
         _qcc.RegisterProtocol(_voiceCallHandler);
         _voiceCallHandler.VirtualDevices.CreateMicrophone = () => new AndroidAudioBackend();
+        _voiceCallHandler.VirtualDevices.Changed += UpdateDeviceNotice;
         _voiceCallHandler.VirtualDevices.PrepareCapture = async (microphone, token) =>
         {
             while (MainActivity.Foreground == null) await Task.Delay(250, token);
             if (microphone && (MainActivity.Foreground is not { } activity ||
                 !await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.RecordAudio, token)))
                 throw new UnauthorizedAccessException("Android no concedió acceso al micrófono.");
+            // Android may deliver the permission result before resuming the activity.
+            while (MainActivity.Foreground == null) await Task.Delay(250, token);
         };
         _qcc.RegisterProtocol(_voiceCallHandler.VirtualDevices);
         _qcc.RegisterProtocol(_speedTestHandler);
@@ -426,6 +438,31 @@ public sealed class AndroidConnectionService : Service
         }
     }
 
+    private void UpdateDeviceNotice(VirtualDeviceStatus status)
+    {
+        try
+        {
+            var manager = (NotificationManager)GetSystemService(NotificationService)!;
+            // Camera sessions already have a foreground notice and a stop action.
+            if (status.session is not { incoming: true, phase: "active", camera: false } s)
+            {
+                manager.Cancel(DevicesNotice);
+                return;
+            }
+            var open = PendingIntent.GetActivity(this, DevicesNotice,
+                new Intent(this, typeof(MainActivity)).PutExtra("quicnetRoute", "/call.html"),
+                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+            var stop = PendingIntent.GetService(this, s.id.GetHashCode(),
+                new Intent(this, typeof(AndroidConnectionService)).SetAction(StopDevicesAction).PutExtra("session", s.id.ToString()),
+                PendingIntentFlags.Immutable | PendingIntentFlags.OneShot);
+            manager.Notify(DevicesNotice, new Notification.Builder(this, ChannelId)
+                .SetContentTitle("Compartiendo micrófono").SetContentText(s.peerName).SetContentIntent(open)
+                .SetSmallIcon(Resource.Drawable.ic_stat_quicnet).SetOngoing(true)
+                .AddAction(new Notification.Action.Builder(null, "Detener", stop).Build()).Build());
+        }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicNet", ex.Message); }
+    }
+
     public override void OnTaskRemoved(Intent? rootIntent)
     {
         if (!AndroidAppPlatform.Preferences(this).RunInBackground) StopSelf();
@@ -458,6 +495,8 @@ public sealed class AndroidConnectionService : Service
             _lanLinkObserver?.Dispose();
             _lanLinkObserver = null;
         }
+        if (_voiceCallHandler != null) _voiceCallHandler.VirtualDevices.Changed -= UpdateDeviceNotice;
+        ((NotificationManager)GetSystemService(NotificationService)!).Cancel(DevicesNotice);
         _voiceCallHandler?.Dispose();
         _speedTestHandler?.Dispose();
         _server?.Stop();

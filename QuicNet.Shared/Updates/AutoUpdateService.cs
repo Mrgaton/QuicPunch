@@ -276,6 +276,7 @@ public sealed class AutoUpdateService : IDisposable
     }
 
     internal bool CanApplyAutomatically() => Status.Automatic && QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty &&
+        QuicNet.Protocols.VoiceCallHandler.Instance?.VirtualDevices.Status.session == null &&
         _getIdleTime?.Invoke() >= RequiredIdleTime;
 
     internal bool TryCommitAutomaticInstallation(Action commit)

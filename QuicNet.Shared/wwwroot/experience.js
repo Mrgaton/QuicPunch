@@ -224,7 +224,7 @@
         }
         panel.append(contactSetting(key, 'administrator', {
           label: 'Administrador',
-          description: 'Concede acceso automático a funciones sensibles, como pantalla y archivos.',
+          description: 'Concede acceso automático a la cámara, el micrófono, la pantalla y los archivos.',
           checked: peer.profile === 'administrator',
           save: (_, input) => changeSavedAdministrator(peer, input)
         }));

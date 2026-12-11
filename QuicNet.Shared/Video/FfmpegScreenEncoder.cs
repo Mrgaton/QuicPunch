@@ -22,6 +22,7 @@ internal sealed record ScreenEncoderOptions
     public int BufferMs { get; init; } = 50;
     public Guid? TargetPeerId { get; init; }
     public bool ShareAudio { get; init; }
+    internal Guid? VirtualDeviceSession { get; init; }
 
     public byte CodecId => CodecIdFor(Codec);
     internal static byte CodecIdFor(string codec) => codec switch

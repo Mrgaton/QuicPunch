@@ -1,0 +1,279 @@
+using System.IO.MemoryMappedFiles;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using QuicNet.Serialization;
+using QuicNet.Video;
+using QuicPunch;
+using QuicPunch.Audio;
+using QuicPunch.Helpers;
+
+namespace QuicPunchTests.Tests;
+
+internal static class VirtualDeviceTests
+{
+    private static void Check(bool success, string message)
+    {
+        if (!success) throw new Exception(message);
+    }
+
+    private sealed class Audio : INativeAudioBackend
+    {
+        public string Name => "Test";
+        public bool IsSupported => true;
+        public bool Capturing;
+        public bool Cable;
+        public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => [];
+        public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => [
+            new("default", "CABLE Input (VB-Audio)", true, false),
+            new("0", "Speakers", false, false),
+            new("1", Cable ? "CABLE Input (VB-Audio Virtual C" : "CABLE Output", false, false)];
+        public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null)
+        {
+            Capturing = true;
+            onPcmSamples(new short[480]);
+            return true;
+        }
+        public void StopCapture() => Capturing = false;
+        public bool StartPlayback(string? deviceId = null) => throw new Exception("Unexpected local playback.");
+        public void StopPlayback() { }
+        public void PlaySamples(short[] pcmSamples) => throw new Exception();
+        public void Dispose() => StopCapture();
+    }
+
+    private sealed class Camera(byte[] packet) : IPlatformScreenCapture
+    {
+        public bool Running;
+        public NativeCamera[] Cameras() => [new("camera:front", "Frontal")];
+        public async Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output,
+            Action<string?> stopped, CancellationToken ct = default)
+        {
+            Check(options.Source == "camera:front" && !options.ShareAudio && options.VirtualDeviceSession != null,
+                "Unexpected camera source.");
+            Running = true;
+            await output(packet);
+            return new("fixture", 1, 640, 360, 30, "avc1", null, 1);
+        }
+        public void Resume() { }
+        public Task StopAsync() { Running = false; return Task.CompletedTask; }
+    }
+
+    internal sealed class StreamingCamera : IPlatformScreenCapture
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private Task? _sender;
+        public NativeCamera[] Cameras() => [new("camera:test", "Test")];
+        public Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output,
+            Action<string?> stopped, CancellationToken ct = default)
+        {
+            using var input = typeof(NativeVideoRuntime).Assembly.GetManifestResourceStream("QuicNet.NativeVideo.Probes.json")!;
+            var packets = JsonSerializer.Deserialize(input, NativeVideoJsonContext.Default.NativeVideoFixtureArray)!
+                .Single(f => f.codecId == 1).packets.Select(Convert.FromBase64String).ToArray();
+            _sender = Task.Run(async () =>
+            {
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
+                for (int i = 0; !lifetime.IsCancellationRequested; i++)
+                {
+                    await output(packets[i % packets.Length]);
+                    await Task.Delay(33, lifetime.Token);
+                }
+            });
+            return Task.FromResult(new NativeScreenProfile("fixture", 1, 640, 360, 30, "avc1", null, 1));
+        }
+        public void Resume() { }
+        public async Task StopAsync()
+        {
+            _stop.Cancel();
+            try { await _sender!; } catch (OperationCanceledException) { }
+            _stop.Dispose();
+        }
+    }
+
+    internal static async Task RunAsync()
+    {
+        using var input = typeof(NativeVideoRuntime).Assembly.GetManifestResourceStream("QuicNet.NativeVideo.Probes.json")!;
+        var frames = JsonSerializer.Deserialize(input, NativeVideoJsonContext.Default.NativeVideoFixtureArray)!
+            .Single(f => f.codecId == 1).packets.Select(Convert.FromBase64String).ToArray();
+        var annex = WindowsVirtualDevices.AnnexB(frames[0]);
+        var android = new NativeCapturePacketizer(1, 640, 360, 1).Packet(annex, 0, true)!;
+        Check(WindowsVirtualDevices.AnnexB(android).AsSpan().EndsWith(annex), "Android Annex B changed.");
+        foreach (byte[] header in new byte[][] { [2,0,0,0,20], [1,0,33,0,0], [3,0,0,0,32], [1,255,255,255,255] })
+        {
+            try { VirtualDeviceHandler.FrameLength(1, header); throw new Exception("Invalid frame accepted."); }
+            catch (InvalidDataException) { }
+        }
+        var audio = new Audio();
+        Check(WindowsVirtualDevices.CableId(audio) == null, "Default speaker selected.");
+        audio.Cable = true;
+        Check(WindowsVirtualDevices.CableId(audio) == "1", "VB-CABLE not selected.");
+        var camera = new Camera(android);
+        string directory = Directory.CreateTempSubdirectory("qp-device-").FullName;
+        try
+        {
+            using var node = new QuicPunch.QuicPunch(appDataPath: directory, listeningPort: 0);
+            await CheckLocalApiAsync(node, directory);
+            using var store = new PeerStore(Path.Combine(directory, "devices.db"), watch:false);
+            typeof(QuicPunch.QuicPunch).GetProperty(nameof(node.PeerStore))!.SetValue(node, store);
+            using var peer = new PeerInfo().SetCertificateHash(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            using var devices = new VirtualDeviceHandler(node, () => camera, () => null) { CreateMicrophone = () => audio };
+            Check(devices.IncomingSessionPolicy(peer) == false, "Untrusted peer allowed.");
+            store.AddOrUpdate([IPAddress.Loopback], [4355], peer.CertHash, save:true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var ct = deadline.Token;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            foreach (byte mask in new byte[] { 0, 4, 3, 1, 2, 3 })
+            {
+                bool admin = mask == 3 && store.IsAdministrator(peer.CertHash);
+                using var client = new TcpClient();
+                await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+                using var server = await listener.AcceptTcpClientAsync(ct);
+                var stream = client.GetStream();
+                await stream.WriteAsync(new byte[] { 1, mask }, ct);
+                var task = devices.ServeAsync(server.GetStream(), peer, ct);
+                if (mask is 0 or 4)
+                {
+                    await task.WaitAsync(ct);
+                    Check(devices.Status.session == null, "Invalid request admitted.");
+                    continue;
+                }
+                while (devices.Status.session == null && !task.IsCompleted) await Task.Delay(5, ct);
+                var status = devices.Status;
+                var s = status.session ?? throw new Exception("Missing device session.");
+                var serialized = JsonSerializer.Serialize(status, SharedJson.Options);
+                Check(JsonSerializer.Deserialize<VirtualDeviceStatus>(serialized, SharedJson.Options) == status, "Status contract failed.");
+                if (!admin)
+                {
+                    Check(s.phase == "pending" && !audio.Capturing && !camera.Running, "Capture before permission.");
+                    try { devices.Respond(Guid.NewGuid(), "accept"); throw new Exception("Stale grant accepted."); }
+                    catch (ArgumentException) { }
+                    devices.Respond(s.id, mask == 3 ? "deny" : "accept");
+                }
+                byte[] result = new byte[1];
+                await stream.ReadExactlyAsync(result, ct);
+                if (mask == 3 && !admin)
+                {
+                    await task.WaitAsync(ct);
+                    Check(result[0] == 4 && !camera.Running && !audio.Capturing, "Denial ignored.");
+                    continue;
+                }
+                Check(result[0] == 3 && audio.Capturing == s.microphone && camera.Running == s.camera, "Wrong devices opened.");
+                int received = 0;
+                while (received != mask)
+                {
+                    byte[] header = new byte[5];
+                    await stream.ReadExactlyAsync(header, ct);
+                    byte[] payload = new byte[VirtualDeviceHandler.FrameLength(mask, header)];
+                    await stream.ReadExactlyAsync(payload, ct);
+                    received |= header[0];
+                    if (header[0] == 1) Check(payload.SequenceEqual(android), "Camera frame mismatch.");
+                    else
+                    {
+                        using var decoder = new OpusVoiceCodec();
+                        Check(decoder.Decode(payload).Length == 480, "Wrong microphone frame.");
+                    }
+                }
+                if (admin)
+                {
+                    Check(s.administrator, "Administrator not recognized.");
+                    store.SetProfile(peer.CertHash, PeerProfile.Friend);
+                    await stream.WriteAsync(new byte[] { 0 }, ct);
+                }
+                else if (mask == 1) devices.Respond(s.id, "stop");
+                else stream.Close();
+                await task.WaitAsync(ct);
+                Check(devices.Status.session == null && !camera.Running && !audio.Capturing, "Capture leaked.");
+                if (mask == 2) store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+            }
+        }
+        finally { Directory.Delete(directory, true); }
+        if (OperatingSystem.IsWindows() && File.Exists(FfmpegScreenEncoder.Executable))
+            await TestCameraAsync(frames);
+        else if (Environment.GetEnvironmentVariable("QUICNET_TEST_OBS") == "1")
+            throw new Exception("Testing DirectShow requires Windows and FFmpeg.");
+    }
+
+    private static async Task CheckLocalApiAsync(QuicPunch.QuicPunch node, string directory)
+    {
+        using var voice = new VoiceCallHandler(node, new Audio());
+        using var speed = new SpeedTestHandler();
+        using var cts = new CancellationTokenSource();
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        int number = ((IPEndPoint)port.LocalEndpoint).Port;
+        port.Stop();
+        var server = new WebUiServer(node, new ChatHandler(), null, voice, speed,
+            new AppPreferencesStore(Path.Combine(directory, "preferences.json")), cts, port:number);
+        server.Start();
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
+            const string api = "api/voice/virtual-devices";
+            using var support = JsonDocument.Parse(await client.GetStringAsync(api + "/support"));
+            Check(support.RootElement.GetProperty("receiver").GetBoolean() == OperatingSystem.IsWindows(), "Wrong receiver platform.");
+            using var denied = await client.PostAsync(api, new StringContent("{}"));
+            Check(denied.StatusCode == HttpStatusCode.Forbidden, "CSRF token not enforced.");
+            client.DefaultRequestHeaders.Add("X-QuicPunch-CSRF", server.CsrfToken);
+            foreach (string invalid in new[] { "{}", "[]", """{"action":"accept","id":"00000000-0000-0000-0000-000000000001"}""",
+                """{"action":"request","peerId":"00000000-0000-0000-0000-000000000001","camera":false,"microphone":false}""" })
+            {
+                using var result = await client.PostAsync(api, new StringContent(invalid, System.Text.Encoding.UTF8, "application/json"));
+                Check(result.StatusCode == HttpStatusCode.BadRequest, "Invalid command accepted.");
+            }
+            Check(JsonSerializer.Deserialize<VirtualDeviceStatus>(await client.GetStringAsync(api), SharedJson.Options)?.session == null,
+                "Unexpected device session.");
+        }
+        finally { server.Stop(); cts.Cancel(); }
+    }
+
+    private static async Task TestCameraAsync(byte[][] frames)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        bool directShow = Environment.GetEnvironmentVariable("QUICNET_TEST_OBS") == "1";
+        string name = directShow ? "OBSVirtualCamVideo" : "QuicNetTest-" + Guid.NewGuid();
+        await using var devices = new WindowsVirtualDevices();
+        devices.Open(true, false, timeout, name);
+        using var mapping = MemoryMappedFile.OpenExisting(name);
+        using var reader = mapping.CreateViewAccessor();
+        try { using var other = new ObsCamera(name); throw new Exception("Second writer allowed."); }
+        catch (IOException) { }
+        for (int i = 0; i < 4; i++)
+            foreach (var packet in frames) await devices.VideoAsync(packet, timeout.Token);
+        while (devices.LastPicture == 0) await Task.Delay(20, timeout.Token);
+        Check(reader.ReadInt32(8) == 2 && reader.ReadInt32(28) == 1280 && reader.ReadInt32(32) == 720,
+            "Virtual camera format or state mismatch.");
+        long offset = reader.ReadInt32(12 + reader.ReadUInt32(4) % 3 * 4);
+        Check(reader.ReadInt64(offset) > 0 && reader.ReadByte(offset + 32 + 1280 * 720) > 0, "Missing NV12 data.");
+        if (directShow)
+        {
+            Check(WindowsVirtualDevices.Support().cameraError == null, "OBS or FFmpeg missing.");
+            var info = new ProcessStartInfo(FfmpegScreenEncoder.Executable)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            foreach (var arg in new[] { "-nostdin", "-loglevel", "error", "-f", "dshow", "-video_size", "1280x720",
+                "-i", "video=OBS Virtual Camera", "-frames:v", "1", "-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1" })
+                info.ArgumentList.Add(arg);
+            using var consumer = Process.Start(info)!;
+            try
+            {
+                var errors = consumer.StandardError.ReadToEndAsync(timeout.Token);
+                var image = new byte[ObsCamera.FrameBytes];
+                var read = consumer.StandardOutput.BaseStream.ReadExactlyAsync(image, timeout.Token).AsTask();
+                for (int i = 0; !read.IsCompleted; i++)
+                {
+                    await devices.VideoAsync(frames[i % frames.Length], timeout.Token);
+                    await Task.Delay(33, timeout.Token);
+                }
+                await consumer.WaitForExitAsync(timeout.Token);
+                Check(consumer.ExitCode == 0, await errors);
+                await read;
+                Check(image.Any(v => v > 150), "Empty DirectShow frame.");
+                Console.WriteLine("DirectShow read a 1280x720 NV12 frame from OBS Virtual Camera.");
+            }
+            finally { if (!consumer.HasExited) consumer.Kill(); }
+        }
+        timeout.Cancel();
+    }
+}

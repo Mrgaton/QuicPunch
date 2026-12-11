@@ -728,7 +728,7 @@ async function changeSavedAdministrator(item, input) {
   try {
     if (enable && !await QP.confirmAction({
       title: 'Conceder acceso de administrador',
-      message: `«${item.name || 'Este contacto'}» podrá abrir sesiones de QuicNet, solicitar tu pantalla, cambiar los ajustes de la transmisión y usar el ratón y el teclado mientras compartes. También podrá explorar los discos y darse acceso a las carpetas y archivos que QuicNet pueda abrir. Estas acciones se autorizarán sin volver a pedirte permiso. Para retirar el acceso, desactiva Administrador.`,
+      message: `«${item.name || 'Este contacto'}» podrá usar tu cámara y micrófono incluso sin una llamada, abrir sesiones de QuicNet, solicitar tu pantalla, cambiar los ajustes de la transmisión y usar el ratón y el teclado mientras compartes. También podrá explorar los discos y darse acceso a las carpetas y archivos que QuicNet pueda abrir. Estas acciones se autorizarán sin volver a pedirte permiso. Para retirar el acceso, desactiva Administrador.`,
       confirmLabel: 'Conceder acceso',
       danger: true
     })) return;
