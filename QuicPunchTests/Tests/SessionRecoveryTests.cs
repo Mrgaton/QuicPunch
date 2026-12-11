@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading.Channels;
 using QuicPunch;
 using QuicPunch.Helpers;
@@ -101,6 +102,7 @@ internal static class SessionRecoveryTests
 
     public static async Task RunAsync()
     {
+        await CancelTorLaneReadAsync();
         await Registry();
         await SilentTransport();
         await InitialProbeCancellation();
@@ -116,6 +118,42 @@ internal static class SessionRecoveryTests
         Directory.CreateDirectory(root);
         try { await NativeRecovery(root); }
         finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    private static async Task CancelTorLaneReadAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var sender = new TcpClient();
+        await sender.ConnectAsync((IPEndPoint)listener.LocalEndpoint, deadline.Token);
+        using var receiver = await listener.AcceptTcpClientAsync(deadline.Token);
+        await using var lane = new StreamDummyQuicLane(
+            new TorTcpConnection(receiver, null, 443, inbound: true), QuicStreamType.Bidirectional, openedByRemote: true);
+        byte[] buffer = new byte[1];
+
+        foreach (bool useArray in new[] { false, true })
+        {
+            using var cancelRead = new CancellationTokenSource();
+            Task read = useArray
+                ? lane.Stream.ReadAsync(buffer, 0, buffer.Length, cancelRead.Token)
+                : lane.Stream.ReadExactlyAsync(buffer.AsMemory(), cancelRead.Token).AsTask();
+            cancelRead.Cancel();
+            try
+            {
+                await read.WaitAsync(deadline.Token);
+                throw new Exception("The Tor lane read should have been cancelled.");
+            }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == cancelRead.Token) { }
+            Check(!lane.ReadsClosed.IsCompleted, "cancelling a Tor lane read leaves the read side open");
+        }
+
+        await sender.GetStream().WriteAsync(new byte[] { 42 }, deadline.Token);
+        await lane.Stream.ReadExactlyAsync(buffer.AsMemory(), deadline.Token);
+        Check(buffer[0] == 42, "a Tor lane can read again after cancellation");
+        sender.Client.Shutdown(SocketShutdown.Send);
+        Check(await lane.Stream.ReadAsync(buffer.AsMemory(), deadline.Token) == 0, "the Tor lane receives EOF");
+        await lane.ReadsClosed.WaitAsync(deadline.Token);
     }
 
     internal class SilentStream : Stream
@@ -302,16 +340,26 @@ internal static class SessionRecoveryTests
         b.OnSessionStateChanged += receiverStates.Enqueue;
         int decisions = 0;
         Guid rejectedProtocol = Guid.NewGuid();
+        Guid cancelledProtocol = Guid.NewGuid();
+        var rejection = new TaskCompletionSource<HandshakeDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiverCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int rejections = 0;
-        b.Manager.HandshakeRequested += (request, _) =>
+        b.Manager.HandshakeRequested += async (request, ct) =>
         {
             if (request.ProtocolId == rejectedProtocol)
             {
                 Interlocked.Increment(ref rejections);
-                return Task.FromResult(new HandshakeDecision(false, null, CancellationToken.None));
+                request.ConfirmPending?.Invoke();
+                return await rejection.Task.WaitAsync(ct);
+            }
+            if (request.ProtocolId == cancelledProtocol)
+            {
+                request.ConfirmPending?.Invoke();
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { receiverCancelled.TrySetResult(); }
             }
             Interlocked.Increment(ref decisions);
-            return Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
+            return new HandshakeDecision(true, 0, CancellationToken.None);
         };
         var senders = new[] { new Protocol(Guid.NewGuid(), false), new Protocol(Guid.NewGuid(), false) };
         var receivers = senders.Select(x => new Protocol(x.ProtocolId, true)).ToArray();
@@ -335,7 +383,8 @@ internal static class SessionRecoveryTests
         await stale.StartAsync();
         a.RegisterPeerMultiplexer(peer.Id, stale);
         Check(!stale.IsDisposed, "first application requests see an apparently connected but silent tunnel");
-        Task[] jobs = senders.Select(x => a.InitQuicConnection(x.ProtocolId, peer, cancellationToken: deadline.Token)).ToArray();
+        var automaticPending = new ConcurrentQueue<bool>();
+        Task[] jobs = senders.Select(x => a.InitQuicConnection(x.ProtocolId, peer, 0, deadline.Token, automaticPending.Enqueue)).ToArray();
         try
         {
             var original = new Guid[2];
@@ -349,6 +398,7 @@ internal static class SessionRecoveryTests
                 await ExpectDatagram(receivers[i], 1, deadline.Token);
             }
             Check(decisions == 2, "initial sessions require separate explicit decisions");
+            Check(automaticPending.IsEmpty, "Immediate decisions were announced as waiting for user consent");
             if (address.Equals(IPAddress.IPv6Loopback))
             {
                 a.TryGetPeerMultiplexer(peer.Id, out var ipv6Mux);
@@ -360,14 +410,31 @@ internal static class SessionRecoveryTests
                 Check(pending.Requested, "a lost initial SessionResponse recovers even after a successful liveness reply");
             a.RegisterProtocol(new Protocol(rejectedProtocol, false));
             b.RegisterProtocol(new Protocol(rejectedProtocol, true));
+            var consentProgress = Channel.CreateUnbounded<bool>();
+            Task denied = a.InitQuicConnection(rejectedProtocol, peer, 0, deadline.Token, value => consentProgress.Writer.TryWrite(value));
+            Check(await consentProgress.Reader.ReadAsync(deadline.Token), "The requester must receive the remote pending confirmation before a decision");
+            rejection.SetResult(new HandshakeDecision(false, null, CancellationToken.None));
             try
             {
-                await a.InitQuicConnection(rejectedProtocol, peer, cancellationToken: deadline.Token);
+                await denied;
                 throw new Exception("Rejected initial session unexpectedly started.");
             }
             catch (SessionRejectedException) { }
+            Check(!await consentProgress.Reader.ReadAsync(deadline.Token), "Declining consent left the requester in the pending state");
             Check(rejections == 1 && !a.HasLogicalProtocolSession(peer.Id, rejectedProtocol),
                 "explicit rejection ends the first request without retrying or repeating consent");
+            a.RegisterProtocol(new Protocol(cancelledProtocol, false));
+            b.RegisterProtocol(new Protocol(cancelledProtocol, true));
+            using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+            {
+                Task cancelled = a.InitQuicConnection(cancelledProtocol, peer, 0, cancel.Token, value => consentProgress.Writer.TryWrite(value));
+                Check(await consentProgress.Reader.ReadAsync(deadline.Token), "A registered remote invitation was not confirmed");
+                cancel.Cancel();
+                try { await cancelled; throw new Exception("The cancelled invitation established a call."); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+                Check(!await consentProgress.Reader.ReadAsync(deadline.Token), "Cancelling did not clear the pending state");
+                await receiverCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3), deadline.Token);
+            }
             a.TryGetPeerMultiplexer(peer.Id, out var old);
             await old!.DisposeAsync();
             for (int i = 0; i < 2; i++)

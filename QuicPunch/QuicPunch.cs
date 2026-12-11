@@ -4,7 +4,6 @@ using QuicPunch.Helpers;
 using QuicPunch.PacketHandler;
 using QuicPunch.Security;
 using System.Buffers;
-using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
@@ -83,22 +82,25 @@ namespace QuicPunch
         // Human consent is independent of transport/heartbeat deadlines.
         public static readonly TimeSpan SessionConsentTimeout = TimeSpan.FromMinutes(3);
 
-        public async Task<bool> AuthorizeIncomingSessionAsync(PeerInfo peer, Guid protocolId, TransportType transport, CancellationToken ct)
+        public Task<bool> AuthorizeIncomingSessionAsync(PeerInfo peer, Guid protocolId, TransportType transport, CancellationToken ct) =>
+            AuthorizeIncomingSessionAsync(peer, protocolId, transport, ct, null);
+
+        private async Task<bool> AuthorizeIncomingSessionAsync(PeerInfo peer, Guid protocolId, TransportType transport, CancellationToken ct, Action? confirmPending)
         {
-            if (!IsTrustedPeer(peer) || !peer.TryGetCertificateHash(out var certHash)) return false;
+            if (!CanAccessApplicationProtocol(peer, protocolId, transport) || !peer.TryGetCertificateHash(out var certHash)) return false;
             if (ProtocolHandlers.TryGetValue(protocolId, out var policyHandler) && policyHandler.IncomingSessionPolicy(peer) == false) return false;
             foreach (Action<PeerInfo, Guid> observer in OnIncomingSessionRequested?.GetInvocationList() ?? [])
                 try { observer(peer, protocolId); } catch (Exception ex) { QuicPunchLog.Info("[SESSION] Incoming observer failed: " + ex.Message); }
             if (HasAutomaticProtocolPermission(peer, protocolId)) return true;
             var endpoint = peer.ActiveEndPoint ?? new IPEndPoint(IPAddress.Loopback, 0);
-            var request = new HandshakeRequest(Guid.NewGuid(), protocolId, endpoint, peer.Id, certHash, transport);
+            var request = new HandshakeRequest(Guid.NewGuid(), protocolId, endpoint, peer.Id, certHash, transport) { ConfirmPending = confirmPending };
             var decision = await Manager.WaitForDecisionAsync(request, SessionConsentTimeout, true, ct).ConfigureAwait(false);
             return decision.Accepted;
         }
 
         internal bool HasAutomaticProtocolPermission(PeerInfo peer, Guid protocolId)
         {
-            if (!IsTrustedPeer(peer) || !peer.TryGetCertificateHash(out var hash)) return false;
+            if (!CanAccessApplicationProtocol(peer, protocolId, peer.ActiveTransport) || !peer.TryGetCertificateHash(out var hash)) return false;
             if (ProtocolHandlers.TryGetValue(protocolId, out var handler))
             {
                 if (handler.IncomingSessionPolicy(peer) is bool automatic) return automatic;
@@ -130,7 +132,11 @@ namespace QuicPunch
 
         public readonly ConcurrentDictionary<Guid, IProtocolHandler> ProtocolHandlers = new();
 
-        public bool EnableUpnp { get; set; } = true;
+        public bool EnableUpnp
+        {
+            get => PortMappingMode != RouterPortMappingMode.Disabled;
+            set => PortMappingMode = value ? RouterPortMappingMode.Automatic : RouterPortMappingMode.Disabled;
+        }
         public bool IsUpnpMapped { get; private set; }
         public string? ActivePortMappingProtocol { get; private set; }
         public PortMappingCoordinator? PortCoordinator => _controlMapping?.Mapper;
@@ -139,9 +145,9 @@ namespace QuicPunch
 
         private int LocalPort;
 
-        private void ResetNatMapping()
+        private void ResetNatMapping(bool resetStun = true)
         {
-            NatCoordinator.ResetMapping();
+            if (resetStun) NatCoordinator.ResetMapping();
             if (CurrentPeer != null)
             {
                 CurrentPeer.PortArray = LocalDiscoveryPort > 0 ? [(ushort)LocalDiscoveryPort] : Array.Empty<ushort>();
@@ -180,6 +186,12 @@ namespace QuicPunch
         }
 
         public QuicPunch(CancellationToken cancellationToken = default, byte[]? discoveryId = null, byte[]? connectionPassword = null, int listeningPort = 0, string? appDataPath = null)
+            : this(cancellationToken, false, discoveryId, connectionPassword, listeningPort, appDataPath)
+        {
+        }
+
+        internal QuicPunch(CancellationToken cancellationToken, bool updateIpReputationOnlyWithWan, byte[]? discoveryId = null,
+            byte[]? connectionPassword = null, int listeningPort = 0, string? appDataPath = null)
         {
             if (!MsQuicNativeLoader.IsCustomLibraryLoaded && !OperatingSystem.IsAndroid())
             {
@@ -224,6 +236,7 @@ namespace QuicPunch
 
             NatCoordinator = new NatPinCoordinator();
             NatCoordinator.MappingChanged += OnNatMappingChanged;
+            NatCoordinator.TranslateTarget = TranslateWanTarget;
             NatCoordinator.OnStunRefreshRequested = (force, token) => RefreshStunEndpointsAsync(force, token);
 
             LocalPort = listeningPort == 0 ? Utilities.GetDeterministicPortFromCertHash(CertManager.CertPublicHash) : listeningPort;
@@ -241,12 +254,13 @@ namespace QuicPunch
                 NetworkType = NetworkType.Tor
             };
 
+            _updateIpReputationOnlyWithWan = updateIpReputationOnlyWithWan;
             ReputationFilter = new IpReputationFilter(
                 level: 2,
                 cacheFilePath: Path.Combine(NodeAppDataPath, "ipsum.cache"),
                 autoUpdateInterval: TimeSpan.FromHours(24),
                 autoLoadCache: true,
-                autoStart: true);
+                autoStart: !updateIpReputationOnlyWithWan);
         }
 
         public PeerInfo TorCurrentPeer { get; private set; } = null!;
@@ -294,7 +308,7 @@ namespace QuicPunch
                 {
                     try
                     {
-                        await udp.SendAsync(payload, ipEp).ConfigureAwait(false);
+                        await udp.SendAsync(payload, TranslateWanTarget(ipEp)).ConfigureAwait(false);
                         break;
                     }
                     catch (SocketException ex) when (attempt < 2 && ex.SocketErrorCode is SocketError.AccessDenied or SocketError.NetworkUnreachable or SocketError.HostUnreachable)
@@ -394,6 +408,9 @@ namespace QuicPunch
         public PeerDiscoveryManager Discovery { get; }
         public NostrMailbox Mailbox { get; }
         public IMailboxStore MailboxStore { get; }
+        internal bool RunNostrMailbox { get; init; } = true;
+        internal Task StartMailboxRelaysAsync(CancellationToken token) =>
+            RunNostrMailbox ? Mailbox.StartAsync(Discovery.NostrRelays, token) : Task.CompletedTask;
 
         private const int MaxConcurrentDiscoveryInterrogations = 8;
         private readonly SemaphoreSlim _discoveryInterrogationSlots = new(MaxConcurrentDiscoveryInterrogations, MaxConcurrentDiscoveryInterrogations);
@@ -421,6 +438,11 @@ namespace QuicPunch
         X509Certificate2? IPeerDiscoveryContext.WanCertificate => CertManager?.PeerCertificate;
         X509Certificate2? IPeerDiscoveryContext.TorCertificate => TorCertManager?.PeerCertificate;
         string? IPeerDiscoveryContext.GetWanToken() => GetWanToken();
+        (string?, IPEndPoint[]) IPeerDiscoveryContext.GetWanAnnouncementSnapshot()
+        {
+            lock (_tokenCacheLock) return (GetWanToken(), CurrentPeer.WanCandidates ?? []);
+        }
+        string IPeerDiscoveryContext.WanAnnouncementRevisionPath => Path.Combine(NodeAppDataPath, "wan-announcement-revision");
         string? IPeerDiscoveryContext.GetTorToken() => GetTorToken();
         IWebProxy? IPeerDiscoveryContext.GetTorSocksProxy() => GetTorSocksProxy();
         PeerStore? IPeerDiscoveryContext.PeerStore => PeerStore;
@@ -429,8 +451,11 @@ namespace QuicPunch
         IReadOnlyList<ActiveInterrogationSession> IPeerDiscoveryContext.GetActiveInterrogations() => ActiveInterrogations.Values.ToList();
         void IPeerDiscoveryContext.CancelInterrogation(string sessionId) => CancelInterrogation(sessionId);
         Task IPeerDiscoveryContext.InterrogatePeerAsync(PeerInfo peer, CancellationToken cancellationToken) => PeerInterrogation(peer, cancellationToken);
+        Task IPeerDiscoveryContext.VerifyWanRouteAsync(PeerInfo peer, CancellationToken cancellationToken) =>
+            PeerInterrogationCore(peer, cancellationToken, ownsPeer: true, useDiscoveryBudget: true, verifyRoute: true);
         bool IPeerDiscoveryContext.QueueSavedPeerReconnect(PeerInfo peer, bool restartProbe) => QueueSavedPeerReconnect(peer, restartProbe);
         Task IPeerDiscoveryContext.ConnectTorAsync(string onionAddress, int port, CancellationToken cancellationToken) => ConnectTorAsync(onionAddress, port, cancellationToken);
+        bool IPeerDiscoveryContext.CanAccessLocalNetwork => CanAccessLocalNetwork;
         byte[] IPeerDiscoveryContext.GenerateLanBeaconPayload() => PacketBuilder.GenerateHelloPayload(this, MessageType.Interrogation, true, lanBeacon: true);
         Task IPeerDiscoveryContext.ProcessIncomingLanPacketAsync(byte[] buffer, int length, EndPoint remoteEndPoint) =>
             ProcessIncomingPacketAsync(buffer, length, remoteEndPoint, TransportType.Wan, isLanDiscovery: true);
@@ -442,7 +467,7 @@ namespace QuicPunch
 
         #endregion
 
-        private IWebProxy? GetTorSocksProxy()
+        internal IWebProxy? GetTorSocksProxy()
         {
             int socksPort = TorManager?.SocksPort ?? 0;
             if (socksPort > 0)
@@ -452,7 +477,6 @@ namespace QuicPunch
             return null;
         }
 
-        private string? LastToken;
 
         public Task StartStunRequest() => StartStunRequest(_lifecycleGeneration, LifecycleToken);
 
@@ -499,14 +523,13 @@ namespace QuicPunch
                     {
                         foreach (var peer in AvailablePeers.Values)
                         {
-                            // If peer has an active QUIC multiplexer tunnel, use native QUIC transport ping & RTT measurement
+                            // The multiplexer owns its heartbeat. This loop only samples active tunnels.
                             bool hasActiveMux = TryGetPeerMultiplexer(peer.Id, out var mux) && mux != null && !mux.IsDisposed;
                             if (hasActiveMux)
                             {
-                                mux!.TrySendTransportPing();
                                 RefreshSavedConnectionEndpoint(peer);
                                 if (peer.LastPingResponseUtc is { } responseUtc) RecordAuthenticatedPeerActivity(peer, responseUtc);
-                                if (mux.TryGetTelemetry(out var qTelem))
+                                if (mux!.TryGetTelemetry(out var qTelem))
                                 {
                                     peer.LastTelemetry = qTelem;
                                     peer.Ping = TimeSpan.FromMilliseconds(Math.Max(0.1, Math.Round(qTelem.RttMs, 1)));
@@ -570,7 +593,7 @@ namespace QuicPunch
             try
             {
                 var stunEndpoints = await StunGatherer.GatherStunEndpoints(forceRefresh: force, ct: token).ConfigureAwait(false);
-                if (generation != 0 && !IsLifecycleWorkerCurrent(generation, token, expectedUdp))
+                if (token.IsCancellationRequested || (generation != 0 && !IsLifecycleWorkerCurrent(generation, token, expectedUdp)))
                     return false;
 
                 if (stunEndpoints.Count > 0)
@@ -589,11 +612,17 @@ namespace QuicPunch
             return false;
         }
 
-        public static readonly TimeSpan StunRetentionWindow = TimeSpan.FromSeconds(80);
+        public static readonly TimeSpan StunRetentionWindow = NatPinCoordinator.ObservationLifetime;
 
         public Dictionary<IPEndPoint, int> GetStunHitsSnapshot() => NatCoordinator.GetStunHitsSnapshot();
 
         private void OnNatMappingChanged(object? sender, NatMappingResult mapping)
+        {
+            lock (_tokenCacheLock)
+                UpdateNatAdvertisement(mapping);
+        }
+
+        private void UpdateNatAdvertisement(NatMappingResult mapping)
         {
             bool endpointsChanged = false;
             ushort localPreferredPort = LocalDiscoveryPort is > 0 and <= ushort.MaxValue
@@ -619,13 +648,23 @@ namespace QuicPunch
                 .OrderBy(a => a.AddressFamily).ThenBy(a => a.ToString(), StringComparer.Ordinal)
                 .ToArray();
 
-            if (allAddresses.Length > 0)
+            IPEndPoint[] observed = publicRouter is { ExternalIp: { } publicIp, ExternalPort: > 0 and <= 65535 }
+                ? [new IPEndPoint(publicIp, publicRouter.ExternalPort)]
+                : mapping.AggregatedHits.OrderByDescending(x => x.Value).Select(x => x.Key)
+                    .Where(x => allAddresses.Contains(x.Address)).Take(32).ToArray();
+            IPEndPoint[] exact = EndpointAddressCodec.NormalizeWanCandidates(observed.Concat(localIps
+                .Where(ip => localPreferredPort > 0 && !SimpleStunClient.IsBogonOrLocalhost(ip))
+                .Select(ip => new IPEndPoint(ip, localPreferredPort))));
+            if (!(CurrentPeer.WanCandidates ?? []).SequenceEqual(exact))
             {
-                if (CurrentPeer.Addresses == null || !CurrentPeer.Addresses.SequenceEqual(allAddresses))
-                {
-                    CurrentPeer.Addresses = allAddresses;
-                    endpointsChanged = true;
-                }
+                CurrentPeer.WanCandidates = exact;
+                endpointsChanged = true;
+            }
+
+            if (CurrentPeer.Addresses == null || !CurrentPeer.Addresses.SequenceEqual(allAddresses))
+            {
+                CurrentPeer.Addresses = allAddresses;
+                endpointsChanged = true;
             }
 
             // WAN advertisements describe externally reachable ports. The local
@@ -686,13 +725,8 @@ namespace QuicPunch
             if (endpointsChanged)
             {
                 InvalidateTokenCache();
-                var newToken = GetToken();
-                if (newToken != LastToken)
-                {
-                    LastToken = newToken;
-                    QuicPunchLog.Info($"New token generated: {newToken}");
-                    _ = Discovery.PublishNostrDiscoveryAsync(LifecycleToken);
-                }
+                QuicPunchLog.Info($"[WAN RECOVERY] Updated local advertisement ({exact.Length} public candidates).");
+                Discovery.QueueWanAnnouncement();
             }
         }
 
@@ -775,6 +809,8 @@ namespace QuicPunch
                 Addresses = sp.Addresses,
                 PortArray = sp.PortArray,
                 PreferredPort = sp.PreferredPort,
+                WanCandidates = sp.WanCandidates,
+                WanRouteRevision = sp.WanRouteRevision,
                 ConnectionFlags = new ConnectionFlags(sp.ConnectionFlags.RawValue),
                 EcdhPublicKey = sp.EcdhPublicKey,
                 OnionAddress = sp.OnionAddress
@@ -862,125 +898,22 @@ namespace QuicPunch
 
         internal const int MaxDiscoveredPeerCount = 2048;
         internal static readonly TimeSpan DiscoveredPeerTtl = TimeSpan.FromMinutes(10);
-        private readonly object _availablePeerAdmissionLock = new();
+        private readonly AvailablePeerRegistry _availablePeerRegistry = new();
 
-        public ConcurrentDictionary<Guid, PeerInfo> AvailablePeers { get; } = new();
+        public ConcurrentDictionary<Guid, PeerInfo> AvailablePeers => _availablePeerRegistry.AvailablePeers;
         public ExpectedPeerCertSet ExpectedPeerCerts => AccessController.ExpectedPeerCerts;
-        private readonly ConcurrentDictionary<string, Guid> _peersByCertHash = new();
 
-        internal bool TryGetPeerByCertHash(byte[] certHash, out PeerInfo? peer)
-        {
-            peer = null;
-            if (certHash == null || certHash.Length == 0) return false;
-            string key = Base64Url.EncodeToString(certHash);
-            if (_peersByCertHash.TryGetValue(key, out var peerId) && AvailablePeers.TryGetValue(peerId, out peer))
-            {
-                return true;
-            }
-            peer = AvailablePeers.Values.FirstOrDefault(p => p.TryGetCertificateHash(out var hash) && CryptographicOperations.FixedTimeEquals(hash, certHash));
-            if (peer != null)
-            {
-                _peersByCertHash[key] = peer.Id;
-                return true;
-            }
-            return false;
-        }
+        internal bool TryGetPeerByCertHash(byte[] certHash, out PeerInfo? peer) =>
+            _availablePeerRegistry.TryGetPeerByCertHash(certHash, out peer);
 
-        internal void IndexPeerCertHash(PeerInfo peer)
-        {
-            if (peer.TryGetCertificateHash(out var hash))
-            {
-                string key = Base64Url.EncodeToString(hash);
-                _peersByCertHash[key] = peer.Id;
-            }
-        }
+        internal bool TryAddAvailablePeer(Guid peerId, PeerInfo peer, int maxDiscoveredPeers = MaxDiscoveredPeerCount) =>
+            _availablePeerRegistry.TryAddAvailablePeer(peerId, peer, maxDiscoveredPeers, IsPeerProtectedFromDiscoveryPrune, RaisePeerDisconnected);
 
-        internal bool TryAddAvailablePeer(Guid peerId, PeerInfo peer, int maxDiscoveredPeers = MaxDiscoveredPeerCount)
-        {
-            lock (_availablePeerAdmissionLock)
-            {
-                if (AvailablePeers.ContainsKey(peerId))
-                    return false;
+        internal bool TryAdmitAuthenticatedPeer(PeerInfo peer) =>
+            _availablePeerRegistry.TryAdmitAuthenticatedPeer(peer, MaxDiscoveredPeerCount, IsPeerProtectedFromDiscoveryPrune, RaisePeerDisconnected);
 
-                if (!IsPeerProtectedFromDiscoveryPrune(peerId, peer))
-                {
-                    int limit = Math.Max(1, maxDiscoveredPeers);
-                    PruneDiscoveredPeersCore(DiscoveredPeerTtl, limit - 1);
-                    if (AvailablePeers.Count(kvp => !IsPeerProtectedFromDiscoveryPrune(kvp.Key, kvp.Value)) >= limit)
-                        return false;
-                }
-
-                bool added = AvailablePeers.TryAdd(peerId, peer);
-                if (added)
-                {
-                    IndexPeerCertHash(peer);
-                }
-                return added;
-            }
-        }
-
-        internal bool TryAdmitAuthenticatedPeer(PeerInfo peer)
-        {
-            if (!peer.HasCertificate || !peer.IsSessionReady)
-                throw new ArgumentException("An authenticated Hello session is required.", nameof(peer));
-
-            lock (_availablePeerAdmissionLock)
-            {
-                if (!AvailablePeers.TryGetValue(peer.Id, out var existing))
-                    return TryAddAvailablePeer(peer.Id, peer);
-                if (existing.HasCertificate)
-                    return false;
-
-                // Mailbox messages can create a saved identity before its UDP Hello.
-                // Replace that placeholder only after validating the full Hello and
-                // deriving its session. Keep the registered mailbox identity.
-                peer.NostrPubKey ??= existing.NostrPubKey;
-                if (!AvailablePeers.TryUpdate(peer.Id, peer, existing))
-                    return false;
-                IndexPeerCertHash(peer);
-                if (ReferenceEquals(existing.TorChannel, peer.TorChannel)) existing.TorChannel = null;
-                existing.Dispose();
-                return true;
-            }
-        }
-
-        internal int PruneDiscoveredPeers(TimeSpan? ttl = null, int maxDiscoveredPeers = MaxDiscoveredPeerCount)
-        {
-            lock (_availablePeerAdmissionLock)
-            {
-                return PruneDiscoveredPeersCore(ttl ?? DiscoveredPeerTtl, Math.Max(0, maxDiscoveredPeers));
-            }
-        }
-
-        private int PruneDiscoveredPeersCore(TimeSpan ttl, int maxDiscoveredPeers)
-        {
-            var removable = AvailablePeers
-                .Where(kvp => !IsPeerProtectedFromDiscoveryPrune(kvp.Key, kvp.Value))
-                .OrderBy(kvp => kvp.Value.LastActivityTimestampMonotonic)
-                .ToList();
-
-            int removed = 0;
-            foreach (var kvp in removable.ToArray())
-            {
-                if (Stopwatch.GetElapsedTime(kvp.Value.LastActivityTimestampMonotonic) <= ttl)
-                    continue;
-                if (RemoveDiscoveredPeer(kvp.Key, kvp.Value))
-                {
-                    removable.Remove(kvp);
-                    removed++;
-                }
-            }
-
-            while (removable.Count > maxDiscoveredPeers)
-            {
-                var oldest = removable[0];
-                removable.RemoveAt(0);
-                if (RemoveDiscoveredPeer(oldest.Key, oldest.Value))
-                    removed++;
-            }
-
-            return removed;
-        }
+        internal int PruneDiscoveredPeers(TimeSpan? ttl = null, int maxDiscoveredPeers = MaxDiscoveredPeerCount) =>
+            _availablePeerRegistry.PruneDiscoveredPeers(ttl ?? DiscoveredPeerTtl, maxDiscoveredPeers, IsPeerProtectedFromDiscoveryPrune, RaisePeerDisconnected);
 
         private bool IsPeerProtectedFromDiscoveryPrune(Guid peerId, PeerInfo peer)
         {
@@ -1004,21 +937,6 @@ namespace QuicPunch
             return IncomingHandshakeSessions.Values.Any(session => session.PeerId == peerId && session.State == HandshakeSessionState.Pending);
         }
 
-        private bool RemoveDiscoveredPeer(Guid peerId, PeerInfo expectedPeer)
-        {
-            var pair = new KeyValuePair<Guid, PeerInfo>(peerId, expectedPeer);
-            if (!((ICollection<KeyValuePair<Guid, PeerInfo>>)AvailablePeers).Remove(pair))
-                return false;
-
-            if (expectedPeer.TryGetCertificateHash(out var hash))
-            {
-                _peersByCertHash.TryRemove(Base64Url.EncodeToString(hash), out _);
-            }
-
-            try { expectedPeer.Dispose(); } catch { }
-            RaisePeerDisconnected(expectedPeer);
-            return true;
-        }
         public event Action<PeerInfo>? OnPeerDisconnected;
         internal void RaisePeerDisconnected(PeerInfo peer) => OnPeerDisconnected?.Invoke(peer);
 
@@ -1030,17 +948,13 @@ namespace QuicPunch
         public void DisconnectPeer(Guid peerId)
         {
             EnsureStarted();
-            if (AvailablePeers.TryRemove(peerId, out var peer))
+            if (_availablePeerRegistry.TryRemove(peerId, out var peer))
             {
-                if (peer.TryGetCertificateHash(out var hash))
-                {
-                    _peersByCertHash.TryRemove(Base64Url.EncodeToString(hash), out _);
-                }
 
                 if (peer.ActiveEndPoint != null || peer.TorChannel != null)
                 {
-                    byte[] packet = BuildDisconnectPacket(peer.ActiveTransport);
-                    _ = SendToPeerAsync(peer, packet, peer.ActiveTransport);
+                    var transport = peer.ActiveTransport;
+                    _ = NotifyPeerDisconnectedAsync(peer, BuildDisconnectPacket(transport), transport);
                 }
 
                 CancelMatchingInterrogations(peer);
@@ -1057,15 +971,28 @@ namespace QuicPunch
             }
         }
 
+        private async Task NotifyPeerDisconnectedAsync(PeerInfo peer, byte[] packet, TransportType transport)
+        {
+            try
+            {
+                await SendToPeerAsync(peer, packet, transport).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException ||
+                ex is InvalidOperationException && !IsStarted)
+            {
+                QuicPunchLog.Info($"[DISCONNECT] Could not notify peer over {transport}: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                QuicPunchLog.Error($"[DISCONNECT] Unexpected failure notifying peer over {transport}", ex);
+            }
+        }
+
         public bool RemovePeer(Guid peerId)
         {
             EnsureStarted();
-            if (AvailablePeers.TryRemove(peerId, out var peer))
+            if (_availablePeerRegistry.TryRemove(peerId, out var peer))
             {
-                if (peer.TryGetCertificateHash(out var hash))
-                {
-                    _peersByCertHash.TryRemove(Base64Url.EncodeToString(hash), out _);
-                }
 
                 CancelMatchingInterrogations(peer);
 
@@ -1092,8 +1019,12 @@ namespace QuicPunch
             bool? IncomingSessionPolicy(PeerInfo peer) => null;
             /// <summary>When true, a null policy asks locally instead of inheriting stored automatic grants.</summary>
             bool UsesOwnSessionPermissions => false;
+            /// <summary>Grants access only to this handler using an independently verified application membership.</summary>
+            bool GrantsScopedAccess(PeerInfo peer, TransportType transport) => false;
             /// <summary>Whether this host can start the protocol's resources; this does not grant session consent.</summary>
             bool CanStartSession => true;
+            /// <summary>Resolve simultaneous opens to one session on the shared transport.</summary>
+            bool SingleSessionPerPeer => false;
             /// <summary>Allows re-entering HandleAsync with the same logical SessionId after transport loss.
             /// The handler must restore its application state/checkpoints; raw bytes are never replayed.</summary>
             bool SupportsSessionRecovery => false;
@@ -1221,56 +1152,8 @@ namespace QuicPunch
             });
         }
 
-        public PeerInfo ResolveOrCreatePeerByNostrPubKey(string senderPubKey, string? senderName = null)
-        {
-            lock (_availablePeerAdmissionLock)
-            {
-                var peer = AvailablePeers.Values.FirstOrDefault(p =>
-                    !string.IsNullOrWhiteSpace(p.NostrPubKey) &&
-                    string.Equals(p.NostrPubKey, senderPubKey, StringComparison.OrdinalIgnoreCase));
-
-                if (peer != null) return peer;
-
-                if (PeerStore != null && PeerStore.TryGetByNostrPubKey(senderPubKey, out var savedPeer) && savedPeer != null)
-                {
-                    if (savedPeer.CertHash is { Length: 32 } && TryGetPeerByCertHash(savedPeer.CertHash, out var authenticated) && authenticated != null)
-                    {
-                        authenticated.NostrPubKey = savedPeer.NostrPubKey ?? senderPubKey;
-                        return authenticated;
-                    }
-                    peer = new PeerInfo();
-                    if (savedPeer.CertHash != null && savedPeer.CertHash.Length == 32)
-                    {
-                        peer.SetCertificateHash(savedPeer.CertHash);
-                    }
-                    if (savedPeer.EcdhPublicKey != null)
-                    {
-                        peer.SetECDHPublicKey(savedPeer.EcdhPublicKey);
-                    }
-                    peer.Name = savedPeer.Name ?? senderName ?? (senderPubKey.Length >= 8 ? senderPubKey[..8] : senderPubKey);
-                    peer.NostrPubKey = savedPeer.NostrPubKey ?? senderPubKey;
-                    peer.Addresses = savedPeer.Addresses ?? Array.Empty<IPAddress>();
-                    peer.PortArray = (ushort[])savedPeer.PortArray.Clone();
-                    peer.PreferredPort = savedPeer.PreferredPort;
-                    peer.ConnectionFlags = new ConnectionFlags(savedPeer.ConnectionFlags.RawValue);
-                    peer.OnionAddress = savedPeer.OnionAddress;
-                    peer.NetworkType = savedPeer.NetworkType;
-
-                    AvailablePeers.TryAdd(peer.Id, peer);
-                    return peer;
-                }
-
-                peer = new PeerInfo
-                {
-                    Name = !string.IsNullOrWhiteSpace(senderName) ? senderName : (senderPubKey.Length >= 8 ? senderPubKey[..8] : senderPubKey),
-                    NostrPubKey = senderPubKey,
-                    Addresses = Array.Empty<IPAddress>(),
-                    PortArray = Array.Empty<ushort>()
-                };
-                AvailablePeers.TryAdd(peer.Id, peer);
-                return peer;
-            }
-        }
+        public PeerInfo ResolveOrCreatePeerByNostrPubKey(string senderPubKey, string? senderName = null) =>
+            _availablePeerRegistry.ResolveOrCreatePeerByNostrPubKey(PeerStore, senderPubKey, senderName);
 
         private sealed class MailboxChannel : IMailboxChannel
         {
@@ -1583,7 +1466,7 @@ namespace QuicPunch
 
         public async Task<bool> RegisterProtocolSessionAsync(Guid peerId, Guid protocolId, QuicConnection connection, Stream stream, long generation = 0)
         {
-            if (!AvailablePeers.TryGetValue(peerId, out var applicationPeer) || !IsTrustedPeer(applicationPeer))
+            if (!AvailablePeers.TryGetValue(peerId, out var applicationPeer) || !CanAccessApplicationProtocol(applicationPeer, protocolId, connection.TransportType))
             {
                 QuicPunchLog.Info($"[SESSION REGISTRATION REJECTED] Peer {peerId} is not trusted for application protocols.");
                 try { await stream.DisposeAsync().ConfigureAwait(false); } catch { }
@@ -1688,6 +1571,8 @@ namespace QuicPunch
             public Guid ConnectionGuid { get; }
             public CancellationTokenSource Cts { get; }
             public volatile bool IsYielded;
+            internal IPEndPoint? WanControlEndPoint { get; init; }
+            internal volatile bool ControlRouteChanged;
             public TaskCompletionSource<(HandshakeDecision decision, Guid connectionGuid)> DecisionTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public OutboundNegotiation(Guid connectionGuid, CancellationTokenSource cts)
@@ -1993,6 +1878,7 @@ namespace QuicPunch
             public long CreatedTimestampMonotonic { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
             public IPEndPoint? TargetEndPoint { get; }
             public byte[]? ExpectedCertHash { get; }
+            public string? RouteProbeId { get; }
             private PeerInfo? _entropySnapshot;
 
             public PendingChallenge(
@@ -2000,11 +1886,13 @@ namespace QuicPunch
                 IPEndPoint? targetEndPoint = null,
                 byte[]? localSessionNonce = null,
                 ECDiffieHellman? localEphemeralEcdh = null,
-                byte[]? expectedCertHash = null)
+                byte[]? expectedCertHash = null,
+                string? routeProbeId = null)
             {
                 Nonce = nonce;
                 TargetEndPoint = targetEndPoint;
                 ExpectedCertHash = expectedCertHash == null ? null : (byte[])expectedCertHash.Clone();
+                RouteProbeId = routeProbeId;
 
                 if (localSessionNonce is { Length: 32 } && localEphemeralEcdh != null)
                 {
@@ -2036,11 +1924,12 @@ namespace QuicPunch
             IPEndPoint? target = null,
             byte[]? localSessionNonce = null,
             ECDiffieHellman? localEphemeralEcdh = null,
-            byte[]? expectedCertHash = null)
+            byte[]? expectedCertHash = null,
+            string? routeProbeId = null)
         {
             var nonce = RandomNumberGenerator.GetBytes(24);
             var key = Convert.ToBase64String(nonce);
-            _pendingChallenges[key] = new PendingChallenge(nonce, target, localSessionNonce, localEphemeralEcdh, expectedCertHash);
+            _pendingChallenges[key] = new PendingChallenge(nonce, target, localSessionNonce, localEphemeralEcdh, expectedCertHash, routeProbeId);
             return nonce;
         }
 
@@ -2179,29 +2068,57 @@ namespace QuicPunch
             _receivedQuicReady.TryRemove(connectionGuid, out _);
         }
 
-        public async Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport = TransportType.Wan)
+        public Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport = TransportType.Wan) =>
+            SendQuicReadyAsync(peer, connectionGuid, listeningPort, transport, LifecycleToken);
+
+        internal async Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport, CancellationToken token)
         {
             if (!peer.HasCertificate || !peer.IsSessionReady) throw new InvalidOperationException("Peer identity must be authenticated before preparing QUIC.");
-            byte[] packet = PacketBuilder.BuildQuicReadyPacket(this, connectionGuid, listeningPort, transport);
-            IReadOnlyList<IPEndPoint> targets = QuicPunchConnection.BuildProbeTargets(peer, null, 0);
-            foreach (IPEndPoint target in targets)
+            token.ThrowIfCancellationRequested();
+            IPEndPoint? proofRoute = peer.ActiveEndPoint;
+            LanClock? clock = transport == TransportType.Wan && proofRoute != null ? ReadLanClock(peer, proofRoute) : null;
+            long? timestamp = clock == null ? null : clock.RemoteTicks + Stopwatch.GetElapsedTime(clock.ReceivedAt).Ticks;
+            byte[] packet = PacketBuilder.BuildQuicReadyPacket(this, connectionGuid, listeningPort, transport, timestamp);
+            IReadOnlyList<IPEndPoint> targets = clock != null ? [proofRoute!] : QuicPunchConnection.BuildProbeTargets(peer, null, 0);
+
+            if (transport == TransportType.Tor)
             {
-                await SendResponseAsync(packet, target, transport, peer.TorChannel).ConfigureAwait(false);
+                foreach (IPEndPoint target in targets)
+                    await SendResponseAsync(packet, target, transport, peer.TorChannel).ConfigureAwait(false);
+                return;
             }
 
-            if (transport == TransportType.Wan)
+            // The client can connect on the punched data path even if no control datagram arrives.
+            bool loggedSocketFailure = false;
+            foreach (IPEndPoint target in targets)
+                await TrySendReadyAsync(target).ConfigureAwait(false);
+
+            for (int i = 0; i < 3 && IsWanStarted; i++)
             {
-                _ = Task.Run(async () =>
+                await Task.Delay(25, token).ConfigureAwait(false);
+                if (peer.ActiveEndPoint is { } current && (clock == null || current.Equals(proofRoute)))
+                    await TrySendReadyAsync(current).ConfigureAwait(false);
+            }
+
+            async Task TrySendReadyAsync(IPEndPoint target)
+            {
+                token.ThrowIfCancellationRequested();
+                if (udp is not { } socket || !IsStarted) return;
+
+                var destination = TranslateWanTarget(target);
+                try
                 {
-                    for (int i = 0; i < 3; i++)
+                    await socket.SendAsync(packet.AsMemory(), destination, token).ConfigureAwait(false);
+                }
+                catch (SocketException ex)
+                {
+                    if (!loggedSocketFailure)
                     {
-                        await Task.Delay(25).ConfigureAwait(false);
-                        if (peer.ActiveEndPoint != null)
-                        {
-                            await SendResponseAsync(packet, peer.ActiveEndPoint, transport, peer.TorChannel).ConfigureAwait(false);
-                        }
+                        loggedSocketFailure = true;
+                        QuicPunchLog.Info($"[QUIC READY] UDP control send ({destination.AddressFamily}) failed with {ex.SocketErrorCode} ({ex.NativeErrorCode}).");
                     }
-                });
+                }
+                catch (ObjectDisposedException) when (!ReferenceEquals(socket, udp)) { /* Control socket was replaced or stopped. */ }
             }
         }
 
@@ -2279,7 +2196,10 @@ namespace QuicPunch
 
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationSource.Token, cancellationToken, TransportLifetime(transport));
             var negotiationKey = (peer.Id, protocolHandler);
-            var outbound = new OutboundNegotiation(connectionGuid, linkedCts);
+            var outbound = new OutboundNegotiation(connectionGuid, linkedCts)
+            {
+                WanControlEndPoint = transport == TransportType.Wan ? peer.ActiveEndPoint : null
+            };
 
             while (true)
             {
@@ -2313,8 +2233,11 @@ namespace QuicPunch
                     candidates = prepared.Candidates;
                 }
                 linkedCts.Token.ThrowIfCancellationRequested();
-                var payload = GenerateHandshakePayload(HandShakeType.Request, localPort, protocolHandler, connectionGuid, candidates, transport);
-                var epForRequest = peer.ActiveEndPoint ?? new IPEndPoint(IPAddress.Loopback, 0);
+                if (outbound.WanControlEndPoint != null && !outbound.WanControlEndPoint.Equals(peer.ActiveEndPoint))
+                    throw new WanControlRouteChangedException();
+                var payload = GenerateHandshakePayload(HandShakeType.Request, localPort, protocolHandler, connectionGuid, candidates, transport,
+                    GetControlTimestamp(transport, peer, outbound.WanControlEndPoint));
+                var epForRequest = outbound.WanControlEndPoint ?? peer.ActiveEndPoint ?? new IPEndPoint(IPAddress.Loopback, 0);
                 var decisionTask = _manager.WaitForDecisionAsync(new HandshakeRequest(connectionGuid, protocolHandler, epForRequest, peer.Id, peer.CertHash, transport), TimeSpan.FromSeconds(25), false, linkedCts.Token);
                 int attempts = 0;
 
@@ -2326,7 +2249,8 @@ namespace QuicPunch
                     }
                     else if (udp != null)
                     {
-                        _ = udp.BigSendAsync(payload, peer);
+                        _ = udp.BigSendAsync(payload, peer, cancellationToken: linkedCts.Token,
+                            translate: TranslateWanTarget, pinnedEndPoint: outbound.WanControlEndPoint);
                     }
 
                     int intervalMs = attempts++ < 5 ? 150 : 500;
@@ -2334,6 +2258,8 @@ namespace QuicPunch
                 }
 
                 var decision = await decisionTask.ConfigureAwait(false);
+                if (outbound.ControlRouteChanged && !outbound.IsYielded)
+                    throw new WanControlRouteChangedException();
 
                 if (!decision.Accepted)
                 {
@@ -2365,6 +2291,12 @@ namespace QuicPunch
                 outbound.DecisionTcs.TrySetResult(yieldedResult);
                 return yieldedResult;
             }
+            catch (OperationCanceledException) when (outbound.ControlRouteChanged && !cancellationToken.IsCancellationRequested && !LifecycleToken.IsCancellationRequested)
+            {
+                var changed = new WanControlRouteChangedException();
+                outbound.DecisionTcs.TrySetException(changed);
+                throw changed;
+            }
             catch (Exception ex)
             {
                 outbound.DecisionTcs.TrySetException(ex);
@@ -2376,7 +2308,8 @@ namespace QuicPunch
             }
         }
         internal async Task<(UdpClient Socket, ushort BoundPort, List<CandidateEndpoint> Candidates)> CreateBoundSocketAndGatherCandidatesAsync(
-            ushort localPort, string? logLabel = null, CancellationToken cancellationToken = default)
+            ushort localPort, string? logLabel = null, CancellationToken cancellationToken = default,
+            IPEndPoint? authenticatedControl = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var nudp = EndpointAddressCodec.CreateUdpClient();
@@ -2395,11 +2328,22 @@ namespace QuicPunch
                 ushort boundPort = (ushort)((IPEndPoint)nudp.Client.LocalEndPoint!).Port;
 
                 cancellationToken.ThrowIfCancellationRequested();
-                var gatherTask = SimpleStunClient.GatherCandidatesAsync(nudp, boundPort, StunServerEndpoints, TimeSpan.FromMilliseconds(1000), cancellationToken);
-                var mappingTask = MapTunnelAsync(boundPort, cancellationToken);
-                await Task.WhenAll(gatherTask, mappingTask).ConfigureAwait(false);
-                var candidates = gatherTask.Result;
-                var mapped = mappingTask.Result;
+                // The signed handshake already carries the bound port and the peer
+                // knows our address from the authenticated control path.
+                if (authenticatedControl != null && Discovery.IsOnLocalLink(authenticatedControl.Address))
+                    return (nudp, boundPort, []);
+
+                var gatherTask = SimpleStunClient.GatherCandidatesAsync(nudp, boundPort, StunServerEndpoints, TimeSpan.FromMilliseconds(1000), cancellationToken, TranslateWanTarget);
+                using var mappingBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                mappingBudget.CancelAfter(TimeSpan.FromSeconds(1));
+                var mappingTask = MapTunnelAsync(boundPort, mappingBudget.Token);
+                var candidates = await gatherTask.ConfigureAwait(false);
+                // A live STUN candidate can proceed immediately. Give the router
+                // the remaining collection budget only when STUN found no route.
+                if (!mappingTask.IsCompleted && candidates.Any(candidate => candidate.Type == CandidateType.ServerReflexive))
+                    mappingBudget.Cancel();
+                var mapped = await mappingTask.ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (mapped is { Success: true, ExternalIp: not null, ExternalPort: > 0 and <= 65535 })
                 {
                     var endpoint = new IPEndPoint(mapped.ExternalIp, mapped.ExternalPort);
@@ -2420,7 +2364,13 @@ namespace QuicPunch
             }
         }
 
-        private void EnsureApplicationPeerAllowed(PeerInfo peer) => AccessController.EnsureAllowedForApplication(peer);
+        internal bool CanAccessApplicationProtocol(PeerInfo peer, Guid protocol, TransportType transport)
+        {
+            if (!peer.TryGetCertificateHash(out var hash) || hash == null) return false;
+            if (IsTrustedPeer(peer)) return true;
+            return peer.HasCertificate && !AccessController.IsExplicitlyDenied(hash) &&
+                ProtocolHandlers.TryGetValue(protocol, out var handler) && handler.GrantsScopedAccess(peer, transport);
+        }
 
         private readonly ConcurrentDictionary<Guid, Task<Multiplexer.QuicPeerMultiplexer>> _connectingMultiplexers = new();
 
@@ -2478,9 +2428,29 @@ namespace QuicPunch
                 peer = await ResolveAuthenticatedPeerAsync(peer, cancellationToken).ConfigureAwait(false);
                 peer.LastQuicConnectionAttemptUtc = DateTime.UtcNow;
                 peer.LastQuicConnectionError = null;
-                var mux = await ConnectMultiplexerCoreAsync(peer, localPort, cancellationToken).ConfigureAwait(false);
-                myTcs!.TrySetResult(mux);
-                return mux;
+                for (int routeChanges = 0; ; routeChanges++)
+                {
+                    var previousRoute = peer.ActiveEndPoint;
+                    long previousNetwork = Volatile.Read(ref _networkGeneration);
+                    try
+                    {
+                        var mux = await ConnectMultiplexerCoreAsync(peer, localPort, cancellationToken).ConfigureAwait(false);
+                        myTcs!.TrySetResult(mux);
+                        return mux;
+                    }
+                    catch (WanControlRouteChangedException) when (routeChanges < 3)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        LifecycleToken.ThrowIfCancellationRequested();
+                    }
+                    catch (Exception ex) when (routeChanges < 3 && peer.ActiveTransport == TransportType.Wan &&
+                        ex is IOException or TimeoutException or OperationCanceledException or SocketException &&
+                        (!Equals(previousRoute, peer.ActiveEndPoint) || previousNetwork != Volatile.Read(ref _networkGeneration)))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        LifecycleToken.ThrowIfCancellationRequested();
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -2507,12 +2477,16 @@ namespace QuicPunch
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             try
             {
-                if (!ActiveInterrogations.Values.Any(s => PeerTargetsMatch(s.Peer, peer)))
+                var interrogation = ActiveInterrogations.Values.FirstOrDefault(s => PeerTargetsMatch(s.Peer, peer));
+                if (interrogation == null)
                     await PeerInterrogation(peer, timeout.Token).ConfigureAwait(false);
+                else
+                    interrogation.RequestImmediateProbe();
+
                 while (true)
                 {
                     known = ResolveAvailablePeer(peer);
-                    if (known != null && known.HasCertificate && known.ActiveEndPoint != null)
+                    if (known is { HasCertificate: true, IsSessionReady: true, ActiveEndPoint: not null })
                         return known;
                     await Task.Delay(25, timeout.Token).ConfigureAwait(false);
                 }
@@ -2573,11 +2547,13 @@ namespace QuicPunch
                     sessionAccessCheck: (p, id, ct) => AuthorizeIncomingSessionAsync(p, id, TransportType.Tor, ct),
                     sessionRegisteredCallback: (protoId, conn, str) => RegisterProtocolSessionAsync(peer.Id, protoId, conn, str, _lifecycleGeneration),
                     sessionUnregisteredCallback: (protoId, conn) => UnregisterProtocolSessionAsync(peer.Id, protoId, conn),
-                    recoveryAuthorization: AuthorizeRecoverableSessionAsync,
+                    recoveryConsent: AuthorizeRecoverableSessionAsync,
+                    cancelRecoverableConsent: CancelRecoverableConsent,
                     recoveryFinished: FinishRecoverableSession,
                     sessionStateChanged: RaiseSessionState,
                     transportOptions: PeerTransport,
-                    recoveryHandlerFinished: RecoveryHandlerFinished);
+                    recoveryHandlerFinished: RecoveryHandlerFinished,
+                    protocolAccessCheck: (p, id) => CanAccessApplicationProtocol(p, id, TransportType.Tor));
 
                 try
                 {
@@ -2600,7 +2576,8 @@ namespace QuicPunch
                 var (decision, connectionGuid) = await NegotiateConnection(Guid.Empty, peer, localPort, null, cancellationToken,
                     async preparationToken =>
                     {
-                        var gathered = await CreateBoundSocketAndGatherCandidatesAsync(localPort, $"[QUIC MULTIPLEXER] Candidates for connection with {peer.Name}", preparationToken).ConfigureAwait(false);
+                        var gathered = await CreateBoundSocketAndGatherCandidatesAsync(localPort,
+                            $"[QUIC MULTIPLEXER] Candidates for connection with {peer.Name}", preparationToken, peer.ActiveEndPoint).ConfigureAwait(false);
                         nudp = gathered.Socket;
                         return (gathered.BoundPort, gathered.Candidates);
                     }).ConfigureAwait(false);
@@ -2638,11 +2615,13 @@ namespace QuicPunch
                     initialControlStream: connection.Stream,
                     sessionRegisteredCallback: (protoId, conn, str) => RegisterProtocolSessionAsync(peer.Id, protoId, conn, str, _lifecycleGeneration),
                     sessionUnregisteredCallback: (protoId, conn) => UnregisterProtocolSessionAsync(peer.Id, protoId, conn),
-                    recoveryAuthorization: AuthorizeRecoverableSessionAsync,
+                    recoveryConsent: AuthorizeRecoverableSessionAsync,
+                    cancelRecoverableConsent: CancelRecoverableConsent,
                     recoveryFinished: FinishRecoverableSession,
                     sessionStateChanged: RaiseSessionState,
                     transportOptions: PeerTransport,
-                    recoveryHandlerFinished: RecoveryHandlerFinished);
+                    recoveryHandlerFinished: RecoveryHandlerFinished,
+                    protocolAccessCheck: (p, id) => CanAccessApplicationProtocol(p, id, TransportType.Wan));
 
                 await mux.StartAsync(linkedCts.Token).ConfigureAwait(false);
                 RegisterPeerMultiplexer(peer.Id, mux);
@@ -2655,10 +2634,16 @@ namespace QuicPunch
             }
         }
 
-        public async Task InitQuicConnection(Guid protocolHandler, PeerInfo peer, ushort localPort = 0, CancellationToken cancellationToken = default)
+        public Task InitQuicConnection(Guid protocolHandler, PeerInfo peer, ushort localPort = 0, CancellationToken cancellationToken = default) =>
+            InitQuicConnection(protocolHandler, peer, localPort, cancellationToken, null);
+
+        internal async Task InitQuicConnection(Guid protocolHandler, PeerInfo peer, ushort localPort, CancellationToken cancellationToken,
+            Action<bool>? pendingChanged, Action? established = null)
         {
             EnsureStarted();
-            EnsureApplicationPeerAllowed(peer);
+            ArgumentNullException.ThrowIfNull(peer);
+            if (!CanAccessApplicationProtocol(peer, protocolHandler, peer.ActiveTransport))
+                throw new InvalidOperationException("Peer must be trusted before starting application connections.");
             if (!ProtocolHandlers.TryGetValue(protocolHandler, out var handler))
             {
                 throw new KeyNotFoundException("Handler not found for protocol: " + nameof(protocolHandler));
@@ -2715,7 +2700,7 @@ namespace QuicPunch
             // 3. We are the flight initiator
             try
             {
-                await ExecuteInitQuicConnectionAsync(handler, peer, localPort, myTcs!, cancellationToken).ConfigureAwait(false);
+                await ExecuteInitQuicConnectionAsync(handler, peer, localPort, myTcs!, cancellationToken, pendingChanged, established).ConfigureAwait(false);
             }
             finally
             {
@@ -2725,14 +2710,16 @@ namespace QuicPunch
 
         private async Task ExecuteInitQuicConnectionAsync(
             IProtocolHandler handler, PeerInfo peer, ushort localPort,
-            TaskCompletionSource<object?> flightTcs, CancellationToken cancellationToken)
+            TaskCompletionSource<object?> flightTcs, CancellationToken cancellationToken, Action<bool>? pendingChanged, Action? established)
         {
-            try { await RunProtocolSessionAsync(handler, peer, localPort, flightTcs, cancellationToken).ConfigureAwait(false); }
+            try { await RunProtocolSessionAsync(handler, peer, localPort, flightTcs, cancellationToken, pendingChanged, established).ConfigureAwait(false); }
             catch (Exception ex) { flightTcs.TrySetException(ex); throw; }
         }
 
         public class ActiveInterrogationSession
         {
+            private readonly SemaphoreSlim _immediateProbe = new(0, 1);
+
             public string Id { get; } = Guid.NewGuid().ToString();
             public PeerInfo Peer { get; }
             public DateTime StartTime { get; } = DateTime.Now;
@@ -2740,13 +2727,27 @@ namespace QuicPunch
             public bool OwnsPeer { get; }
             public bool IsAutomaticContact { get; }
 
-            public ActiveInterrogationSession(PeerInfo peer, CancellationTokenSource cts, bool ownsPeer = false, bool automaticContact = false)
+            internal bool VerifyRoute { get; }
+
+            public ActiveInterrogationSession(PeerInfo peer, CancellationTokenSource cts, bool ownsPeer = false, bool automaticContact = false, bool verifyRoute = false)
             {
                 Peer = peer;
                 Cts = cts;
                 OwnsPeer = ownsPeer;
                 IsAutomaticContact = automaticContact;
+                VerifyRoute = verifyRoute;
             }
+
+            internal void RequestImmediateProbe()
+            {
+                lock (_immediateProbe)
+                {
+                    if (_immediateProbe.CurrentCount == 0) _immediateProbe.Release();
+                }
+            }
+
+            internal Task<bool> WaitForImmediateProbeAsync(int delayMs, CancellationToken token) =>
+                _immediateProbe.WaitAsync(delayMs, token);
         }
 
         public ConcurrentDictionary<string, ActiveInterrogationSession> ActiveInterrogations { get; } = new();
@@ -2784,10 +2785,11 @@ namespace QuicPunch
             return AvailablePeers.Values.FirstOrDefault(p => PeerTargetsMatch(p, candidate));
         }
 
-        internal void CancelMatchingInterrogations(PeerInfo peer)
+        internal void CancelMatchingInterrogations(PeerInfo peer, string? verifiedRouteProbe = null)
         {
             var keys = ActiveInterrogations
-                .Where(kv => PeerTargetsMatch(kv.Value.Peer, peer))
+                .Where(kv => PeerTargetsMatch(kv.Value.Peer, peer) &&
+                    (!kv.Value.VerifyRoute || kv.Key == verifiedRouteProbe))
                 .Select(kv => kv.Key)
                 .ToList();
 
@@ -2805,7 +2807,7 @@ namespace QuicPunch
             return PeerInterrogationCore(peer, cancellationToken, ownsPeer: true, useDiscoveryBudget: true);
         }
 
-        private async Task PeerInterrogationCore(PeerInfo peer, CancellationToken cancellationToken, bool ownsPeer, bool useDiscoveryBudget, bool automaticContact = false)
+        private async Task PeerInterrogationCore(PeerInfo peer, CancellationToken cancellationToken, bool ownsPeer, bool useDiscoveryBudget, bool automaticContact = false, bool verifyRoute = false)
         {
             if (peer == null)
                 throw new ArgumentNullException(nameof(peer));
@@ -2884,15 +2886,10 @@ namespace QuicPunch
             {
                 lcts = CancellationTokenSource.CreateLinkedTokenSource(CancellationSource.Token, cancellationToken);
                 if (!automaticContact) lcts.CancelAfter(TimeSpan.FromSeconds(useDiscoveryBudget ? 30 : 45));
-                var session = new ActiveInterrogationSession(peer, lcts, ownsPeer, automaticContact);
+                var session = new ActiveInterrogationSession(peer, lcts, ownsPeer, automaticContact, verifyRoute);
 
                 var existingKeys = ActiveInterrogations
-                    .Where(kv =>
-                        PeerTargetsMatch(kv.Value.Peer, peer) ||
-                        (kv.Value.Peer.Addresses != null && peer.Addresses != null && kv.Value.Peer.Addresses.Any(a => !IPAddress.IsLoopback(a) && peer.Addresses.Contains(a)) && Utilities.PortAdvertisementsOverlap(kv.Value.Peer.ConnectionFlags, kv.Value.Peer.PortArray, peer.ConnectionFlags, peer.PortArray)) ||
-                        (!string.IsNullOrEmpty(kv.Value.Peer.OnionAddress) && string.Equals(kv.Value.Peer.OnionAddress, peer.OnionAddress, StringComparison.OrdinalIgnoreCase)) ||
-                        (!string.IsNullOrWhiteSpace(kv.Value.Peer.Name) && !string.IsNullOrWhiteSpace(peer.Name) && kv.Value.Peer.Name != "Peer" && kv.Value.Peer.Name != "Saved Peer" && kv.Value.Peer.Name != "Discovered Peer" && string.Equals(kv.Value.Peer.Name, peer.Name, StringComparison.OrdinalIgnoreCase))
-                    )
+                    .Where(kv => MatchesInterrogation(kv.Value.Peer, peer))
                     .Select(kv => kv.Key).ToList();
                 foreach (var k in existingKeys)
                 {
@@ -2909,7 +2906,7 @@ namespace QuicPunch
                 {
                     try
                     {
-                        await SendLoopAsync(sendSocket, peer, sessionCts.Token).ConfigureAwait(false);
+                        await SendLoopAsync(sendSocket, session, sessionCts.Token).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -2937,6 +2934,15 @@ namespace QuicPunch
             }
         }
 
+        private static bool MatchesInterrogation(PeerInfo existing, PeerInfo peer)
+        {
+            if (PeerTargetsMatch(existing, peer)) return true;
+            if (existing.TryGetCertificateHash(out _) && peer.TryGetCertificateHash(out _)) return false;
+            return !string.IsNullOrWhiteSpace(existing.Name) && !string.IsNullOrWhiteSpace(peer.Name) &&
+                existing.Name is not ("Peer" or "Saved Peer" or "Discovered Peer") &&
+                string.Equals(existing.Name, peer.Name, StringComparison.OrdinalIgnoreCase);
+        }
+
         public Task ProcessIncomingPacketAsync(byte[] buffer, EndPoint remoteEndPoint, TransportType transport, TorQuicConnectionManager? torChannel = null, bool isLanDiscovery = false)
         {
             if (buffer == null) return Task.CompletedTask;
@@ -2962,6 +2968,10 @@ namespace QuicPunch
                 return;
 
             byte messageType = span[MagicHeader.Length];
+            if (isLanDiscovery && (messageType != (byte)MessageType.Interrogation ||
+                remoteEndPoint is not IPEndPoint beacon || !AllowLanControlPacket(beacon))) return;
+            if (messageType is (byte)MessageType.LanChallenge or (byte)MessageType.LanChallengeReply &&
+                (isLanDiscovery || transport != TransportType.Wan || remoteEndPoint is not IPEndPoint probe || !AllowLanControlPacket(probe))) return;
 
             using (MemoryStream ms = new MemoryStream(buffer, 0, length, writable: false))
             using (BinaryReader r = new BinaryReader(ms))
@@ -2972,6 +2982,8 @@ namespace QuicPunch
                 {
                     case (byte)MessageType.Interrogation:
                     case (byte)MessageType.Hello:
+                    case (byte)MessageType.LanChallenge:
+                    case (byte)MessageType.LanChallengeReply:
                         HelloHandler.HandleHello(this, r, udp, remoteEndPoint, buffer, messageType, transport, torChannel, isLanDiscovery);
                         break;
 
@@ -3174,11 +3186,12 @@ namespace QuicPunch
         internal byte[] BuildPingPacket(long timestamp, bool isResponse = false, TransportType transport = TransportType.Wan) =>
             PacketBuilder.BuildPingPacket(this, timestamp, isResponse, transport);
 
-        internal byte[] GenerateHandshakePayload(HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan) =>
-            PacketBuilder.GenerateHandshakePayload(this, type, port, protocolId, connectionGuid, candidates, transport);
+        internal byte[] GenerateHandshakePayload(HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null) =>
+            PacketBuilder.GenerateHandshakePayload(this, type, port, protocolId, connectionGuid, candidates, transport, timestamp);
 
-        private async Task SendLoopAsync(UdpClient udp, PeerInfo peer, CancellationToken token)
+        private async Task SendLoopAsync(UdpClient udp, ActiveInterrogationSession session, CancellationToken token)
         {
+            PeerInfo peer = session.Peer;
             int tries = 0;
             var schedule = new PortProbeSchedule();
             bool dynamicPorts = peer.ConnectionFlags.PortMode != PortMode.Single && IsTrustedPeer(peer);
@@ -3206,17 +3219,26 @@ namespace QuicPunch
                         }
                     }
 
-                    if (peerResponded && availablePeer!.ActiveEndPoint != null)
+                    if (session.VerifyRoute)
                     {
-                        var helloPayload = GenerateHelloPayload(MessageType.Hello, includePassword, targetPeer: availablePeer);
+                        // Keep the established session entropy when checking another address.
+                        var payload = PacketBuilder.GenerateHelloPayload(this, MessageType.Interrogation, true,
+                            targetPeer: availablePeer ?? peer, routeProbeId: session.Id);
+                        await udp.BigSendAsync(payload, peer, dynamicPorts ? schedule : null, token,
+                            tryAll: true, translate: TranslateWanTarget).ConfigureAwait(false);
+                    }
+                    else if (peerResponded && availablePeer!.ActiveEndPoint != null)
+                    {
                         // Keep the last authenticated path alive while probing the
                         // fresh rendezvous candidate. Identity is unchanged; only a
                         // signed Hello may promote a new endpoint.
-                        await udp.SendAsync(helloPayload, availablePeer.ActiveEndPoint).ConfigureAwait(false);
+                        var helloPayload = GenerateHelloPayload(MessageType.Hello, includePassword, targetPeer: availablePeer);
+                        await udp.SendAsync(helloPayload, TranslateWanTarget(availablePeer.ActiveEndPoint), token).ConfigureAwait(false);
 
                         if (hasFreshCandidate)
                         {
-                            await udp.BigSendAsync(helloPayload, peer, dynamicPorts ? schedule : null, token).ConfigureAwait(false);
+                            await udp.BigSendAsync(helloPayload, peer, dynamicPorts ? schedule : null, token,
+                                translate: TranslateWanTarget).ConfigureAwait(false);
                         }
 
                         if (!hasFreshCandidate && availablePeer.IsSessionReady)
@@ -3228,7 +3250,8 @@ namespace QuicPunch
                     else
                     {
                         var payload = GenerateHelloPayload(MessageType.Interrogation, true, targetPeer: peer);
-                        await udp.BigSendAsync(payload, peer, dynamicPorts ? schedule : null, token).ConfigureAwait(false);
+                        await udp.BigSendAsync(payload, peer, dynamicPorts ? schedule : null, token,
+                            translate: TranslateWanTarget).ConfigureAwait(false);
                     }
 
                     tries++;
@@ -3238,7 +3261,8 @@ namespace QuicPunch
 
                     QuicPunchLog.Info($"Send hello packet to {peer} that responded {peerResponded} at {PreciseTime.GetCorrectTime():HH:mm:ss.fff} time til next {TimeSpan.FromMilliseconds(delayMs).TotalSeconds:F1}s");
 
-                    await Task.Delay(delayMs, token);
+                    // An explicit connection can have a shorter deadline than the background retry delay.
+                    if (await session.WaitForImmediateProbeAsync(delayMs, token).ConfigureAwait(false)) tries = 0;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -3276,7 +3300,8 @@ namespace QuicPunch
                     return _cachedWanToken;
 
                 ushort[]? ports = CurrentPeer.PortArray;
-                if (ports is not { Length: > 0 } || ports.Any(port => port == 0))
+                if (ports is not { Length: > 0 } || ports.Any(port => port == 0) ||
+                    (CurrentPeer.Addresses.Length == 0 && Utilities.GetValidLocalIPAddresses().Count == 0))
                 {
                     QuicPunchLog.Info("[TOKEN] WAN endpoint is not ready; no token is available yet.");
                     return "";

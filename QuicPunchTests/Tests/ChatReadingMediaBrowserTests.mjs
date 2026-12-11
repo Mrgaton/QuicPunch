@@ -2,6 +2,7 @@ import {launchBrowser, startPreviewServer, closeBrowserFixture} from '../Fixture
 // Real browser against fixture HTTP responses: no real contacts, microphone or P2P.
 
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 const server = startPreviewServer([]);
 let browser;
 try {
@@ -62,6 +63,18 @@ try {
   assert.equal(await page.locator('#lightboxCloseBtn').evaluate(button=>button===document.activeElement),true);
   await page.keyboard.press('Escape');assert.equal(await page.locator('#chatLightbox').isVisible(),false);
   assert.equal(await imageButton.evaluate(img=>img===document.activeElement),true);
+  await page.waitForFunction(() => !history.state?.chatImage);
+  await page.setViewportSize({width:390,height:844});
+  await imageButton.click();
+  await page.goBack();
+  await page.locator('#chatLightbox').waitFor({state:'hidden'});
+  assert.equal(new URL(page.url()).searchParams.get('peer'), alice);
+  await page.goForward();
+  await page.locator('#chatLightbox[open]').waitFor();
+  assert.equal(await page.evaluate(() => QP.dismissChatImage()), true);
+  await page.waitForFunction(() => !history.state?.chatImage);
+  assert.equal(await page.locator('#chatLightbox:modal').count(), 0);
+  await page.setViewportSize({width:1440,height:900});
   // Keyboard focus can scroll to the image; return to the previous reading area.
   await page.locator('#messages').evaluate(box=>box.scrollTop=650);
   // Move while an older page is still loading: preserve the position at response
@@ -88,19 +101,37 @@ try {
   await page.waitForFunction(()=>!inChatSearchQuery&&chatAtBottom()&&!unreadChatMessages.has(selectedPeerId));
   // Connected peers with missing, partial or invalid presence stay explicitly
   // unknown, and never acquire a duplicate dot or a historical live indicator.
+  const aliceRow = page.locator(`#chatPeers [data-peer-id="${alice}"]`);
+  const aliceAvatar = aliceRow.locator('.ci-avatar');
   for(const presence of [null,{}, {IsAfk:false}, {isAfk:'false',acceptsNotifications:true}]){
     await page.evaluate(({id,value})=>{chatStatus.peers.find(peer=>peer.id===id).isQuicConnected=true;chatStatus.peerPresence={[id]:value};renderChat();},{id:alice,value:presence});
-    const presenceDot=page.locator(`#chatPeers [data-peer-id="${alice}"] .user-presence-dot`);
-    assert.equal(await presenceDot.count(),1);
-    assert.equal(await presenceDot.getAttribute('data-user-presence'),'unknown');
-    assert.match(await presenceDot.getAttribute('title'),/Estado desconocido/);
-    // The full-width identity banner contains the contact metadata, including
-    // presence. The certificate mark/avatar must remain independent of it.
-    assert.equal(await page.locator('#chatPeers .ci[data-user-presence], #chatPeers .ci-avatar[data-user-presence], #chatPeers .ci-avatar [data-user-presence]').count(),0,'Presence must not alter the certificate mark or avatar');
+    assert.equal(await aliceAvatar.getAttribute('data-user-presence'),'unknown');
+    assert.match(await aliceAvatar.getAttribute('title'),/Estado desconocido/);
+    assert.equal(await aliceAvatar.evaluate(avatar => getComputedStyle(avatar, '::after').content), '""');
+    assert.equal(await aliceRow.locator('[data-user-presence], .user-presence-dot').count(),1);
     assert.equal(await page.locator('#messages [data-user-presence]').count(),0);
   }
   await page.evaluate(id=>{chatStatus.peerPresence={[id]:{IsAfk:false,AcceptsNotifications:false}};renderChat();},alice);
-  assert.equal(await page.locator(`#chatPeers [data-peer-id="${alice}"] .user-presence-dot`).getAttribute('data-user-presence'),'dnd');
+  assert.equal(await aliceAvatar.getAttribute('data-user-presence'),'dnd');
+  const bobRow = page.locator(`#chatPeers [data-peer-id="${bob}"]`);
+  const bobAvatar = bobRow.locator('.ci-avatar');
+  for (const [connectionState, presenceState, label] of [
+    ['connecting', 'connecting', 'Conectando…'], ['disconnected', 'offline', 'Sin conexión']
+  ]) {
+    await page.evaluate(({id, connectionState}) => {
+      Object.assign(chatStatus.peers.find(peer => peer.id === id), {isQuicConnected:false, connectionState, discoveryAvailableUntilUtc:null});
+      renderChat();
+    }, {id:bob, connectionState});
+    assert.equal(await bobAvatar.getAttribute('data-user-presence'), presenceState);
+    const statusLabel = bobRow.locator('.dm-peer-meta').getByText(label, {exact:true});
+    assert.equal(await statusLabel.getAttribute('class'), presenceState === 'connecting' ? null : 'sr-only');
+    if (presenceState === 'connecting') {
+      assert.equal(await bobAvatar.evaluate(node => getComputedStyle(node, '::after').animationName), 'presence-connecting');
+      await page.emulateMedia({reducedMotion:'reduce'});
+      assert.equal(await bobAvatar.evaluate(node => getComputedStyle(node, '::after').animationName), 'none');
+      await page.emulateMedia({reducedMotion:'no-preference'});
+    }
+  }
   // Local names survive reload and do not overwrite the peer's shared name.
   await page.locator('#chatOptionsMenu summary').click();await page.locator('#chatAliasBtn').click();
   await page.locator('#chatAliasInput').fill('Ana · equipo de casa');await page.getByRole('button',{name:'Guardar nombre',exact:true}).click();
@@ -160,6 +191,62 @@ try {
   await page.screenshot({path:'.artifacts/interface-refinement-mobile.png',animations:'disabled'});
   await page.setViewportSize({width:1600,height:1000});
   await page.screenshot({path:'.artifacts/interface-refinement-desktop.png',animations:'disabled'});
+
+  const phone = await browser.newPage({viewport:{width:320,height:680}, isMobile:true, hasTouch:true});
+  phone.on('pageerror',error=>errors.push(error.message));
+  const csp = [...readFileSync(new URL('../../QuicNet.Shared/WebUi/WebUiServer.cs',import.meta.url),'utf8').matchAll(/resp.Headers\["Content-Security-Policy"\] = "([^"]+)"/g)].at(-1)[1];
+  await phone.route('**/chat.html?**',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({
+      response,
+      headers:{...response.headers(),'Content-Security-Policy':csp},
+      body:(await response.text()).replace('window.__qp_capabilities={"platform":"desktop"', 'window.__qp_capabilities={"platform":"android"')
+    });
+  });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64');
+  await phone.route('**/api/chat/save-image?**',async route=>{
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()['content-type'], 'image/png');
+    assert.equal(new URL(route.request().url()).searchParams.get('name'), 'Foto de Ana.png');
+    assert.deepEqual(route.request().postDataBuffer(), png);
+    await route.fulfill({json:{success:true}});
+  });
+  await phone.goto(url+'chat.html?peer='+alice);
+  await phone.waitForFunction(()=>typeof openLightbox==='function' && QP.capabilities?.platform==='android');
+  await phone.evaluate(()=>openLightbox('data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="#176b5b"/></svg>'),'Foto'));
+  const reset = phone.locator('#lightboxZoomReset');
+  await phone.locator('#lightboxZoomIn').click();
+  assert.equal(await reset.textContent(),'150%');
+  await reset.click();
+  const cdp = await phone.context().newCDPSession(phone);
+  const touch = (type,touchPoints) => cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+  await touch('touchStart',[{x:112,y:320,id:0},{x:208,y:320,id:1}]);
+  await touch('touchMove',[{x:55,y:320,id:0},{x:265,y:320,id:1}]);
+  await touch('touchEnd',[]);
+  assert.ok(parseInt(await reset.textContent(),10) > 180,'Two-finger pinch must zoom the photo');
+  const scrollBefore = await phone.locator('#lightboxStage').evaluate(stage=>stage.scrollLeft);
+  await touch('touchStart',[{x:180,y:320,id:0}]);
+  await touch('touchMove',[{x:90,y:320,id:0}]);
+  await touch('touchEnd',[]);
+  assert.ok(await phone.locator('#lightboxStage').evaluate(stage=>stage.scrollLeft)>scrollBefore,'Dragging must pan the zoomed photo');
+  await phone.evaluate(src=>openLightbox(src,'Foto de Ana.png'),'data:image/png;base64,'+png.toString('base64'));
+  assert.equal(await reset.textContent(),'100%');
+  await phone.getByRole('link',{name:'Guardar foto'}).click();
+  await phone.waitForFunction(()=>!document.getElementById('lightboxDownloadBtn').hasAttribute('aria-disabled'));
+  assert.equal(await phone.locator('#lightboxStatus').textContent(),'Foto guardada.');
+  await phone.route('**/api/chat/view-file?**',route=>route.fulfill({contentType:'image/png',body:png}));
+  await phone.route('**/api/chat/save-image?**',async route=>{
+    assert.equal(new URL(route.request().url()).searchParams.get('fileId'),alice);
+    assert.equal(route.request().postDataBuffer(),null,'Existing attachments should be copied directly by the app');
+    await route.fulfill({status:204});
+  });
+  await phone.evaluate(id=>openLightbox('/api/chat/view-file?fileId='+id,'Foto adjunta.png'),alice);
+  const cancelled = phone.waitForResponse(response=>response.url().includes('/api/chat/save-image?')&&response.status()===204);
+  await phone.getByRole('link',{name:'Guardar foto'}).click();
+  await cancelled;
+  await phone.waitForFunction(()=>!document.getElementById('lightboxDownloadBtn').hasAttribute('aria-disabled') &&
+    document.getElementById('lightboxStatus').textContent==='');
+  await phone.close();
   assert.deepEqual(errors,[]);
   console.log('PASS chat reading/media: stable live/history/image anchors, unread counts/dedup/search/mobile, unknown presence, local names, HTTP audio error/retry, corrupt/missing/stalled audio and unknown duration');
 } finally {await closeBrowserFixture(browser, server);}

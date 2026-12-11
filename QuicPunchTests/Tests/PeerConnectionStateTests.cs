@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Diagnostics;
 using System.Reflection;
 using QuicPunch;
@@ -20,6 +21,7 @@ internal static class PeerConnectionStateTests
 
     public static async Task RunAsync()
     {
+        Fixtures.LoopbackOnlyNetwork.Configure();
         var manager = new HandshakeManager();
         var request = new HandshakeRequest(Guid.NewGuid(), Guid.Empty, new IPEndPoint(IPAddress.Loopback, 12345));
         var timedOut = await manager.WaitForDecisionAsync(request, TimeSpan.FromMilliseconds(50), false, CancellationToken.None);
@@ -87,12 +89,46 @@ internal static class PeerConnectionStateTests
             await Task.Delay(50, deadline.Token);
         Check(peer.LastActivityTimestampMonotonic > old, "signed Hello keepalive refreshes availability over real UDP sockets");
         Check(!a.TryGetPeerMultiplexer(peer.Id, out _), "keepalive does not turn discovery into a QUIC connection");
+        CheckDisconnectWithClosedSocket(a, peer);
+    }
+
+    private static void CheckDisconnectWithClosedSocket(QuicPunch.QuicPunch node, PeerInfo peer)
+    {
+        var socket = node.udp;
+        var closedSocket = new UdpClient();
+        closedSocket.Dispose();
+        var previousLogHandler = QuicPunchLog.LogHandler;
+        var previousLogging = QuicPunchLog.EnableLogging;
+        bool noticeObserved = false;
+        bool disconnected = false;
+        node.OnPeerDisconnected += removed => disconnected |= ReferenceEquals(removed, peer);
+        QuicPunchLog.EnableLogging = true;
+        QuicPunchLog.LogHandler = message =>
+        {
+            if (message.Contains("[DISCONNECT] Could not notify peer over Wan:", StringComparison.Ordinal))
+                noticeObserved = true;
+            previousLogHandler?.Invoke(message);
+        };
+        try
+        {
+            node.udp = closedSocket;
+            node.DisconnectPeer(peer.Id);
+        }
+        finally
+        {
+            node.udp = socket;
+            QuicPunchLog.LogHandler = previousLogHandler;
+            QuicPunchLog.EnableLogging = previousLogging;
+        }
+        Check(disconnected && !node.AvailablePeers.ContainsKey(peer.Id), "local disconnect completes when the transport is closed");
+        Check(noticeObserved, "disconnect observes the failed notification");
     }
 
     private static async Task<QuicPunch.QuicPunch> Node()
     {
         var qp = new QuicPunch.QuicPunch(appDataPath: Path.Combine(Path.GetTempPath(), "qp-state-" + Guid.NewGuid().ToString("N")), listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
         qp.EnableUpnp = false;
+        qp.Discovery.LanDiscoveryPort = 0;
         qp.StunServerEndpoints = [];
         qp.Discovery.NostrRelays = [];
         qp.PeerTransport = new() { AutoConnectDiscoveredPeers = false };

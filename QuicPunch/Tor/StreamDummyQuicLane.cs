@@ -293,7 +293,8 @@ public sealed class StreamDummyQuicLane : IDummyQuicLane
 
                 return read;
             }
-            catch (Exception ex)
+            // Cancelling this read does not close the receive side of the lane.
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _readClosed(ex);
                 throw;
@@ -326,7 +327,7 @@ public sealed class StreamDummyQuicLane : IDummyQuicLane
 
                 return read;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _readClosed(ex);
                 throw;
