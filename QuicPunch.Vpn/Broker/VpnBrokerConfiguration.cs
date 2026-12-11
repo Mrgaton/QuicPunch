@@ -15,6 +15,7 @@ public sealed class VpnBrokerConfiguration
     public bool AllowBroadcast { get; set; } = true;
     public int MinimumPrefixLength { get; set; } = 24;
     public bool AllowForwarding { get; set; }
+    public bool AllowZoneRouting { get; set; }
     public static string DefaultPath => OperatingSystem.IsWindows()
         ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "QuicNet", "vpn-broker.json")
         : "/etc/quicnet/vpn-broker.json";
@@ -47,6 +48,16 @@ public sealed class VpnBrokerConfiguration
                 throw new InvalidDataException("A transport bypass must be covered by the VPN routes.");
         }
         if (address >> 24 is 0 or 127 || address >= 0xE0000000) throw new InvalidDataException("Invalid unicast address.");
+        if (request.ZoneId.HasValue)
+        {
+            bool routing = request.Forwarding || request.Routes.Length != 0 || request.BypassAddresses is { Length: > 0 };
+            var inbound = request.InboundDestinations ?? [];
+            if (request.ZoneId == Guid.Empty || (routing && !AllowZoneRouting) ||
+                (request.Forwarding && (request.Routes.Length > 0 || request.BypassAddresses is { Length: > 0 })) ||
+                !inbound.Any(destination => Prefix(destination) == (address, 32)) ||
+                (!request.Forwarding && inbound.Length != 1) || length is < 16 or > 30 || (address & inv) == 0 || (address & inv) == inv)
+                throw new InvalidDataException("A private zone may use only its own virtual address and connected subnet.");
+        }
     }
     private static uint ParseAddress(string value)
     {
@@ -61,7 +72,7 @@ public sealed class VpnBrokerConfiguration
         uint mask = length == 0 ? 0 : uint.MaxValue << (32 - length);
         return (ParseAddress(parts[0]) & mask, length);
     }
-    private static bool Contains(string allowed, string proposed)
+    internal static bool Contains(string allowed, string proposed)
     {
         var a = Prefix(allowed); var p = Prefix(proposed);
         uint mask = a.Length == 0 ? 0 : uint.MaxValue << (32 - a.Length);
@@ -72,7 +83,8 @@ public sealed class VpnBrokerConfiguration
 }
 
 public sealed record BrokerRequest(string Address, string Mask, int Mtu, string[] Routes, string[]? BypassAddresses = null,
-    bool Forwarding = false, string[]? InboundDestinations = null, bool Broadcast = true);
+    bool Forwarding = false, string[]? InboundDestinations = null, bool Broadcast = true,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Guid? ZoneId = null);
 internal sealed record BrokerResponse(bool Success, string? Error);
 
 internal static class BrokerWire

@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using QuicNet.Vpn;
 using QuicPunch.Vpn.Broker;
@@ -16,8 +18,10 @@ internal static class VpnPolicyTests
         try { action(); } catch (InvalidDataException) { Check(true, label); return; }
         throw new Exception(label);
     }
-    public static Task RunAsync()
+    public static async Task RunAsync()
     {
+        await TestZoneMtuSearchAsync();
+        TestZonePolicy();
         TestMtuFeedback();
         for (int i = 0; i < 1000; i++)
         {
@@ -93,7 +97,97 @@ internal static class VpnPolicyTests
         Check(!VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "192.168.1.1"), new("10.203.0.1", "255.255.0.0", 1420, [])), "broker also filters packets at the privilege boundary");
         Check(VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "10.203.0.1"), new("10.203.0.1", "255.255.255.255", 1420, [], Broadcast: false)), "manual /32 address is unicast, not a directed broadcast");
         Check(VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "10.203.0.1"), new("10.203.0.1", "255.255.255.254", 1420, [], Broadcast: false)), "point-to-point /31 has no directed broadcast");
-        return Task.CompletedTask;
+    }
+
+    private static async Task TestZoneMtuSearchAsync()
+    {
+        var attempts = new Dictionary<int, int>();
+        Task<bool> Probe(int candidate, CancellationToken _)
+        {
+            attempts[candidate] = attempts.GetValueOrDefault(candidate) + 1;
+            return Task.FromResult(candidate <= 1377 && attempts[candidate] > 1);
+        }
+
+        Check(await QuicNet.Vpn.VpnZoneMtuSearch.FindAsync(Probe, CancellationToken.None) == 1377,
+            "MTU search returns the largest confirmed byte size and tolerates an isolated lost probe");
+        try
+        {
+            await QuicNet.Vpn.VpnZoneMtuSearch.FindAsync((_, _) => Task.FromResult(false), CancellationToken.None);
+            throw new Exception("The MTU search must fail without a verified path.");
+        }
+        catch (InvalidDataException) { Check(true, "MTU search refuses to guess when probes fail"); }
+    }
+
+    private static void TestZonePolicy()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var certificate = new CertificateRequest("CN=Zone owner", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(now.AddHours(-1), now.AddDays(30));
+        string owner = Convert.ToHexString(QuicPunch.Helpers.Sha3Crypto.Hash256(certificate.GetPublicKey()));
+        var games = VpnZone.Create("Juegos", VpnZoneKind.Games, "10.0.0.0/24", owner, "Mi PC", "10.0.0.10", true, now)
+            .SetMember(A, "Ana", null);
+        var services = VpnZone.Create("Servicios", VpnZoneKind.Services, "192.168.20.0/24", owner, "Mi PC", "192.168.20.10", false, now)
+            .SetMember(A, "Ana", "192.168.20.11");
+
+        Check(games.SetMember(A, "Ana · PC", null).Members.Single(member => member.Identity == A).Address == "10.0.0.1",
+            "renaming a member preserves the automatically assigned IP");
+        Reject(() => games.SetMember(B, "B", "10.0.0.10"), "zone cannot reserve an occupied IP");
+        Reject(() => games.SetMember(B, "B", "10.0.0.255"), "zone cannot reserve a broadcast address");
+        Reject(() => games.SetMember(B, "B", "192.168.20.11"), "zone cannot assign an address from another zone");
+        Check(VpnZone.Overlaps(games.Validate(), Ipv4Prefix.Parse("10.0.0.0/25")) && !VpnZone.Overlaps(games.Validate(), services.Validate()),
+            "zone overlap includes nested subnet ranges");
+
+        var gamesPolicy = games.Compile(owner);
+        var servicesPolicy = services.Compile(owner);
+        Check(gamesPolicy.AcceptDestination(A, uint.MaxValue, true) && !servicesPolicy.AcceptDestination(A, uint.MaxValue, true),
+            "broadcast is limited to the games profile");
+        Check(!gamesPolicy.AcceptSource(A, servicesPolicy.Peer(A)!.Address) &&
+            !gamesPolicy.AcceptDestination(A, servicesPolicy.LocalAddress, false) &&
+            !games.RemoveMember(A).Compile(owner).AcceptSource(A, gamesPolicy.Peer(A)!.Address),
+            "zone policy blocks traffic across zones and from removed members");
+
+        var signed = SignedVpnZone.Issue(games, certificate, key, now);
+        Check(signed.Verify(games.Id, owner, now).Revision == games.Revision, "signed zone policy verifies against the pinned owner and zone");
+        Reject(() => signed.Verify(services.Id, owner, now), "signed policy cannot be moved to another zone");
+        Reject(() => signed.Verify(games.Id, B, now), "signed policy cannot change the pinned owner");
+        Reject(() => signed.Verify(games.Id, owner, games.ValidUntil), "expired zone policy rejected");
+        byte[] modified = (byte[])signed.Payload.Clone();
+        modified[0] ^= 1;
+        Reject(() => (signed with { Payload = modified }).Verify(games.Id, owner, now), "modified signed policy rejected");
+
+        var directory = Directory.CreateTempSubdirectory("quicnet-vpn-zones-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "vpn-zones.json");
+            var store = new VpnZoneStore(path);
+            Reject(() => store.ApplyRevision(games.Id, owner, signed), "an unsolicited revision cannot join a zone");
+            Check(store.ApplyRevision(games.Id, owner, signed, join: true), "explicit zone join persists the owner pin");
+            Check(!store.ApplyRevision(games.Id, owner, signed), "a repeated revision is idempotent");
+            store.SetLocalPreferences(games.Id, enabled: false, mtu: 1380, expectedRevision: games.Revision);
+            var removed = games.RemoveMember(A);
+            store.ApplyRevision(games.Id, owner, SignedVpnZone.Issue(removed, certificate, key, now), expectedRevision: games.Revision);
+            var reopened = new VpnZoneStore(path);
+            var persisted = reopened.Snapshot().Single();
+            Check(!persisted.Enabled && persisted.Mtu == 1380 && persisted.Zone.Members.Length == 1,
+                "new signed membership retains local preferences after a restart");
+            Reject(() => reopened.ApplyRevision(games.Id, owner, signed), "a restart does not permit replaying an old membership");
+            Reject(() => reopened.SetLocalPreferences(games.Id, true, 1500, games.Revision), "stale edits cannot overwrite local adapter preferences");
+            var left = SignedVpnZone.Issue(removed.SetMember(A, "A", "10.0.0.30"), certificate, key, now);
+            var right = SignedVpnZone.Issue(removed.SetMember(B, "B", "10.0.0.30"), certificate, key, now);
+            int accepted = 0;
+            Parallel.ForEach(new[] { left, right }, attempt =>
+            {
+                try
+                {
+                    if (reopened.ApplyRevision(games.Id, owner, attempt, expectedRevision: removed.Revision)) Interlocked.Increment(ref accepted);
+                }
+                catch (InvalidDataException) { }
+            });
+            Check(accepted == 1 && reopened.Snapshot().Single().Zone.Members.Count(member => member.Address == "10.0.0.30") == 1,
+                "concurrent reservations cannot allocate the same zone address twice");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     private static void TestMtuFeedback()

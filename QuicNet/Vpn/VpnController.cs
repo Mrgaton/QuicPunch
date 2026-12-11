@@ -51,7 +51,8 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
             _attempts.Select(p => new QuicNet.Serialization.VpnConnectionAttemptResponse(p.Key, p.Value.State, p.Value.Failures, p.Value.Error)).ToArray()),
             QuicNet.Serialization.NativeUiJsonContext.Default.VpnOrchestrationResponse); }
     }
-    public VpnController(QuicPunch.QuicPunch node, VirtualLanHandler handler, VpnConfigurationStore store, CancellationToken token)
+    public VpnController(QuicPunch.QuicPunch node, VirtualLanHandler handler, VpnConfigurationStore store, CancellationToken token,
+        Func<bool>? ready = null)
     {
         _node = node;
         _handler = handler;
@@ -71,7 +72,7 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
                 _handler.ApplyConfiguration(initial, new VpnPolicy(local, []));
             }
         }
-        _worker = Task.Run(RunAsync);
+        _worker = Task.Run(() => RunAsync(ready));
     }
 
     internal VpnPolicy Compile(VpnConfiguration config)
@@ -97,6 +98,63 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
         return new(localAddress, entries.Values.Where(p => p.Enabled && _node.IsTrustedPeer(Convert.FromHexString(p.CertHash)))
             .Select(p => new VpnPeerPolicy(p, VirtualLanHandler.ComputeAutomaticIp(Convert.FromHexString(p.CertHash), _node.PoolId).ToString(),
                 localAddress, p.UsesAutomaticLan(config.Mode), p.Mode != null || config.AutoConnect)));
+    }
+
+    internal VpnZoneView GetPrimaryZone()
+    {
+        var config = Configuration;
+        string local = Convert.ToHexString(_node.CertManager.CertPublicHash);
+        string address = config.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(_node.CertManager.CertPublicHash, _node.PoolId).ToString() : config.LocalAddress;
+        var subnet = Ipv4Prefix.Parse($"{address}/{(config.AutoAssign ? 24 : Ipv4Prefix.MaskLength(config.SubnetMask))}");
+        var contacts = (_node.PeerStore?.SavedPeers ?? []).ToDictionary(peer => Convert.ToHexString(peer.CertHash), StringComparer.OrdinalIgnoreCase);
+        var connected = _handler.ActivePeers.Values.Where(peer => peer.IsReady).ToDictionary(peer => peer.Identity, StringComparer.OrdinalIgnoreCase);
+        var members = new List<VpnZoneMember> { new(local, _node.CurrentPeer.Name ?? "Este equipo", address, !config.AutoAssign) };
+        var listed = config.Peers.Select(peer => peer.CertHash).Concat(connected.Keys).Concat(contacts.Keys).Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (string identity in listed)
+        {
+            byte[] hash = Convert.FromHexString(identity);
+            var peer = config.Peers.Find(item => item.CertHash.Equals(identity, StringComparison.OrdinalIgnoreCase));
+            if (identity == local || !_node.IsTrustedPeer(hash) || peer is { Enabled: false } ||
+                (peer == null && !connected.ContainsKey(identity) && _node.PeerStore?.HasAutomaticPermission(hash, "vpn") != true)) continue;
+            string ip = peer is { VirtualAddress.Length: > 0 } && peer.Mode != "simple" ? peer.VirtualAddress :
+                VirtualLanHandler.ComputeAutomaticIp(hash, _node.PoolId).ToString();
+            members.Add(new(identity, contacts.GetValueOrDefault(identity)?.Name ?? connected.GetValueOrDefault(identity)?.Peer.Name ??
+                "Dispositivo " + identity[..8], ip, peer is { VirtualAddress.Length: > 0 } && peer.Mode != "simple"));
+        }
+        var zone = new VpnZone(VpnZoneWorkspace.PrimaryId, "LAN principal", VpnZoneKind.Games, subnet.ToString(), local, config.Revision, DateTimeOffset.MaxValue, false, members.ToArray());
+        return new(VpnZoneWorkspace.SerializeZone(zone), config.Enabled, config.Mtu, local, true,
+            !config.Enabled ? "paused" : _handler.IsActive ? "active" : "waiting",
+            config.Enabled && !_handler.CanStartSession ? "Se requieren permisos para crear el adaptador virtual." : ConfigurationError,
+            connected.Count, connected.Keys.Order().ToArray(), IsPrimary: true);
+    }
+
+    internal void EditPrimaryZone(VpnZoneCommand command)
+    {
+        var config = Configuration;
+        if (command.Revision != config.Revision)
+            throw new InvalidDataException("La LAN principal ha cambiado. Vuelve a abrirla antes de guardar.");
+
+        if (command.Action == "preferences") config.Enabled = command.Enabled;
+        else if (command.Action is "primary-add" or "remove")
+        {
+            if (!VpnZone.IsIdentity(command.Identity)) throw new InvalidDataException("Selecciona un dispositivo válido.");
+            byte[] identity = Convert.FromHexString(command.Identity!);
+            if (!_node.IsTrustedPeer(identity) || (command.Action == "primary-add" && _node.PeerStore?.TryGet(identity, out _) != true) ||
+                identity.AsSpan().SequenceEqual(_node.CertManager.CertPublicHash))
+                throw new InvalidDataException("Selecciona un contacto autorizado.");
+            var entry = config.Peers.Find(peer => VpnZone.SameIdentity(peer.CertHash, command.Identity!));
+            if (entry == null) config.Peers.Add(entry = new() { CertHash = command.Identity!.ToUpperInvariant(), Mode = "simple" });
+            entry.Enabled = command.Action == "primary-add";
+            if (entry.Enabled)
+            {
+                entry.Paused = false;
+                entry.AutoConnect = true;
+                entry.AutoAccept = true;
+                config.Enabled = true;
+            }
+        }
+        else throw new InvalidDataException("La LAN principal es permanente y utiliza su configuración automática.");
+        SaveConfiguration(config, command.Revision);
     }
 
     public void SaveConfiguration(VpnConfiguration configuration, long expectedRevision)
@@ -139,13 +197,14 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
         SaveConfiguration(config, config.Revision);
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(Func<bool>? ready)
     {
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             do
             {
+                if (ready?.Invoke() == false) continue;
                 try { lock (_reconcile) Reconcile(); }
                 catch (Exception ex) { _error = ex.Message; }
             } while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false));

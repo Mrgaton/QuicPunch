@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Threading.Tasks;
 
 namespace QuicPunch.Vpn.Windows;
@@ -11,14 +12,17 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
     private bool _disposed;
 
     public string Name { get; }
+    private readonly bool _isolated;
+    private bool _zoneFirewallConfigured;
     public bool IsActive => _adapter != null && !_disposed;
     public IPAddress? LocalIp { get; private set; }
     public string? SubnetMask { get; private set; }
     public int Mtu { get; private set; } = 1420;
 
-    public WindowsVpnAdapter(string name = "QuicPunchAdapter", string tunnelType = "QuicPunchTunnel", Guid? requestedGuid = null)
+    public WindowsVpnAdapter(string name = "QuicPunchAdapter", string tunnelType = "QuicPunchTunnel", Guid? requestedGuid = null, bool isolated = false)
     {
         Name = name;
+        _isolated = isolated;
         _adapter = WintunAdapter.Create(name, tunnelType, requestedGuid);
     }
 
@@ -70,6 +74,12 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
         LocalIp = ip;
         SubnetMask = subnetMask;
 
+        if (_isolated)
+        {
+            ConfigureZoneFirewall();
+            return;
+        }
+
         // Apply semi-professional optimizations for gaming and local network traffic:
         // 1. Interface Metric: Set low metric (10) so Windows prioritizes this adapter for game broadcast discovery.
         OptimizeInterfaceMetric(10);
@@ -80,6 +90,21 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
         // 3. Firewall rule: Ensure inbound ICMP & game traffic is allowed on this virtual adapter.
         ConfigureFirewallRule();
     }
+
+    private string ZoneFirewallName => "QuicNet.VPN." + Name;
+
+    private void ConfigureZoneFirewall()
+    {
+        if (_zoneFirewallConfigured) return;
+        string name = QuotePowerShell(ZoneFirewallName);
+        string alias = QuotePowerShell(Name);
+        VpnCommand.Run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            $"$ErrorActionPreference = 'Stop'; Get-NetFirewallRule -Name {name} -ErrorAction SilentlyContinue | Remove-NetFirewallRule; " +
+            $"New-NetFirewallRule -Name {name} -DisplayName {name} -Direction Inbound -Action Allow -InterfaceAlias {alias} | Out-Null");
+        _zoneFirewallConfigured = true;
+    }
+
+    private static string QuotePowerShell(string value) => "'" + value.Replace("'", "''") + "'";
 
     private void OptimizeInterfaceMetric(int metric = 10)
     {
@@ -132,6 +157,17 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
 
     private void RemoveFirewallRule()
     {
+        if (_isolated)
+        {
+            if (_zoneFirewallConfigured)
+            {
+                try { VpnCommand.Run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    $"Remove-NetFirewallRule -Name {QuotePowerShell(ZoneFirewallName)} -ErrorAction Stop"); }
+                catch (IOException) { }
+                _zoneFirewallConfigured = false;
+            }
+            return;
+        }
         try
         {
             using var process = Process.Start(new ProcessStartInfo
@@ -155,7 +191,7 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
         using var process = Process.Start(new ProcessStartInfo
         {
             FileName = "netsh",
-            Arguments = $"interface ipv4 set subinterface \"{Name}\" mtu={mtu} store=persistent",
+            Arguments = $"interface ipv4 set subinterface \"{Name}\" mtu={mtu} store={(_isolated ? "active" : "persistent")}",
             UseShellExecute = false,
             CreateNoWindow = true
         });
@@ -173,7 +209,30 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
             throw new InvalidOperationException("Adapter is not open.");
 
         var wintunSession = _adapter.StartSession(bufferCapacity);
-        return new WindowsVpnSession(wintunSession);
+        try
+        {
+            if (OperatingSystem.IsWindows() && LocalIp is { } address)
+            {
+                // netsh can return before IPv4 duplicate address detection finishes.
+                // Advertise the tunnel only once Windows can use its configured address.
+                long started = Stopwatch.GetTimestamp();
+                while (!NetworkInterface.GetAllNetworkInterfaces().Any(adapter =>
+                    adapter.Name.Equals(Name, StringComparison.OrdinalIgnoreCase) &&
+                    adapter.GetIPProperties().UnicastAddresses.Any(ip => ip.Address.Equals(address) &&
+                        ip.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred)))
+                {
+                    if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(8))
+                        throw new InvalidOperationException($"Windows did not make IPv4 address {address} usable on {Name}.");
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
+            return new WindowsVpnSession(wintunSession);
+        }
+        catch
+        {
+            wintunSession.Dispose();
+            throw;
+        }
     }
 
     public void Close() => Dispose();

@@ -16,12 +16,13 @@ public static class VpnBrokerHost
             watcher.Changed += (_, _) => revision.Cancel(); watcher.Renamed += (_, _) => revision.Cancel();
             watcher.Deleted += (_, _) => revision.Cancel(); watcher.EnableRaisingEvents = true;
             var config = VpnBrokerConfiguration.Load(path);
-            try { await BrokerTransport.ServeAsync(config, stream => ServeSessionAsync(path, stream, revision.Token), revision.Token); }
+            var adapters = new Dictionary<string, BrokerRequest>(StringComparer.OrdinalIgnoreCase);
+            try { await BrokerTransport.ServeAsync(config, stream => ServeSessionAsync(path, stream, adapters, revision.Token), revision.Token); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && revision.IsCancellationRequested) { }
             if (!ct.IsCancellationRequested) await Task.Delay(250, ct);
         }
     }
-    private static async Task ServeSessionAsync(string path, Stream stream, CancellationToken ct)
+    private static async Task ServeSessionAsync(string path, Stream stream, Dictionary<string, BrokerRequest> adapters, CancellationToken ct)
     {
         try
         {
@@ -32,16 +33,19 @@ public static class VpnBrokerHost
             var config = VpnBrokerConfiguration.Load(path);
             config.ValidateRequest(request);
             var packetPolicy = new BrokerPacketPolicy(request);
-            using var adapter = VpnAdapterFactory.Create(config.AdapterName);
+            string name = request.ZoneId is { } id ? VpnAdapterFactory.ZoneAdapterName(id) : config.AdapterName;
+            using var reservation = Reserve(adapters, name, request);
+            using var adapter = VpnAdapterFactory.Create(name, requestedGuid: request.ZoneId, isolated: request.ZoneId.HasValue);
             using var routes = new VpnRouteManager(adapter.Name, handshake.Token);
             routes.ProtectTransportEndpoints(request.BypassAddresses ?? []);
             adapter.SetIpAddress(System.Net.IPAddress.Parse(request.Address), request.Mask);
             adapter.SetMtu(request.Mtu);
-            using var forwarding = new VpnForwardingManager(adapter.Name, request.Forwarding);
+            using var forwarding = new VpnForwardingManager(adapter.Name, request.Forwarding, isolated: request.ZoneId.HasValue);
             routes.Install(request.Routes);
             using var session = adapter.StartSession();
             await BrokerWire.WriteJsonAsync(stream, new BrokerResponse(true, null), handshake.Token);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var writer = new SemaphoreSlim(1);
             var sending = Task.Run(async () => {
                 byte[] bytes = ArrayPool<byte>.Shared.Rent(65535);
                 byte[] header = new byte[2];
@@ -49,16 +53,21 @@ public static class VpnBrokerHost
                 {
                     while (!stop.IsCancellationRequested)
                     {
-                        if (!session.WaitForPacket(100, stop.Token))
+                        if (!session.IsHealthy) throw new IOException("VPN capture session failed.");
+                        int length = session.ReceivePacket(bytes);
+                        if (length <= 0)
                         {
-                            if (!session.IsHealthy) throw new IOException("VPN capture session failed.");
+                            session.WaitForPacket(100, stop.Token);
                             continue;
                         }
-                        int length = session.ReceivePacket(bytes);
-                        if (length <= 0) continue;
                         BinaryPrimitives.WriteUInt16LittleEndian(header, (ushort)length);
-                        await stream.WriteAsync(header, stop.Token);
-                        await stream.WriteAsync(bytes.AsMemory(0, length), stop.Token);
+                        await writer.WaitAsync(stop.Token);
+                        try
+                        {
+                            await stream.WriteAsync(header, stop.Token);
+                            await stream.WriteAsync(bytes.AsMemory(0, length), stop.Token);
+                        }
+                        finally { writer.Release(); }
                     }
                 }
                 finally { ArrayPool<byte>.Shared.Return(bytes); }
@@ -74,6 +83,23 @@ public static class VpnBrokerHost
                     if (await Task.WhenAny(read, sending) == sending) { await sending; break; }
                     await read;
                     int length = BinaryPrimitives.ReadUInt16LittleEndian(header);
+                    if (length == 0 && request.ZoneId.HasValue)
+                    {
+                        byte[] mtuMessage = new byte[2 + BrokerVpnSession.MtuMessageSize];
+                        await stream.ReadExactlyAsync(mtuMessage.AsMemory(2), stop.Token);
+                        int mtu = BinaryPrimitives.ReadUInt16LittleEndian(mtuMessage.AsSpan(2));
+                        if (mtu is >= 1200 and <= 9000)
+                        {
+                            try { adapter.SetMtu(mtu); }
+                            catch (Exception ex) when (ex is IOException or InvalidOperationException) { mtu = 0; }
+                        }
+                        else mtu = 0;
+                        BinaryPrimitives.WriteUInt16LittleEndian(mtuMessage.AsSpan(2), (ushort)mtu);
+                        await writer.WaitAsync(stop.Token);
+                        try { await stream.WriteAsync(mtuMessage, stop.Token); }
+                        finally { writer.Release(); }
+                        continue;
+                    }
                     if (length < 20) throw new InvalidDataException("Invalid packet length.");
                     await stream.ReadExactlyAsync(rented.AsMemory(0, length), stop.Token);
                     if (!packetPolicy.Accept(rented.AsSpan(0, length))) continue;
@@ -94,6 +120,38 @@ public static class VpnBrokerHost
             ct.ThrowIfCancellationRequested();
             try { using var response = new CancellationTokenSource(TimeSpan.FromSeconds(2)); await BrokerWire.WriteJsonAsync(stream, new BrokerResponse(false, ex.Message), response.Token); } catch { }
         }
+    }
+
+    private static IDisposable Reserve(Dictionary<string, BrokerRequest> adapters, string name, BrokerRequest request)
+    {
+        lock (adapters)
+        {
+            if (adapters.ContainsKey(name)) throw new InvalidDataException("This VPN adapter already has an active session.");
+            foreach (var active in adapters.Values)
+            {
+                if (!request.ZoneId.HasValue && !active.ZoneId.HasValue) continue;
+                string connected = ConnectedPrefix(request);
+                string activeConnected = ConnectedPrefix(active);
+                bool overlaps = Overlaps(activeConnected, connected) ||
+                    active.Routes.Any(prefix => prefix != "0.0.0.0/0" && Overlaps(prefix, connected)) ||
+                    request.Routes.Any(prefix => prefix != "0.0.0.0/0" && Overlaps(prefix, activeConnected)) ||
+                    active.Routes.Any(prefix => request.Routes.Any(other => prefix == other ||
+                        prefix != "0.0.0.0/0" && other != "0.0.0.0/0" && Overlaps(prefix, other)));
+                if (overlaps) throw new InvalidDataException("The VPN route overlaps an active virtual adapter.");
+            }
+            adapters.Add(name, request);
+        }
+        return new Reservation(adapters, name);
+    }
+
+    private static string ConnectedPrefix(BrokerRequest request) => $"{request.Address}/{System.Numerics.BitOperations.PopCount(
+        BinaryPrimitives.ReadUInt32BigEndian(System.Net.IPAddress.Parse(request.Mask).GetAddressBytes()))}";
+
+    private static bool Overlaps(string left, string right) => VpnBrokerConfiguration.Contains(left, right) || VpnBrokerConfiguration.Contains(right, left);
+
+    private sealed class Reservation(Dictionary<string, BrokerRequest> adapters, string name) : IDisposable
+    {
+        public void Dispose() { lock (adapters) adapters.Remove(name); }
     }
     internal static bool ValidatePacket(ReadOnlySpan<byte> bytes, BrokerRequest request)
         => new BrokerPacketPolicy(request).Accept(bytes);

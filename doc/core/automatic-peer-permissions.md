@@ -19,7 +19,7 @@ El permiso **Pedir mi pantalla** requiere una llamada activa, pero no concede po
 
 ## Amigos y administradores del dispositivo
 
-Cada peer guardado tiene un perfil **Amigo** (predeterminado) o **Administrador de este dispositivo**, seleccionable en Peers guardados. La concesión es direccional: elegir administrador en el PC permite a esa identidad actuar sobre el PC, sin conceder autoridad recíproca. El esquema del store es v4; contactos v1/v2 se migran a Amigo y conservan sus permisos explícitos. La migración de v3 mantiene sus perfiles y confianza.
+Cada contacto guardado tiene el perfil **Amigo** de forma predeterminada. El interruptor **Administrador** en Ajustes → Contactos y permisos → Guardados concede acceso en este equipo tras una confirmación. La concesión es direccional. El esquema del almacén es v4. Los contactos v1/v2 se migran a Amigo y conservan sus permisos explícitos. La migración de v3 mantiene sus perfiles y confianza.
 
 La confianza se guarda por separado mediante `Trusted`. `UntrustPeer` retira autoridad y cierra las sesiones de aplicación conservando el contacto, sus endpoints y sus preferencias. La revocación persiste tras reiniciar y no se deshace al actualizar direcciones. `TrustPeer` vuelve a conceder confianza explícitamente. Borrar solo la persistencia de un contacto no retira una confianza concedida explícitamente en memoria; para revocar autoridad se utiliza UntrustPeer. Los permisos y perfiles conservados no tienen efecto mientras el contacto carezca de confianza. Una versión antigua que no conoce el esquema v4 no puede reescribir el store omitiendo una revocación.
 
@@ -30,6 +30,10 @@ Un administrador acepta automáticamente las sesiones de aplicaciones registrada
 En [Disco virtual](../protocols/virtual-disk.md), el administrador también puede explorar todos los discos y carpetas accesibles para el proceso y compartírselos sin una nueva aceptación. Un amigo necesita una carpeta compartida por el propietario; aceptar la sesión abre la selección local de carpeta y no comparte automáticamente el disco. Los permisos de lectura, escritura, borrado y caducidad se validan en el equipo que comparte en cada operación.
 
 ## Control remoto de pantalla en una llamada
+
+En el menú del participante, **Solicitar control remoto** inicia el flujo desde Windows, Android o Linux. El dispositivo que comparte concede automáticamente el ratón y el teclado a los contactos de confianza guardados allí como administradores. Los amigos confirman el control en el dispositivo que comparte. El portapapeles requiere que ambos lo activen. Detener el control, cerrar la llamada, finalizar la captura o revocar el perfil de administrador termina el control concedido automáticamente.
+
+Si hace falta iniciar una captura en Android, el dispositivo debe tener habilitado el servicio de accesibilidad de QuicNet y aceptar el diálogo de captura de pantalla completa del sistema. Si el contacto debe iniciar la captura manualmente, una vez que aparezca el vídeo el solicitante puede volver a pedir el control desde el visor. El inicio de captura para control desde el menú requiere que el emisor anuncie la versión 5 del protocolo de pantalla. Las versiones 3 y 4 siguen admitiendo solicitar el control desde una pantalla compatible ya compartida.
 
 Cada llamada ofrece **Pedir pantalla** y **Transmisión**. El segundo botón consulta al emisor: backend actual, códecs/encoders probados, resoluciones máximas, FPS, rangos de bitrate/calidad/GOP/buffer, permisos y configuración actual. La interfaz filtra encoders por códec y habilita calidad VBR solo para NVENC disponible. La captura web ofrece los controles que su backend implementa.
 

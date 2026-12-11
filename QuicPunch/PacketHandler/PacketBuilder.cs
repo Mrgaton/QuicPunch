@@ -111,7 +111,7 @@ namespace QuicPunch.PacketHandler
             return payload;
         }
 
-        public static byte[] GenerateHelloPayload(QuicPunch qp, MessageType type, bool passwordProof, byte[]? challengeNonce = null, TransportType transport = TransportType.Wan, PeerInfo? targetPeer = null, bool lanBeacon = false)
+        public static byte[] GenerateHelloPayload(QuicPunch qp, MessageType type, bool passwordProof, byte[]? challengeNonce = null, TransportType transport = TransportType.Wan, PeerInfo? targetPeer = null, bool lanBeacon = false, string? routeProbeId = null, byte[]? lanTargetHash = null)
         {
             byte[] payload;
             var currentPeer = qp.GetCurrentPeer(transport);
@@ -139,7 +139,8 @@ namespace QuicPunch.PacketHandler
                     targetPeer?.ActiveEndPoint,
                     sessionNonce,
                     localEphemeralEcdh,
-                    targetPeer != null && targetPeer.TryGetCertificateHash(out var expectedCertHash) ? expectedCertHash : null);
+                    targetPeer != null && targetPeer.TryGetCertificateHash(out var expectedCertHash) ? expectedCertHash : null,
+                    routeProbeId);
             }
             else
             {
@@ -176,12 +177,14 @@ namespace QuicPunch.PacketHandler
                 };
                 w.Write(helloFlags.RawValue);
 
-                EndpointAddressCodec.WriteList(w, currentPeer.Addresses ?? []);
+                EndpointAddressCodec.WriteList(w, transport == TransportType.Tor ? [] : currentPeer.Addresses ?? []);
 
                 PortAdvertisementCodec.WriteDiscovery(w, helloPortMode, advertisedPorts);
                 if (helloFlags.HasHostPort) w.Write(fallbackPort);
 
-                var nameBytes = Encoding.UTF8.GetBytes(currentPeer.Name ?? "");
+                // Tor control traffic can precede the decision to trust a peer.
+                // The pseudonymous certificate is sufficient to authenticate it.
+                byte[] nameBytes = transport == TransportType.Tor ? [] : Encoding.UTF8.GetBytes(currentPeer.Name ?? "");
                 if (nameBytes.Length > byte.MaxValue)
                     nameBytes = nameBytes[..byte.MaxValue];
                 w.Write((byte)nameBytes.Length);
@@ -215,6 +218,11 @@ namespace QuicPunch.PacketHandler
                 {
                     w.Write(ephemeralEcdhRaw);
                 }
+                if (type == MessageType.LanChallenge)
+                {
+                    if (lanTargetHash is not { Length: 32 }) throw new ArgumentException("LAN challenge requires a target certificate hash.", nameof(lanTargetHash));
+                    w.Write(lanTargetHash);
+                }
 
                 payload = ms.ToArray();
 
@@ -241,7 +249,7 @@ namespace QuicPunch.PacketHandler
             return packet;
         }
 
-        public static byte[] GenerateHandshakePayload(QuicPunch qp, HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan)
+        public static byte[] GenerateHandshakePayload(QuicPunch qp, HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null)
         {
             var currentPeer = qp.GetCurrentPeer(transport);
             var certMgr = qp.GetCertManager(transport);
@@ -258,7 +266,7 @@ namespace QuicPunch.PacketHandler
                 w.Write(protocolId.ToByteArray());
                 w.Write(connectionGuid.ToByteArray());
 
-                w.Write(PreciseTime.GetCorrectTime().Ticks);
+                w.Write(timestamp ?? PreciseTime.GetCorrectTime().Ticks);
 
                 var cList = (candidates ?? Array.Empty<CandidateEndpoint>())
                     .Where(c => EndpointAddressCodec.CanAdvertise(c.EndPoint.Address) && c.EndPoint.Port > 0)
@@ -283,7 +291,7 @@ namespace QuicPunch.PacketHandler
             return payload;
         }
 
-        public static byte[] BuildQuicReadyPacket(QuicPunch qp, Guid connectionGuid, ushort listeningPort, TransportType transport = TransportType.Wan)
+        public static byte[] BuildQuicReadyPacket(QuicPunch qp, Guid connectionGuid, ushort listeningPort, TransportType transport = TransportType.Wan, long? timestamp = null)
         {
             var currentPeer = qp.GetCurrentPeer(transport);
             var certMgr = qp.GetCertManager(transport);
@@ -297,7 +305,7 @@ namespace QuicPunch.PacketHandler
                 w.Write(currentPeer.IdRaw);
                 w.Write(connectionGuid.ToByteArray());
                 w.Write(listeningPort);
-                w.Write(PreciseTime.GetCorrectTime().Ticks);
+                w.Write(timestamp ?? PreciseTime.GetCorrectTime().Ticks);
 
                 payload = ms.ToArray();
                 var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
