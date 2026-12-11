@@ -47,7 +47,7 @@ const fileTransfers = new Map(); // fileId -> { percent, received, total, isUplo
 const fileActionRequests = new Map();
 const attachmentUploads = new Map();
 let preparingAttachments = 0;
-const messagePages = new Map(); // peerId -> { loaded, nextBefore, loading }
+const messagePages = new Map(); // peerId -> { loaded, nextBefore, loading, loadError }
 const pendingSubmissions = new Map();
 const deletedChatMessages = new Set();
 let typingTimeout = null;
@@ -56,6 +56,9 @@ let typingPeerId = '';
 let lastTypingSentAt = 0;
 const remoteTyping = new Map();
 const historySaves = new Map();
+const confirmedHistorySaves = new Map();
+let retentionRevision = -1;
+let retentionDurations = {};
 let clearConversationPeerId = '';
 const unreadChatMessages = new Map();
 const pendingChatReadReceipts = new Set();
@@ -230,7 +233,7 @@ function updateChatReadingUi() {
   if (!box || !button) return;
   const count = unreadChatMessages.get(selectedPeerId)?.size || 0;
   button.classList.toggle('hidden', !selectedPeerId || (chatAtBottom(box) && !count));
-  button.textContent = count ? `${count} mensaje${count === 1 ? '' : 's'} nuevo${count === 1 ? '' : 's'} · Ir al último ↓` : 'Ir al último mensaje ↓';
+  QP.setText('chatJumpLabel', count ? `${count} mensaje${count === 1 ? '' : 's'} nuevo${count === 1 ? '' : 's'} · Ir al último` : 'Ir al último mensaje');
   const label = document.getElementById('chatScrollDate');
   const anchor = captureChatAnchor(box);
   const message = chatStatus?.chatMessages?.find(item => item.peerId === selectedPeerId && item.msgId === anchor?.id);
@@ -358,15 +361,16 @@ function setupChatWorkspace() {
     void setDisappearingDuration(Number(option.dataset.duration));
     historyMenu.open = false; historyMenu.querySelector('summary').focus({preventScroll:true});
   });
-  historyOptions?.addEventListener('keydown', event => {
-    if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+  historyMenu?.addEventListener('keydown', event => {
+    if (!historyMenu.open || !['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
     const options = [...historyOptions.querySelectorAll('button:not(:disabled)')];
     if (!options.length) return;
     event.preventDefault(); const index = options.indexOf(document.activeElement);
     options[event.key === 'Home' ? 0 : event.key === 'End' ? options.length-1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length].focus();
   });
   historyMenu?.addEventListener('toggle', () => {
-    if (historyMenu.open) historyOptions.querySelector('[aria-selected="true"]:not(:disabled)')?.focus({preventScroll:true});
+    if (historyMenu.open && !historyOptions.contains(document.activeElement))
+      historyOptions.querySelector('[aria-selected="true"]:not(:disabled)')?.focus({preventScroll:true});
   });
   const box = document.getElementById('messages');
   if (box && typeof ResizeObserver !== 'undefined') {
@@ -409,13 +413,13 @@ function setupChatWorkspace() {
   const handle = document.getElementById('chatListResizer');
   const container = document.getElementById('chatContainer');
   const setWidth = width => {
-    width = Math.max(260, Math.min(420, Number(width) || 360));
+    width = Math.max(260, Math.min(420, Number(width) || 320));
     container.style.setProperty('--chat-list-width', `${width}px`);
     handle.setAttribute('aria-valuenow', String(width));
     return width;
   };
   if (handle && container) {
-    try { setWidth(localStorage.getItem('quicnet.chatListWidth')); } catch { setWidth(360); }
+    try { setWidth(localStorage.getItem('quicnet.chatListWidth')); } catch { setWidth(320); }
     const saveWidth = () => { try { localStorage.setItem('quicnet.chatListWidth', handle.getAttribute('aria-valuenow')); } catch {} };
     handle.addEventListener('keydown', event => {
       if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
@@ -519,7 +523,8 @@ function updateDisappearingControl() {
   const select = document.getElementById('chatExpirySelect');
   const hint = document.getElementById('chatExpiryHint');
   if (!select || !hint) return;
-  const seconds = Number(historySaves.get(selectedPeerId) ?? (chatStatus?.disappearingMessages?.[selectedPeerId] || 0));
+  const seconds = historySaves.get(selectedPeerId) ?? confirmedHistorySaves.get(selectedPeerId)?.seconds ??
+    retentionDurations[selectedPeerId] ?? 0;
   select.value = String(seconds);
   const saving = historySaves.has(selectedPeerId);
   select.disabled = !selectedPeerId || saving;
@@ -539,13 +544,14 @@ async function setDisappearingDuration(seconds) {
   historySaves.set(peerId, seconds);
   updateDisappearingControl();
   try {
-    await QP.api('/api/chat/disappearing', {
+    const saved = await QP.api('/api/chat/disappearing', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ peerId, seconds })
     });
-    if (!chatStatus) chatStatus = {};
-    if (!chatStatus.disappearingMessages) chatStatus.disappearingMessages = {};
-    chatStatus.disappearingMessages[peerId] = seconds;
+    const revision = saved?.revision;
+    if (Number.isSafeInteger(revision) ? revision > retentionRevision : (retentionDurations[peerId] ?? 0) !== seconds)
+      confirmedHistorySaves.set(peerId, { seconds, revision });
+    else confirmedHistorySaves.delete(peerId);
   } catch (error) {
     QP.toast(error.message, 'error');
   } finally {
@@ -576,11 +582,27 @@ function formatAudioDuration(seconds) {
   return Number.isFinite(seconds) && seconds >= 0 ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}` : '';
 }
 
-const chatAudioDurations = new Map();
+const chatAudioAnalyses = new Map();
 let chatAudioDecodeQueue = Promise.resolve();
 
-function measureChatAudioDuration(src) {
-  if (chatAudioDurations.has(src)) return Promise.resolve(chatAudioDurations.get(src));
+function getChatAudioLevels(buffer) {
+  const levels = new Float32Array(36);
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel);
+    for (let bar = 0; bar < levels.length; bar++) {
+      const start = Math.floor(bar * samples.length / levels.length);
+      const end = Math.floor((bar + 1) * samples.length / levels.length);
+      let energy = 0;
+      for (let i = start; i < end; i++) energy += samples[i] ** 2;
+      if (end > start) levels[bar] += energy / (end - start);
+    }
+  }
+  const peak = Math.max(...levels);
+  return levels.map(energy => peak > 0 ? (energy / peak) ** 0.35 : 0);
+}
+
+function analyzeChatAudio(src) {
+  if (chatAudioAnalyses.has(src)) return Promise.resolve(chatAudioAnalyses.get(src));
   const operation = chatAudioDecodeQueue.then(async () => {
     const response = await fetch(src, {signal:AbortSignal.timeout(20000)});
     if (!response.ok) throw new Error('No se pudo leer el audio completo.');
@@ -591,12 +613,16 @@ function measureChatAudioDuration(src) {
     if (!Decoder) throw new Error('El navegador no permite analizar este audio.');
     const buffer = await new Decoder(1, 1, 48000).decodeAudioData(bytes);
     if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) throw new Error('No se pudo calcular la duración.');
-    return buffer.duration;
+    return { seconds: buffer.duration, levels: getChatAudioLevels(buffer) };
   });
   chatAudioDecodeQueue = operation.catch(() => {});
-  chatAudioDurations.set(src, operation);
-  operation.then(seconds => { if (chatAudioDurations.get(src) === operation) chatAudioDurations.set(src, seconds); }, () => { if (chatAudioDurations.get(src) === operation) chatAudioDurations.delete(src); });
-  while (chatAudioDurations.size > 16) chatAudioDurations.delete(chatAudioDurations.keys().next().value);
+  chatAudioAnalyses.set(src, operation);
+  operation.then(analysis => {
+    if (chatAudioAnalyses.get(src) === operation) chatAudioAnalyses.set(src, analysis);
+  }, () => {
+    if (chatAudioAnalyses.get(src) === operation) chatAudioAnalyses.delete(src);
+  });
+  while (chatAudioAnalyses.size > 16) chatAudioAnalyses.delete(chatAudioAnalyses.keys().next().value);
   return operation;
 }
 
@@ -630,12 +656,36 @@ function createChatAudioPlayer(src, name, voiceNote = true, metadata = {}) {
   progress.type = 'range'; progress.className = 'chat-audio-progress'; progress.min = '0'; progress.max = '0'; progress.step = '0.01'; progress.value = '0';
   progress.setAttribute('aria-label', 'Posición de la nota de voz');
   const time = QP.el('span', 'chat-audio-time', '0:00 / 0:00');
+  const track = voiceNote ? QP.el('div', 'chat-audio-track') : null;
+  const waveform = voiceNote ? QP.el('div', 'chat-audio-waveform') : null;
+  const showWaveform = levels => {
+    const bars = QP.el('div', 'chat-audio-waveform-bars');
+    for (const level of levels) {
+      const bar = QP.el('span');
+      bar.style.height = `${3 + 17 * level}px`;
+      bars.append(bar);
+    }
+    const played = bars.cloneNode(true);
+    played.classList.add('chat-audio-waveform-played');
+    waveform.replaceChildren(bars, played);
+    waveform.hidden = false;
+  };
   const volume = QP.el('details', 'chat-audio-volume');
   const volumeButton = QP.el('summary'); volumeButton.setAttribute('aria-label','Volumen del audio'); volumeButton.title = 'Volumen'; volumeButton.append(chatAudioIcon('volume'));
   const volumeInput = document.createElement('input'); volumeInput.type = 'range'; volumeInput.min = '0'; volumeInput.max = '1'; volumeInput.step = '.05'; volumeInput.value = '1'; volumeInput.setAttribute('aria-label','Volumen del audio');
   volumeInput.addEventListener('input', () => { audio.volume = Number(volumeInput.value); });
-  volume.append(volumeButton, volumeInput); controls.append(play, progress, time, volume);
-  const retry = QP.button('Reintentar audio', 'chat-audio-retry', () => { chatAudioDurations.delete(src); loading(); audio.load(); });
+  volume.append(volumeButton, volumeInput);
+  if (track) {
+    waveform.hidden = true;
+    waveform.setAttribute('aria-hidden', 'true');
+    track.append(waveform, progress);
+    const timeline = QP.el('div', 'chat-audio-timeline');
+    timeline.append(track, time);
+    controls.append(play, timeline, volume);
+  } else {
+    controls.append(play, progress, time, volume);
+  }
+  const retry = QP.button('Reintentar audio', 'chat-audio-retry', () => { chatAudioAnalyses.delete(src); loading(); audio.load(); });
   retry.hidden = true; retry.type = 'button';
   let timer, generation = 0, totalSeconds = 0, pendingDuration = null;
   const cancelTimer = () => clearTimeout(timer);
@@ -643,6 +693,7 @@ function createChatAudioPlayer(src, name, voiceNote = true, metadata = {}) {
     if (!totalSeconds) return;
     const current = audio.ended ? totalSeconds : Math.min(totalSeconds, Math.max(0, audio.currentTime || 0));
     progress.value = String(current);
+    if (track) track.style.setProperty('--audio-progress', `${100 * current / totalSeconds}%`);
     const totalLabel = formatAudioDuration(Math.ceil(totalSeconds));
     const currentLabel = audio.ended ? totalLabel : formatAudioDuration(current);
     time.textContent = `${currentLabel} / ${totalLabel}`;
@@ -665,6 +716,7 @@ function createChatAudioPlayer(src, name, voiceNote = true, metadata = {}) {
   };
   const loading = () => {
     cancelTimer(); ++generation; totalSeconds = 0; pendingDuration = null; card.dataset.audioState = 'loading';
+    if (waveform) waveform.hidden = true;
     status.textContent = 'Cargando audio…'; duration.textContent = ''; controls.hidden = true; retry.hidden = true;
     timer = setTimeout(() => {
       if (!card.isConnected || !['loading','measuring'].includes(card.dataset.audioState)) return;
@@ -680,10 +732,14 @@ function createChatAudioPlayer(src, name, voiceNote = true, metadata = {}) {
     const recorded = /audio\/(webm|ogg)/i.test(metadata.mime || src || '') || /\.(webm|ogg)(?:[?#]|$)/i.test(name || src || '');
     try {
       let seconds = nativeDuration;
+      let analysis;
       if (recorded || !Number.isFinite(seconds) || seconds <= 0) {
         card.dataset.audioState = 'measuring'; status.textContent = 'Calculando duración del audio…';
-        pendingDuration = measureChatAudioDuration(src);
-        try { seconds = await pendingDuration; }
+        pendingDuration = analyzeChatAudio(src);
+        try {
+          analysis = await pendingDuration;
+          seconds = analysis.seconds;
+        }
         catch (error) {
           const supplied = Number(metadata.durationSeconds);
           if (Number.isFinite(nativeDuration) && nativeDuration > 0) seconds = nativeDuration;
@@ -695,6 +751,12 @@ function createChatAudioPlayer(src, name, voiceNote = true, metadata = {}) {
       totalSeconds = seconds; progress.max = String(seconds);
       cancelTimer(); card.dataset.audioState = 'ready'; controls.hidden = false; retry.hidden = true;
       duration.textContent = formatAudioDuration(Math.ceil(seconds)); status.textContent = 'Audio listo'; updateProgress();
+      if (waveform && analysis) showWaveform(analysis.levels);
+      else if (waveform && !pendingDuration) {
+        void analyzeChatAudio(src).then(result => {
+          if (token === generation) showWaveform(result.levels);
+        }).catch(() => {});
+      }
     } catch {
       if (token === generation) fail('No se pudo calcular la duración del audio. Vuelve a intentarlo.');
     } finally { if (token === generation) pendingDuration = null; }
@@ -786,14 +848,33 @@ function chatTrustedPeers(status) {
 
 function getFileCategory(name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
-  if (['pdf'].includes(ext)) return { icon: '📕', label: 'PDF', cls: 'cat-pdf' };
-  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(ext)) return { icon: '🗜️', label: 'Archive', cls: 'cat-zip' };
-  if (['mp4', 'mkv', 'avi', 'mov', 'webm', 'wmv'].includes(ext)) return { icon: '🎬', label: 'Video', cls: 'cat-video' };
-  if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'].includes(ext)) return { icon: '🎵', label: 'Audio', cls: 'cat-audio' };
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) return { icon: '🖼️', label: 'Image', cls: 'cat-img' };
-  if (['cs', 'js', 'ts', 'py', 'json', 'html', 'css', 'cpp', 'c', 'java', 'go', 'rs', 'sh', 'sql'].includes(ext)) return { icon: '💻', label: 'Code', cls: 'cat-code' };
-  if (['exe', 'msi', 'apk', 'dmg', 'iso', 'bin'].includes(ext)) return { icon: '⚙️', label: 'App', cls: 'cat-exe' };
-  return { icon: '📄', label: 'Document', cls: 'cat-doc' };
+  if (ext === 'pdf') return { label: 'PDF', cls: 'cat-pdf' };
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(ext)) return { label: 'Comprimido', cls: 'cat-zip' };
+  if (['mp4', 'mkv', 'avi', 'mov', 'webm', 'wmv'].includes(ext)) return { label: 'Vídeo', cls: 'cat-video' };
+  if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'].includes(ext)) return { label: 'Audio', cls: 'cat-audio' };
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) return { label: 'Imagen', cls: 'cat-img' };
+  if (['cs', 'js', 'ts', 'py', 'json', 'html', 'css', 'cpp', 'c', 'java', 'go', 'rs', 'sh', 'sql'].includes(ext)) return { label: 'Código', cls: 'cat-code' };
+  if (['exe', 'msi', 'apk', 'dmg', 'iso', 'bin'].includes(ext)) return { label: 'App', cls: 'cat-exe' };
+  return { label: 'Documento', cls: 'cat-doc' };
+}
+
+function chatSymbol(id) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'icon ui-icon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#' + id);
+  svg.append(use);
+  return svg;
+}
+
+function chatDownloadButton(fileId, name, size, partial) {
+  const button = QP.button(partial ? 'Reanudar' : 'Descargar', 'primary', () => downloadChatFile(fileId, name, size));
+  button.type = 'button';
+  button.prepend(chatSymbol(partial ? 'chat-icon-play' : 'ui-icon-arrow-down'));
+  return button;
 }
 
 function renderFormattedText(text) {
@@ -937,7 +1018,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Lightbox
   document.getElementById('lightboxCloseBtn')?.addEventListener('click', dismissChatImage);
-  document.getElementById('lightboxOverlay')?.addEventListener('click', dismissChatImage);
+  resetLightboxZoom = setupLightboxZoom();
+  document.getElementById('lightboxDownloadBtn')?.addEventListener('click', saveLightboxPhoto);
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       document.querySelectorAll('.message-menu[open]').forEach(menu => { menu.open = false; menu.querySelector('summary')?.focus(); });
@@ -1212,6 +1294,7 @@ function messageMenu(item) {
   summary.setAttribute('aria-label', 'Opciones del mensaje'); summary.title = 'Opciones del mensaje';
   const actions = QP.el('div', 'message-menu-actions');
   const copy = QP.button('Copiar contenido', '', async () => { await QP.copy(typeof ChatSocial !== 'undefined' ? ChatSocial.decode(item.message).text : item.message); menu.open = false; });
+  copy.prepend(chatSymbol('ui-icon-copy'));
   actions.append(copy);
   if (typeof ChatSocial !== 'undefined') actions.append(ChatSocial.menu(item,menu));
   if (item.deliveryState === 'pending') {
@@ -1219,13 +1302,26 @@ function messageMenu(item) {
     actions.append(edit);
   }
   const remove = QP.button(item.deliveryState === 'pending' ? 'Cancelar mensaje pendiente' : 'Eliminar de este dispositivo', 'danger', () => deleteChatMessage(item, remove));
-  actions.append(remove); menu.append(summary, actions);
+  remove.prepend(chatSymbol(item.deliveryState === 'pending' ? 'presence-icon-close' : 'chat-icon-trash'));
+  const divider = document.createElement('hr');
+  divider.setAttribute('aria-hidden', 'true');
+  actions.append(divider, remove); menu.append(summary, actions);
   menu.addEventListener('toggle', () => {
     if (!menu.open) return;
     document.querySelectorAll('.message-menu[open]').forEach(other => { if (other !== menu) other.open = false; });
     const anchor = summary.getBoundingClientRect();
-    actions.style.left = `${Math.max(8, Math.min(anchor.right - actions.offsetWidth, innerWidth - actions.offsetWidth - 8))}px`;
-    actions.style.top = `${Math.max(8, Math.min(anchor.bottom + 4, innerHeight - actions.offsetHeight - 8))}px`;
+    const timeline = menu.closest('.chat-timeline').getBoundingClientRect();
+    const topLimit = Math.max(8, timeline.top + 6);
+    const bottomLimit = Math.min(innerHeight - 8, timeline.bottom - 6);
+    actions.style.maxHeight = `${bottomLimit - topLimit}px`;
+    const width = actions.offsetWidth, height = actions.offsetHeight;
+    const beside = item.isMe ? anchor.left - width - 6 : anchor.right + 6;
+    const fitsBeside = beside >= 8 && beside + width <= innerWidth - 8;
+    const left = fitsBeside ? beside : item.isMe ? anchor.right - width : anchor.left;
+    const top = fitsBeside ? anchor.top : anchor.bottom + height + 6 <= bottomLimit
+      ? anchor.bottom + 6 : anchor.top - height - 6;
+    actions.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`;
+    actions.style.top = `${Math.max(topLimit, Math.min(top, bottomLimit - height))}px`;
   });
   return menu;
 }
@@ -1253,7 +1349,9 @@ async function loadConversation(peerId, force = false) {
   const state = messagePages.get(peerId) || { loaded: false, nextBefore: null, loading: false };
   if (state.loading || (state.loaded && !force)) return;
   state.loading = true;
+  state.loadError = false;
   messagePages.set(peerId, state);
+  if (!state.loaded && selectedPeerId === peerId) renderChatMessagesOnly();
   try {
     const transfersBefore = new Map(fileTransfers);
     const page = await QP.api(`/api/chat/messages?peerId=${encodeURIComponent(peerId)}&limit=50`);
@@ -1278,7 +1376,9 @@ async function loadConversation(peerId, force = false) {
     state.loaded = true;
     renderChat();
   } catch (error) {
+    state.loadError = !state.loaded;
     console.warn('Could not load local chat history:', error);
+    if (state.loadError && selectedPeerId === peerId) renderChatMessagesOnly();
   } finally {
     state.loading = false;
   }
@@ -1323,6 +1423,16 @@ function isChatConnected(peerId) {
 
 function applyChatStatus(status) {
   if (!status) return;
+  const revision = status.chatRetentionRevision;
+  if (Number.isSafeInteger(revision) ? revision >= retentionRevision : retentionRevision === -1) {
+    if (Number.isSafeInteger(revision)) retentionRevision = revision;
+    retentionDurations = status.disappearingMessages || {};
+    for (const [peerId, saved] of confirmedHistorySaves) {
+      if (Number.isSafeInteger(saved.revision)
+        ? revision >= saved.revision
+        : (retentionDurations[peerId] ?? 0) === saved.seconds) confirmedHistorySaves.delete(peerId);
+    }
+  }
   chatStatus = { ...status, chatMessages: chatStatus?.chatMessages || [] };
   const selected = [...(status.peers || []), ...(status.savedPeers || [])].find(peer => peer.id === selectedPeerId);
   if (selected && !QP.peerInConnectionMode(selected, status)) {
@@ -1349,19 +1459,20 @@ function tickConnecting() {
   renderTypingIndicator();
 }
 
-function renderChatPresence(host, peer, conversation = false) {
+function renderChatPresence(host, peer, avatar) {
   const connected = isChatConnected(peer.id);
-  const online = connected || (!conversation && peer.isQuicConnected);
+  const online = connected || peer.isQuicConnected;
   const presence = QP.userPresence({
     ...peer, isQuicConnected: online,
     connectionState: !online && connectingPeers.has(peer.id) ? 'connecting' : peer.connectionState
   }, chatStatus);
-  const dot = QP.el('span', 'user-presence-dot');
-  dot.dataset.userPresence = presence.state;
-  dot.title = presence.label;
-  dot.setAttribute('aria-hidden', 'true');
-  const hideLabel = ['available', 'offline'].includes(presence.state);
-  host.replaceChildren(dot, QP.el('span', hideLabel ? 'sr-only' : '', presence.label));
+  const hideLabel = host.id !== 'chatPeerMeta' && ['available', 'offline'].includes(presence.state);
+  host.dataset.presence = presence.state;
+  host.replaceChildren(QP.el('span', hideLabel ? 'sr-only' : '', presence.label));
+  if (avatar) {
+    avatar.dataset.userPresence = presence.state;
+    avatar.title = presence.label;
+  }
   return presence.label;
 }
 
@@ -1414,7 +1525,8 @@ function renderChat(forceScroll = false) {
   const globalMeta = QP.el('div', 'dm-peer-meta', `Red NOSTR · ${relayCount} relé${relayCount === 1 ? '' : 's'}`);
   globalCopy.append(globalTitleLine, globalMeta);
   if (globalPreview) globalCopy.appendChild(QP.el('div', 'dm-peer-preview', globalPreview.text));
-  globalRow.append(globalAvatar, globalCopy, QP.el('span', `presence ${relayCount > 0 ? 'online' : ''}`));
+  globalAvatar.dataset.userPresence = relayCount > 0 ? 'available' : 'offline';
+  globalRow.append(globalAvatar, globalCopy);
   globalRow.addEventListener('click', () => openChatPeer('global'));
   list.appendChild(globalRow);
   }
@@ -1438,28 +1550,26 @@ function renderChat(forceScroll = false) {
     const title = QP.el('div', 'dm-peer-name');
     const banner = QP.identity.createCapsule(peer, {snapshot: chatStatus, slot: 'chat-peer', interactive: false});
     const bannerBody = banner.querySelector('.ci-body');
-    // Keep the certificate's existing ornament around the entire conversation.
+    const avatar = bannerBody.querySelector('.ci-avatar');
+    avatar.remove();
     title.append(...bannerBody.childNodes);
     banner.removeAttribute('title');
     title.title = peer.name || 'Contacto';
     const titleLine = QP.el('div', 'dm-peer-title-line');
     const preview = conversationPreview(peer.id, latest);
     titleLine.appendChild(title);
+    if (preview?.time) titleLine.appendChild(QP.el('time', 'dm-peer-time', preview.time));
     const meta = QP.el('div', 'dm-peer-meta');
-    const statusLabel = renderChatPresence(meta, peer);
-    const statusLine = QP.el('div', 'dm-peer-status-line');
-    statusLine.appendChild(meta);
-    if (preview?.time) statusLine.appendChild(QP.el('time', 'dm-peer-time', preview.time));
-    copy.append(titleLine, statusLine);
+    const statusLabel = renderChatPresence(meta, peer, avatar);
+    const excerpt = QP.el('div', `dm-peer-preview${preview ? '' : ' is-placeholder'}`, preview?.text || 'Inicia una conversación');
+    excerpt.title = preview?.text || '';
+    copy.append(titleLine, excerpt, meta);
     if (names.get(peer.name) > 1) {
       const identity = QP.el('div', 'dm-peer-device', `ID · …${peer.id.slice(-8)}`);
       identity.title = `Identidad del contacto: ${peer.id}`;
       copy.append(identity);
     }
-    const excerpt = QP.el('div', `dm-peer-preview${preview ? '' : ' is-placeholder'}`, preview?.text || 'Inicia una conversación');
-    excerpt.title = preview?.text || '';
-    copy.appendChild(excerpt);
-    bannerBody.append(copy);
+    bannerBody.append(avatar, copy);
     row.append(banner);
     row.setAttribute('aria-current', peer.id === selectedPeerId ? 'true' : 'false');
     row.title = `${peer.name || 'Contacto'} · ${statusLabel}${names.get(peer.name) > 1 ? ` · ${peer.id}` : ''}`;
@@ -1483,7 +1593,10 @@ function renderChat(forceScroll = false) {
     const enabled = chatStatus?.chatTransport?.nostrEnabled === true;
     const relCount = enabled ? (chatStatus?.mailbox?.connectedRelays ?? 0) : 0;
     QP.setText('chatPeerMeta', enabled ? 'Canal público' : 'Canal público pausado · Tu historial sigue disponible');
+    document.getElementById('chatPeerMeta')?.removeAttribute('data-presence');
     QP.setText('chatAvatar', '🌐');
+    const avatar = document.getElementById('chatAvatar');
+    if (avatar) avatar.dataset.userPresence = relCount > 0 ? 'available' : 'offline';
 
     const connectBtn = document.getElementById('chatConnectBtn');
     if (connectBtn) connectBtn.classList.add('hidden');
@@ -1501,7 +1614,7 @@ function renderChat(forceScroll = false) {
     const attachBtn = document.getElementById('attachBtn');
     if (attachBtn) attachBtn.disabled = true;
     QP.setText('chatComposerHint', enabled ? 'Canal público · Enter para enviar. Los adjuntos no están disponibles.' : 'Canal público pausado. Tu historial sigue disponible.');
-    document.getElementById('chatComposerHint')?.classList.remove('is-offline');
+    document.getElementById('chatComposerHint')?.classList.remove('sr-only');
 
     const msgInput = document.getElementById('messageInput');
     if (msgInput) {
@@ -1518,14 +1631,13 @@ function renderChat(forceScroll = false) {
   const failed = !!peer && connectionErrors.has(peer.id);
   if (peer) QP.identity.mount(document.getElementById('chatIdentity'), peer,
     {snapshot: chatStatus, slot: 'chat-header', nameId: 'chatPeerName', avatarId: 'chatAvatar'});
-  if (peer) renderChatPresence(document.getElementById('chatPeerMeta'), peer, true);
+  if (peer) renderChatPresence(document.getElementById('chatPeerMeta'), peer, document.getElementById('chatAvatar'));
   else QP.setText('chatPeerMeta', 'Selecciona alguien de la lista');
 
   const connectBtn = document.getElementById('chatConnectBtn');
   if (connectBtn) {
     connectBtn.className = 'btn ghost sm';
     connectBtn.classList.toggle('hidden', !failed || connected || isConnecting);
-    if (!connectBtn.firstElementChild) connectBtn.replaceChildren(QP.el('span','chat-retry-icon','↻'),QP.el('span','chat-retry-label','Reintentar'));
     connectBtn.setAttribute('aria-label', 'Reintentar conexión'); connectBtn.title = 'Reintentar conexión';
     connectBtn.disabled = isConnecting;
   }
@@ -1544,16 +1656,15 @@ function renderChat(forceScroll = false) {
   if (send) send.disabled = !peer || sendingPeers.has(peer.id);
   const hint = document.getElementById('chatComposerHint');
   if (hint) {
-    hint.classList.toggle('is-offline', !!peer && !connected);
-    hint.textContent = !peer ? 'Elige una conversación para escribir.' : connected ? 'Enter para enviar · Mayús + Enter para una nueva línea.'
-      : 'Se enviará automáticamente al reconectar. Puedes cancelarlo en las opciones del mensaje. Adjuntos y voz disponibles al conectar.';
+    hint.classList.add('sr-only');
+    hint.textContent = peer ? 'Enter para enviar · Mayús + Enter para una nueva línea.' : '';
   }
   for (const id of ['chatSearchToggleBtn', 'chatClearBtn']) {
     const control = document.getElementById(id);
     if (control) control.disabled = !peer;
   }
   const input = document.getElementById('messageInput');
-  if (input) input.placeholder = !peer ? 'Elige una conversación' : 'Mensaje…';
+  if (input) input.placeholder = !peer ? 'Elige una conversación' : 'Escribe un mensaje…';
   renderMessages(peer, forceScroll);
   maybeConnectSelectedChat();
 }
@@ -1561,19 +1672,18 @@ function renderChat(forceScroll = false) {
 function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   const box = document.getElementById('messages');
   if (!box) return;
+  const historyStatus = document.getElementById('chatHistoryStatus');
 
   if (!peer) {
+    box.removeAttribute('aria-busy');
+    if (historyStatus) historyStatus.textContent = '';
     lastRenderedPeerId = '';
     lastRenderedFingerprint = '';
     if (box.querySelector('.chat-idle')) return;
     QP.clear(box);
     const welcome = QP.el('div', 'empty-state chat-idle');
-    const illustration = QP.el('div', 'chat-idle-illustration');
-    illustration.setAttribute('aria-hidden', 'true');
-    const bubble = QP.el('div', 'chat-idle-bubble');
-    for (let i = 0; i < 3; i++) bubble.appendChild(QP.el('span'));
-    illustration.append(QP.el('div', 'chat-idle-bubble-back'), bubble);
-    welcome.append(illustration, QP.el('h2', '', 'Tus mensajes'));
+    welcome.append(QP.el('h2', '', 'Abre una conversación'),
+      QP.el('p', 'chat-idle-description', 'Selecciona un contacto de la lista para ver sus mensajes.'));
     box.appendChild(welcome);
     return;
   }
@@ -1589,8 +1699,14 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   const badge = document.getElementById('chatSearchCount');
   if (badge) badge.textContent = inChatSearchQuery ? `${items.length} coincidencia${items.length === 1 ? '' : 's'}` : '';
 
+  const history = messagePages.get(peer.id);
+  const isLoading = !items.length && !history?.loaded && !history?.loadError;
+  box.setAttribute('aria-busy', String(isLoading));
+  const historyNotice = isLoading ? 'Cargando mensajes…'
+    : !items.length && history?.loadError ? 'No se pudo cargar el historial de este dispositivo.' : '';
+  if (historyStatus && historyStatus.textContent !== historyNotice) historyStatus.textContent = historyNotice;
   const identityKey = JSON.stringify([peer.name, peer.certHash, peer.isTor, peer.networkType, peer.activeTransport, peer.onionAddress]);
-  const currentFingerprint = `${getMessagesFingerprint(items)}:${identityKey}:${JSON.stringify(inChatSearchQuery)}:${chatDayKey(new Date())}:${chatStatus?.avatars?.[peer.id] || ''}:${typeof ChatSocial !== 'undefined' ? ChatSocial.signature(peer.id) : 0}`;
+  const currentFingerprint = `${getMessagesFingerprint(items)}:${identityKey}:${JSON.stringify(inChatSearchQuery)}:${isLoading}:${!!history?.loadError}:${chatDayKey(new Date())}:${chatStatus?.avatars?.[peer.id] || ''}:${typeof ChatSocial !== 'undefined' ? ChatSocial.signature(peer.id) : 0}`;
 
   if (peer.id === lastRenderedPeerId && currentFingerprint === lastRenderedFingerprint && !forceScroll) {
     markChatRead(); updateChatReadingUi();
@@ -1607,7 +1723,20 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
   if (!items.length) {
     QP.clear(box);
     const welcome = QP.el('div','chat-welcome');
-    if (inChatSearchQuery) {
+    if (isLoading || history?.loadError) {
+      if (isLoading) {
+        welcome.classList.add('chat-history-loading');
+        const skeleton = QP.el('div', 'chat-history-skeleton');
+        skeleton.setAttribute('aria-hidden', 'true');
+        skeleton.append(QP.el('span'), QP.el('span'), QP.el('span'));
+        welcome.append(skeleton);
+      } else {
+        welcome.append(QP.el('p', '', historyNotice), QP.button('Reintentar', '', () => {
+          box.focus({preventScroll: true});
+          void loadConversation(peer.id);
+        }));
+      }
+    } else if (inChatSearchQuery) {
       welcome.appendChild(QP.el('strong', '', `No hay mensajes que coincidan con «${inChatSearchQuery}».`));
     } else {
       welcome.appendChild(QP.el('strong', '', peer.id === 'global'
@@ -1655,11 +1784,11 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     const content = QP.el('div', 'message-content');
     appendMessageContent(content, item.message, item);
     const footer = QP.el('div', 'message-footer');
-    footer.append(meta, messageMenu(item));
+    footer.append(meta);
     bubble.append(content, footer);
     body.append(bubble);
     if (typeof ChatSocial !== 'undefined') ChatSocial.decorate(item,body);
-    wrap.appendChild(body);
+    wrap.append(body, messageMenu(item));
     updateMessageReceipt(wrap, item);
     renderedMessageKeys.set(wrap,key);
     const oldMenu = previous?.querySelector('.message-menu');
@@ -1902,7 +2031,7 @@ function createFileCardDom(offer, item) {
 
   // Icon column
   const iconCol = QP.el('div', 'file-card-icon');
-  iconCol.textContent = cat.icon;
+  iconCol.append(chatSymbol(cat.cls === 'cat-exe' ? 'ui-icon-contact-settings' : 'chat-icon-document'));
 
   // Info column
   const infoCol = QP.el('div', 'file-card-info');
@@ -1982,10 +2111,7 @@ function createFileCardDom(offer, item) {
     const label = QP.el('span', 'file-card-tag', 'Enviado');
     actionCol.appendChild(label);
   } else {
-    const dlBtn = QP.el('button', 'btn sm primary', transfer.received > 0 ? '▶ Reanudar' : '⬇️ Descargar');
-    dlBtn.type = 'button';
-    dlBtn.addEventListener('click', () => downloadChatFile(fileId, fileName, fileSize));
-    actionCol.appendChild(dlBtn);
+    actionCol.append(chatDownloadButton(fileId, fileName, fileSize, transfer.received > 0));
     if (transfer.received > 0) {
       const discardBtn = QP.el('button', 'btn sm danger', '✕');
       discardBtn.type = 'button';
@@ -2094,10 +2220,7 @@ function updateFileCardDom(fileId, peerId = selectedPeerId) {
       if (metaEl && transfer.status === 'paused') metaEl.textContent = `En pausa · ${QP.fmtBytes(transfer.received || 0)} / ${QP.fmtBytes(transfer.total || 0)}`;
       if (refreshActions) {
         QP.clear(actionsEl);
-        const resumeBtn = QP.el('button', 'btn sm primary', transfer.received > 0 ? '▶ Reanudar' : '⬇️ Descargar');
-        resumeBtn.type = 'button';
-        resumeBtn.addEventListener('click', () => downloadChatFile(fileId, fileName, transfer.total || 0));
-        actionsEl.appendChild(resumeBtn);
+        actionsEl.append(chatDownloadButton(fileId, fileName, transfer.total || 0, transfer.received > 0));
         if (transfer.received > 0) {
           const discardBtn = QP.el('button', 'btn sm danger', '✕');
           discardBtn.type = 'button';
@@ -2714,6 +2837,132 @@ async function confirmClearConversation() {
 // Lightbox
 let chatImage = null;
 let chatImageId = 0;
+let resetLightboxZoom;
+
+function setupLightboxZoom() {
+  const stage = document.getElementById('lightboxStage');
+  const img = document.getElementById('lightboxImg');
+  const zoomIn = document.getElementById('lightboxZoomIn');
+  const zoomOut = document.getElementById('lightboxZoomOut');
+  const zoomReset = document.getElementById('lightboxZoomReset');
+  const pointers = new Map();
+  let scale = 1;
+
+  function layout() {
+    const ready = img.naturalWidth > 0 && stage.clientWidth > 24 && stage.clientHeight > 24;
+    if (ready) {
+      const fit = Math.min(1, (stage.clientWidth - 24) / img.naturalWidth, (stage.clientHeight - 24) / img.naturalHeight);
+      img.style.width = `${img.naturalWidth * fit * scale}px`;
+      img.style.height = `${img.naturalHeight * fit * scale}px`;
+    }
+    stage.classList.toggle('is-zoomed', scale > 1);
+    zoomIn.disabled = !ready || scale === 4;
+    zoomOut.disabled = !ready || scale === 1;
+    zoomReset.disabled = !ready || scale === 1;
+    zoomReset.textContent = `${Math.round(scale * 100)}%`;
+    zoomReset.setAttribute('aria-label', `Ajustar a la pantalla. Zoom al ${Math.round(scale * 100)} por ciento`);
+  }
+
+  function zoom(next, x, y) {
+    if (!img.naturalWidth) return;
+    const viewport = stage.getBoundingClientRect();
+    x ??= viewport.left + viewport.width / 2;
+    y ??= viewport.top + viewport.height / 2;
+    const before = img.getBoundingClientRect();
+    scale = Math.max(1, Math.min(4, next));
+    layout();
+    const after = img.getBoundingClientRect();
+    stage.scrollLeft += after.left + (x - before.left) * after.width / before.width - x;
+    stage.scrollTop += after.top + (y - before.top) * after.height / before.height - y;
+  }
+
+  function gesture() {
+    const [a, b] = pointers.values();
+    return b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) } : a;
+  }
+
+  stage.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || pointers.size >= 2) return;
+    stage.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  });
+  stage.addEventListener('pointermove', event => {
+    if (!pointers.has(event.pointerId)) return;
+    const before = gesture();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const after = gesture();
+    if (before.distance > 0) zoom(scale * after.distance / before.distance, before.x, before.y);
+    stage.scrollLeft += before.x - after.x;
+    stage.scrollTop += before.y - after.y;
+  });
+  stage.addEventListener('lostpointercapture', event => pointers.delete(event.pointerId));
+  stage.addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    zoom(scale * Math.exp(-event.deltaY * .01), event.clientX, event.clientY);
+  }, { passive: false });
+  zoomIn.addEventListener('click', () => zoom(scale * 1.5));
+  zoomOut.addEventListener('click', () => zoom(scale / 1.5));
+  zoomReset.addEventListener('click', () => zoom(1));
+  img.addEventListener('load', layout);
+  img.addEventListener('error', layout);
+  new ResizeObserver(layout).observe(stage);
+  return () => {
+    pointers.clear();
+    scale = 1;
+    stage.scrollTo(0, 0);
+    layout();
+  };
+}
+
+function inlineChatPhotoBlob(source) {
+  const dataUrl = source.href.split('#', 1)[0];
+  if (!QP.safeDataUrl(dataUrl, 'image')) throw new Error('No se pudo leer la foto.');
+  const comma = dataUrl.indexOf(',');
+  const mime = dataUrl.slice(5, comma).split(';', 1)[0].trim();
+  try {
+    const binary = atob(decodeURIComponent(dataUrl.slice(comma + 1)));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  } catch {
+    throw new Error('No se pudo leer la foto.');
+  }
+}
+
+async function saveLightboxPhoto(event) {
+  if (QP.capabilities?.platform !== 'android' || !chatImage) return;
+  event.preventDefault();
+  const link = event.currentTarget;
+  if (link.getAttribute('aria-disabled') === 'true') return;
+  const status = document.getElementById('lightboxStatus');
+  const photo = chatImage;
+  link.setAttribute('aria-disabled', 'true');
+  status.textContent = 'Preparando foto…';
+  try {
+    const source = new URL(photo.src, location.href);
+    const params = new URLSearchParams({ name: link.download });
+    const fileId = source.origin === location.origin && source.pathname === '/api/chat/view-file'
+      ? source.searchParams.get('fileId') : null;
+    let data;
+    if (fileId) params.set('fileId', fileId);
+    else if (source.protocol === 'data:') data = inlineChatPhotoBlob(source);
+    else {
+      const response = await fetch(source);
+      if (!response.ok) throw new Error('No se pudo leer la foto.');
+      data = await response.blob();
+    }
+    if (chatImage !== photo || !document.getElementById('chatLightbox').open) return;
+    status.textContent = 'Elige dónde guardar la foto.';
+    const result = await QP.api('/api/chat/save-image?' + params, { method: 'POST', body: data });
+    if (chatImage === photo) status.textContent = result.success ? 'Foto guardada.' : '';
+  } catch (error) {
+    if (chatImage === photo)
+      status.textContent = error instanceof TypeError ? 'No se pudo descargar la foto desde su origen.' : error.message;
+  } finally {
+    link.removeAttribute('aria-disabled');
+  }
+}
 
 function openLightbox(src, name) {
   if (chatBackPending) return;
@@ -2731,13 +2980,17 @@ function showLightbox(src, name) {
   const dl = document.getElementById('lightboxDownloadBtn');
   if (!box || !img) return;
   img.src = src;
-  if (cap) cap.textContent = name || 'Image';
+  if (cap) cap.textContent = name || 'Foto';
   if (dl) {
     dl.href = src;
-    dl.download = (name || 'image').replace(/[\\/:*?"<>|]/g, '_');
+    dl.download = (name || 'foto').replace(/[\\/:*?"<>|]/g, '_');
+    dl.target = /^https?:$/.test(dl.protocol) && dl.origin !== location.origin ? '_blank' : '';
+    dl.rel = 'noopener';
   }
+  document.getElementById('lightboxStatus').textContent = '';
   box.classList.remove('hidden');
   if (!box.open) box.showModal();
+  resetLightboxZoom?.();
   document.getElementById('lightboxCloseBtn')?.focus();
 }
 
