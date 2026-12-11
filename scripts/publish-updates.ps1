@@ -13,11 +13,12 @@ param(
     [string]$SigningKey,
     [string]$AndroidKeyStore,
     [string]$AndroidKeyAlias = 'androiddebugkey',
-    [string]$DotNetSdkVersion = '11.0.100-rc.1.26425.128',
+    [string]$DotNetSdkVersion = '11.0.100',
     [string]$AndroidSdkDirectory,
     [string]$JavaSdkDirectory,
     [switch]$LocalOnly,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
 $Channel = $Channel.ToLowerInvariant()
@@ -32,8 +33,8 @@ if ($LinuxArtifact -and 'linux-x64' -notin $Platforms) {$Platforms+='linux-x64'}
 if ($WindowsArtifact -and 'win-x64' -notin $Platforms) {$Platforms+='win-x64'}
 if (!$LocalOnly) { $CdnRoot=Resolve-CdnRoot -ExplicitPath $CdnRoot; Write-Host "CDN detectado: $CdnRoot" }
 [xml]$currentProps=Get-Content -LiteralPath (Join-Path $repo 'Release.props')
-$currentVersion=[version]$currentProps.Project.PropertyGroup.ReleaseVersion.InnerText
-$currentBuild=[long]$currentProps.Project.PropertyGroup.ReleaseNumber.InnerText
+$currentVersion=[version]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText
+$currentBuild=[long]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText
 if (!$Build) {
     $published=$currentBuild
     if($CdnRoot){foreach($name in @('latest.json','latest-beta.json')){ $path=Join-Path $CdnRoot $name; if(Test-Path -LiteralPath $path){$envelope=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json; $item=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload))|ConvertFrom-Json; $published=[Math]::Max($published,[long]$item.build); if([version]$item.version -gt $currentVersion){$currentVersion=[version]$item.version}} }}
@@ -73,7 +74,7 @@ $releaseDir = Join-Path $distribution "releases/$releaseName"
 New-Item -ItemType Directory -Force $releaseDir, $native | Out-Null
 if($WithLinux -and $IsWindows -and !$LinuxArtifact) {
     $LinuxArtifact=Join-Path $work 'linux'
-    if(!$SkipBuild){& (Join-Path $PSScriptRoot 'build-linux-wsl.ps1') -Version $Version -Build $Build -Channel $Channel -Distribution $WslDistribution -OutputDirectory $LinuxArtifact}
+    if(!$SkipBuild){& (Join-Path $PSScriptRoot 'build-linux-wsl.ps1') -Version $Version -Build $Build -Channel $Channel -Distribution $WslDistribution -OutputDirectory $LinuxArtifact -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests}
     if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
 }
 $sdkHost = Join-Path $work 'sdk-host'
@@ -91,8 +92,8 @@ function Invoke-DotNet([string[]]$Arguments) {
 
 if (!$SkipBuild) {
     [xml]$props = Get-Content -LiteralPath 'Release.props'
-    $props.Project.PropertyGroup.ReleaseVersion.InnerText = $Version
-    $props.Project.PropertyGroup.ReleaseNumber.InnerText = [string]$Build
+    $props.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText = $Version
+    $props.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText = [string]$Build
     $props.Save((Join-Path $repo 'Release.props'))
     $common = @("-p:ReleaseVersion=$Version", "-p:ReleaseNumber=$Build", "-p:ReleaseChannel=$Channel", "-p:BaseOutputPath=bin/updates/", '-p:NuGetAudit=false')
     foreach($platform in @('win-x64','linux-x64')) {
@@ -101,7 +102,7 @@ if (!$SkipBuild) {
         if($import){continue}
         if(($platform -eq 'win-x64') -ne $IsWindows){throw "Para $platform importa su carpeta Native AOT con -WindowsArtifact o -LinuxArtifact. Native AOT se compila en el sistema de destino."}
         $output=if($platform -eq 'win-x64'){$desktop}else{Join-Path $work 'linux'}
-        & (Join-Path $PSScriptRoot 'build-desktop-release.ps1') -Platform $platform -Version $Version -Build $Build -Channel $Channel -OutputDirectory $output -DotNetSdkVersion $DotNetSdkVersion
+        & (Join-Path $PSScriptRoot 'build-desktop-release.ps1') -Platform $platform -Version $Version -Build $Build -Channel $Channel -OutputDirectory $output -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests
     }
     if('android-arm64' -in $Platforms) {
     # Existing installations are debug-signed: preserve this identity by default.
@@ -134,6 +135,8 @@ foreach($platform in $Platforms) {
         $aaptName=if($IsWindows){'aapt.exe'}else{'aapt'}
         $aapt=Get-ChildItem -LiteralPath (Join-Path $AndroidSdkDirectory 'build-tools') -Recurse -Filter $aaptName|Sort-Object FullName -Descending|Select-Object -First 1
         if(!$aapt){throw 'No se encuentra aapt para verificar la APK.'}
+        $zipAlign=Join-Path $aapt.DirectoryName $(if($IsWindows){'zipalign.exe'}else{'zipalign'})
+        & (Join-Path $PSScriptRoot 'verify-android-apk.ps1') -Apk $apk.FullName -ZipAlign $zipAlign
         $apkIdentity=(& $aapt.FullName dump badging $apk.FullName|Select-Object -First 1)
         $apkVersion=if($Channel -eq 'beta'){"$Version-beta"}else{$Version}
         if($LASTEXITCODE -ne 0 -or $apkIdentity -notmatch "name='org.quicpunch.androidprobe'.*versionCode='$Build'.*versionName='$([regex]::Escape($apkVersion))'"){throw "Identidad de APK incorrecta: $apkIdentity"}
@@ -164,8 +167,10 @@ foreach($platform in $Platforms) {
         if($info.platform -cne $platform -or $info.version -cne $Version -or $info.build -ne $Build -or $info.channel -cne $Channel -or $info.sha256 -ine (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Artefacto importado incorrecto: $source"}
         if(($platform -eq 'win-x64') -eq $IsWindows){
             if((& $source --version|Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
-            & $source --release-smoke-test
-            if($LASTEXITCODE -ne 0){throw 'Falló la prueba funcional Native AOT.'}
+            if (!$SkipTests) {
+                & $source --release-smoke-test
+                if($LASTEXITCODE -ne 0){throw 'Falló la prueba funcional Native AOT.'}
+            }
         }
     }
     $destination=Join-Path $releaseDir $fileName
@@ -179,6 +184,21 @@ foreach($platform in $Platforms) {
     if(!$reuse){Invoke-DotNet @('run','--project','QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj','-c','Release','--','compress',$destination,$zstd)}
     $packed=Get-Item -LiteralPath $zstd
     $artifacts[$platform]=[ordered]@{url="releases/$releaseName/$fileName";sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant();size=$file.Length;compressed=[ordered]@{algorithm='zstd';url="releases/$releaseName/$fileName.zst";sha256=(Get-FileHash -LiteralPath $zstd -Algorithm SHA256).Hash.ToLowerInvariant();size=$packed.Length;windowLog=27}}
+    if ($platform -eq 'linux-x64') {
+        $mediaName='QuicNet-ffmpeg-linux-x64.bin'
+        $mediaSourceName='ffmpeg-linux-source.tar.gz'
+        $mediaBinary=Join-Path $dir $mediaName
+        $mediaSources=Join-Path $dir $mediaSourceName
+        if ($info.ffmpegSha256 -ine (Get-FileHash -LiteralPath $mediaBinary).Hash -or
+            $info.ffmpegSourceSha256 -ine (Get-FileHash -LiteralPath $mediaSources).Hash) { throw 'El FFmpeg preparado o sus fuentes no coinciden con build-info.json.' }
+        Copy-Item -LiteralPath $mediaBinary,$mediaSources -Destination $releaseDir -Force
+        $mediaFile=Get-Item -LiteralPath (Join-Path $releaseDir $mediaName)
+        if ($mediaFile.Length -le 0 -or $mediaFile.Length -gt 64MB) { throw 'Tamaño del paquete FFmpeg inválido.' }
+        $artifacts['ffmpeg-linux-x64']=[ordered]@{
+            url="releases/$releaseName/$mediaName"; sha256=$info.ffmpegSha256; size=$mediaFile.Length
+            source=[ordered]@{url="releases/$releaseName/$mediaSourceName"; sha256=$info.ffmpegSourceSha256; size=(Get-Item -LiteralPath $mediaSources).Length}
+        }
+    }
 }
 foreach($asset in Get-ChildItem -LiteralPath (Join-Path $repo 'scripts/download-page') -Recurse -File){
     $relative=[IO.Path]::GetRelativePath((Join-Path $repo 'scripts/download-page'),$asset.FullName)
@@ -205,6 +225,8 @@ $envelope = [ordered]@{ payload = [Convert]::ToBase64String($payload); signature
 [IO.File]::WriteAllText((Join-Path $distribution $manifestName), $envelope, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath 'doc/deployment/auto-updates.md' -Destination (Join-Path $distribution 'PUBLISHING.md') -Force
 Copy-Item -LiteralPath 'doc/deployment/auto-updates.md' -Destination (Join-Path $releaseDir 'PUBLISHING.md') -Force
+Copy-Item -LiteralPath 'CHANGELOG.md' -Destination (Join-Path $distribution 'CHANGELOG.md') -Force
+Copy-Item -LiteralPath 'CHANGELOG.md' -Destination (Join-Path $releaseDir 'CHANGELOG.md') -Force
 Copy-Item -LiteralPath 'QuicNet.Geolocation/Data/NOTICE.txt' -Destination (Join-Path $releaseDir 'GEOLOCATION-NOTICE.txt') -Force
 $mediaSource = Join-Path $repo '.artifacts/native-media-source.tar.gz'
 if (!(Test-Path -LiteralPath $mediaSource)) { throw 'Falta native-media-source.tar.gz. Ejecuta scripts/package-native-media-source.sh antes de publicar las bibliotecas FFmpeg.' }

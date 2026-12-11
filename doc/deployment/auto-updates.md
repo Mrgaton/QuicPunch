@@ -4,6 +4,20 @@ La distribución pública está en https://cdn.gato.ovh/QuicNet/. La carpeta cor
 
 ## Publicador automático en Windows y Linux
 
+En este equipo Windows, haz doble clic en `Publicar-QuicNet.cmd` o ejecuta `./scripts/release.ps1` desde PowerShell 7 para publicar una nueva versión estable de Windows, Linux y Android. La utilidad descubre el CDN, elige la siguiente versión y Build a partir de ambos canales, ejecuta las pruebas web y de actualización, prepara las tres plataformas, comprueba la firma Android, publica los paquetes verificados y verifica el resultado por HTTPS. Detiene el proceso si falla alguna etapa. El EXE y el BIN pasan además sus pruebas aisladas Native AOT. La compilación Linux usa Ubuntu en WSL y necesita las dependencias del entorno descritas más abajo, incluidas las bibliotecas FFmpeg 6.
+
+Para una beta, ejecuta `./scripts/release.ps1 -Channel beta`. Si hay varios CDN, indica `-CdnRoot`. También se pueden especificar `-SigningKey`, `-AndroidKeyStore`, `-DotNetSdkVersion` y `-WslDistribution`; por defecto se usa el SDK Windows 11.0.100. La utilidad busca primero las identidades permanentes y después las copias privadas documentadas en `%USERPROFILE%/.quicnet-release-backup/`. Nunca crea claves nuevas. La comprobación HTTPS posterior a la subida puede fallar por red o caché después de que el manifiesto ya se haya publicado: comprueba el canal antes de volver a ejecutar. Las pruebas de actualización real en un PC y un móvil siguen requiriendo dispositivos de prueba.
+
+Para publicar rápidamente una beta de las tres plataformas sin ejecutar pruebas, haz doble clic en `Publicar-Beta-QuicNet.cmd` o ejecuta `./scripts/release-beta.ps1`. Detecta el CDN y las claves existentes, calcula la siguiente versión y conserva las comprobaciones de firma e integridad de los archivos. Admite las mismas opciones de CDN, claves, SDK y WSL que `release.ps1`. La copia al CDN puede tardar varios minutos; espera a que el comando termine antes de iniciarlo de nuevo.
+
+El publicador prepara el SDK y el JDK de Android en `.artifacts/release-dependencies/`, el runtime Tor de Android y el archivo de fuentes multimedia. El workload Android de .NET y las herramientas de compilación de Windows y Ubuntu son requisitos del equipo. Tras limpiar el proyecto, puedes volver a descargar las herramientas de Android y aceptar la licencia del SDK con este comando:
+
+```powershell
+./scripts/release.ps1 -Channel beta -AcceptAndroidSdkLicenses
+```
+
+Para una estable, omite `-Channel beta`. El acceso directo `Publicar-QuicNet.cmd` también admite estos parámetros. Las identidades de firma se leen de sus ubicaciones permanentes.
+
 Con PowerShell 7, `./scripts/publish-updates.ps1` compila el escritorio del sistema actual y Android, incrementa versión/Build, firma y publica. Busca automáticamente `CDN/QuickPunch`, `CDN/QuicPunch` o `CDN/QuicNet` en unidades Windows locales, externas y de red, y en puntos de montaje Linux detectados con findmnt (incluidos NFS), /mnt, /media y /run/media. La búsqueda es limitada, sin recorrer todos los archivos. Si encuentra más de una carpeta exige `-CdnRoot`; nunca elige arbitrariamente entre servidores. Conserva la ruta pública `/QuicNet/` por compatibilidad con clientes instalados.
 
 ```powershell
@@ -32,7 +46,43 @@ La raíz del CDN contiene `index.html`: permite elegir Android, Windows o Linux 
 
 Los recursos del portal se publican en `download-assets/<versión-build-hash>/` para no recibir JavaScript antiguo por la caché inmutable del CDN. Si Cloudflare responde a los canales con `cf-mitigated: challenge`, la página ofrece «Verificar navegador» y «Reintentar»: la comprobación se completa manualmente en una pestaña del servidor, nunca se intenta resolver o eludir desde el script. La verificación automática de la publicación comprueba por HTTPS las firmas y los seis archivos; las pruebas del navegador usan además un servidor aislado para comprobar la descompresión completa y este caso de protección.
 
-Linux x64 requiere glibc y las bibliotecas gráficas GTK 3 y WebKitGTK 4.1 para la ventana Photino; sin ventana se conserva la interfaz en el navegador. En Ubuntu 24.04: `sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0`. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. La captura nativa específica de Windows no se ofrece como captura Linux; se utiliza la del navegador.
+Linux x64 usa Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana nativa no puede abrirse, QuicNet abre la interfaz local en el navegador predeterminado. El parámetro `--browser` permite abrir directamente el navegador. El visor nativo X11 requiere la ventana de QuicNet.
+
+El BIN incluye las bibliotecas del visor FFmpeg. La emisión de pantalla usa un ejecutable FFmpeg. Si falta, **Compartir pantalla → Instalar FFmpeg para mi usuario** descarga el artefacto `ffmpeg-linux-x64` del manifiesto firmado, verifica su tamaño y SHA-256, y lo instala en el directorio de datos de QuicNet. En la ventana de escritorio también puedes elegir un binario existente. La guía del sistema conserva los comandos de cada distribución. El paquete para el usuario ofrece H.264 por CPU. Los demás codificadores dependen de la compilación instalada.
+
+## Sesión temporal de escritorio
+
+Usa una compilación x64 que admita `--temporary`. Desde CMD, con el ejecutable en la carpeta actual, ejecuta:
+
+```bat
+QuicNet.exe --temporary
+```
+
+En Linux, con el binario en la carpeta actual:
+
+```sh
+chmod u+x ./QuicNet && ./QuicNet --temporary
+```
+
+Los lanzadores del repositorio permiten descargar y ejecutar en un solo comando. Pasa la URL HTTPS del ejecutable para ese sistema y el SHA-256 del mismo artefacto obtenido del manifiesto de publicación verificado. Linux puede descargar con `wget` o Python 3, aunque no tenga `curl`.
+
+```bat
+scripts\quicnet-temporary.cmd "URL_HTTPS_DE_LA_PUBLICACION" "SHA256_VERIFICADO"
+```
+
+```sh
+sh scripts/quicnet-temporary.sh "URL_HTTPS_DE_LA_PUBLICACION" "SHA256_VERIFICADO"
+```
+
+Cada sesión empieza con una identidad nueva. Comparte con tu contacto la invitación generada en la sesión y copia las invitaciones que recibas en QuicNet. La aplicación guarda la identidad, los chats, los archivos recibidos y el perfil web en una carpeta temporal privada. Para terminar la sesión, cierra la ventana en Windows o pulsa Ctrl+C en la terminal de Linux. El lanzador espera a que el proceso termine y borra la carpeta. Si el lanzador hizo la descarga, también borra su copia del ejecutable.
+
+La sesión funciona con permisos de usuario y requiere la ventana integrada (WebView2 en Windows y GTK 3 con WebKitGTK 4.1 en Linux). Mantiene desactivados el inicio automático, el registro de enlaces de invitación, las actualizaciones y la apertura automática de puertos del router. Usa este modo con permiso del propietario. El sistema y la red pueden conservar sus propios registros, y un apagado o cierre forzado del lanzador puede interrumpir la limpieza.
+
+La captura X11 usa `x11grab`. La captura Wayland abre el selector ScreenCast del escritorio y lee el flujo PipeWire autorizado. Requiere un portal compatible, `gst-launch-1.0`, `gst-inspect-1.0` y los plugins `pipewiresrc` y `y4menc`. En Ubuntu los paquetes correspondientes son `gstreamer1.0-tools`, `gstreamer1.0-pipewire` y `gstreamer1.0-plugins-good`, además del portal de la sesión. El control remoto sigue disponible en X11. El selector de Wayland depende del entorno de escritorio.
+
+Para preparar Linux instala las cabeceras de X11, Xext, XCB, XCB SHM, XCB XFixes y GLib/GIO, más GCC, pkg-config, meson, ninja y nasm. El builder verifica el codificador H.264 y las miniaturas JPEG antes de generar el manifiesto. Mantén `ffmpeg-linux-source.tar.gz` junto al ejecutable FFmpeg. El publicador preparado verifica y copia ambos archivos antes de publicar el manifiesto.
+
+En **Ajustes → Actualizaciones** puedes ver la ruta del BIN activo. La instalación directa desde Descargas requiere permiso de escritura en esa carpeta. **Instalar para mi usuario** usa `$XDG_DATA_HOME/QuicNet/bin/QuicNet`, con `~/.local/share` como ubicación predeterminada, y añade un acceso al menú. La actualización confirma el arranque cuando la interfaz se conecta, en la ventana de QuicNet o en el navegador. Los fallos posteriores al reinicio se muestran en Ajustes y los detalles quedan en `updates/install.log`.
 
 ## Canales estable y beta
 
@@ -85,7 +135,7 @@ La primera publicación conjunta es 1.1.1 (Build 3), con Windows x64 Native AOT 
 
 1. Lee este documento y conserva los cambios existentes del usuario. No cambies la identidad del paquete Android (org.quicpunch.androidprobe), su clave de firma ni la clave pública del actualizador.
 2. Comprueba Release.props y ambos manifiestos publicados. Si se solicita una prueba, usa `-Channel beta`; reserva `-Channel stable` para una publicación definitiva. Elige una versión X.Y.Z y un Build entero MAYOR que todos los anteriores de ambos canales. Windows y Android comparten Build; Android lo usa como versionCode.
-3. El publicador usa el SDK 11.0.100-rc.1.26425.128 para mantener las herramientas Android disponibles; puedes seleccionar otro con -DotNetSdkVersion cuando tenga los workloads necesarios. Ejecuta las pruebas de las funciones modificadas y la suite --test-updates. Instala las herramientas C++ de Native AOT, .NET 11, Android SDK/JDK y los nativos QUIC del proyecto si faltan. No omitas un error de compilación ni lo ocultes convirtiendo el PC a JIT.
+3. El publicador usa el SDK estable 11.0.100. Para compilar desde Windows con WSL, instala el SDK seleccionado en ambos entornos. Puedes seleccionar otro SDK con `-DotNetSdkVersion` si incluye los workloads necesarios. Ejecuta las pruebas de las funciones modificadas y la suite `--test-updates`. Instala las herramientas C++ de Native AOT, .NET 11, Android SDK/JDK y los nativos QUIC del proyecto si faltan. No omitas un error de compilación ni lo ocultes convirtiendo el PC a JIT.
 4. Desde PowerShell 7, en la raíz del repositorio:
 
 ~~~powershell
@@ -103,6 +153,10 @@ El script compila el PC en Native AOT, incorpora las DLL nativas, sin incluir FF
 SkipBuild reutiliza los artefactos, verifica su identidad, genera el manifiesto y sube ambos archivos antes de cambiar latest.json mediante renombrado. No actualices latest.json a mano ni publiques un EXE de bin/Debug. Una versión publicada es inmutable: para corregirla incrementa Build. Si Z: no responde, conserva la distribución local y vuelve a ejecutar esta orden cuando esté disponible.
 
 6. Comprueba desde fuera de la red local que latest.json y ambos archivos se descargan por HTTPS y coinciden con los hashes firmados. Prueba una actualización real en un PC y móvil de prueba. El script verifica las copias del disco del servidor; eso no confirma su exposición HTTP.
+
+## Claves de publicación de logs
+
+Añade `CORE_LOGS_POST_KEY=<clave>` al `.env` de la raíz de QuicNet. Usa la clave de solo publicación de `quic-net` que figura en `LOGS_DISCORD_POST_KEYS` del `.env` de CoreServer. La compilación integra esa clave para errores y `feedback` en Windows, Linux y Android. La clave se puede extraer del binario distribuido y solo permite enviar a los canales aprovisionados de esa categoría.
 
 ## Claves y continuidad de Android
 
@@ -160,6 +214,6 @@ Las nuevas compilaciones no incorporan `ffmpeg.exe`, ni en el EXE Native AOT ni 
 
 En Audio y vídeo se comprueba que una instalación externa responde a `-version`. Si falta, se muestran comandos para copiar, enlaces de instalación y «Ya lo he instalado · comprobar». Los comandos nunca se ejecutan desde el servidor. Windows recomienda `winget install --id yt-dlp.FFmpeg --exact --source winget` y ofrece Gyan.FFmpeg como alternativa. Se detectan las instalaciones WinGet de usuario/sistema y el PATH actualizado, incluso si Explorer conserva el anterior. También se admite `QUICNET_FFMPEG_PATH` y una instalación junto al EXE.
 
-Linux utiliza `/etc/os-release` (o `/usr/lib/os-release`) para identificar ID e ID_LIKE: Debian/Ubuntu usa apt; Arch y derivados, pacman; Fedora, ffmpeg-free mediante dnf y un enlace a RPM Fusion para codecs adicionales. Fedora Atomic y distribuciones desconocidas reciben instrucciones sin un comando supuesto. Esta guía no añade captura nativa Linux: esa ruta sigue requiriendo Windows; Linux puede utilizar la captura del navegador. Android no sondea FFmpeg ni muestra su instalación.
+Linux utiliza `/etc/os-release` o `/usr/lib/os-release` para identificar la distribución. Debian y Ubuntu usan apt, Arch y derivados usan pacman, y Fedora usa ffmpeg-free mediante dnf con información sobre códecs adicionales. Fedora Atomic y las distribuciones desconocidas muestran una guía general. En X11, FFmpeg habilita la captura del escritorio o de un monitor. Android utiliza su motor integrado.
 
 Verificación: `dotnet run --project QuicPunchTests -- --test-ffmpeg-installation`, `--test-aot-json`, `--test-updates`, y las pruebas web de instalación, captura y ajustes. Validar además el EXE AOT desde una carpeta sin FFmpeg; si falta, la guía debe ser accesible y el resto de la aplicación debe arrancar.

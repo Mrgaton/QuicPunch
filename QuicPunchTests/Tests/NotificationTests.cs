@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using QuicNet.Notifications;
@@ -11,6 +13,10 @@ namespace QuicPunchTests.Tests;
 
 internal static class NotificationTests
 {
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostWindowMessage(nint window, uint message, nuint wparam, nint lparam);
+
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     private sealed class Platform : IAppPlatform
     {
@@ -27,7 +33,9 @@ internal static class NotificationTests
         public TimeSpan? Idle;
         public TimeSpan? GetUserIdleTime() => Idle;
         public int RingCount, ActiveRings, MaxRings, RingVolume;
+        public int OutgoingTones, ActiveOutgoingTones;
         public bool HoldRing;
+        public bool HoldOutgoingTone;
         public TaskCompletionSource<AppNotice> Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void SetStartWithSystem(bool enabled) { if (Reject) throw new IOException("Test startup failure"); Startup = enabled; }
         public Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct) { Received.TrySetResult(notice); return Task.CompletedTask; }
@@ -38,6 +46,14 @@ internal static class NotificationTests
             MaxRings = Math.Max(MaxRings, active); Interlocked.Increment(ref RingCount);
             try { await Task.Delay(HoldRing ? Timeout.Infinite : 60, ct); }
             finally { Interlocked.Decrement(ref ActiveRings); }
+        }
+
+        public async Task PlayOutgoingCallToneAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref ActiveOutgoingTones);
+            Interlocked.Increment(ref OutgoingTones);
+            try { if (HoldOutgoingTone) await Task.Delay(Timeout.Infinite, ct); }
+            finally { Interlocked.Decrement(ref ActiveOutgoingTones); }
         }
     }
     private sealed class AutomaticCall : QuicPunch.QuicPunch.IProtocolHandler
@@ -50,6 +66,24 @@ internal static class NotificationTests
     }
     public static async Task RunAsync()
     {
+        Check(QuicNet.DesktopIntegration.IsDevelopment(true, "Release"), "JIT builds must not register desktop integration");
+        Check(QuicNet.DesktopIntegration.IsDevelopment(false, "Debug"), "AOT Debug builds must not register desktop integration");
+        Check(!QuicNet.DesktopIntegration.IsDevelopment(false, "Release"), "AOT Release must retain desktop integration");
+        if (OperatingSystem.IsWindows())
+        {
+            using var startupBeforeKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            object? startupBefore = startupBeforeKey?.GetValue("QuicNet");
+            QuicNet.DesktopAppPlatform.ApplyStartWithSystem(true);
+            QuicNet.DesktopAppPlatform.ApplyStartWithSystem(false);
+            using var startupAfterKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            Check(Equals(startupBefore, startupAfterKey?.GetValue("QuicNet")), "Development build changed installed startup");
+            using var beforeKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\qp\shell\open\command");
+            object? before = beforeKey?.GetValue("");
+            QuicNet.Program.TryRegisterProtocolHandler();
+            using var afterKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\qp\shell\open\command");
+            Check(Equals(before, afterKey?.GetValue("")), "Development build changed the installed protocol handler");
+        }
+        TestContactReviewPresence();
         var presencePrefs = new AppPreferences();
         var presenceNow = DateTimeOffset.Now;
         var available = QuicNet.Presence.UserPresenceService.Evaluate(presencePrefs, TimeSpan.FromMinutes(4.99), presenceNow, "system");
@@ -118,15 +152,23 @@ internal static class NotificationTests
         double Energy(byte[] wave, double from, double to) => Enumerable.Range((int)(from * 22050), (int)((to - from) * 22050))
             .Average(i => Math.Abs((int)BitConverter.ToInt16(wave, 44 + i * 2)));
         Check(Energy(ring, 0.05, 0.4) > 4000 && Energy(ring, 0.5, 0.6) == 0 && Energy(ring, 0.72, 1.08) > 4000, "Ringtone must contain two clear pulses with a silent gap");
-        if (OperatingSystem.IsWindows())
-        {
-            using var tray = new QuicNet.WindowsNotificationIcon(() => { }, () => { }, _ => { });
-            Check(tray.IsReady, "Windows notification icon did not initialize");
-        }
         string directory = Path.Combine(Path.GetTempPath(), "qp-notifications-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
+            if (OperatingSystem.IsWindows())
+            {
+                var opened = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var tray = new QuicNet.WindowsNotificationIcon(directory, route => opened.TrySetResult(route), () => { });
+                Check(tray.IsReady, "Windows notification icon did not initialize");
+                const string target = "/chat.html?peer=00000000-0000-0000-0000-000000000001";
+                tray.Notify("QuicNet", "Prueba de apertura de notificaciones", target);
+                const uint trayCallback = 0x8001;
+                const int balloonUserClick = 0x0405;
+                Check(PostWindowMessage(tray.WindowHandle, trayCallback, 1, balloonUserClick), "Could not post the tray activation");
+                Check(await opened.Task.WaitAsync(TimeSpan.FromSeconds(3)) == target,
+                    "A Windows notification click must pass the in-app route to the window opener");
+            }
             var store = new AppPreferencesStore(Path.Combine(directory, "ui-settings.json"));
             Check(store.Snapshot().StartWithSystem && store.Snapshot().RunInBackground, "Startup and background defaults must be enabled");
             Check(!store.Snapshot().TorEnabled && !store.Snapshot().TorNostrDiscoveryEnabled, "Tor and its discovery must be off on a fresh installation");
@@ -319,6 +361,46 @@ internal static class NotificationTests
         Console.WriteLine("PASS notification policy, privacy, persisted rules, CSRF, startup rollback and native dispatch");
     }
 
+    private static void TestContactReviewPresence()
+    {
+        using var originalTransport = new CancellationTokenSource();
+        using var restartedTransport = new CancellationTokenSource();
+        var nonce = new byte[] { 1 };
+        var restartedNonce = new byte[] { 2 };
+        QuicPunch.PeerInfo.AvailabilityConfirmation Proof(int seconds, byte[]? sessionNonce = null) =>
+            new(seconds * Stopwatch.Frequency, QuicPunch.QuicPunch.TransportType.Wan, sessionNonce ?? nonce);
+
+        var brief = new ContactReviewNotifier.PresenceWindow();
+        Check(!brief.Confirm(Proof(0), originalTransport.Token), "Initial Hello was enough to notify");
+        Check(!brief.Confirm(Proof(20), originalTransport.Token), "A brief connection was enough to notify");
+        Check(!brief.Confirm(Proof(20), originalTransport.Token), "A cached confirmation advanced presence");
+        Check(!brief.Confirm(Proof(66), originalTransport.Token), "Silence longer than one missed probe did not reset presence");
+        Check(!brief.Confirm(Proof(119), originalTransport.Token), "Separate visits were counted as continuous presence");
+
+        var sustained = new ContactReviewNotifier.PresenceWindow();
+        Check(!sustained.Confirm(Proof(0), originalTransport.Token), "Presence began qualified");
+        for (int seconds = 20; seconds <= 280; seconds += 20)
+            Check(!sustained.Confirm(Proof(seconds), originalTransport.Token), "A peer qualified before five minutes");
+        Check(!sustained.Confirm(Proof(299), originalTransport.Token), "A peer qualified one second early");
+        var qualifyingProof = Proof(300);
+        Check(sustained.Confirm(qualifyingProof, originalTransport.Token), "At five minutes, a fresh reply did not qualify");
+        Check(sustained.IsQualified(qualifyingProof, originalTransport.Token), "A qualified session should remain eligible between probes");
+        Check(!sustained.Confirm(qualifyingProof, originalTransport.Token), "A cached confirmation advanced presence");
+        Check(!sustained.Confirm(Proof(299), originalTransport.Token), "An out-of-order proof qualified");
+        Check(!sustained.IsQualified(qualifyingProof, restartedTransport.Token), "A local restart inherited the old session");
+        Check(!sustained.Confirm(Proof(346), originalTransport.Token), "An expired session kept its eligibility");
+
+        var reconnecting = new ContactReviewNotifier.PresenceWindow();
+        Check(!reconnecting.Confirm(Proof(40), originalTransport.Token), "Reconnect fixture began qualified");
+        Check(!reconnecting.Confirm(Proof(65, restartedNonce), originalTransport.Token), "Remote restart did not reset presence");
+        Check(!reconnecting.Confirm(Proof(95, restartedNonce), originalTransport.Token), "Remote restart inherited previous presence");
+        Check(!reconnecting.Confirm(Proof(126, restartedNonce), restartedTransport.Token), "Local transport restart did not reset presence");
+        for (int seconds = 146; seconds <= 406; seconds += 20)
+            Check(!reconnecting.Confirm(Proof(seconds, restartedNonce), restartedTransport.Token), "Local restart inherited previous presence");
+        Check(reconnecting.Confirm(Proof(426, restartedNonce), restartedTransport.Token), "Reconnected peer never qualified again");
+        Console.WriteLine("PASS contact review presence: minimum duration, fresh proof, missed probe, and reconnection");
+    }
+
     private static async Task UntilAsync(Func<bool> condition, string message)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
@@ -362,6 +444,21 @@ internal static class NotificationTests
         Check(platform.RingCount == count, "Completed call restarted ringing");
         Check(platform.Dismissed.Contains(firstId.ToString("N")) && platform.Dismissed.Contains(secondId.ToString("N")),
             "Resolved calls left stale system notifications");
+        using var attempt = new CancellationTokenSource();
+        platform.HoldOutgoingTone = true;
+        Task<bool> outgoing = notifications.PlayOutgoingToneAsync(preview: false, attempt.Token);
+        await UntilAsync(() => Volatile.Read(ref platform.ActiveOutgoingTones) == 1, "The outgoing call tone never started");
+        Check(!await notifications.PlayOutgoingToneAsync(preview: false, CancellationToken.None) && platform.OutgoingTones == 1,
+            "Two call attempts played the local tone at the same time");
+        attempt.Cancel();
+        Check(!await outgoing && platform.ActiveOutgoingTones == 0, "The outgoing tone kept playing after cancellation");
+        notifications.SetOutgoingTone(false);
+        Check(!store.Snapshot().OutgoingCallTone && !await notifications.PlayOutgoingToneAsync(preview: false, CancellationToken.None),
+            "Disabling the outgoing tone did not persist or suppress playback");
+        platform.HoldOutgoingTone = false;
+        Check(await notifications.PlayOutgoingToneAsync(preview: true, CancellationToken.None) && platform.OutgoingTones == 2,
+            "Previewing the outgoing tone while disabled must play one sample");
+        notifications.SetOutgoingTone(true);
         store.Update(p => p.Notifications = new());
         Console.WriteLine("PASS recurring native ringtone: cadence, single playback, live DND/contact/focus/volume rules and cancellation");
     }

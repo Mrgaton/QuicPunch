@@ -26,20 +26,37 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
         // GetLastInputInfo can report ticks out of order; a future tick is not weeks of inactivity.
         return elapsed <= int.MaxValue ? TimeSpan.FromMilliseconds(elapsed) : TimeSpan.Zero;
     }
-    private readonly string _url, _sounds;
+    private readonly string _sounds;
     private readonly WindowsNotificationIcon? _icon;
+    private readonly TaskCompletionSource<Action<string?>> _windowOpener = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _ringtonePlaying;
-    public Action? OpenWindow { get; set; }
-    public bool StartupSupported => OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
-    public string Description => OperatingSystem.IsWindows()
+    public bool SupportsFirewallDiagnostics => OperatingSystem.IsWindows();
+    public Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
+        WindowsFirewallDiagnostics.ReadAsync(token);
+    public bool StartupSupported => !DesktopIntegration.IsDevelopmentBuild && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux());
+    public string Description => DesktopIntegration.IsDevelopmentBuild
+        ? "El inicio automático no está disponible en compilaciones de desarrollo."
+        : OperatingSystem.IsWindows()
         ? "Inicio al iniciar sesión. Al cerrar, la ventana se minimiza si activas segundo plano. Icono de QuicNet: abrir o salir."
         : "Inicio al iniciar sesión. En Linux las notificaciones requieren notify-send; el sonido usa paplay o aplay.";
-    public DesktopAppPlatform(string url, string directory, CancellationTokenSource lifetime)
+    public DesktopAppPlatform(string directory, CancellationTokenSource lifetime)
     {
-        _url = url; _sounds = Path.Combine(directory, "notification-sounds");
-        if (OperatingSystem.IsWindows()) _icon = new(() => { if (OpenWindow != null) OpenWindow(); else Open(_url); }, () => lifetime.Cancel(), Open);
+        _sounds = Path.Combine(directory, "notification-sounds");
+        if (OperatingSystem.IsWindows())
+            _icon = new(directory, route => _ = OpenWindowAsync(route, lifetime.Token), () => lifetime.Cancel());
     }
-    private static void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    internal void SetWindowOpener(Action<string?> open) => _windowOpener.TrySetResult(open);
+
+    private async Task OpenWindowAsync(string? route, CancellationToken ct)
+    {
+        try
+        {
+            var open = await _windowOpener.Task.WaitAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested) open(route);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] No se pudo abrir la ventana de QuicNet: " + ex.Message); }
+    }
     internal static string StartupCommand()
     {
         string executable = Environment.ProcessPath ?? throw new InvalidOperationException("No se encuentra el ejecutable.");
@@ -48,8 +65,13 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
             command += " \"" + Assembly.GetEntryAssembly()!.Location + "\"";
         return command + " --startup";
     }
-    public void SetStartWithSystem(bool enabled)
+    public void SetStartWithSystem(bool enabled) => ApplyStartWithSystem(enabled);
+
+    internal static void ApplyStartWithSystem(bool enabled)
     {
+        // Development apphosts are tied to their build directory and cannot self-update.
+        // Do not replace a user's installed release in the login configuration.
+        if (DesktopIntegration.IsDevelopmentBuild) return;
         if (OperatingSystem.IsWindows())
         {
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -83,7 +105,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     {
         if (desktop && notice.Popup)
         {
-            if (_icon != null) _icon.Notify(notice.Title, notice.Message, _url.TrimEnd('/') + notice.Url);
+            if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url);
             else if (OperatingSystem.IsLinux())
                 if (!await RunAsync("notify-send", ["--app-name=QuicNet", "--hint=boolean:suppress-sound:true", "--expire-time=8000", "--", notice.Title, System.Security.SecurityElement.Escape(notice.Message) ?? ""], ct))
                     WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] notify-send no está disponible o el escritorio ha rechazado el aviso.");
@@ -97,9 +119,16 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     }
     public async Task PlayRingtoneAsync(int volume, CancellationToken ct)
     {
+        await PlayCallSoundAsync($"ring-v1-{volume}.wav", () => NotificationAudio.Ringtone(volume), 1300, ct);
+    }
+    public Task PlayOutgoingCallToneAsync(CancellationToken ct) => PlayCallSoundAsync("outgoing-v1.wav",
+        NotificationAudio.OutgoingCallTone, NotificationAudio.OutgoingCallToneDurationMs, ct);
+
+    private async Task PlayCallSoundAsync(string filename, Func<byte[]> wave, int durationMs, CancellationToken ct)
+    {
         Directory.CreateDirectory(_sounds);
-        string audio = Path.Combine(_sounds, $"ring-v1-{volume}.wav");
-        if (!File.Exists(audio)) await File.WriteAllBytesAsync(audio, NotificationAudio.Ringtone(volume), ct);
+        string audio = Path.Combine(_sounds, filename);
+        if (!File.Exists(audio)) await File.WriteAllBytesAsync(audio, wave(), CancellationToken.None);
         ct.ThrowIfCancellationRequested();
         Interlocked.Exchange(ref _ringtonePlaying, 1);
         try
@@ -108,7 +137,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
             {
                 // ASYNC | FILENAME | NODEFAULT: never block the notification queue.
                 PlaySound(audio, 0, 0x00020003);
-                try { await Task.Delay(1300, ct); }
+                try { await Task.Delay(durationMs, ct); }
                 finally { PlaySound(null, 0, 0); }
             }
             else if (OperatingSystem.IsLinux() && !await RunAsync("paplay", [audio], ct))
@@ -124,8 +153,9 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
 internal sealed class WindowsNotificationIcon : IDisposable
 {
     private const uint Callback = 0x8001;
-    private readonly Action _open, _exit;
-    private readonly Action<string> _openUrl;
+    private const uint ImageIcon = 1, LoadFromFile = 0x0010;
+    private readonly Action<string?> _open;
+    private readonly Action _exit;
     private readonly WndProc _procedure;
     private nint _window;
     private string? _target;
@@ -134,29 +164,43 @@ internal sealed class WindowsNotificationIcon : IDisposable
     private readonly ManualResetEventSlim _ready = new();
     private readonly Thread _thread;
     internal bool IsReady { get; private set; }
-    public WindowsNotificationIcon(Action open, Action exit, Action<string> openUrl)
+    internal nint WindowHandle => _window;
+    public WindowsNotificationIcon(string appDataPath, Action<string?> open, Action exit)
     {
-        _open = open; _exit = exit; _openUrl = openUrl; _procedure = Handle;
-        _thread = new Thread(Run) { IsBackground = true, Name = "QuicNet notifications" }; _thread.Start();
+        _open = open; _exit = exit; _procedure = Handle;
+        _thread = new Thread(() => Run(appDataPath)) { IsBackground = true, Name = "QuicNet notifications" }; _thread.Start();
         _ready.Wait(TimeSpan.FromSeconds(3));
     }
-    private void Run()
+    private void Run(string appDataPath)
     {
+        nint icon = 0;
         try
         {
+            if (DesktopWindowManager.PrepareWindowIcon(appDataPath) is { } iconPath)
+                icon = LoadImage(0, iconPath, ImageIcon, 16, 16, LoadFromFile);
             var cls = new WindowClass { Size = (uint)Marshal.SizeOf<WindowClass>(), Procedure = Marshal.GetFunctionPointerForDelegate(_procedure), Name = "QuicNet.Notifications", Instance = GetModuleHandle(null) };
             RegisterClassEx(ref cls);
             _window = CreateWindowEx(0, cls.Name, "QuicNet", 0, 0, 0, 0, 0, 0, 0, cls.Instance, 0);
             lock (_gate)
             {
-                _data = new() { Size = (uint)Marshal.SizeOf<IconData>(), Window = _window, Id = 1, Flags = 7, Callback = Callback, Icon = LoadIcon(0, 32512), Tip = "QuicNet · doble clic para abrir · clic derecho para salir", Info = "", Title = "" };
+                _data = new() { Size = (uint)Marshal.SizeOf<IconData>(), Window = _window, Id = 1, Flags = 7, Callback = Callback, Icon = icon != 0 ? icon : LoadIcon(0, 32512), Tip = "QuicNet · doble clic para abrir · clic derecho para salir", Info = "", Title = "" };
                 IsReady = _window != 0 && ShellNotify(0, ref _data);
             }
             _ready.Set();
             while (GetMessage(out var message, 0, 0, 0) > 0) { TranslateMessage(ref message); DispatchMessage(ref message); }
         }
         catch (Exception ex) { WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] Icono de Windows: " + ex.Message); }
-        finally { lock (_gate) { if (_window != 0) ShellNotify(2, ref _data); _window = 0; IsReady = false; } _ready.Set(); }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_window != 0) ShellNotify(2, ref _data);
+                _window = 0;
+                IsReady = false;
+            }
+            if (icon != 0) DestroyIcon(icon);
+            _ready.Set();
+        }
     }
     private nint Handle(nint window, uint message, nuint wparam, nint lparam)
     {
@@ -164,17 +208,17 @@ internal sealed class WindowsNotificationIcon : IDisposable
         {
             try
             {
-                if ((uint)lparam == 0x0203) _open();
-                if ((uint)lparam == 0x0405 && _target != null) _openUrl(_target); // balloon click
+                if ((uint)lparam == 0x0203) _open(null);
+                if ((uint)lparam == 0x0405) _open(Volatile.Read(ref _target)); // NIN_BALLOONUSERCLICK
                 if ((uint)lparam == 0x0205)
                 {
                     var menu = CreatePopupMenu();
                     try
                     {
                         AppendMenu(menu, 0, 1, "Abrir QuicNet"); AppendMenu(menu, 0, 2, "Salir de QuicNet");
-                        GetCursorPos(out var point); SetForegroundWindow(window);
+                        GetCursorPos(out var point); DesktopWindowManager.SetForegroundWindow(window);
                         int selection = TrackPopupMenu(menu, 0x0100, point.X, point.Y, 0, window, 0);
-                        if (selection == 1) _open(); else if (selection == 2) _exit();
+                        if (selection == 1) _open(null); else if (selection == 2) _exit();
                     }
                     finally { DestroyMenu(menu); }
                 }
@@ -190,7 +234,8 @@ internal sealed class WindowsNotificationIcon : IDisposable
         lock (_gate)
         {
             if (_window == 0) return;
-            _target = target; _data.Flags = 0x10; _data.Info = message[..Math.Min(255, message.Length)];
+            Volatile.Write(ref _target, target);
+            _data.Flags = 0x10; _data.Info = message[..Math.Min(255, message.Length)];
             _data.Title = title[..Math.Min(63, title.Length)]; _data.InfoFlags = 0x11; // information + no OS sound
             ShellNotify(1, ref _data);
         }
@@ -206,7 +251,10 @@ internal sealed class WindowsNotificationIcon : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint DefWindowProc(nint window, uint msg, nuint w, nint l);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
-    [DllImport("user32.dll")] private static extern nint LoadIcon(nint instance, nint name);
+    [DllImport("user32.dll", EntryPoint = "LoadIconW", ExactSpelling = true)] private static extern nint LoadIcon(nint instance, nint name);
+    [DllImport("user32.dll", EntryPoint = "LoadImageW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern nint LoadImage(nint instance, string name, uint type, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
     [DllImport("user32.dll")] private static extern int GetMessage(out Message message, nint window, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
     [DllImport("user32.dll")] private static extern nint DispatchMessage(ref Message message);
@@ -217,6 +265,5 @@ internal sealed class WindowsNotificationIcon : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(nint menu, uint flags, nuint id, string text);
     [DllImport("user32.dll")] private static extern int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint window, nint rect);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
 }
