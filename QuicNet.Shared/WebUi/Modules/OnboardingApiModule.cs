@@ -1,0 +1,139 @@
+using System.Net;
+using QuicNet.Diagnostics;
+using QuicNet.Notifications;
+using QuicNet.Settings;
+
+namespace QuicNet.WebUi.Modules;
+
+internal sealed record OnboardingState(bool required, bool saved, string? mode, string displayName,
+    string deviceName, string torName, bool startupSupported, bool startWithSystem, bool runInBackground,
+    bool? sendErrorReports, string? reportingDestination, bool soloTor, int privacyVersion, int privacyVersionSeen,
+    bool reportsPending, bool wanDiscoveryPending, bool torDiscoveryPending);
+
+internal sealed record OnboardingChoices(string? mode, string? displayName, bool? startWithSystem, bool? runInBackground,
+    int? privacyVersion, bool? sendErrorReports, bool? wanDiscovery, bool? torDiscovery, bool? acknowledgeTorPrivacyRisk);
+
+internal sealed class OnboardingApiModule(
+    AppPreferencesStore preferences,
+    Func<IAppPlatform?> getPlatform,
+    Func<AppPreferences, Task>? startNode,
+    Func<string, bool, bool, Task> setDiscovery,
+    string torName)
+{
+    private readonly SemaphoreSlim _completion = new(1, 1);
+    private volatile bool _required = startNode != null && !preferences.Snapshot().OnboardingCompleted;
+
+    internal bool Required => _required;
+    internal bool PrivacyPending => startNode != null && HasPendingPrivacy(preferences.Snapshot(), CoreErrorReporter.Destination);
+
+    private static bool WanPending(AppPreferences settings) => settings.WanEnabled && settings.WanDiscoveryChoice == null;
+    private static bool TorPending(AppPreferences settings) => settings.TorEnabled && !settings.TorDiscoveryChoiceMade;
+    private static bool HasPendingPrivacy(AppPreferences settings, string? destination) =>
+        settings.ErrorReportingChoice(destination) == null || WanPending(settings) || TorPending(settings);
+
+    internal async Task HandleAsync(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        if (request.HttpMethod == "POST")
+        {
+            using var body = await WebUiContext.ReadJsonAsync(request, "/api/onboarding").ConfigureAwait(false);
+            var choices = WebUiContext.ReadJsonValue<OnboardingChoices>(body.RootElement);
+            await _completion.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_required)
+                {
+                    var current = preferences.Snapshot();
+                    if (!current.OnboardingCompleted)
+                        SaveChoices(current, choices);
+
+                    // Only start the node once the mode and profile are durable.
+                    await startNode!(preferences.Snapshot()).ConfigureAwait(false);
+                    _required = false;
+                }
+                else if (choices?.privacyVersion != null)
+                {
+                    await SavePrivacyChoiceAsync(choices).ConfigureAwait(false);
+                }
+            }
+            finally { _completion.Release(); }
+        }
+        else if (request.HttpMethod != "GET")
+        {
+            response.StatusCode = 405;
+            response.Headers["Allow"] = "GET, POST";
+            return;
+        }
+
+        var saved = preferences.Snapshot();
+        string? destination = CoreErrorReporter.Destination;
+        bool? reports = saved.ErrorReportingChoice(destination);
+        await WebUiContext.WriteJsonAsync(response, new OnboardingState(_required, saved.OnboardingCompleted,
+            saved.OnboardingCompleted ? (saved.TorEnabled ? "tor" : "wan") : null,
+            saved.DisplayName, LocalUserProfile.DeviceName, torName, getPlatform()?.StartupSupported == true,
+            saved.StartWithSystem, saved.RunInBackground, reports, destination, saved.TorEnabled && !saved.WanEnabled,
+            AppPreferencesStore.PrivacyNoticeVersion, saved.PrivacyNoticeVersionSeen,
+            reports == null, WanPending(saved), TorPending(saved))).ConfigureAwait(false);
+    }
+
+    private async Task SavePrivacyChoiceAsync(OnboardingChoices choices)
+    {
+        if (choices.privacyVersion != AppPreferencesStore.PrivacyNoticeVersion)
+            throw new InvalidDataException("Vuelve a abrir Novedades para consultar el aviso actualizado.");
+        int choiceCount = (choices.sendErrorReports.HasValue ? 1 : 0) +
+            (choices.wanDiscovery.HasValue ? 1 : 0) + (choices.torDiscovery.HasValue ? 1 : 0);
+        if (choiceCount != 1) throw new InvalidDataException("Elige una opción para continuar.");
+
+        string? destination = CoreErrorReporter.Destination;
+        var current = preferences.Snapshot();
+        if (choices.sendErrorReports is bool reports && current.ErrorReportingChoice(destination) == null)
+            preferences.Update(p =>
+            {
+                if (p.ErrorReportingChoice(destination) == null) p.ChooseErrorReporting(reports, destination);
+            });
+        if (choices.wanDiscovery is bool wan && WanPending(current))
+            await setDiscovery("wan", wan, true).ConfigureAwait(false);
+        if (choices.torDiscovery is bool tor && TorPending(current))
+        {
+            if (tor && choices.acknowledgeTorPrivacyRisk != true)
+                throw new InvalidDataException("Lee y acepta el aviso de privacidad de Tor.");
+            await setDiscovery("tor", tor, true).ConfigureAwait(false);
+        }
+
+        preferences.Update(p =>
+        {
+            if (!HasPendingPrivacy(p, destination)) p.PrivacyNoticeVersionSeen = AppPreferencesStore.PrivacyNoticeVersion;
+        });
+        WebUiServer.BroadcastStatusUpdate();
+    }
+
+    private void SaveChoices(AppPreferences current, OnboardingChoices? choices)
+    {
+        if (choices?.mode is not ("wan" or "tor"))
+            throw new InvalidDataException("Elige WAN o Solo Tor.");
+        if (!LocalUserProfile.IsValid(choices.displayName))
+            throw new InvalidDataException("Usa un nombre de hasta 64 caracteres, sin caracteres de control.");
+        if (choices.startWithSystem is not bool startup || choices.runInBackground is not bool background)
+            throw new InvalidDataException("Indica tus preferencias de inicio y segundo plano.");
+
+        var platform = getPlatform();
+        bool changeStartup = platform?.StartupSupported == true && startup != current.StartWithSystem;
+        if (changeStartup) platform!.SetStartWithSystem(startup);
+        try
+        {
+            preferences.Update(p =>
+            {
+                p.StartWithSystem = changeStartup ? startup : current.StartWithSystem;
+                p.RunInBackground = background;
+                p.DisplayName = LocalUserProfile.Normalize(choices.displayName);
+                p.WanEnabled = choices.mode == "wan";
+                p.TorEnabled = choices.mode == "tor";
+                p.OnboardingCompleted = true;
+            });
+        }
+        catch
+        {
+            if (changeStartup) platform!.SetStartWithSystem(current.StartWithSystem);
+            throw;
+        }
+    }
+}

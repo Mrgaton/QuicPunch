@@ -7,12 +7,32 @@ namespace QuicNet.WebUi.Modules;
 
 internal sealed record AppBehaviorSettings(bool StartWithSystem, bool RunInBackground, NotificationPreferences Notifications);
 internal sealed record AppSettingsResponse(bool success, AppBehaviorSettings settings, bool startupSupported, string platformHelp,
-    NotificationPlatformStatus? notificationStatus = null);
+    NotificationPlatformStatus? notificationStatus = null, bool batteryUsageSupported = false);
 internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppNotificationService notifications, QuicNet.Presence.UserPresenceService presence)
 {
     private readonly SemaphoreSlim _edits = new(1, 1);
     public async Task<bool> HandleAsync(string path, HttpListenerRequest request, HttpListenerResponse response)
     {
+        if (path == "/api/app/error-reporting")
+        {
+            if (request.HttpMethod != "POST")
+            {
+                response.StatusCode = 405;
+                response.Headers["Allow"] = "POST";
+                return true;
+            }
+
+            using var body = await WebUiContext.ReadJsonAsync(request, path);
+            if (body.RootElement.ValueKind != JsonValueKind.Object ||
+                !body.RootElement.TryGetProperty("enabled", out var enabled) ||
+                enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Indica si quieres enviar informes de errores.");
+
+            preferences.Update(p => p.ChooseErrorReporting(enabled.GetBoolean(), Diagnostics.CoreErrorReporter.Destination));
+            WebUiServer.BroadcastStatusUpdate();
+            response.StatusCode = 204;
+            return true;
+        }
         if (path == "/api/profile/activity" && request.HttpMethod == "POST")
         {
             presence.Activity(); response.StatusCode = 204; return true;
@@ -37,18 +57,61 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
         if (path == "/api/notifications/presence" && request.HttpMethod == "POST")
         {
             using var body = await WebUiContext.ReadJsonAsync(request, path);
-            notifications.Presence(body.RootElement.GetProperty("client").GetString() ?? "", body.RootElement.GetProperty("focused").GetBoolean());
+            var root = body.RootElement;
+            Guid? chatPeerId = root.TryGetProperty("chatPeerId", out var chat) && chat.ValueKind == JsonValueKind.String &&
+                chat.TryGetGuid(out var peerId) && peerId != Guid.Empty ? peerId : null;
+            long? sequence = root.TryGetProperty("sequence", out var order) && order.ValueKind == JsonValueKind.Number &&
+                order.TryGetInt64(out var value) ? value : null;
+            notifications.Presence(root.GetProperty("client").GetString() ?? "", root.GetProperty("focused").GetBoolean(), chatPeerId, sequence);
             response.StatusCode = 204; return true;
         }
         if (path == "/api/notifications/test" && request.HttpMethod == "POST")
         {
             await WebUiContext.WriteJsonAsync(response, notifications.TestNotification()); return true;
         }
+        if (path == "/api/local-network/firewall" && request.HttpMethod == "GET")
+        {
+            if (notifications.Platform is not { SupportsFirewallDiagnostics: true } platform)
+                throw new InvalidOperationException("El diagnóstico de firewall no está disponible en este sistema.");
+            await WebUiContext.WriteJsonAsync(response, await platform.ReadFirewallStatusAsync(CancellationToken.None));
+            return true;
+        }
+        if (path == "/api/local-network/request-permission" && request.HttpMethod == "POST")
+        {
+            var platform = notifications.Platform ?? throw new InvalidOperationException("El permiso de red local no está disponible.");
+            await platform.RequestLocalNetworkPermissionAsync();
+            var permission = platform.GetLocalNetworkPermissionStatus() ?? throw new InvalidOperationException("El permiso de red local no está disponible.");
+            await WebUiContext.WriteJsonAsync(response, permission);
+            return true;
+        }
+        if (path == "/api/local-network/system-settings" && request.HttpMethod == "POST")
+        {
+            if (notifications.Platform?.OpenLocalNetworkPermissionSettings() != true)
+                throw new InvalidOperationException("Abre los ajustes de QuicNet desde este dispositivo.");
+            response.StatusCode = 204;
+            return true;
+        }
         if (path == "/api/notifications/system-settings" && request.HttpMethod == "POST")
         {
             if (notifications.Platform?.OpenNotificationSettings() != true)
                 throw new InvalidOperationException("Abre los ajustes de notificaciones del sistema desde este dispositivo.");
             response.StatusCode = 204; return true;
+        }
+        if (path == "/api/app/battery-settings" && request.HttpMethod == "POST")
+        {
+            if (notifications.Platform is not { SupportsBatteryUsageSettings: true } platform ||
+                !await platform.OpenBatteryUsageSettingsAsync())
+                throw new InvalidOperationException("Abre Batería desde la ficha de QuicNet en los ajustes de Android.");
+            response.StatusCode = 204;
+            return true;
+        }
+        if (path == "/api/notifications/request-permission" && request.HttpMethod == "POST")
+        {
+            var platform = notifications.Platform ?? throw new InvalidOperationException("Los avisos del sistema no están disponibles.");
+            await platform.RequestNotificationPermissionAsync();
+            await WebUiContext.WriteJsonAsync(response, JsonSerializer.SerializeToElement(platform.GetNotificationStatus(),
+                WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web))));
+            return true;
         }
         if (path == "/api/notifications/status" && request.HttpMethod == "GET")
         {
@@ -94,7 +157,7 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
         var current = preferences.Snapshot();
         var result = new AppSettingsResponse(true, new(current.StartWithSystem, current.RunInBackground, current.Notifications),
             notifications.Platform?.StartupSupported == true, notifications.Platform?.Description ?? "El host no ha configurado las notificaciones del sistema.",
-            notifications.Platform?.GetNotificationStatus());
+            notifications.Platform?.GetNotificationStatus(), notifications.Platform?.SupportsBatteryUsageSettings == true);
         await WebUiContext.WriteJsonAsync(response, JsonSerializer.SerializeToElement(result, WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web))));
         return true;
     }
