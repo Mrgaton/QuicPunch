@@ -42,6 +42,7 @@ namespace QuicPunch.Security
         private readonly ConcurrentDictionary<uint, byte> _manualBlacklist = new();
 
         private volatile FrozenSet<uint> _blockedIps = FrozenSet<uint>.Empty;
+        private volatile bool _reputationBlockingEnabled = true;
         private long _totalDroppedPackets;
         private CancellationTokenSource? _autoUpdateCts;
         private Task? _autoUpdateTask;
@@ -49,6 +50,11 @@ namespace QuicPunch.Security
         private bool _disposed;
 
         public int Level { get; set; }
+        public bool ReputationBlockingEnabled
+        {
+            get => _reputationBlockingEnabled;
+            set => _reputationBlockingEnabled = value;
+        }
         public TimeSpan? AutoUpdateInterval { get; }
         public string? CacheFilePath { get; }
         public DateTimeOffset? LastUpdated { get; private set; }
@@ -117,7 +123,7 @@ namespace QuicPunch.Security
             if (IsPrivateOrLoopback(address))
                 return false;
 
-            return _blockedIps.Contains(ip);
+            return ReputationBlockingEnabled && _blockedIps.Contains(ip);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

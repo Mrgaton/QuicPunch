@@ -20,7 +20,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 11.0.x
-          dotnet-quality: preview
       - name: Load the TUN driver
         run: sudo modprobe tun
       - name: Verify distro userspace, installer and real TUN packets
