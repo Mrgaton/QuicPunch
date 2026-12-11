@@ -3,18 +3,7 @@
   const toastHost = document.createElement('div');
   toastHost.className = 'toast-host';
 
-  const ROUTES = {
-    '/': 'dashboard',
-    '/index.html': 'dashboard',
-    '/chat.html': 'chat',
-    '/call.html': 'voice',
-    '/voice.html': 'voice',
-    '/vpn.html': 'vpn',
-    '/speedtest.html': 'speedtest',
-    '/watch.html': 'watch',
-    '/virtual-disk.html': 'virtual-disk',
-    '/settings.html': 'settings'
-  };
+  const ROUTES = window.QuicNetRoutes;
 
   const PAGE_TITLES = {
     dashboard: 'Inicio · QuicNet',
@@ -41,10 +30,11 @@
   let currentPage = 'dashboard';
   let currentUrl;
   const eventListeners = new Map();
+  const loadedRouteScripts = new Set();
   let activeSocket = null;
   let isConnected = false;
   let reconnectTimer = null, reconnectAttempt = 0, requestId = 0, statusRequest = null, leaving = false;
-  let liveRequest = null, liveRequestId = 0;
+  let liveRequest = null, liveRequestId = 0, liveStatus = null;
   const pendingRequests = new Map();
   let statusVersion = 0;
   const state = {
@@ -90,6 +80,23 @@
     return route.pathname + route.search;
   }
 
+  function loadRouteScripts(page) {
+    const routes = document.getElementById('route-scripts')?.content;
+    for (const template of routes?.querySelectorAll('script[data-view]') ?? []) {
+      if (template.dataset.view !== page || loadedRouteScripts.has(template.src)) continue;
+      const src = template.src;
+      loadedRouteScripts.add(src);
+      const script = document.createElement('script');
+      script.src = src;
+      script.addEventListener('error', () => {
+        loadedRouteScripts.delete(src);
+        script.remove();
+        if (currentPage === page) toast('No se pudo cargar esta herramienta. Vuelve a abrirla para reintentar.', 'error');
+      }, { once: true });
+      document.head.appendChild(script);
+    }
+  }
+
   function navigate(targetPageOrUrl, targetUrl = null, pushState = true) {
     let page = targetPageOrUrl;
     let url = targetUrl;
@@ -100,6 +107,12 @@
     } else if (!url) {
       url = PAGE_URLS[page] || '/';
     }
+
+    const draft = document.getElementById('feedbackMessage');
+    const resumeFeedback = pushState && currentPage && currentPage !== 'settings' &&
+      page === 'settings' && url === PAGE_URLS.settings &&
+      document.getElementById('settingsCategory')?.value === 'feedback' && draft?.value.trim();
+    if (resumeFeedback) url += '?section=feedback';
 
     if (pushState && (location.pathname + location.search) !== url) {
       try {
@@ -121,6 +134,7 @@
     currentUrl = url;
     document.body.dataset.page = page;
     document.title = PAGE_TITLES[page] || 'QuicPunch';
+    loadRouteScripts(page);
 
     // Update nav links active state
     document.querySelectorAll('a.nav-link[data-page]').forEach(link => {
@@ -158,7 +172,10 @@
       window.scrollTo({ top: 0, behavior: 'instant' });
       const headings = document.querySelectorAll(`#view-${page} h1, #view-${page} .dm-head strong`);
       const heading = [...headings].find(element => element.checkVisibility());
-      if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+      if (resumeFeedback) {
+        draft.focus({ preventScroll: true });
+        draft.scrollIntoView({ block: 'nearest' });
+      } else if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
     }
   }
 
@@ -206,53 +223,76 @@
     const navigation = document.querySelector('.nav-wrap');
     if (navigation) {
       const sideLayout = matchMedia('(min-width: 681px)');
-      const compactLayout = matchMedia('(max-width: 920px)');
       const preferenceKey = 'quicnet.navExpanded';
       let prefersExpanded = false;
-      let hoverExpanded = false;
-      let hoverDismissed = false;
+      let previewExpanded = false;
+      let previewTimer;
       try { prefersExpanded = localStorage.getItem(preferenceKey) === 'true'; } catch {}
-      const isFolded = () => sideLayout.matches && !hoverExpanded && (compactLayout.matches || !prefersExpanded);
+      const isFolded = () => sideLayout.matches && !prefersExpanded && !previewExpanded;
 
       const toggle = button('', 'nav-collapse-toggle', () => {
-        prefersExpanded = isFolded();
-        hoverDismissed = !prefersExpanded && navigation.matches(':hover');
-        hoverExpanded = false;
+        clearTimeout(previewTimer);
+        prefersExpanded = !prefersExpanded;
+        previewExpanded = false;
         updateNavigation();
         try { localStorage.setItem(preferenceKey, String(prefersExpanded)); } catch {}
       });
       toggle.id = 'navCollapseBtn'; toggle.type = 'button';
+      toggle.innerHTML = '<svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-sidebar"/></svg>';
+      toggle.setAttribute('aria-controls', 'primaryNavigation');
+      navigation.querySelector('.nav').id = 'primaryNavigation';
+      const navHint = el('span', 'nav-keyboard-hint');
+      navHint.hidden = true;
+      navHint.setAttribute('aria-hidden', 'true');
+      document.body.append(navHint);
       const updateNavigation = () => {
+        navHint.hidden = true;
         const folded = isFolded();
         document.body.classList.toggle('nav-collapsed', folded);
-        document.body.classList.toggle('nav-hover-expanded', hoverExpanded);
-        toggle.textContent = folded ? '»' : '«';
-        toggle.setAttribute('aria-label', folded ? 'Ampliar menú de navegación' : 'Contraer menú de navegación');
+        document.body.classList.toggle('nav-peek', previewExpanded);
+        const label = prefersExpanded ? 'Contraer menú' : previewExpanded ? 'Fijar menú abierto' : 'Ampliar menú';
+        toggle.setAttribute('aria-label', label);
         toggle.setAttribute('aria-expanded', String(!folded));
-        toggle.title = folded ? 'Ampliar menú' : 'Contraer menú';
+        toggle.title = label;
       };
-      const resetHover = () => {
-        hoverExpanded = false;
-        hoverDismissed = false;
+      const closePreview = () => {
+        clearTimeout(previewTimer);
+        if (!previewExpanded) return;
+        previewExpanded = false;
         updateNavigation();
       };
-      navigation.addEventListener('pointerover', event => {
-        if (event.pointerType !== 'mouse' || hoverDismissed || !event.target.closest('.nav-link') ||
-            !document.body.classList.contains('nav-collapsed')) return;
-        hoverExpanded = true;
+      sideLayout.addEventListener('change', () => {
+        closePreview();
         updateNavigation();
+      });
+      navigation.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'mouse' || !sideLayout.matches || prefersExpanded) return;
+        clearTimeout(previewTimer);
+        if (previewExpanded) return;
+        previewTimer = setTimeout(() => {
+          if (document.querySelector('dialog[open]')) return;
+          previewExpanded = true;
+          updateNavigation();
+        }, 160);
       });
       navigation.addEventListener('pointerleave', event => {
-        if (event.pointerType === 'mouse') resetHover();
+        if (event.pointerType !== 'mouse') return;
+        clearTimeout(previewTimer);
+        if (previewExpanded) previewTimer = setTimeout(closePreview, 140);
       });
       document.addEventListener('keydown', event => {
-        if (event.key !== 'Escape' || event.defaultPrevented || !hoverExpanded) return;
-        hoverExpanded = false;
-        hoverDismissed = true;
-        updateNavigation();
+        if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closePreview();
       });
-      sideLayout.addEventListener('change', resetHover);
-      compactLayout.addEventListener('change', resetHover);
+      navigation.addEventListener('focusin', event => {
+        const link = event.target.closest('.nav-link');
+        if (!isFolded() || !link?.matches(':focus-visible')) return;
+        const {right, top, height} = link.getBoundingClientRect();
+        navHint.textContent = link.getAttribute('aria-label');
+        navHint.style.left = `${right + 10}px`;
+        navHint.style.top = `${top + height / 2}px`;
+        navHint.hidden = false;
+      });
+      for (const event of ['focusout', 'scroll']) navigation.addEventListener(event, () => { navHint.hidden = true; });
       updateNavigation();
       navigation.querySelector('.brand')?.after(toggle);
       navigation.querySelectorAll('.nav-link').forEach(link => { link.title = link.querySelector('.nav-label')?.textContent || ''; link.setAttribute('aria-label', link.title); });
@@ -341,8 +381,38 @@
     }
     navigate(initialPage, initialUrl, false);
 
+    if (typeof window.__qp_confirmUpdateStartup === 'function') {
+      let confirming = false;
+      const stop = on('ws_status', async ({ connected }) => {
+        if (!connected || confirming) return;
+        confirming = true;
+        try {
+          await wsRequest('status.get');
+          await window.__qp_confirmUpdateStartup();
+          stop();
+        } catch {
+          confirming = false;
+        }
+      });
+    }
+
     initWebSocket();
     loadCapabilities();
+
+    const desktop = window.external;
+    if (typeof desktop?.receiveMessage === 'function' && typeof desktop.sendMessage === 'function') {
+      const navigatePrefix = 'quicnet:navigate:';
+      desktop.receiveMessage(message => {
+        if (typeof message !== 'string' || !message.startsWith(navigatePrefix)) return;
+        let target;
+        try { target = new URL(message.slice(navigatePrefix.length), location.origin); } catch { return; }
+        const path = target.pathname.toLowerCase();
+        if (target.origin === location.origin && Object.hasOwn(ROUTES, path))
+          navigate(ROUTES[path], target.pathname + target.search + target.hash);
+      });
+      window.addEventListener('pagehide', () => desktop.sendMessage('quicnet:navigation:loading'));
+      desktop.sendMessage('quicnet:navigation:ready');
+    }
   });
 
   let capabilities = window.__qp_capabilities || null;
@@ -459,7 +529,7 @@
     if (liveRequest && (!refresh || liveRequest.refresh)) return true;
     const id = ++liveRequestId;
     try {
-      activeSocket.send(JSON.stringify({ type: 'live_request', id, refresh }));
+      activeSocket.send(JSON.stringify({ type: 'live_request', id, refresh, statusDeltas: true }));
       liveRequest = { id, refresh };
       return true;
     } catch (error) { reportError(error, 'Sincronizar estado'); return false; }
@@ -515,7 +585,16 @@
     if (document.hidden || payload.id !== liveRequest?.id) return;
     liveRequest = null;
     for (const {type, data} of payload.events) {
-      if (type === 'status_updated' && data) receiveStatus(data);
+      if (type === 'status_updated' && data) {
+        liveStatus = data;
+        receiveStatus(data);
+      }
+      else if (type === 'status_delta' && data) {
+        if (!liveStatus) { requestSync(); continue; }
+        liveStatus = {...liveStatus, ...data.set};
+        for (const key of data.remove ?? []) delete liveStatus[key];
+        receiveStatus(liveStatus);
+      }
       else if (type === 'update_status') receiveUpdate(data);
       else emit(type, data);
     }
@@ -535,7 +614,7 @@
       socket.onopen = () => {
         if (socket !== activeSocket || leaving) return;
         isConnected = true;
-        reconnectAttempt = 0; liveRequest = null;
+        reconnectAttempt = 0; liveRequest = null; liveStatus = null;
         state.updates = null;
         window.QuicNetDiagnostics?.setTransport(entry => {
           if (activeSocket?.readyState !== WebSocket.OPEN || activeSocket.bufferedAmount > 256 * 1024) return false;
@@ -655,10 +734,11 @@
     if (!host) return;
     const presence = window.QP?.userPresence?.(peer, snapshot);
     if (presence) { host.dataset.userPresence = presence.state; host.title = `${peer?.name || 'Contacto'} · ${presence.label}`; }
-    const version = snapshot?.avatars?.[peer?.id];
-    const privatePeer = peer?.isTor || peer?.networkType === 'Tor' || peer?.activeTransport === 'Tor' || peer?.onionAddress;
-    const url = !privatePeer && /^[0-9a-f-]{36}$/i.test(peer?.id || '') && /^[0-9a-f]{64}$/i.test(version || '')
-      ? `/api/profile/avatar/${peer.id}?v=${version}` : '';
+    const privatePeer = peer?.isTor || peer?.networkType === 'Tor' || peer?.activeTransport?.toLowerCase() === 'tor' || peer?.onionAddress;
+    const version = (privatePeer ? snapshot?.torAvatars : snapshot?.avatars)?.[peer?.id];
+    const canShowPhoto = !privatePeer || peer?.isTrusted === true || peer?.id === snapshot?.node?.torId;
+    const url = canShowPhoto && /^[0-9a-f-]{36}$/i.test(peer?.id || '') && /^[0-9a-f]{64}$/i.test(version || '')
+      ? `/api/profile/avatar/${peer.id}?v=${version}${privatePeer ? '&network=tor' : ''}` : '';
     const key = slot ? `${slot}:${peer?.id || ''}` : '';
     if (key && !url) avatarImages.delete(key);
     const cached = key ? avatarImages.get(key) : null;
@@ -738,10 +818,19 @@
     node.addEventListener('focusin', pause); node.addEventListener('focusout', resume);
     resume();
   }
-  async function copy(text) {
-    if (!text) { toast('El código todavía no está disponible.', 'warn'); return false; }
-    try { await navigator.clipboard.writeText(text); toast('Copiado al portapapeles'); return true; }
-    catch { toast('No se pudo copiar. Selecciona el código y cópialo manualmente.', 'error'); return false; }
+  async function copy(text, {notify = true} = {}) {
+    if (!text) {
+      if (notify) toast('El código todavía no está disponible.', 'warn');
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      if (notify) toast('Copiado al portapapeles');
+      return true;
+    } catch {
+      if (notify) toast('No se pudo copiar. Selecciona el código y cópialo manualmente.', 'error');
+      return false;
+    }
   }
   function setText(id, value) { const node = document.getElementById(id); if (node) node.textContent = value ?? ''; }
   function safeDataUrl(value, kind) {

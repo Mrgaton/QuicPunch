@@ -1,13 +1,63 @@
 .disk-layout{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,3fr);gap:18px;margin-top:18px}.disk-controls{display:flex;flex-wrap:wrap;align-items:end;gap:12px}.disk-controls>p{flex-basis:100%;margin:0}.disk-grow{flex:1;min-width:180px}.disk-files{margin-top:16px;min-height:100px}.disk-file,.disk-share{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line, #354047)}.disk-file .disk-name,.disk-share .disk-name{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left}.disk-file button.disk-name,.disk-share button.disk-name{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;padding:6px}.disk-share button.disk-name{display:block;line-height:1.5}.disk-share small{display:block;color:var(--muted,#abb8c1);margin-top:5px}.disk-files a{color:inherit}.disk-workspace progress{width:100%;margin-top:8px}.disk-share[data-selected=true]{background:var(--surface-2,#202b32)}#diskPath{width:100%}#diskAudit p{overflow-wrap:anywhere}#diskStatus[data-error=true]{color:#f2a1a1}.disk-workspace [hidden]{display:none!important}@media(max-width:700px){.disk-layout{grid-template-columns:minmax(0,1fr)}.disk-file,.disk-share{flex-wrap:wrap}.disk-share>.disk-name{flex-basis:100%;width:100%}.disk-controls>.field{width:100%}}
-.disk-quick{margin-bottom:18px;background:linear-gradient(115deg,var(--surface-2,#202b32),var(--surface,#151c21))}.disk-quick .section-body>p{max-width:85ch;line-height:1.6}.disk-queue{padding:0;list-style:none;max-height:280px;overflow:auto}.disk-queue li{padding:10px 12px;margin:6px 0;border:1px solid var(--line,#354047);border-radius:8px;overflow-wrap:anywhere}.disk-queue [data-state=done]{border-left:3px solid #67c9a1}.disk-queue [data-state=error]{border-left:3px solid #f2a1a1}.disk-queue [data-state=active]{border-left:3px solid #78baff}.disk-dragging{outline:2px dashed #78baff;outline-offset:6px}.disk-workspace select{max-width:100%}.disk-workspace .disk-quick .btn{min-height:44px}
+.disk-quick{margin-bottom:18px}.disk-quick .section-body>p{max-width:75ch;line-height:1.6}.disk-queue{padding:0;list-style:none;max-height:280px;overflow:auto}.disk-queue li{padding:10px 12px;margin:6px 0;border:1px solid var(--line,#354047);border-radius:8px;overflow-wrap:anywhere}.disk-queue [data-state=done]{border-color:#67c9a1}.disk-queue [data-state=error]{border-color:#f2a1a1}.disk-queue [data-state=active]{border-color:#78baff}.disk-dragging{outline:2px dashed #78baff;outline-offset:6px}.disk-workspace select{max-width:100%}.disk-workspace .disk-quick .btn{min-height:44px}
 .disk-layout > .section { min-width: 0; }
+.disk-share { flex-wrap: wrap; }
+.disk-share > .disk-name { flex: 1 0 100%; width: 100%; }
+.disk-share .disk-name > strong { color: var(--text-strong); }
 .disk-quick #diskRecipientHelp:empty { display:none; }
 .disk-sharing-help { margin-top:8px; border-top:1px solid var(--line); }
 .disk-sharing-help > summary { min-height:44px; padding:10px 0; cursor:pointer; }
 .disk-sharing-help > p { margin:0 0 8px; max-width:75ch; line-height:1.6; }
 .disk-folder-actions:has(> button:not([hidden])) + #diskPathForm { margin-top:10px; }
 .disk-folder-actions + #diskPathForm { margin-top:0; }
+.disk-layout { grid-template-columns: minmax(270px, 1fr) minmax(0, 2.25fr); align-items: start; }
+.disk-heading h1 { letter-spacing: -.025em; }
+.disk-quick-controls .field { min-width: 0; }
+.disk-quick-controls #diskRecipientField { flex: 0 1 16rem; }
+.disk-quick-controls .select { text-overflow: ellipsis; }
+.disk-source #diskStatus { color: var(--muted); line-height: 1.5; }
+#diskFilesLocation { margin-top: 6px; overflow-wrap: anywhere; }
+.disk-grant { margin-top: 16px; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.disk-grant p { margin: 6px 0 12px; overflow-wrap: anywhere; line-height: 1.5; }
+.disk-grant .check-line { flex-basis: 100%; }
+.disk-file-size { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.disk-library .section-body { padding-block-start: 10px; }
+.disk-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.disk-switch .btn { min-height: 36px; border-color: transparent; background: transparent; }
+.disk-switch .btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text-strong); }
+.disk-person-heading { font-size: .9rem; margin: 16px 0 2px; overflow-wrap: anywhere; }
+.disk-empty { padding-block: 12px; }
+.disk-share[data-selected="true"] { border-radius: 8px; }
+.disk-share > .disk-name { font-weight: 650; }
+.disk-share .disk-name small { font-weight: 400; }
+.disk-share .disk-name .disk-offline { color: var(--warn, #f8cb86); }
+.disk-automatic { margin-block: 10px 14px; }
+.disk-automatic p { margin: 4px 0 0; font-size: .85rem; }
+.disk-share > .btn { margin-bottom: 2px; }
+.disk-file button.disk-folder-name { display: flex; align-items: center; gap: 9px; }
+.disk-folder-name::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  background: var(--accent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#diskAccessDialog form { display: grid; gap: 14px; }
+#diskAccessTarget { margin: 0; overflow-wrap: anywhere; }
 @media(max-width:700px) {
+  .disk-layout { grid-template-columns: minmax(0, 1fr); }
+  .disk-quick-controls { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .disk-quick-controls .btn { align-self: stretch; }
+  #diskPickFolder { grid-column: 1 / -1; justify-self: start; }
   .disk-workspace .page-head { margin-bottom:16px; }
   /* Keep long names readable above the actions, including Android's save button. */
   .disk-file > .disk-name { flex-basis: 100%; width: 100%; }
@@ -16,4 +66,79 @@
   .disk-controls > .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .disk-workspace .disk-grow { min-width: 0; flex-basis: 100%; }
   #diskStatus, #diskTransfer, #diskQueue { overflow-wrap: anywhere; }
+}
+
+body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:100dvh; }
+.disk-workspace .disk-heading {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px 20px;
+  margin-bottom:22px;
+}
+.disk-heading h1 { font-size:clamp(1.7rem, 3vw, 2.25rem); }
+.disk-heading p { max-width:52ch; color:var(--muted); line-height:1.55; }
+#diskShareToggle[aria-expanded="true"] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent-border); }
+.disk-workspace .section { border-color:var(--line); border-radius:13px; box-shadow:none; }
+.disk-workspace .section-head h2 { font-size:1.05rem; }
+.disk-workspace .section-head, .disk-workspace .section-body { padding-inline:20px; }
+.disk-workspace .disk-source { margin-bottom:0; background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; }
+.disk-source .section-body { padding:0 0 14px; }
+.disk-source .field { display:flex; flex:0 1 19rem; flex-direction:row; align-items:center; gap:10px; }
+.disk-source .field label { flex:none; margin:0; }
+.disk-source .select { flex:1 1 0; min-width:0; }
+.disk-source .btn.icon-btn { min-width:44px; min-height:44px; padding:0; }
+#diskStatus:empty { display:none; }
+.disk-source #diskStatus[data-error="true"] { color:var(--danger); }
+.disk-layout { grid-template-columns:minmax(250px, 1fr) minmax(0, 2.25fr); align-items:stretch; }
+.disk-layout > .section { display:flex; flex-direction:column; margin-bottom:0; }
+.disk-switch { background:var(--bg); border:0; padding:3px; }
+.disk-switch .btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); }
+.disk-layout .disk-browser .section-body { display:flex; flex:1; flex-direction:column; }
+.disk-folder-actions:not(:has(> button:not([hidden]))) { display:none; }
+.disk-file-area { display:flex; flex-direction:column; min-width:0; }
+.disk-file-area:has(.disk-files:empty) { flex:1; justify-content:center; min-height:15rem; }
+.disk-files { min-height:0; }
+.disk-files:empty { display:none; }
+.disk-file-empty { display:flex; flex-direction:column; align-items:center; gap:14px; }
+.disk-files:not(:empty) + .disk-file-empty { order:-1; align-items:flex-start; margin-block-start:8px; }
+.disk-files:not(:empty) + .disk-file-empty > .disk-empty-state { display:none; }
+.disk-files:not(:empty) + .disk-file-empty:has(#diskExplore[hidden]) { display:none; }
+.disk-empty-state {
+  display:grid;
+  justify-items:center;
+  gap:6px;
+  margin:0;
+  color:var(--muted);
+  text-align:center;
+  line-height:1.45;
+}
+#diskShares > .disk-empty-state { padding:32px 4px; }
+.disk-empty-state > strong { color:var(--text-strong); font-size:1rem; }
+.disk-empty-folder::before {
+  content:"";
+  width:36px;
+  height:36px;
+  margin-bottom:4px;
+  background:var(--accent);
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.disk-share[data-selected="true"] { padding-inline:8px; background:var(--accent-soft); }
+.disk-activity { margin-top:20px; }
+.disk-activity > summary { display:flex; align-items:center; gap:10px; min-height:54px; cursor:pointer; list-style:none; }
+.disk-activity > summary::-webkit-details-marker { display:none; }
+.disk-activity > summary .icon { width:17px; height:17px; color:var(--muted); }
+.disk-activity-chevron { margin-inline-start:auto; }
+.disk-activity[open] .disk-activity-chevron { rotate:90deg; }
+.disk-workspace :is(#diskTransfer, .disk-queue):empty { display:none; }
+.disk-workspace ::selection { background:var(--accent-soft); color:var(--text-strong); }
+@media(max-width:700px) {
+  .disk-layout { grid-template-columns:minmax(0,1fr); gap:12px; margin-top:14px; }
+  .disk-source .field { flex:1 1 13rem; }
+  .disk-quick-controls { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); }
+  .disk-workspace .section-head, .disk-workspace .section-body { padding-inline:14px; }
+  .disk-source .section-body { padding-inline:0; }
+  .disk-file-area:has(.disk-files:empty) { min-height:12rem; }
+  #diskShares > .disk-empty-state { padding:18px 4px; }
 }

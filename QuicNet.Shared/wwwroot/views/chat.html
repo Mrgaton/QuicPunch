@@ -1,5 +1,12 @@
   <!-- 2. DIRECT CHAT VIEW -->
   <div id="view-chat" class="spa-view hidden">
+    <svg class="hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="chat-icon-document" viewBox="0 0 24 24"><path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 0v5h5M9 13h6m-6 4h6"/></symbol>
+      <symbol id="chat-icon-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+      <symbol id="chat-icon-reply" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6m-6-6h10a7 7 0 0 1 7 7v2"/></symbol>
+      <symbol id="chat-icon-reaction" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14a4 4 0 0 0 8 0M8 9h1m6 0h1"/></symbol>
+      <symbol id="chat-icon-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></symbol>
+    </svg>
     <main class="workspace chat-workspace"><h1 class="sr-only">Conversaciones</h1>
       <div class="direct-chat has-no-conversation" id="chatContainer">
         <aside class="dm-pane" aria-label="Conversaciones">
@@ -16,19 +23,34 @@
           </div>
           <div id="chatPeers" class="dm-list" aria-label="Conversaciones"></div>
         </aside>
-        <div class="chat-list-resizer" id="chatListResizer" role="separator" tabindex="0" aria-label="Anchura de la lista de conversaciones" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="420" aria-valuenow="360" aria-controls="chatPeers"></div>
+        <div class="chat-list-resizer" id="chatListResizer" role="separator" tabindex="0" aria-label="Anchura de la lista de conversaciones" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="420" aria-valuenow="320" aria-controls="chatPeers"></div>
         
         <section class="conversation-pane">
           <header class="conversation-head">
             <div class="conversation-identity">
-              <button class="btn icon-btn mobile-chat-back" id="chatMobileBackBtn" aria-label="Volver a la lista de conversaciones" title="Volver a la lista de conversaciones" type="button">←</button>
+              <button class="btn icon-btn mobile-chat-back" id="chatMobileBackBtn" aria-label="Volver a la lista de conversaciones" title="Volver a la lista de conversaciones" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-back"/></svg></button>
               <div class="conversation-contact">
                 <div id="chatIdentity"><strong id="chatPeerName">Tus mensajes</strong></div>
                 <span id="chatPeerMeta" role="status">Elige con quién quieres hablar</span>
               </div>
             </div>
+            <details class="chat-history-settings" id="chatHistoryHelp">
+              <summary aria-controls="chatHistoryOptions"><span class="sr-only" id="chatHistoryLabel">Historial:</span> <span id="chatExpiryHint" role="status">Sin borrado automático local</span><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-chevron"/></svg></summary>
+              <div class="chat-history-settings-panel">
+                <div id="chatHistoryOptions" role="listbox" aria-label="Conservación de mensajes nuevos en este dispositivo" aria-describedby="chatHistoryScope">
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="0">Sin borrado automático local<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="60">Borrar tras 1 minuto<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="3600">Borrar tras 1 hora<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="86400">Borrar tras 1 día<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="604800">Borrar tras 1 semana<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                  <button class="chat-expiry-option" role="option" type="button" data-duration="2592000">Borrar tras 30 días<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
+                </div>
+                <p id="chatHistoryScope">Se aplica a mensajes nuevos. No cambia el historial anterior. Se respeta la caducidad enviada por tu contacto y no se garantiza eliminar otras copias.</p>
+              </div>
+              <input id="chatExpirySelect" type="hidden" value="0">
+            </details>
             <div class="chat-header-actions">
-              <button class="btn ghost sm hidden" id="chatConnectBtn" disabled>Reintentar</button>
+              <button class="btn ghost sm hidden" id="chatConnectBtn" disabled><svg class="icon ui-icon chat-retry-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-retry"/></svg><span class="chat-retry-label">Reintentar</span></button>
               <button class="btn icon-btn" id="chatSearchToggleBtn" aria-label="Buscar en la conversación" title="Buscar en la conversación" aria-controls="chatSearchBar" aria-expanded="false" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
               <details class="conversation-menu" id="chatOptionsMenu">
                 <summary class="btn icon-btn" aria-label="Opciones de la conversación" title="Opciones de la conversación"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></summary>
@@ -42,36 +64,19 @@
             </div>
           </header>
 
-          <details class="chat-history-settings" id="chatHistoryHelp">
-            <summary aria-controls="chatHistoryOptions"><span id="chatHistoryLabel">Historial:</span> <span id="chatExpiryHint" role="status">Sin borrado automático local</span><span aria-hidden="true">⌄</span></summary>
-            <div class="chat-history-settings-panel">
-              <div id="chatHistoryOptions" role="listbox" aria-label="Conservación de mensajes nuevos en este dispositivo" aria-describedby="chatHistoryScope">
-                <button class="chat-expiry-option" role="option" type="button" data-duration="0">Sin borrado automático local<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-                <button class="chat-expiry-option" role="option" type="button" data-duration="60">Borrar tras 1 minuto<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-                <button class="chat-expiry-option" role="option" type="button" data-duration="3600">Borrar tras 1 hora<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-                <button class="chat-expiry-option" role="option" type="button" data-duration="86400">Borrar tras 1 día<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-                <button class="chat-expiry-option" role="option" type="button" data-duration="604800">Borrar tras 1 semana<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-                <button class="chat-expiry-option" role="option" type="button" data-duration="2592000">Borrar tras 30 días<span class="chat-expiry-check" aria-hidden="true">✓</span></button>
-              </div>
-              <p id="chatHistoryScope">Se aplica a mensajes nuevos. No cambia el historial anterior. Se respeta la caducidad enviada por tu contacto y no se garantiza eliminar otras copias.</p>
-            </div>
-            <input id="chatExpirySelect" type="hidden" value="0">
-          </details>
-
           <!-- In-chat search bar -->
           <div id="chatSearchBar" class="chat-search-bar hidden">
-            <input class="input sm" id="chatSearchInput" placeholder="Filtrar mensajes en este chat..." aria-label="Buscar en los mensajes">
+            <input class="input sm" id="chatSearchInput" placeholder="Buscar en los mensajes…" aria-label="Buscar en los mensajes">
             <span id="chatSearchCount" class="chat-search-badge" role="status" aria-live="polite"></span>
-            <button class="btn sm" id="chatSearchCloseBtn" aria-label="Cerrar búsqueda">✕</button>
+            <button class="btn sm" id="chatSearchCloseBtn" aria-label="Cerrar búsqueda"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button>
           </div>
 
-          <div id="chatPinnedBar" class="chat-pinned-bar hidden"><button class="btn ghost sm" id="chatPinnedButton" type="button">📌 <span id="chatPinnedCount">Mensajes fijados</span></button></div>
+          <div id="chatPinnedBar" class="chat-pinned-bar hidden"><button class="btn ghost sm" id="chatPinnedButton" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-pin"/></svg><span id="chatPinnedCount">Mensajes fijados</span></button></div>
           <div class="chat-timeline">
-          <div id="messages" class="messages direct-messages" aria-label="Historial de mensajes">
-            <div class="empty">Tus conversaciones empiezan aquí. Elige un contacto o añádelo desde Inicio.</div>
-          </div>
+          <p class="sr-only" id="chatHistoryStatus" role="status"></p>
+          <div id="messages" class="messages direct-messages" tabindex="-1" aria-label="Historial de mensajes"></div>
           <span id="chatScrollDate" class="chat-scroll-date hidden" aria-hidden="true"></span>
-          <button id="chatJumpToLatest" class="btn primary chat-jump-latest hidden" type="button">Ir al último mensaje ↓</button>
+          <button id="chatJumpToLatest" class="btn primary chat-jump-latest hidden" type="button"><span id="chatJumpLabel">Ir al último mensaje</span><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-arrow-down"/></svg></button>
           <span id="chatNewMessageAnnouncement" class="sr-only" role="status" aria-live="polite"></span>
           </div>
 
@@ -84,7 +89,7 @@
           <!-- Drag and drop zone overlay -->
           <div id="chatDropZone" class="chat-drop-overlay hidden">
             <div class="drop-overlay-box">
-              <div class="drop-overlay-icon">📁</div>
+              <svg class="ui-icon drop-overlay-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
               <strong>Suelta archivos aquí para enviar</strong>
               <span>Transferencia directa P2P de alta velocidad bajo demanda</span>
             </div>
@@ -118,7 +123,6 @@
           </div>
           <p id="chatComposerHint" class="chat-composer-hint" role="status">Elige una conversación para escribir.</p>
           </div>
-          <p class="chat-idle-note"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Tu espacio para conversar y compartir en privado</p>
 
           <!-- Emoji Popover -->
           <div id="emojiPopover" class="emoji-popover hidden" role="dialog" aria-label="Elegir emoji">
@@ -168,16 +172,30 @@
 
     <!-- Image Lightbox Modal -->
     <dialog id="chatLightbox" class="chat-lightbox hidden" aria-label="Vista ampliada de la imagen">
-      <div class="lightbox-overlay" id="lightboxOverlay"></div>
-      <div class="lightbox-dialog">
-        <img id="lightboxImg" src="" alt="Vista previa">
-        <div class="lightbox-toolbar">
-          <span id="lightboxCaption" class="lightbox-caption"></span>
-          <div class="lightbox-buttons">
-            <a id="lightboxDownloadBtn" class="btn sm primary" download target="_blank">⬇️ Descargar</a>
-            <button class="btn sm" id="lightboxCloseBtn">Cerrar</button>
-          </div>
-        </div>
+      <header class="lightbox-toolbar">
+        <span id="lightboxCaption" class="lightbox-caption"></span>
+        <button type="button" class="lightbox-action" id="lightboxCloseBtn" aria-label="Cerrar visor" title="Cerrar visor">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="lightbox-stage" id="lightboxStage">
+        <div class="lightbox-canvas"><img id="lightboxImg" alt="Vista previa" draggable="false"></div>
       </div>
+      <footer class="lightbox-toolbar">
+        <div class="lightbox-zoom" role="group" aria-label="Zoom de la foto">
+          <button type="button" class="lightbox-action" id="lightboxZoomOut" aria-label="Alejar" title="Alejar" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+          <button type="button" class="lightbox-action lightbox-scale" id="lightboxZoomReset" title="Ajustar foto a la pantalla">100%</button>
+          <button type="button" class="lightbox-action" id="lightboxZoomIn" aria-label="Acercar" title="Acercar" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+          </button>
+        </div>
+        <a id="lightboxDownloadBtn" class="lightbox-action lightbox-download" download>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          <span>Guardar foto</span>
+        </a>
+        <span id="lightboxStatus" class="lightbox-status" role="status"></span>
+      </footer>
     </dialog>
   </div>

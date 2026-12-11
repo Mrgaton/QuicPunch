@@ -30,8 +30,7 @@ try {
     QP.state.status = status;
     QP.emit('status_updated', status);
   }, peerId);
-  // Start on Home without ever opening the calls view first.
-  await page.locator('#homeContacts').getByRole('button', {name: 'Llamar: Contacto de prueba', exact: true}).click();
+  await page.locator('#homeContactDetail').getByRole('button', {name: 'Llamar', exact: true}).click();
   await page.waitForFunction(() => callRequests.length === 1);
   assert.equal(new URL(page.url()).pathname, '/call.html');
   assert.deepEqual(await page.evaluate(() => callRequests),
@@ -43,11 +42,12 @@ try {
   }, peerId);
   assert.equal(await page.evaluate(() => callRequests.length), 1, 'Pending calls must not be duplicated');
   await page.evaluate(peerId => QP.emit('voice_signal', {peerId, signal: 'call-failed'}), peerId);
-  await page.locator('#homeContacts').getByRole('button', {name: 'Llamar: Contacto de prueba', exact: true}).click();
+  await page.locator('a.nav-link[data-page="voice"]').click();
+  await page.getByRole('button', {name: 'Volver a llamar a Contacto de prueba', exact: true}).click();
   await page.waitForFunction(() => callRequests.length === 2);
   assert.equal(await page.evaluate(() => callRequests[1].peerId), peerId);
   assert.deepEqual(errors, []);
-  console.log('PASS first call from Home, pending-call deduplication and retry after failure');
+  console.log('PASS first call after opening Calls from Home, pending-call deduplication and retry after failure');
 } finally {
   await closeBrowserFixture(browser, server);
 }

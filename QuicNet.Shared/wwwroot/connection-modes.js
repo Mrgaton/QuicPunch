@@ -3,6 +3,8 @@
   let acknowledgement = Promise.resolve();
   let latestIntent = 0;
   let savingWanPreference = false;
+  let torTransportDraft = null, savingTorTransport = false, torTransportError = '';
+  const torTransportLabels = {AutoCascade: 'Automático', Direct: 'Directa', Snowflake: 'Snowflake', Obfs4: 'obfs4'};
   const started = state => !!(state?.isStarted ?? state?.running);
   const enabled = (state, fallback) => !!(state?.desiredEnabled ?? state?.enabled ?? fallback);
   const mode = (wan, tor) => wan ? tor ? 'both' : 'wan' : tor ? 'tor' : 'off';
@@ -32,10 +34,16 @@
     const ready = !working && wanted === actual;
     renderLocalNetworkPermission(next.localNetworkPermission, enabled(next.wan, wan));
     renderDirectNetwork(next.directNetwork);
+    renderDirectNetworkSummary(next, wan);
     renderWanPreferences(next.preferences);
+    renderTorTransport(next.tor);
     const invitations = document.getElementById('localInvitationCodes');
     if (invitations) invitations.disabled = !wan || next.localNetworkPermission?.granted === false;
     const displayMode = ready ? actual : 'transition';
+    const headerLabel = {wan: 'WAN', tor: 'Tor', both: 'WAN y Tor', off: 'Sin conexión', transition: 'Cambiando…'}[displayMode];
+    QP.setText('headerModeLabel', headerLabel);
+    document.querySelector('#connectionMenu > summary').setAttribute('aria-label', 'Modo de conexión · ' + headerLabel);
+    document.getElementById('headerModeIcon').setAttribute('href', actual === 'tor' ? '#network-icon-tor' : '#network-icon-wan');
     const root = document.documentElement;
     if (root.dataset.connectionMode !== displayMode) {
       root.dataset.connectionMode = displayMode;
@@ -75,6 +83,50 @@
     }
   }
 
+  function renderTorTransport(state) {
+    const select = document.getElementById('torTransportMode');
+    if (!select) return;
+    const button = document.getElementById('torTransportSave');
+    const saved = Object.hasOwn(torTransportLabels, state?.transportMode) ? state.transportMode : 'AutoCascade';
+    const current = document.getElementById('torTransportCurrent');
+    const currentLabel = state ? torTransportLabels[saved] : 'Consultando…';
+    if (current.textContent !== currentLabel) current.textContent = currentLabel;
+    select.value = torTransportDraft ?? saved;
+    const bridges = state?.bridgesAvailable !== false;
+    for (const option of select.options) option.disabled = !bridges && ['Snowflake', 'Obfs4'].includes(option.value);
+    select.disabled = !state || savingTorTransport;
+    const enabledTor = enabled(state, started(state));
+    button.disabled = select.disabled || select.selectedOptions[0]?.disabled || (select.value === saved && !state?.lastError);
+    button.textContent = enabledTor ? 'Aplicar y reconectar Tor' : 'Guardar conexión Tor';
+    const detail = document.getElementById('torTransportStatus');
+    const active = torTransportLabels[state?.activeTransport] ?? '';
+    const text = torTransportError || (savingTorTransport ? 'Aplicando…' : started(state) && active ? `Conectado por ${active}` : '');
+    if (detail.textContent !== text) detail.textContent = text;
+    document.getElementById('torTransportHelp').textContent = bridges
+      ? 'Puedes usar un puente si tu red bloquea la conexión directa a Tor.'
+      : 'Este paquete de QuicNet solo incluye la conexión directa a Tor.';
+  }
+
+  async function saveTorTransport(event) {
+    event.preventDefault();
+    if (savingTorTransport || document.getElementById('torTransportSave').disabled) return;
+    const selected = document.getElementById('torTransportMode').value;
+    if (started(snapshot?.tor) && snapshot.peers?.some(peer => peer.isQuicConnected &&
+      (peer.activeTransport?.toLowerCase() === 'tor' || peer.isTor))) {
+      if (!await QP.confirmAction({title: '¿Reconectar Tor?',
+        message: 'Las conexiones y transferencias activas por Tor se interrumpirán.', confirmLabel: 'Aplicar y reconectar'})) return;
+    }
+    savingTorTransport = true;
+    torTransportError = '';
+    renderTorTransport(snapshot?.tor);
+    try {
+      await QP.api('/api/tor-transport', {method: 'POST', body: JSON.stringify({mode: selected})});
+      torTransportDraft = null;
+      render(await QP.getStatus(true));
+    } catch (error) { torTransportError = error.message; }
+    finally { savingTorTransport = false; renderTorTransport(snapshot?.tor); }
+  }
+
   function renderLocalNetworkPermission(permission, wanEnabled) {
     const panel = document.getElementById('localNetworkPermission');
     if (!panel) return;
@@ -94,8 +146,25 @@
     panel.hidden = !state;
     if (!state) return;
     document.getElementById('lanSocketStatus').textContent = state.lanListening ? `UDP ${state.lanPort}` : 'Inactiva';
-    document.getElementById('routerMappingStatus').textContent = state.mappingProtocol || 'Sin mapeo activo';
     document.getElementById('checkHostFirewall').hidden = !state.canCheckFirewall;
+  }
+
+  function renderDirectNetworkSummary(status, wan) {
+    const summary = document.getElementById('settingsDirectNetworkSummary');
+    if (!summary) return;
+    const mapping = status.directNetwork?.routerPorts?.state;
+    const discovery = status.discovery?.wan ?? status.discovery;
+    let text = '';
+    if (wan) {
+      if (status.localNetworkPermission?.granted === false) text = 'La búsqueda en la red local necesita permiso de Android.';
+      else if (mapping === 'unavailable') text = 'El router no ha abierto un puerto. QuicNet puede intentar conectar por otras rutas directas.';
+      else if (mapping === 'checking') text = 'Comprobando la apertura de puertos del router…';
+      else if (discovery?.running && discovery.connectedRelays > 0) text = 'Buscando contactos mediante los servidores de descubrimiento.';
+      else if (discovery?.running) text = 'Esperando a los servidores de descubrimiento…';
+      else if (mapping === 'mapped') text = 'El puerto de escucha está abierto en el router.';
+    }
+    if (summary.textContent !== text) summary.textContent = text;
+    summary.dataset.attention = String(wan && (mapping === 'unavailable' || status.localNetworkPermission?.granted === false));
   }
 
   function renderWanPreferences(preferences) {
@@ -193,6 +262,11 @@
 
   async function select(button) {
     const target = button.dataset.connectionMode;
+    const menu = button.closest('#connectionMenu');
+    if (menu) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
     const transition = currentTransition();
     if (!snapshot || button.getAttribute('aria-pressed') === 'true' || (applying(transition) && transition.target === target)) return;
     const leaving = target === 'tor' ? 'wan' : 'tor';
@@ -216,6 +290,12 @@
 
   QP.connectionModes = {request};
   document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('torTransportMode')?.addEventListener('change', event => {
+      torTransportDraft = event.currentTarget.value;
+      torTransportError = '';
+      renderTorTransport(snapshot?.tor);
+    });
+    document.getElementById('torTransportForm')?.addEventListener('submit', saveTorTransport);
     document.querySelectorAll('button[data-connection-mode]').forEach(button => button.addEventListener('click', () => select(button)));
     const reputation = document.getElementById('reputationBlocking');
     reputation?.addEventListener('click', event => { if (savingWanPreference) event.preventDefault(); });

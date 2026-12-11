@@ -110,6 +110,9 @@
     const pin=QP.button(pinned(item.peerId,item.msgId)?'Desfijar mensaje':'Fijar mensaje','',()=>{parent.open=false;change(item,'pin','',!pinned(item.peerId,item.msgId));});pin.disabled=!enabled;
     const choices=QP.el('div','message-reaction-picker hidden');choices.setAttribute('aria-label','Elegir reacción');
     const react=QP.button('Añadir reacción','',()=>{choices.classList.toggle('hidden');parent.dispatchEvent(new Event('toggle'));});react.disabled=!enabled;
+    answer.prepend(chatSymbol('chat-icon-reply'));
+    pin.prepend(chatSymbol('ui-icon-pin'));
+    react.prepend(chatSymbol('chat-icon-reaction'));
     for (const symbol of emoji) {
       const button=QP.button(symbol,'',()=>{parent.open=false;change(item,'reaction',symbol,!states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active));});
       button.setAttribute('aria-label','Reaccionar con '+symbol);choices.append(button);
