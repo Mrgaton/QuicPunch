@@ -1,0 +1,226 @@
+QuicNet 1.1.26 (compilación 29) | 20 de noviembre de 2026
+Extracto de QA. Se han omitido identificadores, direcciones y datos de contactos.
+
+PRUEBA DE HUMO WINDOWS
+Verified native FFmpeg H.264, HEVC, VP9 and AV1 decoding from the isolated release.
+Verified 241 generated JSON contracts.
+Verified native QUIC handshake: BBR on both ends, runtime tuning, stream transfer and bidirectional datagrams.
+Verified Tor identity metadata migration with unchanged signing key.
+Verified generated WAN discovery announcement JSON.
+Verified native audio output: first buffers queued and completed (silence).
+Verified AOT FFmpeg installation API.
+Verified every published application script.
+Verified AOT profile API and offline AVIF encoder assets.
+Release smoke test passed: native assets, QUIC, SQLite, identity, preferences, embedded UI and update API.
+
+SUITES WEB (NODE)
+OK ByteFormattingWebTests (0.1s)
+OK CertificateIdentityWebTests (0.1s)
+OK ChatConnectionWebTests (0.1s)
+OK ChatFileTransferWebTests (0.1s)
+OK ChatFormattingWebTests (0.1s)
+OK ChatNavigationWebTests (0.1s)
+OK NetworkTelemetryWebTests (0.1s)
+OK PeerConnectionStateWebTests (0.1s)
+OK PortValuesWebTests (0.1s)
+OK ProfileAvatarWebTests (0.1s)
+OK SavedPeerEditorWebTests (0.1s)
+OK ScreenAudioPlaybackWebTests (0.2s)
+OK ScreenAudioWebTests (0.1s)
+OK ScreenCaptureWebTests (0.1s)
+OK SpeedTestWebTests (0.2s)
+OK UiStructureWebTests (0.1s)
+OK UpdatesWebTests (0.1s)
+OK VoiceBitrateWebTests (0.1s)
+OK VpnTrafficWebTests (0.1s)
+OK VpnWebTests (0.1s)
+OK WebTransportLifecycleWebTests (0.1s)
+21/21 suites passed.
+
+SUITES DE NAVEGADOR (CHROMIUM)
+OK AccessibleToolsBrowserTests (6.2s)
+OK AppBehaviorBrowserTests (4.3s)
+OK CameraBrowserTests (1.4s)
+OK CertificateCapsuleSurfacesBrowserTests (2.1s)
+OK CertificateIdentityBrowserTests (1.8s)
+OK ChatAudioControlsBrowserTests (10.9s)
+OK ChatFeaturesBrowserTests (9.2s)
+OK ChatIsolationBrowserTests (3.1s)
+OK ChatOutboxBrowserTests (4.4s)
+OK ChatOverviewBrowserTests (3.4s)
+OK ChatReadingMediaBrowserTests (3.1s)
+OK ChatSocialBrowserTests (6.8s)
+OK ChatUsabilityBrowserTests (4.7s)
+OK CodecCompatibilityBrowserTests (2.1s)
+OK ConnectionModesBrowserTests (4.4s)
+OK ConnectionSettingsBrowserTests (9.8s)
+OK ContactHomeBrowserTests (4.1s)
+OK ContactReviewBrowserTests (2.6s)
+OK ContactSignalsBrowserTests (2.1s)
+OK DarkInterfaceBrowserTests (2.4s)
+OK DesignAuditBrowserTests (14.5s)
+OK DiagnosticsBrowserTests (1.9s)
+OK DiscoveryAvailabilityBrowserTests (2.1s)
+OK DownloadPageBrowserTests (6.3s)
+OK EmojiPickerBrowserTests (2.3s)
+OK FfmpegInstallationBrowserTests (1.6s)
+OK FfmpegTuningBrowserTests (3.5s)
+OK GeolocationBrowserTests (1.8s)
+OK HomeCallBrowserTests (1.1s)
+OK InvitationFlowBrowserTests (1.8s)
+OK MobileNotificationExperienceBrowserTests (3.3s)
+OK MobileNotificationsBrowserTests (2.5s)
+OK NetworkTelemetryBrowserTests (2.5s)
+OK NotificationDefaultsBrowserTests (3.5s)
+OK PhoneLayoutBrowserTests (7.0s)
+OK PresenceBrowserTests (4.3s)
+OK ProfileAvatarBrowserTests (18.5s)
+OK RemoteInputBrowserTests (8.0s)
+OK ResponsiveBrowserTests (6.3s)
+OK ScreenAudioPlaybackBrowserTests (1.2s)
+OK ScreenPickerBrowserTests (3.2s)
+OK ScreenPreviewLayoutBrowserTests (4.3s)
+OK ScreenViewerBrowserTests (1.6s)
+OK SettingsNavigationBrowserTests (7.9s)
+OK SpeedTestBrowserTests (5.5s)
+OK TableLabelPerformanceBrowserTests (1.4s)
+OK TorDiscoveryPrivacyBrowserTests (2.7s)
+OK UpdatesBrowserTests (6.6s)
+OK VirtualDiskBrowserTests (3.9s)
+FAIL VoiceFullscreenBrowserTests (16.7s, exit=1)
+AssertionError [ERR_ASSERTION]: Auto-hide must not shift the zoomed video
+OK VoiceRoomBrowserTests (12.1s)
+OK VpnBrowserTests (2.7s)
+OK WatchRoomBrowserTests (3.0s)
+OK WatchStateBrowserTests (2.2s)
+OK WebUiCriticalBrowserTests (5.6s)
+OK WorkspaceLayoutBrowserTests (6.7s)
+55/56 suites passed.
+
+REPETICIÓN DEL FALLO DE PANTALLA COMPLETA
+Auto-hide must not shift the zoomed video
+En la repetición: valor -117, esperado -76. Coordenadas en píxeles CSS.
+QuicPunchTests/Tests/VoiceFullscreenBrowserTests.mjs:167
+
+SUITES .NET (PRIMERA EJECUCIÓN Y COMPLEMENTARIAS)
+OK --test-output (0.0s)
+OK --test-stun-validation (0.9s)
+OK --test-ipv6 (6.4s)
+OK --test-native-video (2.0s)
+OK --test-voice-mobility (0.2s)
+OK --test-virtual-disk (0.9s)
+OK --test-notifications (5.1s)
+OK --test-updates (1.1s)
+OK --test-core-logs (0.0s)
+OK --test-aot-json (0.6s)
+OK --test-critical-reliability (5.5s)
+OK --test-resumable-files (1.3s)
+OK --test-session-recovery (13.3s)
+OK --test-vpn-policy (0.1s)
+FAIL --test-vpn-orchestration (29.7s)
+Exception: Timed out: IPv4 crosses the automatic VPN and reaches the receiving adapter
+OK --test-vpn-broker (0.1s)
+OK --test-connection-recovery (27.6s)
+OK --test-ffmpeg-installation (0.1s)
+OK --test-ffmpeg-screen (10.7s)
+OK --test-platform-video (0.4s)
+OK --test-screen-audio (0.3s)
+OK --test-peer-state (8.5s)
+FAIL --test-speedtest (32.0s)
+Last check: [TEST] SpeedTestHandler benchmark over QuicPeerMultiplexer...
+Exception: Failed to enable datagrams for quality-probe tests.
+OK --test-screenshare (9.0s)
+OK --test-opus (0.1s)
+FAIL --test-native-audio (6.4s)
+Last check: [TEST 5] Mic loopback diagnostic test mode...
+Exception: Continuous 10ms WinMM playback dropped audio.
+OK --test-lan-ports (4.4s)
+OK --test-lan-pooling (0.0s)
+OK --test-quic-datagrams (1.6s)
+OK --test-quic-telemetry (1.2s)
+OK --test-quic-optimizations (1.2s)
+OK --test-pqc (1.0s)
+OK --test-connection-modes (0.0s)
+OK --test-token-readiness (0.2s)
+OK --test-sha3 (0.0s)
+OK --test-watch-reliability (0.2s)
+OK --test-geolocation (0.2s)
+OK --test-discovery-announcements (0.9s)
+OK --test-automatic-transport (16.2s)
+OK --test-rotating-logger (0.1s)
+OK --test-contact-reconnect (65.1s)
+OK --test-contact-history (0.1s)
+OK --test-discovery-presence (3.4s)
+OK --test-tor-privacy (0.5s)
+OK --test-port-openers (3.1s)
+OK --test-nat-pin-coordinator (8.9s)
+OK --test-tor-cascade (0.1s) skipped=1
+OK --test-lan-discovery (5.6s)
+OK --test-nostr-mailbox (0.4s)
+OK --test-handshake-cancellation (31.7s)
+OK --test-punch-packet (0.1s)
+OK --test-datagram-categorization (3.2s)
+OK --test-peer-acl (0.2s)
+OK --test-ip-filter (0.2s)
+OK --test-antireplay (0.1s)
+OK --test-vpn-adapter (0.1s)
+
+SUITES .NET (REPETICIONES)
+OK --test-vpn-orchestration (23.9s)
+FAIL --test-speedtest (31.4s)
+Last check: [TEST] SpeedTestHandler benchmark over QuicPeerMultiplexer...
+Exception: Failed to enable datagrams for quality-probe tests.
+FAIL --test-native-audio (7.9s)
+Last check: [TEST 5] Mic loopback diagnostic test mode...
+Exception: Continuous 10ms WinMM playback dropped audio.
+
+ANDROID
+APK Debug ARM64: build correcto, instalación correcta en API 35 y 36.
+APK Release ARM64, firma local de pruebas: build correcto e instalación correcta en API 35.
+API 35/36 en arranque nativo: SIGABRT. Arm64WriteToFpsr, libndk_translation.so, libcoreclr.so ARM64 presente en la pila.
+API 36.1 y 37: surfaceflinger del sistema aborta antes de estabilizarse el emulador.
+Variante Mono: NETSDK1242. El SDK instalado no permite Mono como runtime Android de .NET 11.
+
+WEBVIEW2 WINDOWS (CARGA LOCAL)
+home: HTTP 200, DOMContentLoaded 116 ms
+chat: HTTP 200, DOMContentLoaded 89 ms
+calls: HTTP 200, DOMContentLoaded 57 ms
+watch: HTTP 200, DOMContentLoaded 77 ms
+vpn: HTTP 200, DOMContentLoaded 61 ms
+speed: HTTP 200, DOMContentLoaded 57 ms
+disk: HTTP 200, DOMContentLoaded 131 ms
+settings: HTTP 200, DOMContentLoaded 76 ms
+connection: HTTP 200, DOMContentLoaded 57 ms
+updates: HTTP 200, DOMContentLoaded 73 ms
+notifications: HTTP 200, DOMContentLoaded 81 ms
+startup: HTTP 200, DOMContentLoaded 54 ms
+diagnostics: HTTP 200, DOMContentLoaded 69 ms
+
+CHROME EN ANDROID 15 (BACKEND WINDOWS)
+home: HTTP 200, DOMContentLoaded 445 ms, viewport 412 x 786, scrollWidth 412
+chat: HTTP 200, DOMContentLoaded 420 ms, viewport 412 x 786, scrollWidth 412
+calls: HTTP 200, DOMContentLoaded 375 ms, viewport 412 x 786, scrollWidth 412
+watch: HTTP 200, DOMContentLoaded 467 ms, viewport 412 x 786, scrollWidth 412
+vpn: HTTP 200, DOMContentLoaded 407 ms, viewport 412 x 786, scrollWidth 412
+speed: HTTP 200, DOMContentLoaded 462 ms, viewport 412 x 786, scrollWidth 412
+disk: HTTP 200, DOMContentLoaded 459 ms, viewport 412 x 786, scrollWidth 412
+settings: HTTP 200, DOMContentLoaded 390 ms, viewport 412 x 786, scrollWidth 412
+
+VER JUNTOS Y NOTIFICACIONES (VENTANA WINDOWS)
+Creación de sala, carga del MP4 por ruta, reproducción 1,5099 s tras 1,5 s de espera, readyState 4, duración 8 s.
+El anfitrión cerró la sala sin invitados. En este caso no aparece confirmación para cerrar para todos.
+Respuesta POST /api/notifications/test: HTTP 200, sent=true. La interfaz muestra «Prueba enviada».
+
+TOR (SUITE ORIGINAL)
+Primera ejecución: fallo a los 66,5 s. Segunda ejecución: fallo a los 66,6 s.
+En ambas, dos nodos completaron el bootstrap y se abrió el servicio onion.
+La suite eligió un interlocutor que no coincidía con el ID Tor esperado. El tercero rechazó el protocolo TorFileShare.
+
+HUELLAS SHA-256 DE LAS APK LOCALES
+Debug: DEA5FD502B6DC650464F75255C9778D4CF4EF6E20A154CE2E34B7ADD4699BE2E
+Release: C31936EED0C2133E51E467B9C2CE13C6E58A416C2B7B062CE56C51139CA64E25
+
+TOR (DIAGNÓSTICO CON DOS IDENTIDADES DE PRUEBA)
+Solo Tor, identidades coincidentes: enlace establecido, sesión rechazada por falta de permiso de aplicación (Authorized: False, HandlerFound: True).
+Solo Tor, identidades coincidentes y permiso explícito para el nodo de prueba: OK --test-tor (68,9 s).
+Recibidos 102.400 bytes, SHA-256 coincidente y datagrama virtual verificado por la suite.
