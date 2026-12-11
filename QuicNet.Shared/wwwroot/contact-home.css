@@ -28,6 +28,8 @@
 .add-contact-dialog #invitationShare{border:0;background:transparent;box-shadow:none;overflow:visible}
 .add-contact-dialog #invitationShare .section-body{padding:12px 0 0}
 #invitationProfile{margin-bottom:12px}
+#shareInvitationBtn[data-copied=true] .icon{animation:status-icon-in var(--motion-feedback)}
+#shareInvitationBtn[data-copied=true] + #invitationHint{color:var(--ok)}
 .add-contact-dialog .connect-card p,.add-contact-dialog .inline-help,.add-contact-dialog .input,.add-contact-dialog .btn{font-size:14px}
 .invitation-label{display:block;font-size:14px;font-weight:600;margin-bottom:8px}
 .add-contact-dialog .manual-connect{display:flex;gap:8px}

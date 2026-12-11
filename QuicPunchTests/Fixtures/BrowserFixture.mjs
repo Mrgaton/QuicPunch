@@ -12,7 +12,17 @@ export async function launchBrowser(options = {}) {
   const browser = process.env.QUICNET_TEST_BROWSER_PATH
     ? {executablePath: process.env.QUICNET_TEST_BROWSER_PATH}
     : {channel: process.env.QUICNET_TEST_BROWSER || 'chromium'};
-  const instance = await chromium.launch({headless: true, ...browser, ...options});
+  const authArgs = [
+    '--auth-server-allowlist=_',
+    '--auth-schemes=basic,digest',
+    '--disable-features=AutofillServerCommunication,PasswordManager'
+  ];
+  const instance = await chromium.launch({
+    headless: true,
+    ...browser,
+    ...options,
+    args: [...authArgs, ...(options.args || [])]
+  });
   // Intercepted fixture pages still need Chromium's explicit loopback permission.
   // This does not grant camera/microphone access or relax the application CSP.
   for (const method of ['newPage', 'newContext']) {
@@ -58,6 +68,42 @@ export async function closeBrowserFixture(browser, server) {
       await stopped;
     }
   }
+}
+
+export function sampleCssColors(page, colors) {
+  return page.evaluate(values => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    return Object.fromEntries(values.map(color => {
+      if (!CSS.supports('color', color)) throw new Error('Invalid CSS color: ' + color);
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [color, {css: context.fillStyle, channels: Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3)}];
+    }));
+  }, [...new Set(colors)]);
+}
+
+export function contrastRatio(foreground, background) {
+  const luminance = channels => {
+    const [r, g, b] = channels.map(value => {
+      const channel = value / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const light = luminance(foreground), dark = luminance(background);
+  return (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05);
+}
+
+export function mapStatusMessage(message, map) {
+  if (typeof message !== 'string') return message;
+  const packet = JSON.parse(message);
+  for (const event of [packet, ...(packet.events || [])]) {
+    if (event.data?.peers) event.data = map(event.data);
+  }
+  return JSON.stringify(packet);
 }
 
 export function findFfmpeg() {

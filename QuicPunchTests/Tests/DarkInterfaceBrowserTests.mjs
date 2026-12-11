@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {readFileSync, mkdirSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const server = startPreviewServer([]);
+const wanBackground = 'oklch(0.22 0.033 250)';
 let browser;
 try{
  const url = await server.ready;
@@ -15,7 +16,7 @@ try{
  for(const route of ['', 'settings.html','call.html','watch/','updates-help.html']){
   const page=await noScript.newPage();await page.goto(url+route);
   assert.equal(await page.locator('html').evaluate(n=>getComputedStyle(n).colorScheme),'dark',route+' depends on JavaScript to become dark');
-  assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(16, 17, 22)',route+' starts with the wrong background');
+  assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),wanBackground,route+' starts with the wrong background');
   await page.close();
  }
  await noScript.close();
@@ -31,7 +32,7 @@ try{
   for(const view of ['dashboard','chat','voice','vpn','speedtest','settings','watch']){
    await page.evaluate(view=>QP.navigate(view),view);
    assert.equal(await page.locator('html').evaluate(n=>getComputedStyle(n).colorScheme),'dark',view);
-   assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(16, 17, 22)',view);
+   assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),wanBackground,view);
   }
  }
  const frame=page.frameLocator('#watchFrame');await frame.locator('body').waitFor();

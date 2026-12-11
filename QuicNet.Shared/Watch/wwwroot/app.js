@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const player=$('player');
 let state=null, latestPlayback=null, applying=false, toastTimer=null, seekTimer=null;
 let peerRenderKey='';
-let roomActionPending=false;
+let roomAction='';
 let mediaActionPending=false, refreshPromise=null, playbackTimer=null;
 let statusRevision=0, tokenActionPending=false;
 let closingRoomId=null;
@@ -37,37 +37,41 @@ function fmtBytes(value){
 function render(next){
   statusRevision++;
   state=next; const room=next.room;
+  const creating=roomAction==='create';
   if($('closeRoomDialog').open&&room?.roomId!==closingRoomId)$('closeRoomDialog').close();
   $('localName').textContent=next.local.name||'Este dispositivo';
   $('myToken').textContent=next.local.token||'El token estará disponible cuando la red esté lista.';
   $('liveDot').classList.add('live'); $('connectionText').textContent='Listo para compartir';
   $('retryConnection').hidden=true;
   $('roomTitle').textContent=room?room.name:'Sala de vídeo';
-  $('roleBadge').textContent=room?(room.isOwner?'Anfitrión':room.myRole==='Controller'?'Puedes controlar':'Espectador'):'Sin sala';
+  $('roleBadge').hidden=!room;
+  $('roleBadge').textContent=room?(room.isOwner?'Anfitrión':room.myRole==='Controller'?'Puedes controlar':'Espectador'):'';
+  $('mediaActions').hidden=!room;
   $('pickMedia').disabled=!room?.isOwner||mediaActionPending||next.canPickMedia===false;
+  $('pickMedia').hidden=!room?.isOwner||next.canPickMedia===false;
   $('pickMedia').textContent=mediaActionPending?'Preparando vídeo…':room?.media?'Cambiar vídeo':'Elegir vídeo';
   $('pickMedia').setAttribute('aria-busy',String(mediaActionPending));
   $('pathInput').disabled=!room?.isOwner||mediaActionPending;
   $('pathForm').querySelector('button').disabled=!room?.isOwner||mediaActionPending;
-  $('pathDetails').hidden=next.canSelectPath===false;
-  $('roomName').disabled=!!room||roomActionPending;
+  $('pathDetails').hidden=!room?.isOwner||next.canSelectPath===false;
+  $('roomName').disabled=!!room;
+  $('roomName').readOnly=creating;
   $('roomForm').hidden=!!room;
-  $('setupTitle').textContent=room?'Tu sala está lista':'Prepara tu sala';
-  $('mediaHelp').textContent=mediaActionPending?'Preparando una copia temporal del original. En Android, un vídeo grande puede tardar unos minutos.':!room?'Crea una sala para elegir un vídeo de tu dispositivo.':!room.isOwner?'El anfitrión elige el vídeo y decide quién puede controlar la reproducción.':next.canPickMedia===false?'Abre el vídeo por su ruta en este dispositivo.':'MP4 y WebM suelen ser compatibles. El vídeo se comparte sin recodificar.';
+  $('setupTitle').textContent=room?'Opciones de la sala':'Configurar sala';
+  const mediaHelp=mediaActionPending?'Preparando una copia temporal del original. En Android, un vídeo grande puede tardar unos minutos.':!room?'':!room.isOwner?'El anfitrión elige el vídeo y decide quién puede controlar la reproducción.':next.canPickMedia===false?'Abre el vídeo por su ruta en este dispositivo.':'MP4 y WebM suelen ser compatibles. El vídeo se comparte sin recodificar.';
+  if($('mediaHelp').textContent!==mediaHelp)$('mediaHelp').textContent=mediaHelp;
   $('peopleHelp').textContent=room?(room.isOwner?'Invita a tus contactos y elige quién controla el vídeo.':'Estas son las personas conectadas. El anfitrión gestiona los permisos.'):'Selecciona contactos para invitarlos al crear la sala.';
   $('emptyTitle').textContent=!room?'Crea una sala':room.isOwner?'Tu sala está lista':'Esperando el vídeo';
   $('emptyDescription').textContent=!room?'Invita a tus contactos y mirad el mismo vídeo de forma sincronizada.':room.isOwner?'Elige un vídeo de tu dispositivo para compartirlo en la sala.':'El anfitrión está eligiendo el vídeo. Aparecerá aquí cuando esté preparado.';
-  $('startWatching').hidden=!!room&&!room.isOwner;
-  $('startWatching').disabled=roomActionPending||mediaActionPending;
-  $('startWatching').textContent=mediaActionPending?'Preparando vídeo…':room?'Elegir un vídeo':'Preparar mi sala ↗';
-  $('emptyHint').textContent=room?'Podéis seguir hablando durante la película.':'Tú eliges quién entra y quién controla el vídeo.';
-  $('stepRoom').classList.toggle('complete',!!room);
-  $('stepPeople').classList.toggle('complete',!!room?.participants?.some(p=>p.peerId!==next.local.peerId));
-  $('stepMedia').classList.toggle('complete',!!room?.media);
+  $('startWatching').hidden=!!room&&(!room.isOwner||next.canPickMedia===false&&next.canSelectPath===false);
+  $('startWatching').disabled=!!roomAction||mediaActionPending;
+  $('startWatching').textContent=creating?'Creando sala…':mediaActionPending?'Preparando vídeo…':!room?'Configurar sala':next.canPickMedia===false?'Abrir vídeo por ruta':'Elegir vídeo';
   $('copyToken').disabled=!next.local.token;
-  $('createRoom').disabled=!!room||roomActionPending;
+  $('createRoom').disabled=!!room||!!roomAction;
+  $('createRoom').textContent=creating?'Creando sala…':'Crear sala';
+  $('roomForm').setAttribute('aria-busy',String(creating));
   $('leaveRoom').hidden=!room;
-  $('leaveRoom').disabled=roomActionPending;
+  $('leaveRoom').disabled=!!roomAction;
   $('leaveRoom').textContent=room?.isOwner?'Cerrar sala':'Salir de la sala';
 
   const peers=next.peers||[]; $('peerCount').textContent=String(peers.filter(p=>p.connected).length);
@@ -103,7 +107,7 @@ function render(next){
   const media=room?.media;
   $('playerShell').classList.toggle('has-media',!!media);
   $('fullscreenBtn').disabled=!media;
-  $('playbackStatus').textContent=media?(room.isOwner||room.myRole==='Controller'?'Puedes controlar la reproducción':'El anfitrión controla la reproducción'):'Todo a vuestro ritmo';
+  $('playbackStatus').textContent=media?(room.isOwner||room.myRole==='Controller'?'Puedes controlar la reproducción':'El anfitrión controla la reproducción'):'';
   if(media){
     $('emptyPlayer').classList.add('hidden'); $('mediaName').textContent=media.name; $('mediaMeta').textContent=`${fmtBytes(media.size)} · original sin recodificar`;
     const wanted=`${location.origin}/watch/media/${media.mediaId}`;
@@ -113,7 +117,7 @@ function render(next){
     setCacheProgress(cached??0);
     $('cacheText').textContent=cached===null?'Calidad original · Sin recodificar':`${cached.toFixed(0)}% en la caché local`;
   }else{
-    $('emptyPlayer').classList.remove('hidden'); $('mediaName').textContent='Tu próximo momento compartido'; $('mediaMeta').textContent=room?'Esperando un vídeo.':'Elige un vídeo después de crear la sala.';
+    $('emptyPlayer').classList.remove('hidden'); $('mediaName').textContent=''; $('mediaMeta').textContent='';
     if(player.src){player.removeAttribute('src');player.load();}
     latestPlayback=null;
     clearTimeout(playbackTimer);$('resumePlayback').hidden=true;
@@ -203,21 +207,28 @@ $('tokenForm').onsubmit=async e=>{
 };
 $('roomForm').onsubmit=async e=>{
   e.preventDefault();
-  if(roomActionPending||state?.room)return;
+  if(roomAction||!state||state.room)return;
   if(!$('roomName').value.trim()){toast('Escribe un nombre para la sala.',true);$('roomName').focus();return;}
-  const peerIds=[...selectedPeers];roomActionPending=true;$('createRoom').disabled=true;
-  try{const ok=await run(()=>api('/api/room/create',{name:$('roomName').value.trim(),peerIds}),'Sala creada.');if(ok){selectedPeers.clear();$('roomTitle').focus();}}
-  finally{roomActionPending=false;if(state)render(state);}
+  const peerIds=[...selectedPeers],name=$('roomName').value.trim();
+  roomAction='create';
+  $('roomName').readOnly=true;
+  $('roomForm').setAttribute('aria-busy','true');
+  for(const id of ['createRoom','startWatching']){
+    $(id).disabled=true;
+    $(id).textContent='Creando sala…';
+  }
+  try{const ok=await run(()=>api('/api/room/create',{name,peerIds}),'Sala creada.');if(ok){selectedPeers.clear();$('roomTitle').focus();}}
+  finally{roomAction='';if(state)render(state);}
 };
 async function leaveRoom(){
-  if(roomActionPending||!state?.room)return;
-  const owner=state.room.isOwner;roomActionPending=true;$('leaveRoom').disabled=true;
+  if(roomAction||!state?.room)return;
+  const owner=state.room.isOwner;roomAction='leave';$('leaveRoom').disabled=true;
   let left=false;
   try{left=await run(()=>api('/api/room/leave'),owner?'Sala cerrada.':'Has salido de la sala.');}
-  finally{roomActionPending=false;if(state)render(state);if(left&&!state?.room){$('roomName').focus();$('roomName').select();}}
+  finally{roomAction='';if(state)render(state);if(left&&!state?.room){$('roomName').focus();$('roomName').select();}}
 }
 $('leaveRoom').onclick=()=>{
-  if(roomActionPending||!state?.room)return;
+  if(roomAction||!state?.room)return;
   const others=state.room.participants?.some(p=>p.peerId!==state.local.peerId)||state.peers?.some(p=>p.inRoom);
   if(state.room.isOwner&&others){closingRoomId=state.room.roomId;$('closeRoomDialog').showModal();}
   else leaveRoom();

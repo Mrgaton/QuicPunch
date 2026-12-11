@@ -1,4 +1,4 @@
-import {launchBrowser, startPreviewServer, closeBrowserFixture} from '../Fixtures/BrowserFixture.mjs';
+import {launchBrowser, startPreviewServer, closeBrowserFixture, mapStatusMessage} from '../Fixtures/BrowserFixture.mjs';
 
 import {mkdirSync} from 'node:fs';
 import assert from 'node:assert/strict';
@@ -19,12 +19,7 @@ try {
   };
   await page.routeWebSocket('**/ws?*', socket => {
     const backend = socket.connectToServer(); socket.onMessage(message => backend.send(message));
-    backend.onMessage(message => {
-      if (typeof message !== 'string') return socket.send(message);
-      const payload = JSON.parse(message);
-      if ((payload.type === 'status_updated' || payload.type === 'response') && payload.data?.node) payload.data = patch(payload.data);
-      socket.send(JSON.stringify(payload));
-    });
+    backend.onMessage(message => socket.send(mapStatusMessage(message, patch)));
   });
   await page.route('**/api/discovery', async route => {
     const request = route.request().postDataJSON(); requests.push(request);
@@ -36,7 +31,7 @@ try {
     await route.fulfill({json:{success:true,type:request.type,enabled:request.enabled}});
   });
   await page.goto(url); await page.waitForFunction(() => QP.state.status && QP.isWsConnected);
-  await page.evaluate(() => QP.navigate('settings')); await page.locator('#settings-tab-connection').click();
+  await page.evaluate(() => QP.navigate('settings')); await page.locator('#settings-tab-privacy').click();
   const toggle = page.locator('#torDiscoveryToggle'), dialog = page.locator('dialog.tor-discovery-warning');
   const activation = dialog.getByRole('button', {name:'Activar descubrimiento Tor', exact:true});
   assert.equal(await toggle.isChecked(), false);
@@ -44,7 +39,7 @@ try {
   assert.equal(await toggle.isChecked(), false);
   assert.equal(await activation.isDisabled(), true);
   assert.equal(await dialog.getByRole('button', {name:'Mantener desactivado', exact:true}).evaluate(node => node === document.activeElement), true);
-  assert.match(await dialog.textContent(), /\.onion.*WAN.*IP pública.*claves distintas.*conservar los anuncios/s);
+  assert.match(await dialog.textContent(), /\.onion.*seudónimo Tor.*hora de publicación.*viajan por Tor.*horarios.*IP pública.*conservar los anuncios/s);
   assert.equal(requests.length, 0, 'Warning must precede the enabling request');
   mkdirSync('.artifacts', {recursive:true}); await dialog.screenshot({path:'.artifacts/tor-discovery-warning.png'});
   await dialog.getByRole('button', {name:'Mantener desactivado', exact:true}).click();

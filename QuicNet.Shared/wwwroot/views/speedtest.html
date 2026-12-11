@@ -2,7 +2,6 @@
   <main class="workspace speed-workspace">
     <header class="page-head compact-head">
       <div>
-        <span class="eyebrow">CONEXIÓN ENTRE CONTACTOS</span>
         <h1>Prueba de velocidad</h1>
         <p>Comprueba la velocidad y la latencia entre este equipo y otro contacto de QuicNet.</p>
       </div>
@@ -10,8 +9,7 @@
     <div class="speed-layout" id="speedTestLayout" data-state="idle">
       <section class="section speed-setup" aria-labelledby="speedTestSetupTitle">
         <div class="section-head"><div>
-          <h2 id="speedTestSetupTitle">Configura la prueba</h2>
-          <p>Elige con quién medir tu conexión.</p>
+          <h2 id="speedTestSetupTitle">Configurar la prueba</h2>
         </div></div>
         <div class="section-body">
           <div class="field">
@@ -51,10 +49,10 @@
       <section class="section speed-results" id="speedTestResults" data-state="idle" aria-labelledby="speedTestResultTitle">
         <div class="section-head">
           <div>
-            <h2 id="speedTestResultTitle">Tu conexión, en cifras</h2>
-            <p id="speedTestResultContext">Velocidad de transferencia y tiempo de respuesta.</p>
+            <h2 id="speedTestResultTitle">Resultados de velocidad y latencia</h2>
+            <p id="speedTestResultContext"></p>
           </div>
-          <span class="badge speed-state" id="speedTestActiveBadge">Sin iniciar</span>
+          <span class="speed-state" id="speedTestActiveBadge">Sin iniciar</span>
         </div>
         <div class="section-body">
           <div class="speed-status-banner">
@@ -78,12 +76,12 @@
           </div>
           <div class="speed-rates">
             <div class="speed-rate speed-rate-download">
-              <h3><span class="speed-direction" aria-hidden="true">↓</span> Bajada <span class="speed-rate-unit" aria-hidden="true">Mbps</span></h3>
+              <h3><svg class="ui-icon speed-direction" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg> Bajada <span class="speed-rate-unit" aria-hidden="true">Mbps</span></h3>
               <div class="speed-rate-value" id="speedTestMetricDownload" aria-label="Bajada: sin medir">—</div>
               <p id="speedTestDownloadHelp">Recibir en este equipo</p>
             </div>
             <div class="speed-rate speed-rate-upload">
-              <h3><span class="speed-direction" aria-hidden="true">↑</span> Subida <span class="speed-rate-unit" aria-hidden="true">Mbps</span></h3>
+              <h3><svg class="ui-icon speed-direction" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg> Subida <span class="speed-rate-unit" aria-hidden="true">Mbps</span></h3>
               <div class="speed-rate-value" id="speedTestMetricUpload" aria-label="Subida: sin medir">—</div>
               <p id="speedTestUploadHelp">Enviar desde este equipo</p>
             </div>
@@ -93,7 +91,7 @@
             <div><span>Latencia con tráfico</span><strong id="speedTestMetricRtt">—</strong><small id="speedTestRttHelp">Tiempo de ida y vuelta</small></div>
             <div><span>Datos transferidos</span><strong id="speedTestMetricBytes">—</strong><small>Total de la prueba</small></div>
           </div>
-          <h3 class="speed-phases-title">Recorrido de la prueba <span>Latencia inicial + fases de velocidad</span></h3>
+          <h3 class="speed-phases-title">Fases de la prueba</h3>
           <ol id="speedTestPhaseList" class="speed-phases" aria-label="Estado de las fases"></ol>
           <details class="speed-details">
             <summary>Detalles técnicos y resultados por fase</summary>
