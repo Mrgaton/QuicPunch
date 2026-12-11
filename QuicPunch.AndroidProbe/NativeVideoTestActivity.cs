@@ -72,7 +72,7 @@ public sealed class NativeVideoTestActivity : Activity
         string? component=AndroidVideoHost.FindComponent(id,640,360,true);
         if(component==null){Log($"SKIP encode {id}: no component");return;}
         using var surface=Android.Media.MediaCodec.CreatePersistentInputSurface()!;
-        nint encoder=NativeMedia.qpv_encoder_open(id,640,360,30,2_000_000,1000,surface.Handle,component,0,50);
+        nint encoder=NativeMedia.qpv_encoder_open(id,640,360,30,2_000_000,5000,surface.Handle,component,0,50);
         if(encoder==0)throw new Exception("Encoder "+component+": "+NativeMedia.Error);
         Task<int>? producer=null;
         try
@@ -80,16 +80,28 @@ public sealed class NativeVideoTestActivity : Activity
             producer=Task.Factory.StartNew(()=>qpt_pattern(Android.Runtime.JNIEnv.Handle,surface.Handle,60),_stop.Token,TaskCreationOptions.LongRunning,TaskScheduler.Default);
             var packets=new List<byte[]>();var packetizer=new NativeCapturePacketizer((byte)id,640,360,1);byte[] buffer=new byte[2*1024*1024];
             var deadline=DateTime.UtcNow.AddSeconds(8);
+            bool requested = false, recovered = false;
             while(DateTime.UtcNow<deadline&&!_stop.IsCancellationRequested){int length=NativeMedia.qpv_encoder_read(encoder,buffer,buffer.Length,out long pts,out int key);
                 if(length<0)throw new Exception(NativeMedia.Error);
-                if(length>0){var packet=packetizer.Packet(buffer.AsSpan(0,length).ToArray(),pts,key!=0);if(packet!=null)packets.Add(packet);}
+                if (length > 0 && packetizer.Packet(buffer.AsSpan(0, length).ToArray(), pts, key != 0) is { } packet)
+                {
+                    packets.Add(packet);
+                    bool keyFrame = (packet[0] & 1) != 0;
+                    if (!requested && !keyFrame)
+                    {
+                        if (NativeMedia.qpv_encoder_request_key(encoder) < 0) throw new Exception(NativeMedia.Error);
+                        requested = true;
+                    }
+                    else if (requested && keyFrame) recovered = true;
+                }
                 if(producer.IsCompleted&&packets.Count>=30)break;
                 await Task.Delay(3);
             }
             if(await producer!=0||packets.Count<30)throw new Exception("Insufficient encoded frames "+packets.Count);
+            if (!recovered) throw new Exception("No keyframe after the recovery request within the two-second input sequence.");
             var fixture=new NativeVideoFixture(id,packetizer.Codec,640,360,packetizer.Description,packets.Select(Convert.ToBase64String).ToArray());
             await Task.Factory.StartNew(()=>Decode(fixture,false,display,null),_stop.Token,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-            Log($"PASS encode {id} {component} frames={packets.Count} round-trip decoded");
+            Log($"PASS encode {id} {component} frames={packets.Count} requested keyframe and round-trip decoded");
         }
         finally{if(producer!=null)try{await producer;}catch{}NativeMedia.qpv_encoder_close(encoder);}
     }
