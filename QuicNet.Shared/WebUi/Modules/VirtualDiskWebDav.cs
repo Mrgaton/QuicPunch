@@ -21,7 +21,11 @@ internal sealed class VirtualDiskWebDav(VirtualDiskApiModule api)
     internal async Task<DiskReply> CreateAsync(Guid peer, Guid share, int port)
     {
         var allowed = await api.ExecuteAsync(peer, new("shares"));
-        if (!allowed.Success || allowed.Shares?.Any(s => s.Id == share) != true) return new(false, "Carpeta no autorizada.", "Denied");
+        if (!allowed.Success || allowed.Shares?.FirstOrDefault(s => s.Id == share) is not { } resource)
+            return new(false, "Recurso no autorizado.", "Denied");
+        if (resource.VolumeUnavailable) return new(false, "El disco compartido no está conectado.", "VolumeUnavailable");
+        if (peer != Guid.Empty && resource.UploadOnly)
+            return new(false, "Envía archivos a esta bandeja desde el Disco virtual.", "Denied");
         string? existing = _mounts.FirstOrDefault(item => item.Value.Peer == peer && item.Value.Share == share).Key;
         if (existing == null && _mounts.Count >= 32) return new(false, "Desconecta una unidad antes de crear otra.");
         string token = existing ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
@@ -59,7 +63,7 @@ internal sealed class VirtualDiskWebDav(VirtualDiskApiModule api)
         if (!_mounts.TryGetValue(token, out var mount)) { resp.StatusCode = 404; return true; }
         var shares = await api.ExecuteAsync(mount.Peer, new("shares"));
         var share = shares.Shares?.FirstOrDefault(s => s.Id == mount.Share);
-        if (!shares.Success || share == null) { _mounts.TryRemove(token, out _); resp.StatusCode = 403; return true; }
+        if (!shares.Success || share == null || (mount.Peer != Guid.Empty && share.UploadOnly)) { _mounts.TryRemove(token, out _); resp.StatusCode = 403; return true; }
         string relative = slash < 0 ? "" : Uri.UnescapeDataString(rest[(slash + 1)..]).TrimEnd('/');
         // Never render file content as HTML in the app origin.
         resp.ContentType = "application/octet-stream";

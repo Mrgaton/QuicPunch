@@ -48,7 +48,7 @@ try {
     await route.fulfill({json:{success:true}});
   });
   const input = page.locator('#messageInput'), indicator = viewer.locator('#chatTypingIndicator');
-  for (const client of [page,viewer]) await client.waitForFunction(() => document.getElementById('chatPeerMeta').textContent.includes('Conectado'));
+  for (const client of [page,viewer]) await client.waitForFunction(peerId => isChatConnected(peerId), alice);
   await input.fill('Estoy escribiendo'); await indicator.waitFor({state:'visible'});
   assert.match(await indicator.textContent(), /Lucía está escribiendo/);
   await page.waitForTimeout(1600); await input.press('End');

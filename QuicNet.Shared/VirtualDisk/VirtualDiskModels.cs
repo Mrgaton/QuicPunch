@@ -7,9 +7,10 @@ public sealed record DiskRequest(string Operation, Guid ShareId = default, strin
     long Offset = 0, long Length = 0, string? Version = null, byte[]? Data = null, string? Sha256 = null, int Skip = 0, Guid LeaseId = default);
 public sealed record DiskEntry(string Name, string Path, bool Directory, long Length = 0, DateTime? ModifiedUtc = null);
 public sealed record DiskShare(Guid Id, string Name, string Recipient, bool Writable, bool AllowDelete,
-    DateTime? ExpiresUtc, string? Root = null, bool AdministratorGrant = false);
+    DateTime? ExpiresUtc, string? Root = null, bool AdministratorGrant = false, bool SingleFile = false, bool UploadOnly = false,
+    bool VolumeUnavailable = false);
 internal sealed record StoredDiskShare(Guid Id, string Root, string Recipient, bool Writable, bool AllowDelete,
-    DateTime? ExpiresUtc, bool AdministratorGrant);
+    DateTime? ExpiresUtc, bool AdministratorGrant, bool SingleFile = false, bool UploadOnly = false, string? Volume = null);
 public sealed record DiskReply(bool Success, string? Error = null, string? Code = null, bool CanExplore = false,
     DiskEntry[]? Entries = null, DiskShare[]? Shares = null, Guid TransferId = default, byte[]? Data = null,
     string? Version = null, long Length = 0, bool More = false, DiskAudit[]? Audit = null, string? MountUrl = null, string? NativePath = null, Guid LeaseId = default);

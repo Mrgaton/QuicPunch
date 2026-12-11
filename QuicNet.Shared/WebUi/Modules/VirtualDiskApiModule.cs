@@ -17,11 +17,7 @@ internal sealed class VirtualDiskApiModule : IDisposable
     internal VirtualDiskApiModule(QuicPunch.QuicPunch qcc, CancellationToken lifetime)
     {
         _qcc = qcc; _lifetime = lifetime;
-        Service = new(qcc.NodeAppDataPath, hash => {
-            try { return qcc.IsTrustedPeer(Convert.FromBase64String(hash)); } catch (FormatException) { return false; }
-        }, hash => {
-            try { return qcc.PeerStore?.IsAdministrator(Convert.FromBase64String(hash)) == true; } catch (FormatException) { return false; }
-        });
+        Service = VirtualDiskService.ForNode(qcc);
         Handler = new(Service);
         qcc.RegisterProtocol(Handler);
         _dav = new(this);

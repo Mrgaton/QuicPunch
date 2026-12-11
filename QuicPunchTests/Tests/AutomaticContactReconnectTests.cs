@@ -88,6 +88,7 @@ internal static class AutomaticContactReconnectTests
         await using var recent = new DatagramCollector();
         await using var old = new DatagramCollector();
         await using var disabled = new DatagramCollector();
+        await using var neverConnected = new DatagramCollector();
         await using var signer = Node(Path.Combine(root, "signer"));
         await using var optOutSigner = Node(Path.Combine(root, "opt-out-signer"));
         await using var node = Node(Path.Combine(root, "node"));
@@ -95,10 +96,14 @@ internal static class AutomaticContactReconnectTests
         await node.StartAsync(deadline.Token);
         await node.Mailbox.StopAsync();
         byte[] recentHash = RandomNumberGenerator.GetBytes(32);
+        byte[] neverConnectedHash = RandomNumberGenerator.GetBytes(32);
         var store = node.PeerStore!;
+        bool SetContinuousSearch(PeerStore target, bool enabled) =>
+            target.ToggleAutoConnect(neverConnectedHash, autoConnect: true, continuousWanSearch: enabled);
         store.AddOrUpdate([IPAddress.Loopback], [recent.Port], recentHash, name: "Recent",
             connectionFlags: new ConnectionFlags { ExternalPortMayDiffer = true });
         store.RecordConnection(recentHash, IPAddress.Loopback, DateTime.UtcNow.AddHours(-1));
+        store.AddOrUpdate([IPAddress.Loopback], [neverConnected.Port], neverConnectedHash, name: "No history");
         signer.CurrentPeer.Addresses = [IPAddress.Loopback]; signer.CurrentPeer.PortArray = [old.Port];
         optOutSigner.CurrentPeer.Addresses = [IPAddress.Loopback]; optOutSigner.CurrentPeer.PortArray = [disabled.Port];
         store.AddOrUpdate(signer.CurrentPeer, autoConnect: true, save: true, nostrPubKey: signer.CertManager.NostrPublicKeyHex);
@@ -115,7 +120,17 @@ internal static class AutomaticContactReconnectTests
             double expected = Math.Pow(2, i - 1) * 0.5;
             Check(seconds >= expected * 0.8 && seconds < expected + 0.8, $"real UDP retry gap {i}: {seconds:F2}s (expected {expected}s)");
         }
-        Check(old.Received.IsEmpty && disabled.Received.IsEmpty, "startup skips stale and disabled contacts");
+        Check(old.Received.IsEmpty && disabled.Received.IsEmpty && neverConnected.Received.IsEmpty,
+            "startup skips stale and disabled contacts and contacts without history by default");
+
+        Check(SetContinuousSearch(store, true), "continuous search is enabled for one saved contact");
+        await Wait(() => !neverConnected.Received.IsEmpty, deadline.Token);
+        Check(!node.Discovery.WanNostrDiscoveryEnabled && old.Received.IsEmpty && disabled.Received.IsEmpty,
+            "continuous WAN search probes only the selected inactive contact without discovery");
+        Check(SetContinuousSearch(store, false), "continuous search can be disabled for the selected contact");
+        await Wait(() => !node.ActiveInterrogations.Values.Any(x => x.IsAutomaticContact &&
+            x.Peer.CertHash.AsSpan().SequenceEqual(neverConnectedHash)),
+            deadline.Token);
 
         node.Discovery.WanNostrDiscoveryEnabled = true;
         node.Discovery.OnWanNostrEventDiscovered(signer.CertManager.NostrPublicKeyHex, signer.GetWanToken());
@@ -140,6 +155,27 @@ internal static class AutomaticContactReconnectTests
         Check(capped >= 24.5 && capped < 27, $"UDP probes survive 45s and cap at 25s ({capped:F2}s observed)");
         Check(node.ActiveInterrogations.Values.Count(x => x.IsAutomaticContact && x.Peer.CertHash.AsSpan().SequenceEqual(recentHash)) == 1,
             "the supervisor never duplicates a contact's probe worker");
+
+        var backgroundProbe = node.ActiveInterrogations.Values.Single(x => x.IsAutomaticContact && x.Peer.CertHash.AsSpan().SequenceEqual(recentHash));
+        using (var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+        {
+            connectDeadline.CancelAfter(TimeSpan.FromSeconds(4));
+            int beforeConnect = recent.Received.Count;
+            Task connect = node.EnsureMultiplexerConnectedAsync(backgroundProbe.Peer, cancellationToken: connectDeadline.Token);
+            try
+            {
+                await Wait(() => recent.Received.Count >= beforeConnect + 2, connectDeadline.Token);
+                Check(node.ActiveInterrogations.ContainsKey(backgroundProbe.Id),
+                    "an explicit connection wakes and speeds up the existing UDP probe during backoff");
+                Check(!connect.IsCompleted, "an unanswered probe does not authenticate the peer");
+            }
+            finally
+            {
+                connectDeadline.Cancel();
+                try { await connect; }
+                catch (OperationCanceledException) when (connectDeadline.IsCancellationRequested) { }
+            }
+        }
 
         // The formerly stale device now opens a real UDP/QUIC endpoint. A new
         // signed advertisement must replace the old black-hole target promptly.
@@ -187,5 +223,14 @@ internal static class AutomaticContactReconnectTests
         await node.StartAsync(deadline.Token);
         Check(!node.IsAutomaticContactEligible(node.PeerStore!.SavedPeers.Single(x => x.CertHash.AsSpan().SequenceEqual(unansweredHash))),
             "restart clears announcement-only eligibility for old unanswered contacts");
+        Check(SetContinuousSearch(node.PeerStore!, true), "saving continuous search for the next startup");
+        await node.StopAsync();
+        count = neverConnected.Received.Count;
+        node.WanEnabled = true;
+        node.Discovery.WanNostrDiscoveryEnabled = false;
+        await node.StartAsync(deadline.Token);
+        await Wait(() => neverConnected.Received.Count > count, deadline.Token);
+        Check(!node.Discovery.WanNostrDiscoveryEnabled,
+            "with continuous search set before startup, WAN probes saved addresses without discovery");
     }
 }
