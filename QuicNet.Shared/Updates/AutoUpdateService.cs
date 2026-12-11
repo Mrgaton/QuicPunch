@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -14,14 +15,17 @@ public sealed class AutoUpdateService : IDisposable
     private readonly HttpClient _http;
     private readonly string _directory, _settings, _channelSettings, _publicKey;
     private readonly Func<string, UpdateArtifact, bool, Task<bool>> _installer;
+    private readonly Func<string, UpdateArtifact, bool, Task<bool>>? _userInstaller;
     private readonly Func<TimeSpan?>? _getIdleTime;
     private readonly Func<UpdateArtifact, bool>? _canStartAutomaticInstallation;
+    private readonly string? _manualInstallationMessage;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private long _lastCheckTimestamp;
     private UpdateArtifact? _available;
     private string? _readyPath;
     private readonly object _stateGate = new();
+    private readonly object _automaticGate = new();
     private UpdateStatus _status;
     public UpdateStatus Status { get { lock (_stateGate) return _status; } }
     public event Action? StatusChanged;
@@ -30,6 +34,7 @@ public sealed class AutoUpdateService : IDisposable
         lock (_stateGate)
         {
             var next = update(_status);
+            if (next.Stage != "downloading" && next.DownloadPhase != null) next = next with { DownloadPhase = null };
             if (next == _status) return;
             _status = next with { Revision = _status.Revision + 1 };
         }
@@ -45,7 +50,9 @@ public sealed class AutoUpdateService : IDisposable
 
     public AutoUpdateService(string directory, string platform,
         Func<string, UpdateArtifact, bool, Task<bool>> installer, HttpMessageHandler? handler = null, string? publicKey = null,
-        Func<TimeSpan?>? getIdleTime = null, Func<UpdateArtifact, bool>? canStartAutomaticInstallation = null)
+        Func<TimeSpan?>? getIdleTime = null, Func<UpdateArtifact, bool>? canStartAutomaticInstallation = null,
+        string? executablePath = null, Func<string, UpdateArtifact, bool, Task<bool>>? userInstaller = null,
+        string? manualInstallationMessage = null)
     {
         _directory = Path.Combine(directory, "updates");
         Directory.CreateDirectory(_directory);
@@ -55,24 +62,48 @@ public sealed class AutoUpdateService : IDisposable
         string channel = File.Exists(_channelSettings) ? File.ReadAllText(_channelSettings).Trim() : ReleaseIdentity.Channel;
         if (!ReleaseIdentity.IsValidChannel(channel)) channel = "stable";
         _status = new(ReleaseIdentity.Version, ReleaseIdentity.Build, platform, automatic,
-            Channel: channel, CurrentChannel: ReleaseIdentity.Channel);
+            Channel: channel, CurrentChannel: ReleaseIdentity.Channel)
+        {
+            ExecutablePath = executablePath,
+            CanInstallForUser = userInstaller != null,
+            LastInstallResult = ReadInstallResult()
+        };
         // Enrollment must survive installing a stable binary on a beta device,
         // including when the user has never touched the channel selector.
         if (!File.Exists(_channelSettings) || File.ReadAllText(_channelSettings).Trim() != channel) PersistChannel(channel);
         _installer = installer;
+        _userInstaller = userInstaller;
         _getIdleTime = getIdleTime;
         _canStartAutomaticInstallation = canStartAutomaticInstallation;
+        _manualInstallationMessage = manualInstallationMessage;
         _publicKey = publicKey ?? UpdateManifest.ReadPublicKey();
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("QuicNet/" + ReleaseIdentity.Version);
     }
 
+    private string? ReadInstallResult()
+    {
+        string file = Path.Combine(_directory, "install-result.txt");
+        try { return File.Exists(file) ? File.ReadAllText(file) : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public void ReportDesktopStartup()
+    {
+        Set(s => s with { LastInstallResult = $"QuicNet {s.CurrentVersion} · compilación {s.CurrentBuild} se abrió correctamente." });
+    }
+
     public void SetAutomatic(bool enabled)
     {
-        string temporary = _settings + ".tmp";
-        File.WriteAllText(temporary, enabled ? "true" : "false");
-        File.Move(temporary, _settings, true);
-        Set(s => s with { Automatic = enabled });
+        lock (_automaticGate)
+        {
+            string temporary = _settings + ".tmp";
+            File.WriteAllText(temporary, enabled ? "true" : "false");
+            File.Move(temporary, _settings, true);
+            Set(s => s with { Automatic = enabled, Message = !enabled && s.Stage == "available"
+                ? "Actualización disponible. Puedes instalarla cuando quieras."
+                : !enabled && s.Stage == "ready" ? "Actualización verificada. Puedes instalarla cuando quieras." : s.Message });
+        }
     }
 
     public async Task SetChannelAsync(string channel, CancellationToken token = default)
@@ -172,7 +203,7 @@ public sealed class AutoUpdateService : IDisposable
             {
                 _available = null;
                 if (results.Any(result => result.Error != null)) throw results.First(result => result.Error != null).Error!;
-                Set(s => s with { Stage = "current", LatestVersion = null, LatestBuild = null, LatestChannel = null, Downloaded = 0, Total = 0,
+                Set(s => s with { Stage = "current", FeedCheckComplete = true, LatestVersion = null, LatestBuild = null, LatestChannel = null, Downloaded = 0, Total = 0,
                     Message = "Todavía no hay versiones publicadas para este canal." });
                 return;
             }
@@ -187,16 +218,19 @@ public sealed class AutoUpdateService : IDisposable
             if (_available.Build <= ReleaseIdentity.Build)
             {
                 _available = null;
-                Set(s => s with { Stage = "current", Message = s.CurrentChannel != s.Channel
-                    ? "No hay una compilación más reciente en este canal. Se conservará la versión instalada hasta que se publique una superior."
-                    : "Tienes la última versión.", Downloaded = 0, Total = 0 });
+                Set(s => s with { Stage = "current", FeedCheckComplete = results.All(result => result.Error == null),
+                    Message = "No hay una actualización posterior.", Downloaded = 0, Total = 0 });
                 return;
             }
             Set(s => s with { Stage = "available", Message = "Hay una actualización disponible." });
             if (installAutomatically) await InstallAutomaticallyCoreAsync(linked.Token);
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
-        catch (Exception ex) { Set(s => s with { Stage = "error", Message = ex is OperationCanceledException ? "El CDN no respondió a tiempo. Se reintentará automáticamente." : ex.Message }); }
+        catch (Exception ex)
+        {
+            Diagnostics.CoreErrorReporter.Report("Búsqueda de actualizaciones", ex);
+            Set(s => s with { Stage = "error", Message = ex is OperationCanceledException ? "El CDN no respondió a tiempo. Se reintentará automáticamente." : ex.Message });
+        }
         finally { _gate.Release(); }
     }
 
@@ -206,7 +240,11 @@ public sealed class AutoUpdateService : IDisposable
         if (!await _gate.WaitAsync(0, linked.Token)) return;
         try { await InstallAutomaticallyCoreAsync(linked.Token); }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
-        catch (Exception ex) { Set(s => s with { Stage = "error", Message = ex.Message }); }
+        catch (Exception ex)
+        {
+            Diagnostics.CoreErrorReporter.Report("Actualización automática", ex);
+            Set(s => s with { Stage = "error", Message = ex.Message });
+        }
         finally { _gate.Release(); }
     }
 
@@ -231,7 +269,7 @@ public sealed class AutoUpdateService : IDisposable
         if (!Status.Automatic) return;
         if (_canStartAutomaticInstallation?.Invoke(_available) == false)
         {
-            Set(s => s with { Stage = "ready", Message = "Actualización verificada. Pulsa Instalar para completarla en Android." });
+            Set(s => s with { Stage = "ready", Message = _manualInstallationMessage ?? "Actualización verificada. Pulsa Instalar para completarla en Android." });
             return;
         }
         await InstallCoreAsync(true, token);
@@ -240,26 +278,47 @@ public sealed class AutoUpdateService : IDisposable
     internal bool CanApplyAutomatically() => Status.Automatic && QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty &&
         _getIdleTime?.Invoke() >= RequiredIdleTime;
 
+    internal bool TryCommitAutomaticInstallation(Action commit)
+    {
+        lock (_automaticGate)
+        {
+            if (!CanApplyAutomatically()) return false;
+            commit();
+            Set(s => s with { Stage = "installing", Message = "Android está aplicando la actualización…" });
+            return true;
+        }
+    }
+
     private void SetWaitingForIdle()
     {
-        if (!Status.Automatic) return;
-        Set(s => s with { Stage = _readyPath == null ? "available" : "ready", Message = _readyPath == null
+        Set(s => !s.Automatic
+            ? (_readyPath == null ? s : s with { Stage = "ready", Message = "Actualización verificada. Puedes instalarla cuando quieras." })
+            : s with { Stage = _readyPath == null ? "available" : "ready", Message = _readyPath == null
             ? "Actualización disponible. Se descargará tras 15 minutos de inactividad, sin llamadas en curso."
             : "Actualización verificada. Se instalará cuando el dispositivo vuelva a estar inactivo y no haya llamadas en curso." });
     }
 
-    public async Task InstallAsync(CancellationToken token = default)
+    public Task InstallAsync(CancellationToken token = default) => InstallManualAsync(null, token);
+
+    internal async Task InstallManualAsync(Action? endCalls, CancellationToken token = default, bool forUser = false)
     {
-        if (!await _gate.WaitAsync(0, token)) return;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
+        try { await _gate.WaitAsync(linked.Token); }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested) { return; }
         try
         {
+            if (Status.Stage == "installing") return;
+            if (forUser && _userInstaller == null) throw new InvalidOperationException("No está disponible la instalación para tu usuario.");
             if (_available == null) throw new InvalidOperationException("Comprueba primero si hay una actualización disponible.");
             if (_readyPath == null) await DownloadCoreAsync(linked.Token);
-            await InstallCoreAsync(false, linked.Token);
+            await InstallCoreAsync(false, linked.Token, endCalls, forUser ? _userInstaller : null);
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
-        catch (Exception ex) { Set(s => s with { Stage = "error", Message = ex.Message }); }
+        catch (Exception ex)
+        {
+            Diagnostics.CoreErrorReporter.Report("Instalación de actualización", ex);
+            Set(s => s with { Stage = "error", Message = ex.Message });
+        }
         finally { _gate.Release(); }
     }
 
@@ -270,7 +329,7 @@ public sealed class AutoUpdateService : IDisposable
         string temporary = destination + ".partial";
         string wirePath = artifact.Compressed == null ? temporary : temporary + ".zst";
         var wire = artifact.Compressed is { } compressed ? artifact with { Url = compressed.Url, Sha256 = compressed.Sha256, Size = compressed.Size, Compressed = null } : artifact;
-        Set(s => s with { Stage = "downloading", Downloaded = 0, Total = wire.Size, Message = artifact.Compressed == null ? "Descargando actualización…" : "Descargando actualización Zstandard…" });
+        Set(s => s with { Stage = "downloading", Downloaded = 0, Total = wire.Size, Message = "Descargando actualización…" });
         try
         {
             if (File.Exists(destination))
@@ -295,6 +354,7 @@ public sealed class AutoUpdateService : IDisposable
             using var input = await response.Content.ReadAsStreamAsync(token);
             await using (var output = new FileStream(wirePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
             {
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 byte[] buffer = new byte[65536];
                 long total = 0;
                 int count;
@@ -302,18 +362,21 @@ public sealed class AutoUpdateService : IDisposable
                 {
                     total += count;
                     if (total > wire.Size) throw new InvalidDataException("La descarga supera el tamaño firmado.");
+                    hash.AppendData(buffer.AsSpan(0, count));
                     await output.WriteAsync(buffer.AsMemory(0, count), token);
                     Set(s => s with { Downloaded = total });
                 }
+                if (total != wire.Size) throw new InvalidDataException("Tamaño de actualización incorrecto.");
+                UpdateManifest.VerifyHash(hash.GetHashAndReset(), wire.Sha256);
                 await output.FlushAsync(token);
             }
-            await UpdateManifest.VerifyFileAsync(wirePath, wire, token);
             if (artifact.Compressed != null)
             {
-                Set(s => s with { Message = "Descomprimiendo y verificando en este dispositivo…" });
-                await UpdateCompression.DecompressAsync(wirePath, temporary, artifact.Size, token);
+                Set(s => s with { DownloadPhase = "verifying", Message = "Descomprimiendo y verificando en este dispositivo…" });
+                await UpdateCompression.DecompressAsync(wirePath, temporary, artifact.Size,
+                    hash => UpdateManifest.VerifyHash(hash, artifact.Sha256), token);
             }
-            await UpdateManifest.VerifyFileAsync(temporary, artifact, token);
+            token.ThrowIfCancellationRequested();
             File.Move(temporary, destination, true);
             _readyPath = destination;
         }
@@ -321,7 +384,8 @@ public sealed class AutoUpdateService : IDisposable
         Set(s => s with { Stage = "ready", Message = "Actualización verificada y lista para instalar." });
     }
 
-    private async Task InstallCoreAsync(bool automatic, CancellationToken token)
+    private async Task InstallCoreAsync(bool automatic, CancellationToken token, Action? endCalls = null,
+        Func<string, UpdateArtifact, bool, Task<bool>>? installer = null)
     {
         if (_readyPath == null || _available == null) return;
         if (automatic && !CanApplyAutomatically())
@@ -331,17 +395,46 @@ public sealed class AutoUpdateService : IDisposable
         }
         await UpdateManifest.VerifyFileAsync(_readyPath, _available, token);
         token.ThrowIfCancellationRequested();
-        if (automatic && !CanApplyAutomatically())
+        endCalls?.Invoke();
+        if (!automatic && !QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty)
+        {
+            SetWaitingForCalls();
+            return;
+        }
+        Set(s => s with { Stage = "ready", Message = "Actualización verificada. Preparando instalación…" });
+        Task<bool>? installation;
+        lock (_automaticGate)
+        {
+            token.ThrowIfCancellationRequested();
+            // A confirmed preference change and the installer handoff must be ordered.
+            installation = automatic && !CanApplyAutomatically() ? null : (installer ?? _installer)(_readyPath, _available, automatic);
+        }
+        if (installation == null)
         {
             SetWaitingForIdle();
             return;
         }
-        Set(s => s with { Stage = "ready", Message = "Actualización verificada. Preparando instalación…" });
-        bool started = await _installer(_readyPath, _available, automatic);
+        bool started = await installation;
+        if (!automatic && !started && !QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty)
+        {
+            SetWaitingForCalls();
+            return;
+        }
+        if (automatic && !started && !CanApplyAutomatically())
+        {
+            SetWaitingForIdle();
+            return;
+        }
         Set(s => s with { Stage = started ? "installing" : "ready", Message = started
             ? (Status.Platform != "android-arm64" ? "Reiniciando para actualizar…" : automatic ? "Android está aplicando la actualización…" : "Completa la instalación en Android.")
             : "Actualización verificada. Puedes pulsar Instalar para reintentar." });
     }
+
+    internal void SetWaitingForCalls() => Set(s => s with
+    {
+        Stage = "ready",
+        Message = "Hay una llamada en curso. Pulsa Instalar actualización para elegir si quieres finalizarla."
+    });
 
     internal static async Task<byte[]> ReadLimitedAsync(Stream input, int limit, CancellationToken token)
     {

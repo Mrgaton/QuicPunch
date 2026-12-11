@@ -1,30 +1,48 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Content.Res;
 using Android.Hardware.Display;
 using Android.Hardware.Camera2;
 using Android.Hardware.Camera2.Params;
 using Android.Media;
 using Android.Media.Projection;
 using Android.OS;
+using Android.Runtime;
 using QuicNet.Protocols;
 using QuicNet.Video;
+using System.Diagnostics;
 using Environment = System.Environment;
 using OperationCanceledException = System.OperationCanceledException;
 
 namespace QuicPunch.AndroidProbe;
 
-internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCapture
+internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCapture, IPlatformRemoteInput
 {
     internal static AndroidScreenCapture? Pending;
     internal ScreenEncoderOptions Options = new();
     internal Func<byte[], Task> Output = _ => Task.CompletedTask;
     internal Action<string?> Stopped = _ => { };
+    internal Action<NativeScreenProfile> ProfileChanged = _ => { };
+    internal PlatformScreenAudio? Audio;
+    internal bool AudioPermissionGranted;
     internal TaskCompletionSource<NativeScreenProfile> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ResumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal CancellationTokenSource Lifetime = new();
+    internal ScreenCaptureMetrics? EncodingMetrics;
     private readonly SemaphoreSlim _start = new(1);
+    public ScreenCaptureStatistics? Statistics => AndroidScreenCaptureService.IsCapturing ? EncodingMetrics?.Snapshot() : null;
+    public bool RemoteInputEnabled => AndroidRemoteInputService.Connected != null;
+    public RemoteInputArea? RemoteInputArea => AndroidRemoteInputService.Connected != null ? AndroidScreenCaptureService.RemoteArea : null;
+    public IRemoteInputDevice? CreateRemoteInputDevice() => AndroidRemoteInputService.Connected is { } service
+        ? new AndroidRemoteInputService.Device(service) : null;
+    public bool OpenRemoteInputSettings()
+    {
+        if (MainActivity.Foreground is not { } activity) return false;
+        activity.RunOnUiThread(() => activity.StartActivity(new Intent(Android.Provider.Settings.ActionAccessibilitySettings)));
+        return true;
+    }
 
     public NativeCamera[] Cameras()
     {
@@ -36,39 +54,71 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
         }).ToArray();
     }
     public ScreenEncoderCapability[] Encoders() => new[] { (1, "h264"), (5, "hevc"), (4, "av1") }.Select(c => {
-        string? component = AndroidVideoHost.FindComponent(c.Item1, 640, 360, true);
+        string? component = AndroidVideoHost.FindScreenEncoder(c.Item1, 640, 360, 30, 2_000_000)?.Component;
         return new ScreenEncoderCapability(c.Item2 + "_mediacodec", c.Item2, component != null,
             component == null ? "No hay codificador de hardware anunciado para 640×360." : "FFmpeg · " + component + ". El perfil final se valida al iniciar.");
     }).ToArray();
 
-    public async Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output, Action<string?> stopped)
+    public Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output, Action<string?> stopped,
+        CancellationToken ct = default) => StartAsync(options, output, stopped, () => Task.CompletedTask, _ => { }, null, ct);
+
+    public async Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output, Action<string?> stopped,
+        Func<Task> beforeStart, Action<NativeScreenProfile> profileChanged, PlatformScreenAudio? audio, CancellationToken ct)
     {
         if (!await _start.WaitAsync(0)) throw new InvalidOperationException("Ya se está solicitando la pantalla.");
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        startup.CancelAfter(TimeSpan.FromMinutes(2));
+        bool replacing = false;
         try
         {
+            bool camera = options.Source.StartsWith("camera:", StringComparison.Ordinal);
+            // A remote request may reach the service while the app is in the background.
+            // Android lets the notification bring the user to the app to approve capture.
+            if (!camera && ct.CanBeCanceled)
+                while (MainActivity.Foreground == null)
+                    await Task.Delay(250, startup.Token).ConfigureAwait(false);
+            var activity = MainActivity.Foreground ?? throw new InvalidOperationException("Abre QuicNet para compartir la pantalla.");
+            Intent? permission = null;
+            bool audioPermissionGranted = false;
+            if (camera)
+            {
+                if (!await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.Camera, startup.Token))
+                    throw new UnauthorizedAccessException("Permiso de cámara denegado.");
+            }
+            else
+            {
+                if (audio != null) audioPermissionGranted = await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.RecordAudio, startup.Token);
+                permission = await activity.RequestProjectionAsync(options.Source == "remote-desktop" || audioPermissionGranted, startup.Token);
+            }
+            startup.Token.ThrowIfCancellationRequested();
+            await beforeStart();
+            replacing = true;
             await StopAsync();
-            Lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            Options = options; Output = output; Stopped = stopped;
+            Lifetime.Dispose();
+            Lifetime = new CancellationTokenSource();
+            Options = options; Output = output; Stopped = stopped; ProfileChanged = profileChanged; Audio = audio;
+            AudioPermissionGranted = audioPermissionGranted;
             Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
             ResumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var activity = MainActivity.Foreground ?? throw new InvalidOperationException("Abre QuicNet para compartir la pantalla.");
-            bool camera = options.Source.StartsWith("camera:", StringComparison.Ordinal);
-            Intent? permission = null;
-            if (camera) await activity.RequestNativeCameraAsync().WaitAsync(Lifetime.Token);
-            else permission = await activity.RequestProjectionAsync().WaitAsync(Lifetime.Token);
-            Lifetime.Token.ThrowIfCancellationRequested();
+            EncodingMetrics = new(camera ? "Camera2 + MediaCodec" : "MediaProjection + MediaCodec");
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, Lifetime.Token);
+            opening.Token.ThrowIfCancellationRequested();
             Pending = this;
             context.StartForegroundService(new Intent(context, typeof(AndroidScreenCaptureService)).PutExtra("permission", permission));
-            var profile = await Ready.Task.WaitAsync(TimeSpan.FromSeconds(15), Lifetime.Token);
-            Lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-            return profile;
+            return await Ready.Task.WaitAsync(TimeSpan.FromSeconds(15), opening.Token);
         }
-        catch { await StopAsync(); throw; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && startup.IsCancellationRequested)
+        {
+            if (replacing) await StopAsync();
+            throw new InvalidOperationException("La solicitud de captura ha caducado o se ha cancelado en Android.");
+        }
+        catch { if (replacing) await StopAsync(); throw; }
         finally { _start.Release(); }
     }
 
     public void Resume() => ResumeSignal.TrySetResult();
+    public void RequestKeyFrame() => AndroidScreenCaptureService.RequestActiveKeyFrame();
     public async Task StopAsync()
     {
         Lifetime.Cancel();
@@ -81,7 +131,16 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
 [Service(Exported = false, ForegroundServiceType = ForegroundService.TypeMediaProjection | ForegroundService.TypeCamera)]
 public sealed class AndroidScreenCaptureService : Service
 {
-    internal static bool IsCapturing { get; private set; }
+    private static AndroidScreenCaptureService? _current;
+    internal static bool IsCapturing => Volatile.Read(ref _current) != null;
+    internal static RemoteInputArea? RemoteArea => Volatile.Read(ref _current)?.GetRemoteArea();
+    internal static void RequestActiveKeyFrame() => Volatile.Read(ref _current)?.QueueKeyFrame();
+    private sealed record CaptureBounds(int Width, int Height, bool FullDisplay)
+    {
+        internal (int Width, int Height) Size => (Width, Height);
+    }
+    private CaptureBounds? _requestedBounds;
+    private CaptureBounds? _publishedBounds;
     private CancellationTokenSource? _lifetime;
     private AndroidScreenCapture? _capture;
     private MediaProjection? _projection;
@@ -94,14 +153,55 @@ public sealed class AndroidScreenCaptureService : Service
     private Android.Views.Surface? _surface;
     private VirtualDisplay? _display;
     private Task? _pump;
+    private Task? _audioPump;
     private NativeScreenProfile? _profile;
+    private int _keyFrameRequested;
     private const string Channel = "quicnet-screen-capture";
     public override IBinder? OnBind(Intent? intent) => null;
 
     private sealed class ProjectionCallback(AndroidScreenCaptureService owner) : MediaProjection.Callback
     {
         public override void OnStop() => owner.StopSelf();
-        // Android scales changed capture bounds into the fixed encoder surface while keeping aspect ratio.
+        public override void OnCapturedContentResize(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return;
+            bool fullDisplay = owner._capture?.Options.Source == "remote-desktop" && owner.DisplaySize() == (width, height);
+            Volatile.Write(ref owner._requestedBounds, new CaptureBounds(width, height, fullDisplay));
+        }
+    }
+
+    public override void OnConfigurationChanged(Configuration? newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        if (_projection == null || OperatingSystem.IsAndroidVersionAtLeast(34)) return;
+        var (width, height) = DisplaySize();
+        Volatile.Write(ref _requestedBounds, new CaptureBounds(width, height, _capture?.Options.Source == "remote-desktop"));
+    }
+
+    private RemoteInputArea? GetRemoteArea()
+    {
+        var requested = Volatile.Read(ref _requestedBounds);
+        return requested is { FullDisplay: true } && requested.Size == Volatile.Read(ref _publishedBounds)?.Size
+            ? new RemoteInputArea(0, 0, requested.Width, requested.Height) : null;
+    }
+
+    private (int Width, int Height) DisplaySize()
+    {
+        if (GetSystemService(WindowService)?.JavaCast<Android.Views.IWindowManager>() is { } windows)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                using var bounds = windows.MaximumWindowMetrics.Bounds;
+                return (bounds.Width(), bounds.Height());
+            }
+#pragma warning disable CA1422, CS0618
+            using var real = new Android.Util.DisplayMetrics();
+            windows.DefaultDisplay?.GetRealMetrics(real);
+#pragma warning restore CA1422, CS0618
+            if (real.WidthPixels > 0 && real.HeightPixels > 0) return (real.WidthPixels, real.HeightPixels);
+        }
+        var metrics = Resources!.DisplayMetrics!;
+        return (metrics.WidthPixels, metrics.HeightPixels);
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
@@ -124,7 +224,9 @@ public sealed class AndroidScreenCaptureService : Service
             StartForeground(5072, notice, camera ? (OperatingSystem.IsAndroidVersionAtLeast(30) ? ForegroundService.TypeCamera : (ForegroundService)0) : ForegroundService.TypeMediaProjection);
             var metrics = Resources!.DisplayMetrics!;
             var options = _capture.Options;
-            int width, height;
+            CaptureBounds? bounds = null;
+            long generation = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            NativeCapturePacketizer packetizer;
             if (camera)
             {
                 var managerCamera = (CameraManager)GetSystemService(CameraService)!;
@@ -134,7 +236,9 @@ public sealed class AndroidScreenCaptureService : Service
                 var size = sizes.Where(s => s.Width <= options.Width && s.Height <= options.Height)
                     .OrderByDescending(s => s.Width * s.Height).FirstOrDefault()
                     ?? throw new InvalidOperationException("La cámara no ofrece una resolución dentro del límite seleccionado.");
-                width = size.Width; height = size.Height;
+                var component = AndroidVideoHost.FindComponent(options.CodecId, size.Width, size.Height, true)
+                    ?? throw new InvalidOperationException("No hay codificador FFmpeg/MediaCodec para este códec y resolución.");
+                packetizer = OpenEncoder(new(component, size.Width, size.Height, options.Fps, options.Bitrate), generation);
             }
             else
             {
@@ -145,16 +249,14 @@ public sealed class AndroidScreenCaptureService : Service
                 _projection = projectionManager.GetMediaProjection((int)Result.Ok, permission) ?? throw new InvalidOperationException("Android ha denegado la pantalla.");
                 _callback = new ProjectionCallback(this);
                 _projection.RegisterCallback(_callback, new Handler(Looper.MainLooper!));
-                double scale = Math.Min(1, Math.Min((double)options.Width / metrics.WidthPixels, (double)options.Height / metrics.HeightPixels));
-                width = Math.Max(128, (int)(metrics.WidthPixels * scale) / 2 * 2); height = Math.Max(128, (int)(metrics.HeightPixels * scale) / 2 * 2);
+                var (width, height) = DisplaySize();
+                bounds = new(width, height, options.Source == "remote-desktop" && !OperatingSystem.IsAndroidVersionAtLeast(34));
+                Volatile.Write(ref _requestedBounds, bounds);
+                packetizer = OpenEncoder(FindProjectionEncoder(bounds), generation);
+                _display = _projection.CreateVirtualDisplay("QuicNet", _profile!.Width, _profile.Height, (int)metrics.DensityDpi,
+                    (Android.Views.DisplayFlags)(int)VirtualDisplayFlags.AutoMirror, _surface, null, null)
+                    ?? throw new InvalidOperationException("Android no pudo crear la pantalla virtual.");
             }
-            int fps = options.Fps;
-            string component = AndroidVideoHost.FindComponent(options.CodecId, width, height, true)
-                ?? throw new InvalidOperationException("No hay codificador FFmpeg/MediaCodec para este códec y resolución.");
-            _surface = MediaCodec.CreatePersistentInputSurface();
-            _encoder = NativeMedia.qpv_encoder_open(options.CodecId, width, height, fps, options.Bitrate,
-                options.KeyFrameIntervalMs, _surface!.Handle, component, options.RateControl == "vbr" ? 1 : 0, options.BufferMs);
-            if (_encoder == 0) throw new InvalidOperationException(NativeMedia.Error);
             _lifetime = CancellationTokenSource.CreateLinkedTokenSource(_capture.Lifetime.Token);
             if (camera)
             {
@@ -162,25 +264,81 @@ public sealed class AndroidScreenCaptureService : Service
                 var managerCamera = (CameraManager)GetSystemService(CameraService)!;
                 managerCamera.OpenCamera(options.Source[7..], new CameraState(this), new Handler(_cameraThread.Looper!));
             }
-            else _display = _projection!.CreateVirtualDisplay("QuicNet", width, height, (int)metrics.DensityDpi,
-                (Android.Views.DisplayFlags)(int)VirtualDisplayFlags.AutoMirror, _surface, null, null);
-            IsCapturing = true;
-            long generation = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var packetizer = new NativeCapturePacketizer(options.CodecId, width, height, generation);
-            _profile = new NativeScreenProfile("FFmpeg · " + component, options.CodecId, width, height, fps, packetizer.Codec, null, generation, "android");
-            _pump = Task.Run(() => PumpAsync(packetizer, _lifetime.Token));
+            Volatile.Write(ref _current, this);
+            _pump = Task.Run(() => PumpAsync(packetizer, bounds, _lifetime.Token));
+            if (_projection is { } projection && _capture.Audio is { } audio)
+            {
+                var resume = _capture.ResumeSignal.Task;
+                bool permissionGranted = _capture.AudioPermissionGranted;
+                _audioPump = Task.Run(() => PumpAudioAsync(projection, audio, permissionGranted, resume, _lifetime.Token));
+            }
         }
         catch (Exception ex)
         {
             _capture.Ready.TrySetException(ex);
+            QuicNet.Diagnostics.CoreErrorReporter.Report("Iniciar captura Android", ex);
             Android.Util.Log.Error("QuicNet", $"[SCREEN] {ex}"); StopSelf();
         }
         return StartCommandResult.NotSticky;
     }
 
-    private async Task PumpAsync(NativeCapturePacketizer packetizer, CancellationToken ct)
+    private async Task PumpAudioAsync(MediaProjection projection, PlatformScreenAudio audio, bool permissionGranted, Task resume, CancellationToken ct)
     {
-        var queue = new RealtimeScreenFrameQueue();
+        try
+        {
+            await resume.WaitAsync(ct);
+            if (!permissionGranted || CheckSelfPermission(Android.Manifest.Permission.RecordAudio) != Permission.Granted)
+                throw new UnauthorizedAccessException("Android no concedió el permiso de audio.");
+            await AndroidScreenAudioCapture.RunAsync(projection, ApplicationInfo!.Uid, audio.Send, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Android.Util.Log.Warn("QuicNet", $"[SCREEN AUDIO] {ex.Message}");
+            audio.Failed("Se comparte la pantalla sin audio. " + ex.Message);
+        }
+    }
+
+    private AndroidVideoHost.ScreenEncoderProfile FindProjectionEncoder(CaptureBounds bounds)
+    {
+        var options = _capture!.Options;
+        int maxWidth = options.Width, maxHeight = options.Height;
+        if ((bounds.Height > bounds.Width && maxWidth > maxHeight) || (bounds.Width > bounds.Height && maxHeight > maxWidth))
+            (maxWidth, maxHeight) = (maxHeight, maxWidth);
+        double scale = Math.Min(1, Math.Min((double)maxWidth / bounds.Width, (double)Math.Min(maxHeight, 4320) / bounds.Height));
+        int width = Math.Max(128, (int)(bounds.Width * scale) / 2 * 2);
+        int height = Math.Max(128, (int)(bounds.Height * scale) / 2 * 2);
+        return AndroidVideoHost.FindScreenEncoder(options.CodecId, width, height, options.Fps, options.Bitrate)
+            ?? throw new InvalidOperationException("No hay codificador FFmpeg/MediaCodec para este códec y resolución.");
+    }
+
+    private NativeCapturePacketizer OpenEncoder(AndroidVideoHost.ScreenEncoderProfile format, long generation)
+    {
+        var options = _capture!.Options;
+        _surface = MediaCodec.CreatePersistentInputSurface();
+        _encoder = NativeMedia.qpv_encoder_open(options.CodecId, format.Width, format.Height, format.Fps, format.Bitrate, options.KeyFrameIntervalMs,
+            _surface!.Handle, format.Component, options.RateControl == "vbr" ? 1 : 0, options.BufferMs);
+        if (_encoder == 0) throw new InvalidOperationException(NativeMedia.Error);
+        var packetizer = new NativeCapturePacketizer(options.CodecId, format.Width, format.Height, generation);
+        _profile = new("FFmpeg · " + format.Component, options.CodecId, format.Width, format.Height, format.Fps,
+            packetizer.Codec, null, generation, "android");
+        return packetizer;
+    }
+
+    private void CloseEncoder()
+    {
+        if (_encoder != 0) { NativeMedia.qpv_encoder_close(_encoder); _encoder = 0; }
+        _surface?.Release();
+        _surface?.Dispose();
+        _surface = null;
+    }
+
+    private void QueueKeyFrame() => Interlocked.Exchange(ref _keyFrameRequested, 1);
+
+    private async Task PumpAsync(NativeCapturePacketizer packetizer, CaptureBounds? bounds, CancellationToken ct)
+    {
+        var metrics = _capture!.EncodingMetrics;
+        var queue = new RealtimeScreenFrameQueue(Math.Max(2, ((_profile?.Fps ?? 30) + 19) / 20), metrics, QueueKeyFrame);
         var sender = Task.Run(async () =>
         {
             await _capture!.ResumeSignal.Task.WaitAsync(ct);
@@ -190,23 +348,70 @@ public sealed class AndroidScreenCaptureService : Service
         try
         {
             byte[] output = new byte[2 * 1024 * 1024];
+            bool awaitKey = true;
+            bool syncRequestSupported = true;
+            long lastSyncRequest = 0;
             if (_capture!.Options.Source.StartsWith("camera:", StringComparison.Ordinal))
                 await _cameraReady.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
             while (!ct.IsCancellationRequested)
             {
                 if (_capture!.ResumeSignal.Task.IsCompleted && (!VoiceCallHandler.IsLocalScreenSharing || VoiceCallHandler.ActiveCalls.IsEmpty)) break;
                 if (sender.IsFaulted) await sender;
+                if (_display is { } display && Volatile.Read(ref _requestedBounds) is { } requested && requested.Size != bounds?.Size)
+                {
+                    Volatile.Write(ref _publishedBounds, null);
+                    var format = FindProjectionEncoder(requested);
+                    // Keep the authorized virtual display and replace its fixed-size encoder surface.
+                    display.Surface = null;
+                    CloseEncoder();
+                    packetizer = OpenEncoder(format, Math.Max(_profile!.Generation + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+                    display.Resize(format.Width, format.Height, (int)Resources!.DisplayMetrics!.DensityDpi);
+                    display.Surface = _surface;
+                    bounds = requested;
+                    awaitKey = true;
+                    syncRequestSupported = true;
+                    lastSyncRequest = 0;
+                }
+                if (syncRequestSupported && Volatile.Read(ref _keyFrameRequested) != 0 &&
+                    (lastSyncRequest == 0 || Stopwatch.GetElapsedTime(lastSyncRequest) >= VoiceCallHandler.VideoRecoveryInterval))
+                {
+                    Interlocked.Exchange(ref _keyFrameRequested, 0);
+                    lastSyncRequest = Stopwatch.GetTimestamp();
+                    if (NativeMedia.qpv_encoder_request_key(_encoder) < 0)
+                    {
+                        syncRequestSupported = false;
+                        Android.Util.Log.Warn("QuicNet", $"[SCREEN] {NativeMedia.Error}");
+                    }
+                }
                 int length = NativeMedia.qpv_encoder_read(_encoder, output, output.Length, out long timestamp, out int key);
                 if (length < 0) throw new InvalidOperationException(NativeMedia.Error);
                 if (length == 0) { await Task.Delay(3, ct); continue; }
                 byte[]? packet = packetizer.Packet(output.AsSpan(0, length).ToArray(), timestamp, key != 0);
-                if (packetizer.Description != null) _capture.Ready.TrySetResult(_profile! with { Codec = packetizer.Codec, Description = packetizer.Description });
-                if (packet != null && _capture.ResumeSignal.Task.IsCompleted)
-                    queue.Enqueue(new EncodedScreenFrame(packet, (packet[0] & 1) != 0, timestamp));
+                if (packet == null) continue;
+                bool keyFrame = (packet[0] & 1) != 0;
+                if (awaitKey)
+                {
+                    if (!keyFrame) continue;
+                    if (bounds?.Size != Volatile.Read(ref _requestedBounds)?.Size) continue;
+                    var profile = _profile! with { Codec = packetizer.Codec, Description = packetizer.Description };
+                    if (_capture.Ready.TrySetResult(profile)) await _capture.ResumeSignal.Task.WaitAsync(ct);
+                    else _capture.ProfileChanged(profile);
+                    Volatile.Write(ref _publishedBounds, bounds);
+                    awaitKey = false;
+                }
+                if (bounds?.Size != Volatile.Read(ref _requestedBounds)?.Size) continue;
+                var frame = new EncodedScreenFrame(packet, keyFrame, timestamp);
+                metrics?.Encode(frame, length);
+                queue.Enqueue(frame);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) { error = ex.Message; Android.Util.Log.Error("QuicNet", $"[SCREEN] {ex}"); }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            QuicNet.Diagnostics.CoreErrorReporter.Report("Procesar captura Android", ex);
+            Android.Util.Log.Error("QuicNet", $"[SCREEN] {ex}");
+        }
         finally
         {
             _capture!.Ready.TrySetException(new InvalidOperationException(error ?? "La captura se ha detenido."));
@@ -250,17 +455,18 @@ public sealed class AndroidScreenCaptureService : Service
 
     public override void OnDestroy()
     {
-        IsCapturing = false; _lifetime?.Cancel();
+        Interlocked.CompareExchange(ref _current, null, this);
+        _lifetime?.Cancel();
         var pump = _pump;
         // Release only once dequeue has stopped; never race codec teardown with its worker.
         _ = Task.Run(async () =>
         {
             if (pump != null) try { await pump; } catch { }
+            if (_audioPump != null) try { await _audioPump; } catch { }
             try { _display?.Release(); _display?.Dispose(); } catch { }
             try { _cameraSession?.StopRepeating(); _cameraSession?.Close(); _cameraSession?.Dispose(); _camera?.Close(); _camera?.Dispose(); } catch { }
             try { _cameraThread?.QuitSafely(); _cameraThread?.Join(1000); _cameraThread?.Dispose(); } catch { }
-            try { if (_encoder != 0) { NativeMedia.qpv_encoder_close(_encoder); _encoder = 0; } } catch { }
-            try { _surface?.Release(); _surface?.Dispose(); } catch { }
+            try { CloseEncoder(); } catch { }
             try { if (_callback != null) _projection?.UnregisterCallback(_callback); _projection?.Stop(); _projection?.Dispose(); _callback?.Dispose(); } catch { }
             _lifetime?.Dispose();
             _capture?.Released.TrySetResult();
