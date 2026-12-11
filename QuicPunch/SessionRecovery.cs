@@ -15,26 +15,43 @@ internal sealed class SessionRecoveryRegistry
     private readonly object _gate = new();
     private readonly Dictionary<(Guid Peer, Guid Protocol, Guid Session), Grant> _grants = new();
     private readonly Dictionary<(Guid Peer, Guid Protocol, Guid Session), long> _denied = new();
-    private readonly Dictionary<(Guid Peer, Guid Protocol, Guid Session), (long At, Lazy<Task<bool>> Decision)> _decisions = new();
+    private readonly Dictionary<(Guid Peer, Guid Protocol, Guid Session), ConsentDecision> _decisions = new();
 
-    internal Task<bool> GetDecisionAsync(Guid peer, Guid protocol, Guid session, TimeSpan window, Func<Task<bool>> decide)
+    internal sealed class ConsentDecision
     {
-        Lazy<Task<bool>> decision;
+        internal readonly long At = Stopwatch.GetTimestamp();
+        internal readonly CancellationTokenSource Cancel = new();
+        internal readonly TaskCompletionSource Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly Lazy<Task<bool>> Result;
+
+        internal ConsentDecision(Func<CancellationToken, Action, Task<bool>> decide) =>
+            Result = new(() => decide(Cancel.Token, () => Pending.TrySetResult()));
+    }
+
+    internal ConsentDecision? GetDecision(Guid peer, Guid protocol, Guid session, TimeSpan window,
+        Func<CancellationToken, Action, Task<bool>> decide)
+    {
         lock (_gate)
         {
             foreach (var key in _decisions.Where(p => Stopwatch.GetElapsedTime(p.Value.At) >= window)
                          .Select(p => p.Key).ToArray()) _decisions.Remove(key);
             var keyForSession = (peer, protocol, session);
-            if (_decisions.TryGetValue(keyForSession, out var existing)) decision = existing.Decision;
-            else
-            {
-                if (_decisions.Count >= 4096 || _decisions.Keys.Count(k => k.Peer == peer) >= 128)
-                    return Task.FromResult(false);
-                decision = new Lazy<Task<bool>>(decide);
-                _decisions.Add(keyForSession, (Stopwatch.GetTimestamp(), decision));
-            }
+            if (_decisions.TryGetValue(keyForSession, out var existing)) return existing;
+            if (_decisions.Count >= 4096 || _decisions.Keys.Count(k => k.Peer == peer) >= 128) return null;
+            var decision = new ConsentDecision(decide);
+            _decisions.Add(keyForSession, decision);
+            return decision;
         }
-        return decision.Value;
+    }
+
+    internal Task<bool> GetDecisionAsync(Guid peer, Guid protocol, Guid session, TimeSpan window, Func<Task<bool>> decide) =>
+        GetDecision(peer, protocol, session, window, (_, _) => decide())?.Result.Value ?? Task.FromResult(false);
+
+    internal void CancelDecision(Guid peer, Guid protocol, Guid session)
+    {
+        ConsentDecision? decision;
+        lock (_gate) _decisions.TryGetValue((peer, protocol, session), out decision);
+        decision?.Cancel.Cancel();
     }
 
     internal bool HasGrant(Guid peer, Guid protocol, Guid session)

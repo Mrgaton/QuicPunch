@@ -52,6 +52,16 @@ sequenceDiagram
 
 ## Step-by-Step Code Walkthrough
 
+### WAN control listener STUN sampling
+
+[`NatPinCoordinator`](../../QuicPunch/Discovery/NatPinCoordinator.cs) sends an initial batch of up to 40 requests when the WAN path starts, rebinds, or receives a network-change notification. It then sends one request every 750 ms while the device is active, on the same UDP socket. The listener validates responses independently of the send schedule.
+
+On Android, screen-off time starts the idle schedule at 1.5 seconds between requests. Desktop platforms that report input inactivity enter that schedule after 30 seconds idle. At 1, 3, 5, and 10 minutes idle, the interval becomes 5, 15, 30, and 90 seconds, respectively. Resuming activity wakes the sampler and restores the 750 ms interval. The catalog rotates between requests and revisits a responsive server every fourth request. At intervals of 30 seconds or more, a recent responsive server is preferred to refresh the same mapping.
+
+A periodic reply that reports a changed public IP compared with the last measurement of the same STUN server and address family schedules a refresh burst. These refresh bursts are spaced at least five seconds apart. Port-only remaps stay in the periodic sample stream.
+
+NAT classification uses a FIFO of up to 40 burst responses and a separate FIFO of up to 40 periodic responses. Observations expire 40 seconds after receipt, extended during prolonged idle to the probe interval plus five seconds if that is longer. This gives a sleeping node time to receive the next reply before dropping its last mapping. Rebinding or a network-change notification also invalidates the previous path's observations and pending transactions. Tunnel candidate gathering below uses the tunnel's own UDP socket and mappings.
+
 ### 1. Candidate Gathering in [`SimpleStunClient.GatherCandidatesAsync`](../../QuicPunch/Discovery/SimpleStunClient.cs)
 - Binds a UDP socket with `SocketOptionName.ReuseAddress = true`.
 - Concurrently queries multiple public STUN servers (e.g., `stun.l.google.com:19302`, `stun1.l.google.com:19302`).

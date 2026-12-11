@@ -10,6 +10,13 @@ try {
   mkdirSync('.artifacts/notification-defaults', {recursive:true});
   const page = await browser.newPage({viewport:{width:1280,height:1000}}), errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.nativeMessages = [];
+    Object.defineProperty(window, 'external', {value:{
+      receiveMessage: callback => { window.receiveNativeMessage = callback; },
+      sendMessage: message => window.nativeMessages.push(message)
+    }});
+  });
   const hash = '01'.repeat(32);
   let settings = {startWithSystem:true,runInBackground:true,notifications:{
     enabled:true,desktop:true,inApp:true,sound:true,preview:true,whileFocused:true,
@@ -91,6 +98,23 @@ try {
   assert.equal(await page.locator('.notice-contact').count(), 0);
   assert.match(await page.locator('#noticeContactRules').innerText(), /Todos tus contactos usan los predeterminados/);
   assert.equal(await page.locator('#noticeContactSearch').evaluate(node=>node===document.activeElement), true);
+  await page.waitForFunction(() => window.nativeMessages.includes('quicnet:navigation:ready'));
+  const chatTarget = '/chat.html?peer=00000000-0000-0000-0000-000000000001';
+  await page.evaluate(target => {
+    window.beforeNativeNavigation = QP;
+    window.receiveNativeMessage('quicnet:navigate:' + target);
+  }, chatTarget);
+  await page.waitForURL('**' + chatTarget);
+  assert.equal(await page.locator('#view-chat').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.beforeNativeNavigation === QP), true, 'The native click must reuse the running web app');
+  await page.evaluate(() => {
+    window.receiveNativeMessage('quicnet:navigate://example.invalid/call.html');
+    window.receiveNativeMessage('quicnet:navigate:/api/shutdown');
+  });
+  assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, chatTarget);
+  await page.evaluate(() => window.receiveNativeMessage('quicnet:navigate:/settings.html?section=notifications'));
+  await page.waitForURL('**/settings.html?section=notifications');
+  await page.locator('#settings-notifications').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS notification defaults: one-contact allow list, per-field inheritance, explicit true, persistence, reset, search/filter, save retry, global limits and 320–1920px layouts');
 } finally { await closeBrowserFixture(browser, server); }

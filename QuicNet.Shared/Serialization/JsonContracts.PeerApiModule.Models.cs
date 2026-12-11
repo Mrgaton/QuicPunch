@@ -20,7 +20,7 @@ internal sealed record PeerApiModuleMessage15(bool success, int savedCount);
 internal sealed record PeerApiModuleMessage16(bool success, bool connectionStarted);
 internal sealed record PeerApiModuleMessage17(bool success, int count);
 internal sealed record PeerApiModuleMessage18(bool success, bool requiresAdmin, string error);
-internal sealed record PeerApiModuleMessage19(bool success, bool Reused, bool InProgress);
+internal sealed record PeerApiModuleMessage19(bool success, bool Reused, bool InProgress, Guid? attemptId = null);
 internal sealed record PeerApiModuleMessage20(int port);
 internal sealed record PeerApiModuleMessage21(bool success, bool starting);
 internal sealed record PeerApiModuleMessage22();
@@ -28,3 +28,4 @@ internal sealed record PeerApiModuleMessage23(string? onion);
 internal sealed record PeerApiModuleMessage24(bool success, int port);
 
 internal sealed record ConnectionTokenTransportError(bool success, string error, string requiredTransport);
+internal sealed record LocalInvitationCode(string address, string code);

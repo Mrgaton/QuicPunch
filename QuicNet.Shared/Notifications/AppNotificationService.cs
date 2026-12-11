@@ -5,9 +5,18 @@ using QuicNet.Settings;
 namespace QuicNet.Notifications;
 
 public sealed record AppNotice(string Id, string Category, string Title, string Message, string Url,
-    bool Popup, bool Sound, int Volume, string Tone);
+    bool Popup, bool Sound, int Volume, string Tone)
+{
+    public Guid? ChatPeerId { get; init; }
+}
 internal sealed record NotificationTestResult(bool success, bool sent, string? reason, string message);
-public sealed record NotificationPlatformStatus(bool Enabled, bool SoundEnabled, bool CanOpenSettings, bool SystemControlsSound, string Message);
+public sealed record NotificationPlatformStatus(bool Enabled, bool SoundEnabled, bool CanOpenSettings, bool SystemControlsSound, string Message,
+    bool CanRequestPermission = false);
+
+public sealed record LocalNetworkPermissionStatus(
+    [property: System.Text.Json.Serialization.JsonPropertyName("granted")] bool Granted,
+    [property: System.Text.Json.Serialization.JsonPropertyName("canRequest")] bool CanRequest,
+    [property: System.Text.Json.Serialization.JsonPropertyName("canOpenSettings")] bool CanOpenSettings);
 
 public interface IAppPlatform
 {
@@ -16,24 +25,47 @@ public interface IAppPlatform
     void SetStartWithSystem(bool enabled);
     Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct);
     Task PlayRingtoneAsync(int volume, CancellationToken ct);
+    Task PlayOutgoingCallToneAsync(CancellationToken ct) => Task.CompletedTask;
     TimeSpan? GetUserIdleTime() => null;
     NotificationPlatformStatus? GetNotificationStatus(string category = "system") => null;
     bool OpenNotificationSettings() => false;
+    bool SupportsBatteryUsageSettings => false;
+    Task<bool> OpenBatteryUsageSettingsAsync() => Task.FromResult(false);
+    Task RequestNotificationPermissionAsync() => Task.FromException(new NotSupportedException("Usa los ajustes de notificaciones del sistema."));
+    LocalNetworkPermissionStatus? GetLocalNetworkPermissionStatus() => null;
+    Task RequestLocalNetworkPermissionAsync() => Task.FromException(new NotSupportedException("Este sistema no solicita permiso de red local."));
+    bool OpenLocalNetworkPermissionSettings() => false;
+    bool SupportsFirewallDiagnostics => false;
+    Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
+        Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
     void DismissNotification(string id) { }
+    void DismissChatNotifications(Guid peerId) { }
+    bool IsInBackground => false;
 }
 
 internal sealed class AppNotificationService : IDisposable
 {
+    private static readonly TimeSpan PresenceTimeout = TimeSpan.FromSeconds(35);
+    private static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(10);
+    private sealed record ClientPresence(bool Focused, Guid? ChatPeerId, long? Sequence, DateTimeOffset Updated);
+    private sealed record QueuedNotice(AppNotice Notice, string? Hash, DateTimeOffset Created, long ChatOpenVersion);
+
     private readonly AppPreferencesStore _preferences;
     private readonly Action<AppNotice> _broadcast;
-    private readonly Channel<(AppNotice Notice, string? Hash, DateTimeOffset Created)> _queue = Channel.CreateBounded<(AppNotice, string?, DateTimeOffset)>(new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    private readonly Channel<QueuedNotice> _queue = Channel.CreateBounded<QueuedNotice>(new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _worker;
     private readonly Task _ringer;
     private readonly ConcurrentDictionary<Guid, string> _ringingCalls = new();
     private readonly SemaphoreSlim _ringChanged = new(0, 1);
+    private readonly SemaphoreSlim _callSound = new(1, 1);
+    private readonly object _outgoingGate = new();
+    private CancellationTokenSource? _outgoingTone;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seen = new();
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _focused = new();
+    private readonly object _presenceGate = new();
+    private readonly Dictionary<string, ClientPresence> _clients = new();
+    private readonly Dictionary<Guid, (long Version, DateTimeOffset Opened)> _lastChatOpen = new();
+    private long _chatOpenVersion;
     public IAppPlatform? Platform { get; set; }
     public AppNotificationService(AppPreferencesStore preferences, Action<AppNotice> broadcast)
     {
@@ -45,16 +77,60 @@ internal sealed class AppNotificationService : IDisposable
     private void RingChanged()
     {
         try { _ringChanged.Release(); } catch (SemaphoreFullException) { }
+        if (!OutgoingToneEnabled) StopOutgoingTone();
+    }
+
+    internal bool OutgoingToneEnabled => _preferences.Snapshot().OutgoingCallTone;
+
+    internal void SetOutgoingTone(bool enabled) => _preferences.Update(settings => settings.OutgoingCallTone = enabled);
+
+    internal void StopOutgoingTone()
+    {
+        lock (_outgoingGate) _outgoingTone?.Cancel();
+    }
+
+    internal async Task<bool> PlayOutgoingToneAsync(bool preview, CancellationToken ct)
+    {
+        if (Platform is not { } platform || !CanPlay()) return false;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
+        lock (_outgoingGate)
+        {
+            if (_outgoingTone != null) return false;
+            _outgoingTone = lifetime;
+        }
+        lifetime.CancelAfter(TimeSpan.FromSeconds(24));
+        try
+        {
+            do
+            {
+                await _callSound.WaitAsync(lifetime.Token).ConfigureAwait(false);
+                try
+                {
+                    if (!CanPlay()) return false;
+                    await platform.PlayOutgoingCallToneAsync(lifetime.Token).ConfigureAwait(false);
+                }
+                finally { _callSound.Release(); }
+                if (!preview) await Task.Delay(TimeSpan.FromSeconds(5), lifetime.Token).ConfigureAwait(false);
+            } while (!preview);
+            return true;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        catch (Exception ex) when (!preview) { ReportFailure("Reproducir tono de llamada saliente", ex); return false; }
+        finally { lock (_outgoingGate) _outgoingTone = null; }
+
+        bool CanPlay() => _ringingCalls.IsEmpty && QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty &&
+            (preview || OutgoingToneEnabled);
     }
 
     internal void RingIncomingCall(Guid request, string hash, Task decision)
     {
         _ringingCalls[request] = hash;
+        StopOutgoingTone();
         RingChanged();
         _ = decision.ContinueWith(completed => {
             _ringingCalls.TryRemove(request, out _); RingChanged();
             try { Platform?.DismissNotification(request.ToString("N")); }
-            catch (Exception ex) { WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] " + ex.Message); }
+            catch (Exception ex) { ReportFailure("Enviar notificación de llamada", ex); }
         },
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
@@ -74,7 +150,7 @@ internal sealed class AppNotificationService : IDisposable
                 cycle.Cancel();
                 try { await Task.WhenAll(changed, sound); }
                 catch (OperationCanceledException) { }
-                catch (Exception ex) { WebUi.WebUiServer.LogEvent("[RINGTONE] " + ex.Message); await Task.Delay(1000, _stop.Token); }
+                catch (Exception ex) { ReportFailure("Reproducir tono de llamada", ex); await Task.Delay(1000, _stop.Token); }
             }
         }
         catch (OperationCanceledException) { }
@@ -83,27 +159,73 @@ internal sealed class AppNotificationService : IDisposable
     private async Task RingCycleAsync(CancellationToken ct)
     {
         var settings = _preferences.Snapshot().Notifications;
-        bool focused = _focused.Values.Any(time => DateTimeOffset.UtcNow - time < TimeSpan.FromSeconds(35));
+        bool focused = IsFocused();
         var notice = _ringingCalls.Values.Select(hash => Decide(settings, "calls", "", "", "/call.html", hash,
             focused, DateTimeOffset.Now, "")).FirstOrDefault(value => value?.Sound == true);
         if (notice != null && Platform is { } platform)
         {
-            await platform.PlayRingtoneAsync(notice.Volume, ct);
+            await _callSound.WaitAsync(ct).ConfigureAwait(false);
+            try { await platform.PlayRingtoneAsync(notice.Volume, ct).ConfigureAwait(false); }
+            finally { _callSound.Release(); }
             await Task.Delay(2000, ct);
         }
         else await Task.Delay(500, ct);
     }
 
-    internal void Presence(string client, bool focused)
+    internal void Presence(string client, bool focused, Guid? chatPeerId = null, long? sequence = null)
     {
         if (client.Length > 64) return;
-        if (focused) _focused[client] = DateTimeOffset.UtcNow; else _focused.TryRemove(client, out _);
+        lock (_presenceGate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var expired in _clients.Where(pair => now - pair.Value.Updated >= PresenceTimeout).Select(pair => pair.Key).ToArray())
+                _clients.Remove(expired);
+            foreach (var expired in _lastChatOpen.Where(pair => now - pair.Value.Opened >= QueueTimeout).Select(pair => pair.Key).ToArray())
+                _lastChatOpen.Remove(expired);
+
+            var previous = _clients.GetValueOrDefault(client);
+            if (sequence is long next && previous?.Sequence >= next) return;
+            var activeChat = focused && Platform?.IsInBackground != true ? chatPeerId : null;
+            _clients[client] = new(focused, activeChat, sequence, now);
+            if (activeChat is Guid peerId && previous?.ChatPeerId != peerId)
+            {
+                _lastChatOpen[peerId] = (++_chatOpenVersion, now);
+                DismissChat(peerId);
+            }
+        }
         RingChanged();
     }
+
+    internal void ClearChatPresence()
+    {
+        lock (_presenceGate)
+        {
+            foreach (var client in _clients.Where(pair => pair.Value.ChatPeerId != null).ToArray())
+                _clients[client.Key] = client.Value with { ChatPeerId = null };
+        }
+    }
+
+    private void DismissChat(Guid peerId)
+    {
+        try { Platform?.DismissChatNotifications(peerId); }
+        catch (Exception ex) { ReportFailure("Retirar notificación de chat", ex); }
+    }
+
+    private bool IsFocused()
+    {
+        lock (_presenceGate) return IsFocused(DateTimeOffset.UtcNow);
+    }
+
+    private bool IsFocused(DateTimeOffset now) => Platform?.IsInBackground != true &&
+        _clients.Values.Any(client => client.Focused && now - client.Updated < PresenceTimeout);
+
+    private bool IsChatOpen(Guid peerId, DateTimeOffset now) => Platform?.IsInBackground != true &&
+        _clients.Values.Any(client => client.ChatPeerId == peerId && now - client.Updated < PresenceTimeout);
+
     internal bool AllowsInApp(string category, string? certHash)
     {
         var settings = _preferences.Snapshot().Notifications;
-        bool focused = _focused.Values.Any(time => DateTimeOffset.UtcNow - time < TimeSpan.FromSeconds(35));
+        bool focused = IsFocused();
         return settings.InApp && Decide(settings, category, "", "", "/", certHash, focused, DateTimeOffset.Now, "")?.Popup == true;
     }
 
@@ -111,7 +233,7 @@ internal sealed class AppNotificationService : IDisposable
     {
         var settings = _preferences.Snapshot().Notifications;
         var now = DateTimeOffset.Now;
-        bool focused = _focused.Values.Any(time => DateTimeOffset.UtcNow - time < TimeSpan.FromSeconds(35));
+        bool focused = IsFocused();
         NotificationTestResult Blocked(string reason, string message) => new(true, false, reason, message);
         if (settings.DoNotDisturb && (settings.DoNotDisturbUntil == null || now < settings.DoNotDisturbUntil))
             return Blocked("do_not_disturb", "Estás en modo No molestar. Los avisos y las llamadas están silenciados. Desactívalo para probar una notificación.");
@@ -138,18 +260,23 @@ internal sealed class AppNotificationService : IDisposable
         return new(id, category, settings.Preview ? title : "QuicNet", settings.Preview ? message : "Tienes una nueva notificación.", url,
             feature.Popup && contact.Popup, settings.Sound && feature.Sound && contact.Sound && settings.Volume > 0, settings.Volume, settings.Tone);
     }
-    public void Publish(string category, string title, string message, string url = "/", string? certHash = null, string? id = null, bool playSound = true)
+    public void Publish(string category, string title, string message, string url = "/", string? certHash = null, string? id = null,
+        bool playSound = true, Guid? chatPeerId = null)
     {
         var now = DateTimeOffset.UtcNow;
         foreach (var old in _seen.Where(p => now - p.Value > TimeSpan.FromMinutes(2))) _seen.TryRemove(old.Key, out _);
-        foreach (var old in _focused.Where(p => now - p.Value > TimeSpan.FromSeconds(35))) _focused.TryRemove(old.Key, out _);
         if (id != null && !_seen.TryAdd(id, now)) return;
         var settings = _preferences.Snapshot().Notifications;
-        var notice = Decide(settings, category, title, message, url, certHash, !_focused.IsEmpty, now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
-        if (notice == null) return;
-        if (!playSound) notice = notice with { Sound = false };
-        if (settings.InApp && notice.Popup) _broadcast(notice);
-        if ((settings.Desktop && notice.Popup) || notice.Sound) _queue.Writer.TryWrite((notice, certHash, now));
+        lock (_presenceGate)
+        {
+            if (chatPeerId is Guid peerId && IsChatOpen(peerId, now)) return;
+            var notice = Decide(settings, category, title, message, url, certHash, IsFocused(now), now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
+            if (notice == null) return;
+            notice = notice with { ChatPeerId = chatPeerId, Sound = notice.Sound && playSound };
+            if (settings.InApp && notice.Popup) _broadcast(notice);
+            if ((settings.Desktop && notice.Popup) || notice.Sound)
+                _queue.Writer.TryWrite(new(notice, certHash, now, _chatOpenVersion));
+        }
     }
     private async Task RunAsync()
     {
@@ -158,17 +285,34 @@ internal sealed class AppNotificationService : IDisposable
             await foreach (var item in _queue.Reader.ReadAllAsync(_stop.Token))
                 try
                 {
-                    if (DateTimeOffset.UtcNow - item.Created > TimeSpan.FromSeconds(10)) continue;
                     var current = _preferences.Snapshot().Notifications;
-                    bool focused = _focused.Values.Any(time => DateTimeOffset.UtcNow - time < TimeSpan.FromSeconds(35));
-                    var notice = Decide(current, item.Notice.Category, item.Notice.Title, item.Notice.Message, item.Notice.Url,
-                        item.Hash, focused, DateTimeOffset.Now, item.Notice.Id);
-                    if (notice != null && Platform is { } platform) await platform.NotifyAsync(notice with { Sound = notice.Sound && item.Notice.Sound }, current.Desktop, _stop.Token);
+                    Task delivery;
+                    lock (_presenceGate)
+                    {
+                        var now = DateTimeOffset.UtcNow;
+                        if (now - item.Created >= QueueTimeout) continue;
+                        if (item.Notice.ChatPeerId is Guid peerId &&
+                            (IsChatOpen(peerId, now) || _lastChatOpen.GetValueOrDefault(peerId).Version > item.ChatOpenVersion)) continue;
+                        var notice = Decide(current, item.Notice.Category, item.Notice.Title, item.Notice.Message, item.Notice.Url,
+                            item.Hash, IsFocused(now), now.ToLocalTime(), item.Notice.Id);
+                        if (notice == null || Platform is not { } platform) continue;
+                        delivery = platform.NotifyAsync(notice with
+                        {
+                            ChatPeerId = item.Notice.ChatPeerId, Sound = notice.Sound && item.Notice.Sound
+                        }, current.Desktop, _stop.Token);
+                    }
+                    await delivery;
                 }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
-                catch (Exception ex) { WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] " + ex.Message); }
+                catch (Exception ex) { ReportFailure("Enviar notificación", ex); }
         }
         catch (OperationCanceledException) { }
     }
+    private static void ReportFailure(string area, Exception error)
+    {
+        Diagnostics.CoreErrorReporter.Report(area, error);
+        WebUi.WebUiServer.LogEvent($"[NOTIFICATIONS] {area}: {error.Message}");
+    }
+
     public void Dispose() { _preferences.Changed -= RingChanged; _queue.Writer.TryComplete(); _stop.Cancel(); }
 }

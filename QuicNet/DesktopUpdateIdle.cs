@@ -7,6 +7,21 @@ namespace QuicNet;
 
 internal static class DesktopUpdateIdle
 {
+    internal static async Task ObserveStunActivityAsync(QuicPunch.QuicPunch node, CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                if (!node.IsWanStarted) continue;
+                var idle = GetIdleTime();
+                node.NatCoordinator.SetDeviceIdleTime(idle >= TimeSpan.FromSeconds(30) ? idle : null);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
     internal static TimeSpan? GetIdleTime()
     {
         if (OperatingSystem.IsWindows()) return DesktopAppPlatform.GetWindowsIdleTime();

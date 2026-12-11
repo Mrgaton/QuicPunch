@@ -105,29 +105,35 @@ try {
    const id='10000000-0000-0000-0000-000000000001',peer={id,name:'Ana',isTrusted:true,isSaved:true,isQuicConnected:true};
    voiceStatus={...QP.state.status,peers:[peer],savedPeers:[peer],activeVoiceCalls:[]};voiceState={...voiceState,activeCalls:[]};QP.state.status=voiceStatus;QP.getStatus=async()=>voiceStatus;
    window.callRequests=[];QP.toast=()=>{};QP.api=async(path,options={})=>{callRequests.push({path,body:JSON.parse(options.body||'{}')});if(path==='/api/voice/state')return voiceState;return {success:true};};renderVoice();
-  },start:()=>startCall('10000000-0000-0000-0000-000000000001'),hangup:hangupAll,pending:()=>callingPeers.size,
+  },start:()=>startCall('10000000-0000-0000-0000-000000000001'),hangup:hangupAll,
   fail:()=>onVoiceSignal({peerId:'10000000-0000-0000-0000-000000000001',signal:'call-failed'}),
   delayPermission(){ensureMicrophonePermission=()=>new Promise(resolve=>window.finishCallPermission=resolve);}
  };})();`;
   await page.route('**/voice.js',route=>route.fulfill({contentType:'text/javascript',body:readVoiceSource().replace(/\}\)\(\);\s*$/,bridge)}));
   await page.goto(url+'call.html');await page.waitForFunction(()=>window.testCalls&&QP.state.status);await page.evaluate(()=>testCalls.setup());
   await page.clock.install();await page.evaluate(()=>testCalls.start());await page.clock.fastForward(11000);
-  assert.equal(await page.evaluate(()=>testCalls.pending()),1);assert.equal(await page.locator('#voiceLeaveBtn').isDisabled(),false);
+  const roomStatus=page.locator('#voiceRoomStatus');
+  const attemptStatus=page.locator('#activeCalls .voice-participant-status');
+  const cancel=page.locator('#activeCalls').getByRole('button',{name:'Cancelar llamada a Ana',exact:true});
+  assert.equal(await attemptStatus.textContent(),'Conectando…');
+  assert.equal(await page.locator('#voiceLeaveBtn').isDisabled(),true);
   await page.evaluate(()=>{
    const api=QP.api;let fail=true;
    QP.api=async(path,options)=>{if(path==='/api/voice-hangup'&&fail){fail=false;throw Error('Hangup transport failure');}return api(path,options);};
   });
-  await page.locator('#voiceInviteBtn').click();
-  await page.getByRole('button',{name:'Cancelar llamada a Ana',exact:true}).click();
-  assert.equal(await page.evaluate(()=>testCalls.pending()),1,'A rejected hangup hid the still-pending call');
-  await page.getByRole('button',{name:'Cancelar llamada a Ana',exact:true}).click();
+  await cancel.click();
+  await attemptStatus.filter({hasText:/^Conectando…$/}).waitFor();
+  assert.ok(await cancel.isEnabled(),'A rejected hangup hid the still-pending call');
+  await cancel.click();
+  await roomStatus.filter({hasText:/^Listo para llamar$/}).waitFor();
   assert.ok(await page.evaluate(()=>callRequests.some(request=>request.path==='/api/voice-hangup'&&request.body.peerId==='10000000-0000-0000-0000-000000000001')));
-  await page.evaluate(()=>testCalls.start());await page.evaluate(()=>testCalls.fail());assert.equal(await page.evaluate(()=>testCalls.pending()),0);
+  await page.evaluate(()=>testCalls.start());await page.evaluate(()=>testCalls.fail());
+  assert.equal(await attemptStatus.textContent(),'No se pudo completar la llamada.');
   await page.evaluate(async()=>{
    await testCalls.start();const api=QP.api;
    QP.api=async(path,options)=>{if(path==='/api/voice-hangup'){testCalls.fail();throw Error('Response lost after call ended');}return api(path,options);};
    await testCalls.hangup();QP.api=api;
-  });assert.equal(await page.evaluate(()=>testCalls.pending()),0,'A late HTTP failure resurrected an ended call');
+  });assert.equal(await attemptStatus.textContent(),'No se pudo completar la llamada.','A late HTTP failure resurrected an ended call');
   await page.evaluate(()=>{testCalls.setup();testCalls.delayPermission();window.waitingCall=testCalls.start();});
   await page.waitForFunction(()=>window.finishCallPermission);await page.evaluate(()=>testCalls.hangup());
   await page.evaluate(async()=>{finishCallPermission();await waitingCall;});

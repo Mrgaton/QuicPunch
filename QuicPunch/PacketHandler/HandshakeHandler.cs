@@ -126,7 +126,7 @@ namespace QuicPunch.PacketHandler
                             qc.HasActiveIncomingWorker(other.ConnectionGuid)) || !qc.TryReservePeerTransport(peerId, transportGeneration)))
                         {
                             session.MarkRejected();
-                            var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport);
+                            var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport, qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
                             session.ResponsePayloadTcs.TrySetResult(decline);
                             _ = qc.SendResponseAsync(decline, remoteEndPoint, transport, torChannel);
                             return;
@@ -194,7 +194,7 @@ namespace QuicPunch.PacketHandler
                                     {
                                         QuicPunchLog.Info($"[Handshake] Existing tunnel with {peerId} answered its liveness probe; preserving active sessions.");
                                         session.MarkRejected();
-                                        var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport);
+                                        var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport, qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
                                         session.ResponsePayloadTcs.TrySetResult(decline);
                                         await qc.SendResponseAsync(decline, remoteEndPoint, transport, torChannel).ConfigureAwait(false);
                                         return;
@@ -256,12 +256,13 @@ namespace QuicPunch.PacketHandler
                                 if (decidedResponse == HandShakeType.Accept && transport == TransportType.Wan)
                                 {
                                     (nudp, decidedPort, localCandidates) = await qc.CreateBoundSocketAndGatherCandidatesAsync(
-                                        decidedPort, $"[HANDSHAKE ACCEPT] remote: {remoteEndPoint}", token).ConfigureAwait(false);
+                                        decidedPort, $"[HANDSHAKE ACCEPT] remote: {remoteEndPoint}", token, remoteEndPoint as IPEndPoint).ConfigureAwait(false);
                                 }
 
                                 token.ThrowIfCancellationRequested();
 
-                                byte[] payload = qc.GenerateHandshakePayload(decidedResponse, decidedPort, connectionType, guid, localCandidates, transport);
+                                byte[] payload = qc.GenerateHandshakePayload(decidedResponse, decidedPort, connectionType, guid, localCandidates, transport,
+                                    qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
                                 if (decidedResponse == HandShakeType.Accept)
                                 {
                                     session.MarkCompleted();
@@ -325,11 +326,13 @@ namespace QuicPunch.PacketHandler
                                                 initialControlStream: connection.Stream,
                                                 sessionRegisteredCallback: (protoId, conn, str) => qc.RegisterProtocolSessionAsync(targetPeer.Id, protoId, conn, str, workerGen),
                                                 sessionUnregisteredCallback: (protoId, conn) => qc.UnregisterProtocolSessionAsync(targetPeer.Id, protoId, conn),
-                                                recoveryAuthorization: qc.AuthorizeRecoverableSessionAsync,
+                                                recoveryConsent: qc.AuthorizeRecoverableSessionAsync,
+                                                cancelRecoverableConsent: qc.CancelRecoverableConsent,
                                                 recoveryFinished: qc.FinishRecoverableSession,
                                                 sessionStateChanged: qc.RaiseSessionState,
                                                 transportOptions: qc.PeerTransport,
-                    recoveryHandlerFinished: qc.RecoveryHandlerFinished);
+                                                recoveryHandlerFinished: qc.RecoveryHandlerFinished,
+                                                protocolAccessCheck: (p, id) => qc.CanAccessApplicationProtocol(p, id, TransportType.Wan));
 
                                             await mux.StartAsync(token).ConfigureAwait(false);
                                             qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
@@ -358,11 +361,13 @@ namespace QuicPunch.PacketHandler
                                                 sessionAccessCheck: (p, id, ct) => qc.AuthorizeIncomingSessionAsync(p, id, TransportType.Tor, ct),
                                                 sessionRegisteredCallback: (protoId, conn, str) => qc.RegisterProtocolSessionAsync(targetPeer.Id, protoId, conn, str, workerGen),
                                                 sessionUnregisteredCallback: (protoId, conn) => qc.UnregisterProtocolSessionAsync(targetPeer.Id, protoId, conn),
-                                                recoveryAuthorization: qc.AuthorizeRecoverableSessionAsync,
+                                                recoveryConsent: qc.AuthorizeRecoverableSessionAsync,
+                                                cancelRecoverableConsent: qc.CancelRecoverableConsent,
                                                 recoveryFinished: qc.FinishRecoverableSession,
                                                 sessionStateChanged: qc.RaiseSessionState,
                                                 transportOptions: qc.PeerTransport,
-                    recoveryHandlerFinished: qc.RecoveryHandlerFinished);
+                                                recoveryHandlerFinished: qc.RecoveryHandlerFinished,
+                                                protocolAccessCheck: (p, id) => qc.CanAccessApplicationProtocol(p, id, TransportType.Tor));
 
                                             await mux.StartAsync(token).ConfigureAwait(false);
                                             qc.RegisterPeerMultiplexer(targetPeer.Id, mux);

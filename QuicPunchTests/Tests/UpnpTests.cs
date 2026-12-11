@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using QuicPunch.Discovery;
+using QuicPunch.Discovery.PortMapping;
 
 namespace QuicPunchTests.Tests;
 
@@ -96,7 +97,8 @@ public static class UpnpTests
     {
         Console.Write("[TEST 2] Mock IGD SOAP operations (Add/Delete/GetIP)... ");
 
-        using var mapper = new UpnpPortMapper();
+        using var coordinator = new PortMappingCoordinator(RouterPortMappingMode.Upnp, IPAddress.Loopback);
+        var mapper = coordinator.UpnpMapper;
         using var listener = new HttpListener();
         int port = GetRandomPort();
         string prefix = $"http://127.0.0.1:{port}/";
@@ -188,18 +190,16 @@ public static class UpnpTests
         var type = typeof(UpnpPortMapper);
         type.GetProperty("ControlUrl")!.SetValue(mapper, new Uri(prefix + "control"));
 
-        // 1. AddPortMapping
-        bool added = await mapper.AddPortMappingAsync(45678, 45678, IPAddress.Parse("192.168.1.50"), "UDP", "Test Mapping", 0);
-        if (!added || !addCalled)
-            throw new Exception("AddPortMapping failed or was not received by mock IGD");
+        var grant = await coordinator.TryMapPortAsync(45678, 45680, lifetime: TimeSpan.FromMinutes(2), ct: cts.Token);
+        if (!grant.Success || !addCalled || !getIpCalled || grant.InternalPort != 45678 || grant.ExternalPort != 45680 ||
+            !Equals(grant.ExternalIp, IPAddress.Parse("203.0.113.42")) || grant.Lifetime != TimeSpan.FromMinutes(2))
+            throw new Exception("The UPnP-only policy did not report the mock router's UDP grant.");
 
-        // 2. GetExternalIPAddress
-        var extIp = await mapper.GetExternalIpAddressAsync();
-        if (extIp == null || extIp.ToString() != "203.0.113.42" || !getIpCalled)
-            throw new Exception($"GetExternalIPAddress failed, got: {extIp}");
+        var attempt = coordinator.GetAttempts().Single();
+        if (attempt.Protocol != mapper.ProtocolName || attempt.Outcome != "mapped")
+            throw new Exception("The UPnP-only policy must record its grant without trying other protocols.");
 
-        // 3. DeletePortMapping
-        bool deleted = await mapper.DeletePortMappingAsync(45678, "UDP");
+        bool deleted = await coordinator.TryUnmapPortAsync(grant.ExternalPort, ct: cts.Token);
         if (!deleted || !deleteCalled)
             throw new Exception("DeletePortMapping failed or was not received by mock IGD");
 

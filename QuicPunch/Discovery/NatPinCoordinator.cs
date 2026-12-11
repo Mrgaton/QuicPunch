@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using QuicPunch.Helpers;
@@ -13,33 +11,46 @@ namespace QuicPunch.Discovery
 {
     public sealed class NatPinCoordinator : IDisposable
     {
-        public const int DefaultBurstBatchSize = 32;
-        public const int HistoryCapacity = 3;
-        public static readonly TimeSpan DefaultBurstInterval = TimeSpan.FromMilliseconds(1500);
+        public const int DefaultBurstBatchSize = 40;
+        public const int HistoryCapacity = 3; // Manual sample batches.
         public static readonly TimeSpan DefaultResponseCollectionDelay = TimeSpan.FromMilliseconds(700);
+        internal static readonly TimeSpan SamplingInterval = TimeSpan.FromMilliseconds(750);
+        internal static readonly TimeSpan ObservationLifetime = TimeSpan.FromSeconds(40);
+        private static readonly TimeSpan IdleResponseGrace = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan AddressChangeBurstInterval = TimeSpan.FromSeconds(5);
+        private const int KnownServerProbePeriod = 4;
 
         private readonly object _lock = new();
-        private readonly object _historyLock = new();
-
-        private IPEndPoint[] _allServers = Array.Empty<IPEndPoint>();
-        private IPEndPoint[] _shuffledServers = Array.Empty<IPEndPoint>();
-        private int _serverCursor = 0;
+        internal TimeProvider Clock { get; set; }
+        private readonly SemaphoreSlim _sendGate = new(1, 1);
+        private readonly SemaphoreSlim _samplingWake = new(0, 1);
+        private TimeSpan? _deviceIdleTime;
+        private long _deviceIdleMeasuredAt;
+        private IPEndPoint[] _allServers = [];
+        private IPEndPoint[] _shuffledServers = [];
+        private int _serverCursor;
 
         private readonly LinkedList<StunBurstSample> _burstHistory = new();
-        private readonly ConcurrentDictionary<IPEndPoint, int> _currentBurstHits = new();
+        private readonly record struct Observation(IPEndPoint Server, IPEndPoint Mapped, long Timestamp, long RequestSentAt);
+        private readonly Queue<Observation> _burstObservations = new();
+        private readonly Queue<Observation> _rollingObservations = new();
+        private int _scheduledProbes;
+        private long? _lastBurstStarted;
+        private long? _lastAddressChangeBurstStarted;
+        private IPEndPoint? _addressChangeServer;
+        private long? _lastProbeStarted;
+        private long? _lastCatalogRefresh;
+        private Task? _catalogRefreshTask;
 
         private UdpClient? _udp;
-        private SimpleStunClient? _stunClient;
-        private Task? _burstLoopTask;
+        private int _localPort;
+        private volatile SimpleStunClient? _stunClient;
+        private volatile NatMappingResult _currentMapping = new();
+        private Task? _samplingLoopTask;
         private CancellationTokenSource? _loopCts;
-        private int _consecutiveFailures = 0;
-        private int _stableBursts;
-        internal TimeSpan EffectiveBurstInterval => TimeSpan.FromMilliseconds(Math.Min(30000, BurstInterval.TotalMilliseconds *
-            Math.Pow(2, Math.Min(5, Math.Max(Volatile.Read(ref _stableBursts) / 3, Volatile.Read(ref _consecutiveFailures) / 2)))));
-        private readonly SemaphoreSlim _burstGate = new(1, 1);
 
         public int BurstBatchSize { get; set; } = DefaultBurstBatchSize;
-        public TimeSpan BurstInterval { get; set; } = DefaultBurstInterval;
         public TimeSpan ResponseCollectionDelay { get; set; } = DefaultResponseCollectionDelay;
 
         public IReadOnlyList<IPEndPoint> Servers
@@ -51,17 +62,20 @@ namespace QuicPunch.Discovery
         }
 
         public SimpleStunClient? StunClient => _stunClient;
-        public NatMappingResult CurrentMapping { get; private set; } = new();
+        public NatMappingResult CurrentMapping => _currentMapping;
 
         public event EventHandler<NatMappingResult>? MappingChanged;
         public Func<bool, CancellationToken, Task<bool>>? OnStunRefreshRequested;
+        internal Func<IPEndPoint, IPEndPoint>? TranslateTarget { get; set; }
 
         public NatPinCoordinator(IEnumerable<IPEndPoint>? initialServers = null)
+            : this(initialServers, TimeProvider.System) { }
+
+        internal NatPinCoordinator(IEnumerable<IPEndPoint>? initialServers, TimeProvider clock)
         {
+            Clock = clock;
             if (initialServers != null)
-            {
                 SetServerEndpoints(initialServers);
-            }
         }
 
         public void SetServerEndpoints(IEnumerable<IPEndPoint> endpoints)
@@ -74,10 +88,10 @@ namespace QuicPunch.Discovery
                 Random.Shared.Shuffle(_shuffledServers);
                 _serverCursor = 0;
 
-                if (_udp != null && _allServers.Length > 0)
-                {
-                    RebuildStunClient(_udp);
-                }
+                if (_stunClient != null && _allServers.Length > 0)
+                    _stunClient.UpdateServers(_allServers);
+                else
+                    RebuildStunClient();
             }
         }
 
@@ -100,9 +114,9 @@ namespace QuicPunch.Discovery
                 {
                     _stunClient.AddServers(toAdd);
                 }
-                else if (_udp != null && _allServers.Length > 0)
+                else
                 {
-                    RebuildStunClient(_udp);
+                    RebuildStunClient();
                 }
             }
         }
@@ -112,36 +126,74 @@ namespace QuicPunch.Discovery
             ArgumentNullException.ThrowIfNull(udp);
             lock (_lock)
             {
+                if (ReferenceEquals(udp, _udp)) return;
                 _udp = udp;
-                RebuildStunClient(udp);
+                _localPort = udp.Client.LocalEndPoint is IPEndPoint endpoint ? endpoint.Port : 0;
+                ResetMapping();
             }
         }
 
-        private void RebuildStunClient(UdpClient udp)
+        private void RebuildStunClient()
         {
             if (_stunClient != null)
-            {
                 _stunClient.MappedAddressResolved -= OnStunMappedAddressResolved;
-            }
 
-            var servers = _allServers.Length > 0 ? _allServers : Array.Empty<IPEndPoint>();
-            if (servers.Length > 0)
+            _stunClient = _udp != null && _allServers.Length > 0
+                ? new SimpleStunClient(_udp, _allServers) { TrackEndpointHits = false }
+                : null;
+            if (_stunClient != null)
             {
-                _stunClient = new SimpleStunClient(udp, servers);
                 _stunClient.MappedAddressResolved += OnStunMappedAddressResolved;
-            }
-            else
-            {
-                _stunClient = null;
+                WakeSampler();
             }
         }
 
         private void OnStunMappedAddressResolved(object? sender, StunResultEventArgs e)
         {
-            if (SimpleStunClient.IsBogonOrLocalhost(e.MappedEndPoint.Address))
-                return;
+            if (e.ServerEndpoint is not IPEndPoint server) return;
+            lock (_lock)
+            {
+                if (!ReferenceEquals(sender, _stunClient) || _loopCts?.IsCancellationRequested == true) return;
 
-            _currentBurstHits.AddOrUpdate(e.MappedEndPoint, 1, (_, count) => count + 1);
+                if (!e.IsBurstSample && _addressChangeServer == null &&
+                    (_lastAddressChangeBurstStarted is not long lastBurst || e.RequestSentAt > lastBurst) &&
+                    HasPublicAddressChanged(server, e))
+                {
+                    _addressChangeServer = server;
+                    WakeSampler();
+                }
+
+                var history = e.IsBurstSample ? _burstObservations : _rollingObservations;
+                if (history.Count == DefaultBurstBatchSize)
+                    history.Dequeue();
+                history.Enqueue(new(server, e.MappedEndPoint, Clock.GetTimestamp(), e.RequestSentAt));
+
+                // Publish the first useful answer immediately. Batch further
+                // replies until the burst's collection window closes.
+                if (!e.IsBurstSample || !CurrentMapping.HasMapping ||
+                    BurstCollectionRemaining(Environment.TickCount64) <= 0)
+                    PublishObservedMapping();
+            }
+        }
+
+        private bool HasPublicAddressChanged(IPEndPoint server, StunResultEventArgs result)
+        {
+            PruneObservations();
+            var address = result.MappedEndPoint.Address;
+            Observation? previous = null;
+            foreach (var observation in _burstObservations.Concat(_rollingObservations))
+            {
+                if (!observation.Server.Equals(server) || observation.Mapped.AddressFamily != address.AddressFamily)
+                    continue;
+
+                // A late response cannot supersede a newer measurement of this server.
+                if (observation.RequestSentAt >= result.RequestSentAt)
+                    return false;
+
+                if (previous == null || previous.Value.RequestSentAt < observation.RequestSentAt)
+                    previous = observation;
+            }
+            return previous is { } known && !known.Mapped.Address.Equals(address);
         }
 
         public bool TryProcessIncoming(ReadOnlySpan<byte> buffer, IPEndPoint remoteEndPoint)
@@ -157,7 +209,7 @@ namespace QuicPunch.Discovery
         {
             lock (_lock)
             {
-                if (_shuffledServers.Length == 0)
+                if (_shuffledServers.Length == 0 || batchSize <= 0)
                     return Array.Empty<IPEndPoint>();
 
                 if (_shuffledServers.Length <= batchSize)
@@ -183,168 +235,271 @@ namespace QuicPunch.Discovery
         {
             lock (_lock)
             {
-                Stop();
-
+                StopLoop();
                 SetUdpClient(udp);
                 _loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var token = _loopCts.Token;
-
-                _burstLoopTask = Task.Run(() => BurstLoopAsync(token), token);
+                _samplingLoopTask = Task.Run(() => SamplingLoopAsync(token), token);
             }
+        }
+
+        private void StopLoop()
+        {
+            _loopCts?.Cancel();
+            _loopCts?.Dispose();
+            _loopCts = null;
+            _samplingLoopTask = null;
         }
 
         public void Stop()
         {
             lock (_lock)
             {
-                if (_loopCts != null)
-                {
-                    try { _loopCts.Cancel(); } catch { }
-                    _loopCts.Dispose();
-                    _loopCts = null;
-                }
-                _burstLoopTask = null;
+                StopLoop();
+                _udp = null;
+                _localPort = 0;
+                RebuildStunClient();
             }
         }
 
         public async Task StopAsync()
         {
             Task? worker;
-            lock (_lock) { worker = _burstLoopTask; Stop(); }
-            if (worker != null) { try { await worker.ConfigureAwait(false); } catch (OperationCanceledException) { } }
-            await _burstGate.WaitAsync().ConfigureAwait(false);
-            _burstGate.Release();
+            lock (_lock) { worker = _samplingLoopTask; Stop(); }
+            if (worker != null)
+            {
+                try { await worker.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+            await _sendGate.WaitAsync().ConfigureAwait(false);
+            _sendGate.Release();
         }
 
-        private async Task BurstLoopAsync(CancellationToken token)
+        internal void SetDeviceIdleTime(TimeSpan? idleTime)
+        {
+            lock (_lock)
+            {
+                var previousInterval = GetCurrentSamplingInterval();
+                _deviceIdleMeasuredAt = Clock.GetTimestamp();
+                _deviceIdleTime = idleTime;
+                if (GetCurrentSamplingInterval() != previousInterval) WakeSampler();
+            }
+        }
+
+        internal static TimeSpan SamplingIntervalForIdleTime(TimeSpan? idleTime) => idleTime?.TotalSeconds switch
+        {
+            >= 600 => TimeSpan.FromSeconds(90),
+            >= 300 => TimeSpan.FromSeconds(30),
+            >= 180 => TimeSpan.FromSeconds(15),
+            >= 60 => TimeSpan.FromSeconds(5),
+            >= 0 => TimeSpan.FromSeconds(1.5),
+            _ => SamplingInterval
+        };
+
+        private TimeSpan GetCurrentSamplingInterval() => SamplingIntervalForIdleTime(
+            _deviceIdleTime is { } idle ? idle + Clock.GetElapsedTime(_deviceIdleMeasuredAt) : null);
+
+        private void WakeSampler()
+        {
+            if (_samplingWake.CurrentCount == 0) _samplingWake.Release();
+        }
+
+        private async Task SamplingLoopAsync(CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
+                TimeSpan pause = SamplingInterval;
                 try
                 {
-                    await Task.Delay(EffectiveBurstInterval, token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-
-                try
-                {
-                    await ExecuteBurstAsync(token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    if (!token.IsCancellationRequested)
+                    await SendProbesAsync(initialOnly: false, token).ConfigureAwait(false);
+                    lock (_lock)
                     {
-                        QuicPunchLog.Error("[NAT PIN] Error in NAT discovery burst cycle", ex);
+                        if (token.IsCancellationRequested) break;
+                        PublishObservedMapping();
+                        long now = Environment.TickCount64;
+                        var interval = GetCurrentSamplingInterval();
+                        RefreshCatalogIfNeeded(now, interval, token);
+                        pause = GetSamplingPause(now, interval);
                     }
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                catch (Exception ex) { QuicPunchLog.Error("[NAT PIN] STUN sampling failed", ex); }
+
+                try { await _samplingWake.WaitAsync(pause, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
             }
         }
 
+        private TimeSpan GetSamplingPause(long now, TimeSpan interval)
+        {
+            var pause = interval.TotalMilliseconds;
+            if (_stunClient != null && _lastProbeStarted is long last)
+                pause -= now - last;
+            double untilBurstCollection = BurstCollectionRemaining(now);
+            if (untilBurstCollection > 0)
+                pause = Math.Min(pause, untilBurstCollection);
+            if (_stunClient != null && _addressChangeServer != null)
+            {
+                var untilBurst = _lastAddressChangeBurstStarted is long previous
+                    ? AddressChangeBurstInterval.TotalMilliseconds - (now - previous) : 0;
+                pause = Math.Min(pause, untilBurst);
+            }
+
+            long timestamp = Clock.GetTimestamp();
+            var lifetime = GetObservationLifetime(interval);
+            LimitToExpiry(_burstObservations);
+            LimitToExpiry(_rollingObservations);
+            return TimeSpan.FromMilliseconds(Math.Max(1, pause));
+
+            void LimitToExpiry(Queue<Observation> history)
+            {
+                if (history.TryPeek(out var oldest))
+                    pause = Math.Min(pause, (lifetime - Clock.GetElapsedTime(oldest.Timestamp, timestamp)).TotalMilliseconds);
+            }
+        }
+
+        private double BurstCollectionRemaining(long now) => _lastBurstStarted is long started
+            ? ResponseCollectionDelay.TotalMilliseconds - (now - started) : 0;
+
+        // Explicit requests share the current path's burst. The periodic sampler
+        // can send during collection and schedule a new burst on an address change.
         public async Task<NatMappingResult> ExecuteBurstAsync(CancellationToken token = default)
         {
-            if (!await _burstGate.WaitAsync(0, token).ConfigureAwait(false))
+            var (client, started) = await SendProbesAsync(initialOnly: true, token).ConfigureAwait(false);
+            if (started is long start)
             {
+                var remaining = ResponseCollectionDelay - TimeSpan.FromMilliseconds(Environment.TickCount64 - start);
+                if (remaining > TimeSpan.Zero)
+                    await Task.Delay(remaining, token).ConfigureAwait(false);
+            }
+
+            lock (_lock)
+            {
+                if (client != null && ReferenceEquals(client, _stunClient))
+                    PublishObservedMapping();
                 return CurrentMapping;
             }
+        }
 
+        private async Task<(SimpleStunClient? Client, long? BurstStarted)> SendProbesAsync(bool initialOnly, CancellationToken token)
+        {
+            await _sendGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var stunClient = _stunClient;
-                if (stunClient == null || _allServers.Length == 0)
+                Task dispatch;
+                SimpleStunClient? client;
+                long? started;
+                lock (_lock)
                 {
-                    if (OnStunRefreshRequested != null)
+                    token.ThrowIfCancellationRequested();
+                    client = _stunClient;
+                    started = _lastBurstStarted;
+                    if (client == null || (initialOnly && started.HasValue))
+                        return (client, started);
+
+                    long now = Environment.TickCount64;
+                    var changedServer = _addressChangeServer;
+                    bool addressChange = changedServer != null && (_lastAddressChangeBurstStarted is not long previous ||
+                        now - previous >= AddressChangeBurstInterval.TotalMilliseconds);
+                    bool burst = !started.HasValue || addressChange;
+                    var interval = GetCurrentSamplingInterval();
+                    if (!burst && _lastProbeStarted is long last && now - last < interval.TotalMilliseconds)
+                        return (client, started);
+
+                    var targets = SelectTargets(burst, addressChange ? changedServer : null, interval);
+
+                    if (targets.Count == 0) return (client, started);
+
+                    if (burst) started = _lastBurstStarted = now;
+                    if (addressChange)
                     {
-                        try
-                        {
-                            await OnStunRefreshRequested(false, token).ConfigureAwait(false);
-                            stunClient = _stunClient;
-                        }
-                        catch { }
+                        _lastAddressChangeBurstStarted = now;
+                        _addressChangeServer = null;
                     }
-
-                    if (stunClient == null || _allServers.Length == 0)
-                    {
-                        return CurrentMapping;
-                    }
+                    _lastProbeStarted = now;
+                    dispatch = client.SendRequest(token, targets, isBurstSample: burst);
                 }
 
-                // 1. Select 16 rotating servers from the shuffled catalog
-                var targetBatch = GetNextBurstBatch(BurstBatchSize);
-                if (targetBatch.Count == 0)
-                    return CurrentMapping;
-
-                // 2. Clear current burst transient buffer and fire simultaneous requests
-                _currentBurstHits.Clear();
-                await stunClient.SendRequest(token, targets: targetBatch).ConfigureAwait(false);
-
-                // 3. Wait collection window to gather UDP responses
-                try
-                {
-                    await Task.Delay(ResponseCollectionDelay, token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    return CurrentMapping;
-                }
-
-                // 4. Record sample into 3-burst history buffer
-                var sampleHits = new Dictionary<IPEndPoint, int>(_currentBurstHits);
-                var sample = new StunBurstSample(sampleHits, targetBatch.Count);
-
-                lock (_historyLock)
-                {
-                    if (token.IsCancellationRequested || !ReferenceEquals(stunClient, _stunClient)) return CurrentMapping;
-                    if (_burstHistory.Count >= HistoryCapacity)
-                    {
-                        _burstHistory.RemoveFirst();
-                    }
-                    _burstHistory.AddLast(sample);
-                }
-
-                // 5. Handle failure detection and auto-recovery
-                if (sample.ResponsesReceived == 0)
-                {
-                    _consecutiveFailures++;
-                    if (_consecutiveFailures % 3 == 0 && OnStunRefreshRequested != null)
-                    {
-                        QuicPunchLog.Info($"[NAT PIN RESILIENCE] {_consecutiveFailures} consecutive STUN bursts received 0 responses. Requesting endpoint refresh...");
-                        try
-                        {
-                            await OnStunRefreshRequested(true, token).ConfigureAwait(false);
-                        }
-                        catch { }
-                    }
-                }
-                else
-                {
-                    _consecutiveFailures = 0;
-                }
-
-                // 6. Aggregate 3-burst history and compute consolidated mapping
-                if (token.IsCancellationRequested || !ReferenceEquals(stunClient, _stunClient)) return CurrentMapping;
-                var newMapping = ComputeAggregatedMapping();
-                bool changed = HasMappingChanged(CurrentMapping, newMapping);
-                _stableBursts = changed || !newMapping.HasMapping || sample.ResponsesReceived == 0 ? 0 : Math.Min(15, _stableBursts + 1);
-                CurrentMapping = newMapping;
-
-                if (changed)
-                {
-                    MappingChanged?.Invoke(this, newMapping);
-                }
-
-                return newMapping;
+                await dispatch.ConfigureAwait(false);
+                return (client, started);
             }
-            finally
+            finally { _sendGate.Release(); }
+        }
+
+        private IReadOnlyList<IPEndPoint> SelectTargets(bool burst, IPEndPoint? changedServer, TimeSpan interval)
+        {
+            IPEndPoint Translate(IPEndPoint endpoint) => TranslateTarget?.Invoke(endpoint) ?? endpoint;
+
+            // Keep measuring a proven route even while exploring a large catalog.
+            if (!burst && (++_scheduledProbes == KnownServerProbePeriod || interval >= TimeSpan.FromSeconds(30)))
             {
-                _burstGate.Release();
+                _scheduledProbes = 0;
+                PruneObservations();
+                var known = _rollingObservations.LastOrDefault().Server ?? _burstObservations.LastOrDefault().Server;
+                if (known != null && _allServers.Any(endpoint => known.Equals(Translate(endpoint))))
+                    return [known];
             }
+
+            int batchSize = burst ? Math.Clamp(BurstBatchSize, 1, DefaultBurstBatchSize) : 1;
+            var targets = GetNextBurstBatch(batchSize).Select(Translate);
+            if (changedServer != null && _allServers.Any(endpoint => changedServer.Equals(Translate(endpoint))))
+                targets = targets.Prepend(changedServer);
+            return targets.Distinct().Take(batchSize).ToArray();
+        }
+
+        private void RefreshCatalogIfNeeded(long now, TimeSpan interval, CancellationToken token)
+        {
+            if (CurrentMapping.HasMapping ||
+                (_stunClient != null && interval >= TimeSpan.FromSeconds(5)) ||
+                (_lastBurstStarted is long start && now - start < 5000) ||
+                (_lastCatalogRefresh is long last && now - last < CatalogRefreshInterval.TotalMilliseconds) ||
+                _catalogRefreshTask is { IsCompleted: false } ||
+                OnStunRefreshRequested is not { } refresh)
+                return;
+
+            _lastCatalogRefresh = now;
+            bool force = _stunClient != null;
+            _catalogRefreshTask = Task.Run(async () =>
+            {
+                try { await refresh(force, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex) { QuicPunchLog.Info($"[NAT PIN] STUN catalog refresh failed: {ex.Message}"); }
+            }, token);
+        }
+
+        private static TimeSpan GetObservationLifetime(TimeSpan interval) =>
+            interval + IdleResponseGrace > ObservationLifetime ? interval + IdleResponseGrace : ObservationLifetime;
+
+        private void PruneObservations()
+        {
+            long now = Clock.GetTimestamp();
+            var lifetime = GetObservationLifetime(GetCurrentSamplingInterval());
+            Prune(_burstObservations);
+            Prune(_rollingObservations);
+
+            void Prune(Queue<Observation> observations)
+            {
+                while (observations.TryPeek(out var oldest) && Clock.GetElapsedTime(oldest.Timestamp, now) >= lifetime)
+                    observations.Dequeue();
+            }
+        }
+
+        private NatMappingResult ComputeObservedMapping()
+        {
+            PruneObservations();
+            var hits = new Dictionary<IPEndPoint, int>();
+            foreach (var observation in _burstObservations.Concat(_rollingObservations))
+                hits[observation.Mapped] = hits.GetValueOrDefault(observation.Mapped) + 1;
+            return ComputeMapping(hits, _burstObservations.Count + _rollingObservations.Count);
+        }
+
+        private void PublishObservedMapping()
+        {
+            var mapping = ComputeObservedMapping();
+            if (mapping.HistorySamplesCount == 0 && _burstHistory.Count > 0) return;
+            bool changed = HasMappingChanged(CurrentMapping, mapping);
+            _currentMapping = mapping;
+            if (changed) MappingChanged?.Invoke(this, mapping);
         }
 
         public NatMappingResult ComputeAggregatedMapping()
@@ -352,9 +507,11 @@ namespace QuicPunch.Discovery
             var aggregatedHits = new Dictionary<IPEndPoint, int>();
             int samplesCount;
 
-            lock (_historyLock)
+            lock (_lock)
             {
                 samplesCount = _burstHistory.Count;
+                if (samplesCount == 0)
+                    return ComputeObservedMapping();
                 foreach (var sample in _burstHistory)
                 {
                     foreach (var (endpoint, count) in sample.EndpointHits)
@@ -364,6 +521,11 @@ namespace QuicPunch.Discovery
                 }
             }
 
+            return ComputeMapping(aggregatedHits, samplesCount);
+        }
+
+        private NatMappingResult ComputeMapping(Dictionary<IPEndPoint, int> aggregatedHits, int samplesCount)
+        {
             if (aggregatedHits.Count == 0)
             {
                 return new NatMappingResult
@@ -372,11 +534,10 @@ namespace QuicPunch.Discovery
                 };
             }
 
-            int localPort = _udp?.Client.LocalEndPoint is IPEndPoint localEndpoint ? localEndpoint.Port : 0;
             // Native IPv6 ports must not widen an IPv4 NAT's predicted port range.
             var portHits = aggregatedHits.Where(p => p.Key.Address.AddressFamily == AddressFamily.InterNetwork).ToDictionary();
             if (portHits.Count == 0) portHits = aggregatedHits;
-            var connectionFlags = Utilities.GetConnectionFlags(portHits, localPort);
+            var connectionFlags = Utilities.GetConnectionFlags(portHits, _localPort);
             int mostUsedPort = Utilities.GetMostUsedPort(portHits);
 
             var ports = portHits.Keys.Select(static endpoint => endpoint.Port).ToList();
@@ -402,7 +563,8 @@ namespace QuicPunch.Discovery
 
             var discoveredAddresses = addressHits
                 .GroupBy(entry => entry.Address.AddressFamily)
-                .SelectMany(group => connectionFlags.MultipleIps ? group : group.Take(1))
+                .SelectMany(group => group)
+                .Take(32)
                 .Select(entry => entry.Address)
                 .OrderBy(static address => address.ToString(), StringComparer.Ordinal)
                 .ToArray();
@@ -429,63 +591,34 @@ namespace QuicPunch.Discovery
 
         public void ResetMapping()
         {
-            lock (_historyLock)
+            lock (_lock)
             {
+                RebuildStunClient();
                 _burstHistory.Clear();
-                _currentBurstHits.Clear();
-            }
-
-            var client = _stunClient;
-            if (client != null)
-            {
-                client.StunResponseEndpointHits.Clear();
-            }
-
-            var previous = CurrentMapping;
-            CurrentMapping = new NatMappingResult
-            {
-                HistorySamplesCount = 0
-            };
-
-            if (previous.HasMapping)
-            {
-                MappingChanged?.Invoke(this, CurrentMapping);
+                _burstObservations.Clear();
+                _rollingObservations.Clear();
+                _lastBurstStarted = null;
+                _lastAddressChangeBurstStarted = null;
+                _addressChangeServer = null;
+                _lastProbeStarted = null;
+                _lastCatalogRefresh = null;
+                _scheduledProbes = 0;
+                WakeSampler();
+                bool hadMapping = CurrentMapping.HasMapping;
+                _currentMapping = new();
+                if (hadMapping) MappingChanged?.Invoke(this, CurrentMapping);
             }
         }
 
-        public async Task RefreshForNetworkChangeAsync(CancellationToken token = default)
+        internal void InvalidateNetworkPath() => ResetMapping();
+
+        public Task RefreshForNetworkChangeAsync(CancellationToken token = default)
         {
-            await _burstGate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                ResetMapping();
-                _stableBursts = 0;
-                _consecutiveFailures = 0;
-                lock (_lock) { if (_udp != null && _allServers.Length > 0) RebuildStunClient(_udp); }
-            }
-            finally { _burstGate.Release(); }
-            await ExecuteBurstAsync(token).ConfigureAwait(false);
+            InvalidateNetworkPath();
+            return ExecuteBurstAsync(token);
         }
 
-        public Dictionary<IPEndPoint, int> GetStunHitsSnapshot()
-        {
-            var result = new Dictionary<IPEndPoint, int>();
-            lock (_historyLock)
-            {
-                foreach (var sample in _burstHistory)
-                {
-                    foreach (var (ep, count) in sample.EndpointHits)
-                    {
-                        result[ep] = result.GetValueOrDefault(ep, 0) + count;
-                    }
-                }
-            }
-            if (result.Count == 0 && _stunClient != null)
-            {
-                return _stunClient.GetActiveHitsSnapshot();
-            }
-            return result;
-        }
+        public Dictionary<IPEndPoint, int> GetStunHitsSnapshot() => new(CurrentMapping.AggregatedHits);
 
         public void AddManualSample(IPEndPoint mappedEndpoint, int count = 1)
         {
@@ -493,15 +626,14 @@ namespace QuicPunch.Discovery
             var dict = new Dictionary<IPEndPoint, int> { [mappedEndpoint] = count };
             var sample = new StunBurstSample(dict, 16);
 
-            lock (_historyLock)
+            lock (_lock)
             {
                 if (_burstHistory.Count >= HistoryCapacity)
                     _burstHistory.RemoveFirst();
 
                 _burstHistory.AddLast(sample);
+                _currentMapping = ComputeAggregatedMapping();
             }
-
-            CurrentMapping = ComputeAggregatedMapping();
         }
 
         private static bool HasMappingChanged(NatMappingResult oldMap, NatMappingResult newMap)
@@ -509,6 +641,8 @@ namespace QuicPunch.Discovery
             if (oldMap.ConnectionFlags.RawValue != newMap.ConnectionFlags.RawValue) return true;
             if (oldMap.MostUsedPort != newMap.MostUsedPort) return true;
             if (!oldMap.PortArray.SequenceEqual(newMap.PortArray)) return true;
+            if (oldMap.AggregatedHits.Count != newMap.AggregatedHits.Count ||
+                oldMap.AggregatedHits.Keys.Any(endpoint => !newMap.AggregatedHits.ContainsKey(endpoint))) return true;
 
             if (oldMap.DiscoveredAddresses.Length != newMap.DiscoveredAddresses.Length) return true;
             for (int i = 0; i < oldMap.DiscoveredAddresses.Length; i++)
@@ -520,16 +654,7 @@ namespace QuicPunch.Discovery
             return false;
         }
 
-        public void Dispose()
-        {
-            Stop();
-            if (_stunClient != null)
-            {
-                _stunClient.MappedAddressResolved -= OnStunMappedAddressResolved;
-                _stunClient = null;
-            }
-            // An in-flight caller may still release this managed gate; GC reclaims it safely.
-        }
+        public void Dispose() => Stop();
     }
 
     public sealed class NatMappingResult

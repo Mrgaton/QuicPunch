@@ -2,6 +2,28 @@ namespace QuicNet.Notifications;
 
 public static class NotificationAudio
 {
+    public const int OutgoingCallToneDurationMs = 700;
+
+    public static byte[] OutgoingCallTone()
+    {
+        const int rate = 22050, samples = rate * OutgoingCallToneDurationMs / 1000;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("RIFF"u8); writer.Write(36 + samples * 2); writer.Write("WAVEfmt "u8);
+        writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(rate);
+        writer.Write(rate * 2); writer.Write((short)2); writer.Write((short)16); writer.Write("data"u8); writer.Write(samples * 2);
+        for (int i = 0; i < samples; i++)
+        {
+            double time = (double)i / rate;
+            bool second = time >= 0.35;
+            double phase = (time - (second ? 0.35 : 0.03)) / (second ? 0.30 : 0.25);
+            double envelope = phase is > 0 and < 1 ? Math.Pow(Math.Sin(Math.PI * phase), 2) : 0;
+            double pitch = second ? 392 : 329.63;
+            writer.Write((short)(3400 * envelope * Math.Sin(2 * Math.PI * pitch * time)));
+        }
+        return stream.ToArray();
+    }
+
     public static byte[] Ringtone(int volume)
     {
         const int rate = 22050, samples = rate * 13 / 10;

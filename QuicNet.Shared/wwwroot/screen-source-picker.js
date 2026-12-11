@@ -1,10 +1,10 @@
 async function openNativeScreenSourcePicker({
-  initialSource, getSources, onSources, updateEncodingSummary, setCancel, onCancel, onEncodingSettings
+  initialSource, getSources, onSources, onSelection, updateEncodingSummary, setCancel, onCancel, onEncodingSettings
 }) {
   const modal = document.getElementById('screenNativeCaptureModal');
   const grid = document.getElementById('screenCaptureGallery');
   const search = document.getElementById('screenCaptureSearch');
-  const preview = document.getElementById('screenCapturePreview');
+  let preview = document.getElementById('screenCapturePreview');
   if (!modal || !grid || !search || !preview) throw new Error('No se pudo abrir el selector de captura.');
   let selected = initialSource, sources = [], matches = [], category = 'all', previewTimer = null, closed = false, refreshVersion = 0;
   const thumbnails = new Map();
@@ -13,7 +13,6 @@ async function openNativeScreenSourcePicker({
   const status = document.getElementById('screenCaptureSelection');
   const start = document.getElementById('screenNativeCaptureStart');
   start.disabled = true;
-  start.textContent = 'Compartir fuente seleccionada';
   document.getElementById('screenNativeCaptureWeb').classList.add('hidden');
   const loadPreviewImage = (image, source, completed) => {
     let settled = false;
@@ -58,14 +57,24 @@ async function openNativeScreenSourcePicker({
     if (closed || !selected) return;
     stopPreview();
     const source = sources.find(item => item.Id === selected);
+    if (!source) return;
+    const updating = preview.hasAttribute('src');
+    const next = new Image();
     previewLoading = true;
-    if (status) status.textContent = (source?.Name || 'Fuente') + ' · cargando vista previa…';
-    cancelPreview = loadPreviewImage(preview, selected, (success, timedOut) => {
+    if (status && !updating) status.textContent = source.Name + ' · Cargando vista previa…';
+    cancelPreview = loadPreviewImage(next, selected, (success, timedOut) => {
       cancelPreview = null; previewLoading = false;
-      if (status) status.textContent = success
-        ? source.Name + ' · fuente completa, sin recortar'
-        : timedOut ? 'La vista previa no ha respondido en 8 segundos. Pulsa Actualizar para reintentar o selecciona otra fuente.'
-          : 'No se puede previsualizar esta fuente. Restaura la ventana o selecciona otra pantalla.';
+      if (success) {
+        next.id = preview.id;
+        next.alt = preview.alt;
+        preview.replaceWith(next);
+        preview = next;
+        if (status && status.textContent !== source.Name) status.textContent = source.Name;
+      } else if (status) {
+        status.textContent = updating ? 'Se muestra la última vista previa. Pulsa Actualizar para reintentar.'
+          : timedOut ? 'La vista previa no responde. Pulsa Actualizar para reintentar.'
+            : 'Vista previa no disponible. Restaura la ventana o selecciona otra fuente.';
+      }
       // Failed sources retry only through a deliberate selection or refresh.
       if (success && !closed) previewTimer = setTimeout(showPreview, 2500);
       loadNextThumbnail();
@@ -81,11 +90,13 @@ async function openNativeScreenSourcePicker({
       if (active && focus) { button.focus({preventScroll:true}); button.scrollIntoView({block:'nearest',inline:'nearest'}); }
     }
     const source = matches.find(item => item.Id === selected);
-    if (status) status.textContent = source ? source.Name + ' · se compartirá completa, sin recortar' : 'Selecciona una pantalla o ventana.';
+    onSelection?.(source || null);
+    if (status) status.textContent = source?.Name || 'Selecciona una pantalla o ventana.';
     start.disabled = !source;
     if (!source) {
       stopPreview(); preview.removeAttribute('src');
     } else if (previous !== selected || !preview.getAttribute('src')) {
+      preview.removeAttribute('src');
       stopThumbnail(true); showPreview();
     }
   };
@@ -120,7 +131,9 @@ async function openNativeScreenSourcePicker({
       const loaded = image.complete && image.naturalWidth > 0;
       detail.textContent = dimensions + (loaded ? '' : failedThumbnails.has(source.Id) ? ' · vista previa no disponible' : ' · vista previa pendiente');
       if (!loaded && !failedThumbnails.has(source.Id)) thumbnailQueue.push({ id: source.Id, image, detail, dimensions });
-      button.append(image, name, detail);
+      const copy = document.createElement('span');
+      copy.className = 'capture-source-copy'; copy.append(name, detail);
+      button.append(image, copy);
       button.onclick = () => select(source.Id);
       grid.append(button);
     }
@@ -152,8 +165,12 @@ async function openNativeScreenSourcePicker({
     const keydown = event => {
       if (closed || modal.classList.contains('hidden') || event.isComposing || !modal.contains(event.target)) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); done('cancel'); return; }
+      if (event.target.closest('select')) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey && event.key.length > 1) return;
+      const action = event.target.closest('button,summary,a[href]');
+      if (event.key === ' ' && action) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        if (event.target !== search && !grid.contains(event.target)) return;
         event.preventDefault(); event.stopPropagation();
         const buttons = [...grid.querySelectorAll('.capture-source-card')];
         const current = buttons.find(button => button.dataset.sourceId === selected);
@@ -172,8 +189,7 @@ async function openNativeScreenSourcePicker({
       }
       if (event.key === 'Enter') {
         // Tabbed-to actions retain their normal Enter activation.
-        const button = event.target.closest('button');
-        if (button && !grid.contains(button) && button !== start) return;
+        if (action && !grid.contains(action) && action !== start) return;
         event.preventDefault(); event.stopPropagation();
         if (!start.disabled && selected) done(selected);
         return;
@@ -196,7 +212,7 @@ async function openNativeScreenSourcePicker({
       thumbnails.clear(); grid.replaceChildren(); modal.classList.add('hidden');
       document.removeEventListener('keydown', keydown, true);
       search.oninput = null;
-      for (const id of ['screenNativeCaptureStart', 'screenNativeCaptureWeb', 'screenNativeCaptureCancel', 'screenCaptureRefresh', 'screenCaptureAll', 'screenCaptureDisplays', 'screenCaptureWindows', 'screenCaptureEncodingBtn'])
+      for (const id of ['screenNativeCaptureStart', 'screenNativeCaptureWeb', 'screenNativeCaptureCancel', 'screenCaptureRefresh', 'screenCaptureAll', 'screenCaptureDisplays', 'screenCaptureWindows', 'screenCaptureEncodingBtn', 'screenCaptureQualityJump'])
         document.getElementById(id).onclick = null;
       resolve(choice);
     };
@@ -205,6 +221,10 @@ async function openNativeScreenSourcePicker({
     document.getElementById('screenNativeCaptureStart').onclick = () => { if (!start.disabled && selected) done(selected); };
     document.getElementById('screenNativeCaptureWeb').onclick = () => done('web');
     document.getElementById('screenCaptureEncodingBtn').onclick = () => { modal.classList.add('hidden'); onEncodingSettings(); };
+    document.getElementById('screenCaptureQualityJump').onclick = () => {
+      document.getElementById('screenCaptureResolutionSelect').focus({preventScroll:true});
+      document.getElementById('screenCaptureQuality').scrollIntoView({block:'start'});
+    };
     document.getElementById('screenNativeCaptureCancel').onclick = () => done('cancel');
     document.getElementById('screenCaptureRefresh').onclick = () => {
       stopPreview(); stopThumbnail(); thumbnailQueue = [];

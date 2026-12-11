@@ -26,12 +26,15 @@ namespace QuicPunch.Multiplexer
         private readonly QuicConnection _physicalConnection;
         private readonly PeerInfo _peer;
         private readonly bool _isServer;
+        private readonly object _sessionCollisionGate = new();
         private readonly Func<Guid, QuicPunch.IProtocolHandler?> _protocolLookup;
         private readonly Func<PeerInfo, bool> _accessCheck;
+        private readonly Func<PeerInfo, Guid, bool>? _protocolAccessCheck;
         private readonly Func<PeerInfo, Guid, CancellationToken, Task<bool>>? _sessionAccessCheck;
         private readonly Func<Guid, QuicConnection, Stream, Task<bool>>? _sessionRegisteredCallback;
         private readonly Func<Guid, QuicConnection, Task>? _sessionUnregisteredCallback;
-        private readonly Func<PeerInfo, Guid, Guid, Guid, bool, CancellationToken, Task<bool>>? _recoveryAuthorization;
+        private readonly Func<PeerInfo, Guid, Guid, Guid, bool, CancellationToken, Func<Task>?, Task<bool>>? _recoveryAuthorization;
+        private readonly Action<PeerInfo, Guid, Guid>? _cancelRecoverableConsent;
         private readonly Action<PeerInfo, Guid, Guid, Guid, bool>? _recoveryFinished;
         private readonly Action<PeerInfo, Guid, Guid, Guid>? _recoveryHandlerFinished;
         private readonly Action<SessionStateChange>? _sessionStateChanged;
@@ -39,8 +42,10 @@ namespace QuicPunch.Multiplexer
         private Task? _heartbeatTask;
 
         private readonly ConcurrentDictionary<ushort, MultiplexedQuicConnectionTransport> _activeSessions = new();
-        private readonly ConcurrentDictionary<ushort, TaskCompletionSource<bool>> _pendingSessionResponses = new();
-        private readonly ConcurrentDictionary<ushort, CancellationTokenSource> _pendingIncomingDecisions = new();
+        private readonly ConcurrentDictionary<ushort, TaskCompletionSource<(bool Accepted, bool Expired)>> _pendingSessionResponses = new();
+        private readonly ConcurrentDictionary<ushort, (ControlMessage Request, CancellationTokenSource Lifetime)> _pendingIncomingDecisions = new();
+        private readonly ConcurrentDictionary<ushort, (Guid Session, Guid Protocol, Action Confirm)> _pendingConsentObservers = new();
+        private const byte WantsPendingConfirmation = 16;
 
         private Stream? _controlStream;
         private readonly TaskCompletionSource<Stream> _controlStreamReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -83,7 +88,7 @@ namespace QuicPunch.Multiplexer
             lock (_usedSessionIds)
             {
                 if (!_usedSessionIds.Add(msg.SessionShortId)) throw new InvalidDataException("Reused remote session ID.");
-                if (IsDisposed || !_accessCheck(_peer) || _sessionReservations.Count >= MaxVirtualSessions) return false;
+                if (IsDisposed || !CanAccess(msg.ProtocolId) || _sessionReservations.Count >= MaxVirtualSessions) return false;
                 return _sessionReservations.Add(msg.SessionShortId);
             }
         }
@@ -107,17 +112,23 @@ namespace QuicPunch.Multiplexer
             Action<PeerInfo, Guid, Guid, Guid, bool>? recoveryFinished = null,
             Action<SessionStateChange>? sessionStateChanged = null,
             PeerTransportOptions? transportOptions = null,
-            Action<PeerInfo, Guid, Guid, Guid>? recoveryHandlerFinished = null)
+            Action<PeerInfo, Guid, Guid, Guid>? recoveryHandlerFinished = null,
+            Func<PeerInfo, Guid, bool>? protocolAccessCheck = null,
+            Func<PeerInfo, Guid, Guid, Guid, bool, CancellationToken, Func<Task>?, Task<bool>>? recoveryConsent = null,
+            Action<PeerInfo, Guid, Guid>? cancelRecoverableConsent = null)
         {
             _physicalConnection = physicalConnection ?? throw new ArgumentNullException(nameof(physicalConnection));
             _peer = peer ?? throw new ArgumentNullException(nameof(peer));
             _isServer = isServer;
             _protocolLookup = protocolLookup ?? throw new ArgumentNullException(nameof(protocolLookup));
             _accessCheck = accessCheck ?? throw new ArgumentNullException(nameof(accessCheck));
+            _protocolAccessCheck = protocolAccessCheck;
             _sessionAccessCheck = sessionAccessCheck;
             _sessionRegisteredCallback = sessionRegisteredCallback;
             _sessionUnregisteredCallback = sessionUnregisteredCallback;
-            _recoveryAuthorization = recoveryAuthorization;
+            _recoveryAuthorization = recoveryConsent ?? (recoveryAuthorization == null ? null :
+                (p, protocol, session, owner, resume, ct, _) => recoveryAuthorization(p, protocol, session, owner, resume, ct));
+            _cancelRecoverableConsent = cancelRecoverableConsent;
             _recoveryFinished = recoveryFinished;
             _recoveryHandlerFinished = recoveryHandlerFinished;
             _sessionStateChanged = sessionStateChanged;
@@ -145,6 +156,7 @@ namespace QuicPunch.Multiplexer
         public bool IsServer => _isServer;
         public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
         public Task Completion => _completionTcs.Task;
+        private bool CanAccess(Guid protocolId) => _protocolAccessCheck?.Invoke(_peer, protocolId) ?? _accessCheck(_peer);
         private sealed class ProtocolAvailability
         {
             public Guid Request;
@@ -157,7 +169,7 @@ namespace QuicPunch.Multiplexer
         /// <summary>Current remote readiness and policy; unknown until checked or when the result expires.</summary>
         public bool? GetRemoteProtocolAvailability(Guid protocolId)
         {
-            if (IsDisposed || !_accessCheck(_peer) || !_protocolAvailability.TryGetValue(protocolId, out var state)) return null;
+            if (IsDisposed || !CanAccess(protocolId) || !_protocolAvailability.TryGetValue(protocolId, out var state)) return null;
             lock (state) return state.AnsweredAt != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(state.AnsweredAt) < TimeSpan.FromSeconds(15)
                 ? state.Available : null;
         }
@@ -165,7 +177,7 @@ namespace QuicPunch.Multiplexer
         /// <summary>Checks operational readiness and policy without selecting a protocol version or opening a session.</summary>
         public async Task RefreshRemoteProtocolAvailabilityAsync(Guid protocolId)
         {
-            if (IsDisposed || !_accessCheck(_peer) || _protocolLookup(protocolId) == null) return;
+            if (IsDisposed || !CanAccess(protocolId) || _protocolLookup(protocolId) == null) return;
             var state = _protocolAvailability.GetOrAdd(protocolId, _ => new());
             Guid nonce;
             lock (state)
@@ -246,6 +258,12 @@ namespace QuicPunch.Multiplexer
 
         private async Task HeartbeatLoopAsync()
         {
+            if (_transportOptions.IdleHeartbeatInterval is { } idleInterval)
+            {
+                await AdaptiveHeartbeatLoopAsync(idleInterval).ConfigureAwait(false);
+                return;
+            }
+
             using var timer = new PeriodicTimer(_transportOptions.HeartbeatInterval);
             try
             {
@@ -255,11 +273,33 @@ namespace QuicPunch.Multiplexer
             catch (Exception ex) { QuicPunchLog.Info($"[MULTIPLEXER] Heartbeat failed: {ex.Message}"); await DisposeAsync().ConfigureAwait(false); }
         }
 
+        private async Task AdaptiveHeartbeatLoopAsync(Func<TimeSpan> idleInterval)
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    TimeSpan interval = _transportOptions.HeartbeatInterval;
+                    if (!HasApplicationSessions && idleInterval() is var idle && idle > interval)
+                        interval = idle;
+                    await Task.Delay(interval, _cts.Token).ConfigureAwait(false);
+                    if (interval > _transportOptions.HeartbeatInterval)
+                    {
+                        if (!await ProbeLivenessAsync(_cts.Token).ConfigureAwait(false)) return;
+                    }
+                    else TrySendTransportPing();
+                }
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+            catch (Exception ex) { QuicPunchLog.Info($"[MULTIPLEXER] Heartbeat failed: {ex.Message}"); await DisposeAsync().ConfigureAwait(false); }
+        }
+
         private void OnPhysicalDatagramReceived(byte[] datagram)
         {
-            if (datagram.Length < 2 || !_accessCheck(_peer)) return;
+            if (datagram.Length < 2) return;
             ushort sessionId = BinaryPrimitives.ReadUInt16LittleEndian(datagram.AsSpan(0, 2));
-            if (!_pendingSessionResponses.ContainsKey(sessionId) && _activeSessions.TryGetValue(sessionId, out var sessionTransport))
+            if (!_pendingSessionResponses.ContainsKey(sessionId) && _activeSessions.TryGetValue(sessionId, out var sessionTransport) &&
+                CanAccess(sessionTransport.ProtocolId))
             {
                 byte[] payload = datagram.AsSpan(2).ToArray();
                 sessionTransport.DispatchIncomingDatagram(payload);
@@ -268,7 +308,7 @@ namespace QuicPunch.Multiplexer
 
         internal bool SendDatagram(ushort sessionId, ReadOnlySpan<byte> datagram)
         {
-            if (Volatile.Read(ref _disposed) != 0 || !_accessCheck(_peer)) return false;
+            if (Volatile.Read(ref _disposed) != 0 || !_activeSessions.TryGetValue(sessionId, out var session) || !CanAccess(session.ProtocolId)) return false;
             if (datagram.Length > MaxDatagramPayloadLength) return false;
             Span<byte> buffer = datagram.Length <= 2048 ? stackalloc byte[2 + datagram.Length] : new byte[2 + datagram.Length];
             BinaryPrimitives.WriteUInt16LittleEndian(buffer[..2], sessionId);
@@ -304,12 +344,15 @@ namespace QuicPunch.Multiplexer
             OpenVirtualSessionAsync(protocolId, Guid.NewGuid(), false, cancellationToken);
 
         /// <summary>Opens or resumes one logical session. Resume never requests fresh user consent.</summary>
-        public async Task<QuicConnection> OpenVirtualSessionAsync(
-            Guid protocolId, Guid sessionGuid, bool resume, CancellationToken cancellationToken = default)
+        public Task<QuicConnection> OpenVirtualSessionAsync(Guid protocolId, Guid sessionGuid, bool resume, CancellationToken cancellationToken = default) =>
+            OpenVirtualSessionAsync(protocolId, sessionGuid, resume, cancellationToken, null);
+
+        internal async Task<QuicConnection> OpenVirtualSessionAsync(
+            Guid protocolId, Guid sessionGuid, bool resume, CancellationToken cancellationToken, Action<bool>? pendingChanged)
         {
             ThrowIfDisposed();
             if (sessionGuid == Guid.Empty) throw new ArgumentException("Session ID must not be empty.", nameof(sessionGuid));
-            if (!_accessCheck(_peer)) throw new InvalidOperationException("Peer must be trusted before opening application protocols.");
+            if (!CanAccess(protocolId)) throw new InvalidOperationException("Peer must be trusted before opening application protocols.");
             Interlocked.Exchange(ref _lastApplicationActivityTimestamp, System.Diagnostics.Stopwatch.GetTimestamp());
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
@@ -317,6 +360,8 @@ namespace QuicPunch.Multiplexer
             linked.CancelAfter(resume ? TimeSpan.FromSeconds(35) : QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(5));
             ushort sessionId = AllocateSessionId();
             MultiplexedQuicConnectionTransport? transport = null;
+            bool pendingConfirmed = false;
+            var pendingGate = new object();
 
             try
             {
@@ -328,10 +373,21 @@ namespace QuicPunch.Multiplexer
                 transport.IsRecoveredSession = resume;
                 if (resume && !transport.Recoverable) throw new InvalidOperationException("This handler does not support session recovery.");
                 transport.Peer = _peer;
-                _activeSessions[sessionId] = transport;
-                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var tcs = new TaskCompletionSource<(bool Accepted, bool Expired)>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _ = tcs.Task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 _pendingSessionResponses[sessionId] = tcs;
+                if (!TryTrackSession(protocolId, sessionId, transport, incoming: false))
+                    throw new SessionRejectedException($"A {transport.Handler?.ProtocolName} session is already opening with {_peer.Name}.");
+                if (pendingChanged != null && transport.Recoverable && !resume)
+                    _pendingConsentObservers[sessionId] = (sessionGuid, protocolId, () =>
+                    {
+                        lock (pendingGate)
+                        {
+                            if (pendingConfirmed || linked.IsCancellationRequested || tcs.Task.IsCompleted) return;
+                            pendingConfirmed = true;
+                            pendingChanged(true);
+                        }
+                    });
                 // Send binary SessionRequest on Control Stream
                 await SendControlMessageAsync(new ControlMessage
                 {
@@ -339,11 +395,17 @@ namespace QuicPunch.Multiplexer
                     SessionShortId = sessionId,
                     SessionGuid = sessionGuid,
                     ProtocolId = protocolId,
-                    Flags = (byte)((transport.Recoverable ? 4 : 0) | (resume ? 8 : 0))
+                    Flags = (byte)((transport.Recoverable ? 4 : 0) | (resume ? 8 : 0) |
+                        (_pendingConsentObservers.ContainsKey(sessionId) ? WantsPendingConfirmation : 0))
                 }, linked.Token).ConfigureAwait(false);
 
-                bool accepted = await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-                if (!accepted || !_accessCheck(_peer))
+                (bool Accepted, bool Expired) answer;
+                try { answer = await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_cts.IsCancellationRequested)
+                { throw new SessionConsentExpiredException(); }
+                EndPending();
+                if (answer.Expired) throw new SessionConsentExpiredException();
+                if (!answer.Accepted || !CanAccess(protocolId))
                 {
                     _activeSessions.TryRemove(sessionId, out _);
                     string? protocolName = transport.Handler?.ProtocolName;
@@ -358,6 +420,7 @@ namespace QuicPunch.Multiplexer
             }
             catch
             {
+                EndPending();
                 _activeSessions.TryRemove(sessionId, out _);
                 _pendingSessionResponses.TryRemove(sessionId, out _);
                 ReleaseSessionReservation(sessionId);
@@ -367,6 +430,16 @@ namespace QuicPunch.Multiplexer
             finally
             {
                 _pendingSessionResponses.TryRemove(sessionId, out _);
+                _pendingConsentObservers.TryRemove(sessionId, out _);
+            }
+
+            void EndPending()
+            {
+                lock (pendingGate)
+                {
+                    if (pendingConfirmed) pendingChanged!(false);
+                    pendingConfirmed = false;
+                }
             }
         }
 
@@ -376,6 +449,8 @@ namespace QuicPunch.Multiplexer
             CancellationToken cancellationToken)
         {
             ThrowIfDisposed();
+            if (!_activeSessions.TryGetValue(sessionId, out var session) || !CanAccess(session.ProtocolId))
+                throw new UnauthorizedAccessException("Application session access was revoked.");
 
             // Open stream on the underlying physical connection
             var nativeStream = await _physicalConnection.OpenOutboundStreamAsync(type, cancellationToken).ConfigureAwait(false);
@@ -419,7 +494,7 @@ namespace QuicPunch.Multiplexer
                             ushort sessionId = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(0, 2));
                             QuicPunchLog.Info($"[MULTIPLEXER ACCEPT LOOP] Read preface for stream {stream.Id}: SessionId={sessionId}");
 
-                            if (_accessCheck(_peer) && _activeSessions.TryGetValue(sessionId, out var sessionTransport))
+                            if (_activeSessions.TryGetValue(sessionId, out var sessionTransport) && CanAccess(sessionTransport.ProtocolId))
                             {
                                 var multiplexedStream = new MultiplexedStreamTransport(stream.Transport, sessionId, openedLocally: false);
                                 if (!sessionTransport.EnqueueInboundStream(multiplexedStream))
@@ -533,13 +608,13 @@ namespace QuicPunch.Multiplexer
                     }
                     break;
                 case ControlMessageType.ProtocolAvailabilityRequest:
-                    if (!_accessCheck(_peer)) break;
+                    if (!CanAccess(msg.ProtocolId)) break;
                     await SendControlMessageAsync(new ControlMessage { Type = ControlMessageType.ProtocolAvailabilityResponse,
                         ProtocolId = msg.ProtocolId, SessionGuid = msg.SessionGuid,
                         Flags = (byte)(_protocolLookup(msg.ProtocolId)?.CanStartSession == true ? 1 : 0) }, ct).ConfigureAwait(false);
                     break;
                 case ControlMessageType.ProtocolAvailabilityResponse:
-                    if (!_accessCheck(_peer) || !_protocolAvailability.TryGetValue(msg.ProtocolId, out var availability)) break;
+                    if (!CanAccess(msg.ProtocolId) || !_protocolAvailability.TryGetValue(msg.ProtocolId, out var availability)) break;
                     lock (availability)
                     {
                         if (msg.SessionGuid != availability.Request || availability.Request == Guid.Empty ||
@@ -559,7 +634,7 @@ namespace QuicPunch.Multiplexer
                         {
                             _pendingPing = Guid.Empty;
                             _pingReply?.TrySetResult(true);
-                            _peer.MarkSeen();
+                            _peer.MarkAvailabilityConfirmed();
                             _peer.LastPingResponseUtc = DateTime.UtcNow;
                         }
                     }
@@ -581,14 +656,23 @@ namespace QuicPunch.Multiplexer
                 case ControlMessageType.SessionResponse:
                     if (_pendingSessionResponses.TryGetValue(msg.SessionShortId, out var tcs))
                     {
-                        tcs.TrySetResult(msg.Accepted);
+                        tcs.TrySetResult((msg.Accepted, msg.Reason == "consent-expired"));
                     }
+                    break;
+
+                case ControlMessageType.SessionPending:
+                    if (_pendingConsentObservers.TryGetValue(msg.SessionShortId, out var consent) &&
+                        consent.Session == msg.SessionGuid && consent.Protocol == msg.ProtocolId && CanAccess(msg.ProtocolId))
+                        consent.Confirm();
                     break;
 
                 case ControlMessageType.SessionClose:
                     if (_pendingIncomingDecisions.TryGetValue(msg.SessionShortId, out var pendingDecision))
-                        try { pendingDecision.Cancel(); } catch (ObjectDisposedException) { }
-                    if (_activeSessions.TryGetValue(msg.SessionShortId, out var closingTransport))
+                    {
+                        _cancelRecoverableConsent?.Invoke(_peer, pendingDecision.Request.ProtocolId, pendingDecision.Request.SessionGuid);
+                        try { pendingDecision.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
+                    }
+                    if (_activeSessions.TryGetValue(msg.SessionShortId, out var closingTransport) && closingTransport.TryBeginRemoteClose(msg.ErrorCode))
                     {
                         _ = Task.Run(async () =>
                         {
@@ -614,16 +698,16 @@ namespace QuicPunch.Multiplexer
             int authorizationGeneration = Volatile.Read(ref _authorizationGeneration);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
             lifetime.CancelAfter((msg.Flags & 8) != 0 ? TimeSpan.FromSeconds(35) : QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(5));
-            _pendingIncomingDecisions[msg.SessionShortId] = lifetime;
+            _pendingIncomingDecisions[msg.SessionShortId] = (msg, lifetime);
             ct = lifetime.Token;
             try
             {
-                bool authorized = _accessCheck(_peer);
+                bool authorized = CanAccess(msg.ProtocolId);
                 var handler = _protocolLookup(msg.ProtocolId);
                 bool recoverable = (msg.Flags & 4) != 0;
                 bool resume = (msg.Flags & 8) != 0;
                 var transport = pendingTransport = new MultiplexedQuicConnectionTransport(this, msg.SessionGuid, msg.SessionShortId, msg.ProtocolId)
-                { Handler = handler, Peer = _peer, Recoverable = recoverable, IsRecoveredSession = resume };
+                { Handler = handler, Peer = _peer, Recoverable = recoverable, IsRecoveredSession = resume, IsIncoming = true };
                 authorized = authorized && (!resume || recoverable) &&
                     (!recoverable || (handler?.SupportsSessionRecovery == true && _recoveryAuthorization != null));
                 if (authorized && handler != null && (recoverable || _sessionAccessCheck != null))
@@ -632,12 +716,27 @@ namespace QuicPunch.Multiplexer
                     try
                     {
                         authorized = await (recoverable
-                            ? _recoveryAuthorization!(_peer, msg.ProtocolId, msg.SessionGuid, transport.RecoveryOwner, resume, ct)
+                            ? _recoveryAuthorization!(_peer, msg.ProtocolId, msg.SessionGuid, transport.RecoveryOwner, resume, ct,
+                                !resume && (msg.Flags & WantsPendingConfirmation) != 0 ? () => SendControlMessageAsync(new ControlMessage
+                                {
+                                    Type = ControlMessageType.SessionPending,
+                                    SessionShortId = msg.SessionShortId,
+                                    SessionGuid = msg.SessionGuid,
+                                    ProtocolId = msg.ProtocolId
+                                }, ct) : null)
                             : _sessionAccessCheck!(_peer, msg.ProtocolId, ct)).WaitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (SessionConsentExpiredException)
+                    {
+                        await SendControlMessageAsync(new ControlMessage
+                        {
+                            Type = ControlMessageType.SessionResponse, SessionShortId = msg.SessionShortId, Reason = "consent-expired"
+                        }, ct).ConfigureAwait(false);
+                        return;
                     }
                     finally { Interlocked.Decrement(ref _incomingSessionDecisions); }
                 }
-                authorized = authorized && !ct.IsCancellationRequested && authorizationGeneration == Volatile.Read(ref _authorizationGeneration) && _accessCheck(_peer);
+                authorized = authorized && !ct.IsCancellationRequested && authorizationGeneration == Volatile.Read(ref _authorizationGeneration) && CanAccess(msg.ProtocolId);
 
                 if (!authorized || handler == null)
                 {
@@ -654,7 +753,11 @@ namespace QuicPunch.Multiplexer
                 }
 
                 Interlocked.Exchange(ref _lastApplicationActivityTimestamp, System.Diagnostics.Stopwatch.GetTimestamp());
-                _activeSessions[msg.SessionShortId] = transport;
+                if (!TryTrackSession(msg.ProtocolId, msg.SessionShortId, transport, incoming: true))
+                {
+                    await SendSessionDeniedAsync(msg, ct).ConfigureAwait(false);
+                    return;
+                }
 
                 await SendControlMessageAsync(new ControlMessage
                 {
@@ -698,7 +801,7 @@ namespace QuicPunch.Multiplexer
                         {
                             QuicPunchLog.Info($"[MULTIPLEXER] Session {msg.SessionShortId}: Invoking handler.HandleAsync...");
                             ct.ThrowIfCancellationRequested();
-                            if (!_accessCheck(_peer)) throw new UnauthorizedAccessException("Peer trust was revoked before the application handler started.");
+                            if (!CanAccess(msg.ProtocolId)) throw new UnauthorizedAccessException("Peer trust was revoked before the application handler started.");
                             RaiseSessionState(transport, resume ? SessionState.Recovered : SessionState.Connected);
                             await handler.HandleAsync(virtualConn, initialStream, _peer, ct).ConfigureAwait(false);
                             QuicPunchLog.Info($"[MULTIPLEXER] Session {msg.SessionShortId}: handler.HandleAsync completed.");
@@ -720,6 +823,7 @@ namespace QuicPunch.Multiplexer
                     {
                         _activeSessions.TryRemove(msg.SessionShortId, out _);
                         ReleaseSessionReservation(msg.SessionShortId);
+                        transport.MarkIncomingHandlerFinished();
                         try { await transport.DisposeAsync().ConfigureAwait(false); } catch { }
                         if (virtualConn != null)
                         {
@@ -745,6 +849,31 @@ namespace QuicPunch.Multiplexer
                     else if (pendingTransport != null)
                         try { await pendingTransport.DisposeAsync().ConfigureAwait(false); } catch { }
                 }
+            }
+        }
+
+        private bool TryTrackSession(Guid protocolId, ushort sessionId, MultiplexedQuicConnectionTransport transport, bool incoming)
+        {
+            if (transport.Handler?.SingleSessionPerPeer != true)
+            {
+                _activeSessions[sessionId] = transport;
+                return true;
+            }
+
+            lock (_sessionCollisionGate)
+            {
+                foreach (var existing in _activeSessions)
+                {
+                    if (existing.Value.ProtocolId != protocolId) continue;
+                    // In a crossed open, keep the physical client's request on
+                    // both ends. An already accepted session always takes precedence.
+                    if (!incoming || !_isServer ||
+                        !_pendingSessionResponses.TryGetValue(existing.Key, out var pending) ||
+                        (!pending.TrySetResult((false, false)) && (!pending.Task.IsCompletedSuccessfully || pending.Task.Result.Accepted)))
+                        return false;
+                }
+                _activeSessions[sessionId] = transport;
+                return true;
             }
         }
 
@@ -799,7 +928,7 @@ namespace QuicPunch.Multiplexer
         internal async Task RevokeApplicationSessionsAsync()
         {
             Interlocked.Increment(ref _authorizationGeneration);
-            foreach (var pending in _pendingSessionResponses.Values) pending.TrySetResult(false);
+            foreach (var pending in _pendingSessionResponses.Values) pending.TrySetResult((false, false));
             foreach (var session in _activeSessions.Values)
                 try { await session.DisposeAsync().ConfigureAwait(false); } catch { }
         }
@@ -945,7 +1074,8 @@ namespace QuicPunch.Multiplexer
             TransportIdle = 6,
             ProtocolAvailabilityRequest = 7,
             ProtocolAvailabilityResponse = 8,
-            UserPresence = 9
+            UserPresence = 9,
+            SessionPending = 10
         }
 
         /// <summary>
