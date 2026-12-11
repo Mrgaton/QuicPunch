@@ -27,6 +27,7 @@ internal static class Program
         new("--test-ipv6", _ => Ipv6ConnectivityTests.RunAsync()),
         new("--test-lan-link", LanLinkTests.RunAsync, Description: "Two-node laboratory, invoked by scripts/test-lan-link.sh"),
         new("--test-voice-mobility", VoiceMobilityTests.RunAsync),
+        new("--test-virtual-devices", _ => VirtualDeviceTests.RunAsync()),
         new("--test-watch-reliability", _ => WatchReliabilityTests.RunAsync(), SupportsLoopback: true),
         new("--test-output", _ => TestOutputTests.RunAsync()),
         new("--test-virtual-disk", _ => VirtualDiskTests.RunAsync()),

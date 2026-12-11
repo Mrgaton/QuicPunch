@@ -274,6 +274,8 @@ const server=http.createServer(async(req,res)=>{
   if(path==='/api/chat/history')return json({messages:[],disappearingSeconds:0});
   if(path==='/api/voice/devices')return json({inputs:[{id:'default',name:'Micrófono predeterminado'}],outputs:[{id:'default',name:'Altavoces predeterminados'}],backend:'Vista de prueba'});
   if(path==='/api/voice/outgoing')return json([]);
+  if(path==='/api/voice/virtual-devices/support')return json({receiver:true,cameraError:null,microphoneError:null});
+  if(path==='/api/voice/virtual-devices')return json({revision:0,session:null});
   if(path==='/api/voice/outgoing-tone'){
     if(typeof body.enabled==='boolean')previewOutgoingTone=body.enabled;
     return json({enabled:previewOutgoingTone,played:false});

@@ -18,7 +18,23 @@
         </div>
         <div class="voice-call-action" id="voiceIdleCallAction">
           <button id="voiceStartCallBtn" class="btn primary voice-start-call-btn" type="button" aria-expanded="false" aria-controls="voiceDrawer"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone"></use><path d="M18 2v6m-3-3h6"></path></svg><span>Llamar a alguien</span></button>
+          <button id="virtualDeviceOpen" class="btn" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-camera"></use></svg>Usar cámara o micrófono remoto</button>
         </div>
+        <dialog class="confirmation-dialog" id="virtualDevicePicker" aria-labelledby="virtualDeviceTitle">
+          <h2 id="virtualDeviceTitle">Dispositivos virtuales</h2>
+          <p>Usa la cámara o el micrófono de otro dispositivo en las aplicaciones de este PC, sin iniciar una llamada.</p>
+          <form id="virtualDeviceForm">
+            <label class="field" for="virtualDevicePeer">Dispositivo de origen</label>
+            <select class="select" id="virtualDevicePeer" required></select>
+            <label class="virtual-device-choice"><input type="checkbox" id="virtualCamera" aria-describedby="virtualCameraDetail"><span>Cámara<small id="virtualCameraDetail"></small></span></label>
+            <label class="virtual-device-choice"><input type="checkbox" id="virtualMicrophone" aria-describedby="virtualMicrophoneDetail"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span></label>
+            <p id="virtualDeviceHelp" role="status"></p>
+            <div class="dialog-actions">
+              <button type="button" class="btn" id="virtualDeviceCancel">Cancelar</button>
+              <button type="submit" class="btn primary" id="virtualDeviceRequest" disabled>Solicitar acceso</button>
+            </div>
+          </form>
+        </dialog>
         <dialog id="voiceCameraPicker" class="voice-camera-picker" aria-labelledby="voiceCameraPickerTitle"><form id="voiceCameraPickerForm"><h2 id="voiceCameraPickerTitle">Elegir cámara</h2><p>Selecciona la cámara que quieres usar. Se activará al confirmar.</p><label class="field" for="voiceCameraPickerSelect">Cámara<select id="voiceCameraPickerSelect" class="select"></select></label><p class="muted">Si el sistema todavía no tiene permiso, puede mostrar nombres genéricos y pedir acceso al confirmar.</p><div class="dialog-actions"><button class="btn" id="voiceCameraPickerCancel" type="button">Cancelar</button><button class="btn primary" type="submit">Activar cámara</button></div></form></dialog>
         <dialog id="androidScreenSharePicker" class="voice-screen-picker" aria-labelledby="androidScreenShareTitle" aria-describedby="androidScreenAudioHelp">
           <form method="dialog">
@@ -66,3 +82,15 @@
     </div>
   </main>
 </div>
+<dialog id="virtualDeviceConsent" class="confirmation-dialog" aria-labelledby="virtualConsentTitle" aria-describedby="virtualConsentCopy">
+  <h2 id="virtualConsentTitle">Compartir dispositivos</h2>
+  <p id="virtualConsentCopy"></p>
+  <div class="dialog-actions">
+    <button class="btn" type="button" id="virtualDeviceReject" autofocus>Rechazar</button>
+    <button class="btn primary" type="button" id="virtualDeviceAccept">Compartir</button>
+  </div>
+</dialog>
+<section id="virtualDeviceBar" aria-label="Dispositivos virtuales" hidden>
+  <div role="status"><strong id="virtualDeviceState"></strong><span id="virtualDeviceDetail"></span></div>
+  <button type="button" id="virtualDeviceStop" class="btn danger">Detener</button>
+</section>

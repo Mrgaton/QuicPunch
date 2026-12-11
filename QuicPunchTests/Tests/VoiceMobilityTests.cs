@@ -185,6 +185,8 @@ internal static class VoiceMobilityTests
         using var backend = new WireAudioBackend();
         using var handler = new VoiceCallHandler(node, backend);
         node.RegisterProtocol(handler);
+        using var devices = new VirtualDeviceHandler(node, () => new VirtualDeviceTests.StreamingCamera(), () => null);
+        if (Environment.GetEnvironmentVariable("QUICNET_TEST_OBS") == "1") node.RegisterProtocol(devices);
 
         int decisions = 0;
         node.Manager.HandshakeRequested += async (request, ct) =>
@@ -223,6 +225,29 @@ internal static class VoiceMobilityTests
             throw new InvalidOperationException("The signed voice fixture contact was not available.");
         Mark(role + "-ready");
         await WaitForMarkerAsync(otherRole + "-ready", token);
+
+        if (Environment.GetEnvironmentVariable("QUICNET_TEST_OBS") == "1")
+        {
+            if (caller) devices.Request(contact.Id, camera:true, microphone:false);
+            else
+            {
+                while (devices.Status.session == null) await Task.Delay(20, token);
+                var request = devices.Status.session!;
+                if (!request.incoming || request.phase != "pending" || !request.camera || request.microphone)
+                    throw new Exception("Wrong consent request over QUIC.");
+                devices.Respond(request.id, "accept");
+            }
+            while (devices.Status.session?.phase != "active")
+            {
+                if (devices.Status.session == null) throw new Exception("Device session ended before first frame.");
+                await Task.Delay(20, token);
+            }
+            if (!VoiceCallHandler.ActiveCalls.IsEmpty) throw new Exception("Virtual camera started a voice call.");
+            if (caller) devices.Respond(devices.Status.session!.id, "stop");
+            while (devices.Status.session != null) await Task.Delay(20, token);
+            Mark(role + "-camera-closed");
+            await WaitForMarkerAsync(otherRole + "-camera-closed", token);
+        }
 
         Task dial = caller ? node.InitQuicConnection(handler.ProtocolId, contact, 0, token, pending =>
         {
