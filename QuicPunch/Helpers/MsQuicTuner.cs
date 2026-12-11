@@ -459,6 +459,12 @@ public record QuicConnectionTelemetry
 {
     /// <summary>XDP requested in native settings; fallback may still use OS sockets.</summary>
     public bool? XdpRequested { get; init; }
+    public bool? EcnEnabled { get; init; }
+    public bool? EcnCapable { get; init; }
+    public bool? PacingEnabled { get; init; }
+    public bool? GreaseBitNegotiated { get; init; }
+    public bool? EncryptionOffloaded { get; init; }
+    public ulong? CorrelationId { get; init; }
 
     /// <summary>Gets the smoothed round-trip time in milliseconds.</summary>
     public double RttMs { get; init; }
@@ -499,7 +505,7 @@ public record QuicConnectionTelemetry
     /// <summary>Gets the total number of persistent congestion events encountered.</summary>
     public uint SendPersistentCongestionCount { get; init; }
 
-    /// <summary>Gets the total number of Explicit Congestion Notification (ECN-CE) marks received.</summary>
+    /// <summary>Gets the total number of congestion events attributed to ECN.</summary>
     public uint SendEcnCongestionCount { get; init; }
 
     /// <summary>Gets the current congestion window size in bytes.</summary>

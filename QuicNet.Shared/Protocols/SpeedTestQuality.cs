@@ -8,18 +8,25 @@ namespace QuicNet.Protocols;
 public sealed partial class SpeedTestHandler
 {
     public sealed record QualityMetrics(string Method, int Sent, int Received, int SendFailures,
-        double? LossPercent, double? RttMinMs, double? RttAverageMs, double? RttMaxMs, double? JitterMs);
+        double? LossPercent, double? RttMinMs, double? RttAverageMs, double? RttMaxMs, double? JitterMs)
+    {
+        public double? RttP95Ms { get; init; }
+    }
 
     // Jitter is the mean absolute difference between successive measured RTTs.
     internal static QualityMetrics SummarizeQuality(string method, int sent, int failures, IReadOnlyList<double> samples)
     {
         double? jitter = samples.Count < 2 ? null : samples.Zip(samples.Skip(1), (a, b) => Math.Abs(a - b)).Average();
+        double[] sorted = samples.Order().ToArray();
         return new QualityMetrics(method, sent, samples.Count, failures,
             method == "QUIC DATAGRAM" && sent > 0 ? Math.Round(100.0 * (sent - samples.Count) / sent, 2) : null,
-            samples.Count == 0 ? null : Math.Round(samples.Min(), 2),
+            samples.Count == 0 ? null : Math.Round(sorted[0], 2),
             samples.Count == 0 ? null : Math.Round(samples.Average(), 2),
-            samples.Count == 0 ? null : Math.Round(samples.Max(), 2),
-            jitter.HasValue ? Math.Round(jitter.Value, 2) : null);
+            samples.Count == 0 ? null : Math.Round(sorted[^1], 2),
+            jitter.HasValue ? Math.Round(jitter.Value, 2) : null)
+        {
+            RttP95Ms = sorted.Length == 0 ? null : Math.Round(sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1], 2)
+        };
     }
 
     internal sealed class QualityProbe : IDisposable

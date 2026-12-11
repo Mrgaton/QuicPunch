@@ -421,3 +421,5 @@ CMakeUserPresets.json
 /QuicPunch.AndroidProbe/native/arm64-v8a/libqp_probe.so
 /QuicPunch.AndroidProbe/native/arm64-v8a/libqp_transport.so
 /QuicPunch/runtimes/android-arm64/native/libmsquic.so
+/QuicPunch/runtimes/*/native/native-provenance.json
+/QuicPunch.AndroidProbe/native/*/native-provenance.json

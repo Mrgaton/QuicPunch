@@ -4,6 +4,8 @@ namespace QuicNet.WebUi;
 
 internal sealed partial class ChatHistoryStore
 {
+    private const int OutboxLimit = 512;
+    private const string PendingFilter = "is_me = 1 AND is_confirmed = 0 AND delivery_state IN ('pending', 'sending')";
     private readonly string _connectionString;
     private readonly object _sync = new();
     private IReadOnlyDictionary<string, long>? _activityCache;
@@ -27,6 +29,7 @@ internal sealed partial class ChatHistoryStore
                     is_me INTEGER NOT NULL,
                     is_confirmed INTEGER NOT NULL,
                     expires_at_ms INTEGER NULL,
+                    is_read INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (peer_id, message_id)
                 );
                 CREATE INDEX IF NOT EXISTS ix_messages_expiry ON messages(expires_at_ms);
@@ -34,6 +37,11 @@ internal sealed partial class ChatHistoryStore
                 CREATE TABLE IF NOT EXISTS conversation_settings (
                     peer_id TEXT PRIMARY KEY,
                     disappear_after_seconds INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS conversation_drafts (
+                    peer_id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    revision TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS hidden_messages (
                     peer_id TEXT NOT NULL,
@@ -46,11 +54,21 @@ internal sealed partial class ChatHistoryStore
             using var columns = db.CreateCommand();
             columns.CommandText = "PRAGMA table_info(messages)";
             bool hasDeliveryState = false;
+            bool hasIsRead = false;
             using (var reader = columns.ExecuteReader())
-                while (reader.Read()) if (reader.GetString(1) == "delivery_state") hasDeliveryState = true;
+                while (reader.Read())
+                {
+                    hasDeliveryState |= reader.GetString(1) == "delivery_state";
+                    hasIsRead |= reader.GetString(1) == "is_read";
+                }
             if (!hasDeliveryState)
             {
                 columns.CommandText = "ALTER TABLE messages ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'sent'";
+                columns.ExecuteNonQuery();
+            }
+            if (!hasIsRead)
+            {
+                columns.CommandText = "ALTER TABLE messages ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0";
                 columns.ExecuteNonQuery();
             }
             columns.CommandText = "UPDATE messages SET delivery_state = 'pending' WHERE delivery_state = 'sending' AND is_confirmed = 0";
@@ -68,6 +86,37 @@ internal sealed partial class ChatHistoryStore
         return db;
     }
 
+    internal (string Text, string? Revision) ReadDraft(string peerId)
+    {
+        lock (_sync)
+        {
+            using var db = Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT content, revision FROM conversation_drafts WHERE peer_id = $peer";
+            command.Parameters.AddWithValue("$peer", peerId);
+            using var reader = command.ExecuteReader();
+            return reader.Read() ? (reader.GetString(0), reader.GetString(1)) : ("", null);
+        }
+    }
+
+    internal bool SaveDraft(string peerId, string text, string? expectedRevision, string revision)
+    {
+        lock (_sync)
+        {
+            using var db = Open();
+            using var command = db.CreateCommand();
+            // An empty row retains the revision so a delayed save cannot resurrect deleted text.
+            command.CommandText = expectedRevision == null
+                ? "INSERT INTO conversation_drafts VALUES ($peer, $text, $revision) ON CONFLICT DO NOTHING"
+                : "UPDATE conversation_drafts SET content = $text, revision = $revision WHERE peer_id = $peer AND revision = $expected";
+            command.Parameters.AddWithValue("$peer", peerId);
+            command.Parameters.AddWithValue("$text", text);
+            command.Parameters.AddWithValue("$revision", revision);
+            if (expectedRevision != null) command.Parameters.AddWithValue("$expected", expectedRevision);
+            return command.ExecuteNonQuery() != 0;
+        }
+    }
+
     public IReadOnlyList<WebUiServer.ChatMessage> LoadRecent(int limit)
     {
         lock (_sync)
@@ -75,7 +124,7 @@ internal sealed partial class ChatHistoryStore
             using var db = Open();
             using var command = db.CreateCommand();
             command.CommandText = """
-                SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state
+                SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read
                 FROM messages
                 WHERE expires_at_ms IS NULL OR expires_at_ms > $now
                 ORDER BY timestamp_ms DESC LIMIT $limit
@@ -84,13 +133,7 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$limit", limit);
             using var reader = command.ExecuteReader();
             var messages = new List<WebUiServer.ChatMessage>();
-            while (reader.Read())
-            {
-                var timestamp = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)).LocalDateTime;
-                DateTime? expiry = reader.IsDBNull(7) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7)).UtcDateTime;
-                messages.Add(new WebUiServer.ChatMessage(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.GetString(3), timestamp, reader.GetInt64(5) != 0, reader.GetInt64(6) != 0, expiry) { DeliveryState = reader.GetString(8) });
-            }
+            while (reader.Read()) messages.Add(ReadMessage(reader));
             messages.Reverse();
             return messages;
         }
@@ -134,7 +177,7 @@ internal sealed partial class ChatHistoryStore
             using var db = Open();
             using var command = db.CreateCommand();
             command.CommandText = """
-                SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state
+                SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read
                 FROM messages
                 WHERE peer_id = $peer
                   AND (expires_at_ms IS NULL OR expires_at_ms > $now)
@@ -151,14 +194,7 @@ internal sealed partial class ChatHistoryStore
 
             using var reader = command.ExecuteReader();
             var rows = new List<(WebUiServer.ChatMessage Message, long Timestamp)>();
-            while (reader.Read())
-            {
-                long timestampMs = reader.GetInt64(4);
-                DateTime timestamp = DateTimeOffset.FromUnixTimeMilliseconds(timestampMs).LocalDateTime;
-                DateTime? expiry = reader.IsDBNull(7) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7)).UtcDateTime;
-                rows.Add((new WebUiServer.ChatMessage(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.GetString(3), timestamp, reader.GetInt64(5) != 0, reader.GetInt64(6) != 0, expiry) { DeliveryState = reader.GetString(8) }, timestampMs));
-            }
+            while (reader.Read()) rows.Add((ReadMessage(reader), reader.GetInt64(4)));
 
             bool hasMore = rows.Count > limit;
             if (hasMore) rows.RemoveAt(rows.Count - 1);
@@ -178,9 +214,9 @@ internal sealed partial class ChatHistoryStore
             using var db = Open();
             using var command = db.CreateCommand();
             command.CommandText = """
-                INSERT INTO messages(peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state)
-                VALUES($peer, $id, $sender, $content, $timestamp, $me, $confirmed, $expires, $state)
-                ON CONFLICT(peer_id, message_id) DO UPDATE SET is_confirmed = excluded.is_confirmed
+                INSERT INTO messages(peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read)
+                VALUES($peer, $id, $sender, $content, $timestamp, $me, $confirmed, $expires, $state, $read)
+                ON CONFLICT(peer_id, message_id) DO UPDATE SET is_confirmed = MAX(messages.is_confirmed, excluded.is_confirmed)
                 """;
             command.Parameters.AddWithValue("$peer", message.PeerId);
             command.Parameters.AddWithValue("$id", message.MsgId);
@@ -190,6 +226,7 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$me", message.IsMe ? 1 : 0);
             command.Parameters.AddWithValue("$confirmed", message.IsConfirmed ? 1 : 0);
             command.Parameters.AddWithValue("$state", message.DeliveryState);
+            command.Parameters.AddWithValue("$read", message.IsRead ? 1 : 0);
             command.Parameters.AddWithValue("$expires", message.ExpiresAtUtc.HasValue
                 ? new DateTimeOffset(message.ExpiresAtUtc.Value.ToUniversalTime()).ToUnixTimeMilliseconds()
                 : DBNull.Value);
@@ -197,15 +234,53 @@ internal sealed partial class ChatHistoryStore
         }
     }
 
-    public void Confirm(string messageId)
+    public string[] RecordReceipt(string peerId, IReadOnlyList<string> messageIds, bool outgoing, bool read)
+    {
+        lock (_sync)
+        {
+            using var db = Open();
+            using var transaction = db.BeginTransaction();
+            using var command = db.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE messages SET is_confirmed = 1, delivery_state = 'sent', is_read = MAX(is_read, $read)
+                WHERE peer_id = $peer AND message_id = $id AND is_me = $outgoing
+                  AND (is_confirmed = 0 OR is_read < $read)
+                  AND (expires_at_ms IS NULL OR expires_at_ms > $now)
+                """;
+            command.Parameters.AddWithValue("$peer", peerId);
+            command.Parameters.AddWithValue("$outgoing", outgoing ? 1 : 0);
+            command.Parameters.AddWithValue("$read", read ? 1 : 0);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var id = command.Parameters.Add("$id", SqliteType.Text);
+            var changed = new List<string>();
+            foreach (string messageId in messageIds)
+            {
+                id.Value = messageId;
+                if (command.ExecuteNonQuery() != 0) changed.Add(messageId);
+            }
+            transaction.Commit();
+            return changed.ToArray();
+        }
+    }
+
+    public string[] GetRecentReadIds(string peerId)
     {
         lock (_sync)
         {
             using var db = Open();
             using var command = db.CreateCommand();
-            command.CommandText = "UPDATE messages SET is_confirmed = 1, delivery_state = 'sent' WHERE message_id = $id";
-            command.Parameters.AddWithValue("$id", messageId);
-            command.ExecuteNonQuery();
+            command.CommandText = """
+                SELECT message_id FROM messages WHERE peer_id = $peer AND is_me = 0 AND is_read = 1
+                  AND (expires_at_ms IS NULL OR expires_at_ms > $now)
+                ORDER BY timestamp_ms DESC LIMIT 1000
+                """;
+            command.Parameters.AddWithValue("$peer", peerId);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            using var reader = command.ExecuteReader();
+            var ids = new List<string>();
+            while (reader.Read()) ids.Add(reader.GetString(0));
+            return ids.ToArray();
         }
     }
 
@@ -214,26 +289,62 @@ internal sealed partial class ChatHistoryStore
         DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)).LocalDateTime,
         reader.GetInt64(5) != 0, reader.GetInt64(6) != 0,
         reader.IsDBNull(7) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7)).UtcDateTime)
-        { DeliveryState = reader.GetString(8) };
+        { DeliveryState = reader.GetString(8), IsRead = reader.GetInt64(9) != 0 };
 
     public WebUiServer.ChatMessage? GetMessage(string peerId, string messageId)
     {
         lock (_sync)
         {
             using var db = Open(); using var command = db.CreateCommand();
-            command.CommandText = "SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state FROM messages WHERE peer_id = $peer AND message_id = $id";
+            command.CommandText = "SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read FROM messages WHERE peer_id = $peer AND message_id = $id";
             command.Parameters.AddWithValue("$peer", peerId); command.Parameters.AddWithValue("$id", messageId);
             using var reader = command.ExecuteReader();
             return reader.Read() ? ReadMessage(reader) : null;
         }
     }
 
-    public IReadOnlyList<WebUiServer.ChatMessage> LoadPending()
+    public bool IsOutboxFull()
     {
         lock (_sync)
         {
             using var db = Open(); using var command = db.CreateCommand();
-            command.CommandText = "SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state FROM messages WHERE is_me = 1 AND is_confirmed = 0 AND delivery_state IN ('pending', 'sending') ORDER BY timestamp_ms, message_id LIMIT 512";
+            command.CommandText = $"SELECT 1 FROM messages WHERE {PendingFilter} LIMIT 1 OFFSET $offset";
+            command.Parameters.AddWithValue("$offset", OutboxLimit - 1);
+            return command.ExecuteScalar() != null;
+        }
+    }
+
+    public IReadOnlyList<string> LoadPendingPeerIds()
+    {
+        lock (_sync)
+        {
+            using var db = Open(); using var command = db.CreateCommand();
+            command.CommandText = $"SELECT peer_id FROM messages WHERE {PendingFilter} ORDER BY timestamp_ms, message_id LIMIT $limit";
+            command.Parameters.AddWithValue("$limit", OutboxLimit);
+            using var reader = command.ExecuteReader();
+            var peers = new List<string>();
+            var seen = new HashSet<string>();
+            while (reader.Read())
+            {
+                string peerId = reader.GetString(0);
+                if (seen.Add(peerId)) peers.Add(peerId);
+            }
+            return peers;
+        }
+    }
+
+    public IReadOnlyList<WebUiServer.ChatMessage> LoadPending(string? peerId = null)
+    {
+        lock (_sync)
+        {
+            using var db = Open(); using var command = db.CreateCommand();
+            command.CommandText = $"""
+                SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read
+                FROM messages WHERE {PendingFilter} AND ($peer IS NULL OR peer_id = $peer)
+                ORDER BY timestamp_ms, message_id LIMIT $limit
+                """;
+            command.Parameters.AddWithValue("$peer", (object?)peerId ?? DBNull.Value);
+            command.Parameters.AddWithValue("$limit", OutboxLimit);
             using var reader = command.ExecuteReader();
             var messages = new List<WebUiServer.ChatMessage>();
             while (reader.Read()) messages.Add(ReadMessage(reader));
@@ -252,6 +363,18 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$expiry", expiresAtUtc.HasValue ? new DateTimeOffset(expiresAtUtc.Value).ToUnixTimeMilliseconds() : DBNull.Value);
             command.ExecuteNonQuery();
             return GetMessage(peerId, messageId);
+        }
+    }
+
+    public WebUiServer.ChatMessage? BeginPendingSend(string peerId, string messageId)
+    {
+        lock (_sync)
+        {
+            using var db = Open(); using var command = db.CreateCommand();
+            command.CommandText = $"UPDATE messages SET delivery_state = 'sending' WHERE peer_id = $peer AND message_id = $id AND {PendingFilter}";
+            command.Parameters.AddWithValue("$peer", peerId);
+            command.Parameters.AddWithValue("$id", messageId);
+            return command.ExecuteNonQuery() == 1 ? GetMessage(peerId, messageId) : null;
         }
     }
 

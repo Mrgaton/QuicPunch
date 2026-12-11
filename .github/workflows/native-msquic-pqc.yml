@@ -5,24 +5,42 @@ on:
   push:
     paths:
       - "QuicPunch.NativeBuilder/**"
+      - "QuicPunch.AndroidProbe/**"
+      - "QuicPunch.AndroidProbe.Shared/**"
+      - "native/media/**"
       - "QuicPunch/**"
       - "QuicPunch.Vpn/**"
       - "QuicNet/**"
       - "QuicNet.Shared/**"
       - "QuicPunchTests/**"
       - "global.json"
+      - "Release.props"
       - "scripts/test.ps1"
+      - "scripts/test-lan-link.sh"
+      - "scripts/build-native-media.sh"
+      - "scripts/verify-android-apk.ps1"
+      - "scripts/check-development-guide.mjs"
+      - "doc/architecture/development-map.md"
       - ".github/workflows/native-msquic-pqc.yml"
   pull_request:
     paths:
       - "QuicPunch.NativeBuilder/**"
+      - "QuicPunch.AndroidProbe/**"
+      - "QuicPunch.AndroidProbe.Shared/**"
+      - "native/media/**"
       - "QuicPunch/**"
       - "QuicPunch.Vpn/**"
       - "QuicNet/**"
       - "QuicNet.Shared/**"
       - "QuicPunchTests/**"
       - "global.json"
+      - "Release.props"
       - "scripts/test.ps1"
+      - "scripts/test-lan-link.sh"
+      - "scripts/build-native-media.sh"
+      - "scripts/verify-android-apk.ps1"
+      - "scripts/check-development-guide.mjs"
+      - "doc/architecture/development-map.md"
       - ".github/workflows/native-msquic-pqc.yml"
 
 jobs:
@@ -34,11 +52,11 @@ jobs:
           - os: windows-2025
             rid: win-x64
             artifact: msquic-win-x64
-            path: QuicPunch/runtimes/win-x64/native/msquic.dll
+            path: QuicPunch/runtimes/win-x64/native
           - os: ubuntu-24.04
             rid: linux-x64
             artifact: msquic-linux-x64
-            path: QuicPunch/runtimes/linux-x64/native/libmsquic.so
+            path: QuicPunch/runtimes/linux-x64/native
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -46,30 +64,115 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 11.0.x
-          dotnet-quality: preview
       - name: Install Windows native toolchain helpers
         if: runner.os == 'Windows'
         shell: pwsh
         run: choco install cmake strawberryperl nasm powershell-core --yes --no-progress
       - name: Install Linux native toolchain
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes build-essential clang cmake liblttng-ust-dev libnuma-dev liburing-dev nasm perl
+        run: sudo apt-get update && sudo apt-get install --yes build-essential clang cmake iproute2 nftables liblttng-ust-dev libnuma-dev liburing-dev nasm perl
       - name: Build and verify native MsQuic
         run: dotnet run --project QuicPunch.NativeBuilder -c Release -- --rid ${{ matrix.rid }}
       - name: Build managed solution with native asset
-        run: dotnet build QuicPunch.slnx -c Release
+        run: dotnet build QuicPunchTests/QuicPunchTests.csproj -c Release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Verify the documented C# suites
+        run: node scripts/check-development-guide.mjs QuicPunchTests/bin/Release/net11.0/QuicPunchTests.dll
       - name: Verify PQC handshake
         run: dotnet QuicPunchTests/bin/Release/net11.0/QuicPunchTests.dll --test-pqc-handshake
       - name: Verify managed reliability and security
         shell: pwsh
-        run: ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Tests session-recovery,critical-reliability,sha3,antireplay,peer-acl,connectivity-security,webui-security,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport
+        run: ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Tests session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport
+      - name: Verify five two-node LAN scenarios
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          assembly="$PWD/QuicPunchTests/bin/Release/net11.0/QuicPunchTests.dll"
+          sudo env PATH="$PATH" bash scripts/test-lan-link.sh "$assembly" ipv4
+          sudo env PATH="$PATH" bash scripts/test-lan-link.sh "$assembly" apipa
+          sudo env PATH="$PATH" bash scripts/test-lan-link.sh "$assembly" ipv6
+          sudo env PATH="$PATH" bash scripts/test-lan-link.sh "$assembly" ipv6 skew
+          sudo env PATH="$PATH" bash scripts/test-lan-link.sh "$assembly" ipv6 unicast
       - uses: actions/upload-artifact@v5
         if: failure()
         with:
           name: test-diagnostics-${{ matrix.rid }}
           path: .artifacts/test-output/
+          include-hidden-files: true
       - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
+          if-no-files-found: error
+
+  android-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ANDROID_NDK_VERSION: '27.2.12479018'
+      ANDROID_BUILD_TOOLS_VERSION: '37.0.0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rid: android-arm64
+            bridge-path: QuicPunch.AndroidProbe/native/arm64-v8a
+            msquic-path: QuicPunch/runtimes/android-arm64/native/libmsquic.so
+          - abi: x86_64
+            rid: android-x64
+            bridge-path: QuicPunch.AndroidProbe/bin/native/x86_64
+            msquic-path: QuicPunch.AndroidProbe/bin/native/x86_64/libmsquic.so
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.100
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes cmake meson ninja-build nasm perl
+          sdkmanager "ndk;$ANDROID_NDK_VERSION" 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS_VERSION"
+          dotnet workload install android --skip-manifest-update
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Build and verify the Android transport libraries
+        shell: bash
+        run: |
+          bash QuicPunch.AndroidProbe/build-native-android.sh '${{ matrix.abi }}'
+          dotnet QuicPunch.NativeBuilder/bin/Release/net11.0/QuicPunch.NativeBuilder.dll --verify-android '${{ matrix.rid }}'
+      - name: Prepare the packaged media and Tor libraries
+        shell: bash
+        run: |
+          bash scripts/build-native-media.sh '${{ matrix.rid }}'
+          pwsh -NoProfile -File QuicPunch.AndroidProbe/prepare-tor-android.ps1 -Abi '${{ matrix.abi }}'
+      - name: Build and verify the test APK
+        shell: bash
+        run: |
+          output="bin/updates/android-ci/${{ matrix.rid }}"
+          dotnet publish QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj -c Release \
+            -p:RuntimeIdentifier='${{ matrix.rid }}' -p:AndroidPackageFormats=apk \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" -o "$output"
+          shopt -s nullglob
+          apks=("$output"/*-Signed.apk)
+          if [[ ${#apks[@]} != 1 ]]; then
+            echo 'Expected one signed test APK.' >&2
+            exit 1
+          fi
+          pwsh -NoProfile -File scripts/verify-android-apk.ps1 -Apk "${apks[0]}" \
+            -RuntimeIdentifier '${{ matrix.rid }}' -ZipAlign "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/zipalign"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: msquic-${{ matrix.rid }}
+          path: |
+            ${{ matrix.msquic-path }}
+            ${{ matrix.bridge-path }}/libqp_*.so
+            ${{ matrix.bridge-path }}/native-provenance.json
+            bin/updates/android-ci/${{ matrix.rid }}/*-Signed.apk
           if-no-files-found: error

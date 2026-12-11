@@ -9,7 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="msquic-msvc-fastfail.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-ack-frequency.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-callback-query.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-openssl-pqc.patch" CopyToOutputDirectory="PreserveNewest" />

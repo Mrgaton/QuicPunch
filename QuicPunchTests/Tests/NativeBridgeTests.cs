@@ -20,6 +20,8 @@ internal static class NativeBridgeTests
             {
                 Check(c.NativeConnection == null, "transport owns handles independently of System.Net.Quic");
                 Check(c.TryGetTelemetry(out var t) && t.NegotiatedTlsGroup == 4588 && t.CongestionAlgorithm == QuicCongestionAlgorithm.Bbr, "mutual pinned TLS with hybrid PQC and BBR");
+                Check(t.EcnEnabled == true && t.EcnCapable != null && t.PacingEnabled == true && t.CorrelationId != null,
+                    "read back configured pacing and ECN separately from path telemetry");
                 Check(c.RemoteCertificate != null && c.NegotiatedApplicationProtocol.ToString() == "h3", "authenticated certificate and ALPN");
                 Check(c.TrySetPathMtuDiscovery(1280, 1500), "native configuration is applied before handshake");
                 Check(!c.TrySetPathMtuDiscovery(1300, 1500), "immutable MTU bounds rejected");
