@@ -1,5 +1,6 @@
 using QuicPunch.Helpers;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using QuicNet.Protocols;
 using QuicNet.Settings;
@@ -19,7 +20,16 @@ internal static class ReleaseSmokeTest
         {
             _ = UpdateManifest.ReadPublicKey();
             PeerStore.VerifyAotJsonContract();
-            if (OperatingSystem.IsWindows())
+            VerifyNativeQuicProvenance();
+            if (OperatingSystem.IsLinux() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            {
+                var resources = typeof(NativeAssetBundle).Assembly.GetManifestResourceNames();
+                foreach (string media in new[] { "libnettt_media.so", "libavcodec.so.62", "libavutil.so.60", "libswscale.so.9", "quicnet-screencast" })
+                    if (!resources.Contains("QuicNet.Native." + media))
+                        throw new InvalidDataException("Falta un componente multimedia en el BIN: " + media);
+            }
+            if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() &&
+                typeof(NativeAssetBundle).Assembly.GetManifestResourceNames().Contains("QuicNet.Native.libnettt_media.so"))
             {
                 using var probes=typeof(QuicNet.Video.NativeVideoRuntime).Assembly.GetManifestResourceStream("QuicNet.NativeVideo.Probes.json")!;
                 var fixtures=JsonSerializer.Deserialize(probes,QuicNet.Video.NativeVideoJsonContext.Default.NativeVideoFixtureArray)!;
@@ -40,9 +50,11 @@ internal static class ReleaseSmokeTest
             File.WriteAllBytes(Path.Combine(data, "tor_peerCert.pfx"), legacyTorCert.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx));
             File.WriteAllBytes(Path.Combine(data, "tor_ecdhKey.key"), legacyTorEcdh.ExportPkcs8PrivateKey());
             await using var node = new QuicPunch.QuicPunch(appDataPath: data) { WanEnabled = false, EnableUpnp = false };
-            if (!node.TorCurrentPeer.Name!.StartsWith("tor-") ||
-                node.TorCertManager.PeerCertificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.UpnName, false) != "" ||
-                !node.TorCertManager.PeerCertificate.GetPublicKey().AsSpan().SequenceEqual(legacyTorCert.GetPublicKey()))
+            var migratedTorCertificate = node.TorCertManager.PeerCertificate;
+            if (node.TorCurrentPeer.Name != CertManager.TorDisplayName(migratedTorCertificate) ||
+                migratedTorCertificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false) != CertManager.TorPseudonym(migratedTorCertificate) ||
+                migratedTorCertificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.UpnName, false) != "" ||
+                !migratedTorCertificate.GetPublicKey().AsSpan().SequenceEqual(legacyTorCert.GetPublicKey()))
                 throw new InvalidOperationException("La migración privada de identidad Tor no conservó las claves o expuso un nombre real.");
             Console.WriteLine("Verified Tor identity metadata migration with unchanged signing key.");
             // Android release disables reflection; Native AOT must exercise the same explicit metadata path.
@@ -96,7 +108,7 @@ internal static class ReleaseSmokeTest
             try
             {
                 using var http = new HttpClient();
-                foreach (string route in new[] { "", "api/status", "api/capabilities", "api/updates", "api/profile", "api/voice/state", "api/voice/devices", "api/speedtest/status", "updates-help.html" })
+                foreach (string route in new[] { "", "api/status", "api/capabilities", "api/updates", "api/profile", "api/voice/state", "api/voice/devices", "api/speedtest/status", "updates-help.html", "api/onboarding", "onboarding.html?privacy=embedded", "privacy.html" })
                 {
                     string body = await http.GetStringAsync(server.Url + route, cts.Token);
                     if (route.StartsWith("api/")) { if (body.Length == 0) throw new InvalidDataException(route + " returned no JSON: " + string.Join(" | ", WebUiServer.EventLogs)); using var document = JsonDocument.Parse(body); }
@@ -124,6 +136,20 @@ internal static class ReleaseSmokeTest
                 string csrf = System.Text.RegularExpressions.Regex.Match(html, "const csrf=\\\"([0-9A-F]+)\\\"").Groups[1].Value;
                 if (csrf.Length != 64) throw new InvalidDataException("Missing UI CSRF bootstrap.");
                 http.DefaultRequestHeaders.Add("X-QuicPunch-CSRF", csrf);
+                using (var privacy = JsonDocument.Parse(await http.GetStringAsync(server.Url + "api/onboarding", cts.Token)))
+                {
+                    int version = privacy.RootElement.GetProperty("privacyVersion").GetInt32();
+                    using var declined = await http.PostAsync(server.Url + "api/onboarding",
+                        new StringContent($$"""{"privacyVersion":{{version}},"sendErrorReports":false}""",
+                            System.Text.Encoding.UTF8, "application/json"), cts.Token);
+                    declined.EnsureSuccessStatusCode();
+                    using var choice = JsonDocument.Parse(await declined.Content.ReadAsStringAsync(cts.Token));
+                    if (!privacy.RootElement.GetProperty("reportsPending").GetBoolean() ||
+                        choice.RootElement.GetProperty("sendErrorReports").ValueKind != JsonValueKind.False ||
+                        !choice.RootElement.GetProperty("wanDiscoveryPending").GetBoolean())
+                        throw new InvalidDataException("Privacy decisions are missing or coupled in the published build.");
+                }
+                Console.WriteLine("Verified AOT privacy notice and independent choices.");
                 foreach (var action in new[] { ("api/profile", "{\"displayName\":\"Release Profile\"}"), ("api/updates/automatic", "{\"enabled\":false}") })
                 {
                     using var response = await http.PostAsync(server.Url + action.Item1, new StringContent(action.Item2, System.Text.Encoding.UTF8, "application/json"), cts.Token);
@@ -138,13 +164,22 @@ internal static class ReleaseSmokeTest
                 Console.WriteLine("Verified AOT profile API and offline AVIF encoder assets.");
                 using var socket = new System.Net.WebSockets.ClientWebSocket();
                 await socket.ConnectAsync(new Uri(server.Url.Replace("http://", "ws://") + "ws?csrf=" + csrf), cts.Token);
-                for (int message = 0; message < 2; message++)
+                ReadOnlyMemory<byte> liveRequest = """{"type":"live_request","id":1,"refresh":true}"""u8.ToArray();
+                await socket.SendAsync(liveRequest, System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
+                foreach (string expectedType in new[] { "ws_connected", "live_updates" })
                 {
                     using var payload = new MemoryStream();
                     var buffer = new byte[65536];
                     System.Net.WebSockets.WebSocketReceiveResult frame;
                     do { frame = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cts.Token); payload.Write(buffer, 0, frame.Count); } while (!frame.EndOfMessage);
                     using var json = JsonDocument.Parse(payload.ToArray());
+                    var message = json.RootElement;
+                    if (message.GetProperty("type").GetString() != expectedType)
+                        throw new InvalidDataException("Unexpected WebSocket message while waiting for " + expectedType);
+                    if (expectedType == "live_updates" && (message.GetProperty("id").GetInt32() != 1 ||
+                        !message.GetProperty("events").EnumerateArray().Any(item =>
+                            item.GetProperty("type").GetString() == "status_updated" && item.GetProperty("data").TryGetProperty("node", out _))))
+                        throw new InvalidDataException("WebSocket live update did not include the requested status snapshot.");
                 }
                 await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "release check", cts.Token);
             }
@@ -152,6 +187,32 @@ internal static class ReleaseSmokeTest
             Console.WriteLine("Release smoke test passed: native assets, QUIC, SQLite, identity, preferences, embedded UI and update API.");
         }
         finally { try { Directory.Delete(data, true); } catch { } }
+    }
+
+    private static void VerifyNativeQuicProvenance()
+    {
+        if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return;
+
+        var assembly = typeof(NativeAssetBundle).Assembly;
+        using var manifest = assembly.GetManifestResourceStream("QuicNet.NativeProvenance.json")
+            ?? throw new InvalidDataException("Native QUIC provenance is missing from the release.");
+        using var document = JsonDocument.Parse(manifest);
+        var metadata = document.RootElement;
+        string rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
+        string[] expected = OperatingSystem.IsWindows() ? ["msquic.dll", "qp_transport.dll"] : ["libmsquic.so", "libqp_transport.so"];
+        var files = metadata.GetProperty("files").EnumerateArray()
+            .ToDictionary(file => file.GetProperty("name").GetString()!, file => file.GetProperty("sha256").GetString());
+        if (metadata.GetProperty("rid").GetString() != rid || !expected.ToHashSet().SetEquals(files.Keys))
+            throw new InvalidDataException("Native QUIC provenance does not describe the expected libraries for " + rid);
+
+        foreach (var (name, sha256) in files)
+        {
+            using var library = assembly.GetManifestResourceStream("QuicNet.Native." + name)
+                ?? throw new InvalidDataException("Native release asset is missing: " + name);
+            if (!string.Equals(Convert.ToHexString(SHA256.HashData(library)), sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Native release asset differs from its provenance: " + name);
+        }
+        Console.WriteLine($"Verified embedded QUIC provenance for {rid}.");
     }
     internal static async Task VerifyQuicConfigurationAsync()
     {

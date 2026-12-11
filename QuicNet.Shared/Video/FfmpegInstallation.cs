@@ -6,12 +6,17 @@ namespace QuicNet.Video;
 internal sealed record FfmpegInstallOption(string title, string command, string url, string note);
 internal sealed record FfmpegInstallationStatus(string platform, string system, bool installed,
     bool nativeCaptureSupported, string? executable, string? version, string message,
-    FfmpegInstallOption[] options);
+    FfmpegInstallOption[] options, bool canInstallWithWinGet = false, bool canInstallForUser = false,
+    bool canChooseExecutable = false, string? captureBackend = null, string? captureError = null,
+    bool incompatibleExecutable = false);
+internal sealed record FfmpegInstallResult(bool success, string message);
 
-/// <summary>Detects a separately installed FFmpeg. Installation commands are displayed, never executed.</summary>
+/// <summary>Detects external FFmpeg and installs the supported Windows package through WinGet.</summary>
 internal static class FfmpegInstallation
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static readonly SemaphoreSlim InstallGate = new(1, 1);
+    private const string WindowsPackage = "yt-dlp.FFmpeg";
     private static FfmpegInstallationStatus? _cached;
     private static DateTimeOffset _checkedAt;
 
@@ -30,11 +35,71 @@ internal static class FfmpegInstallation
                     try { if (File.Exists(file)) { release = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false); break; } }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
-            _cached = await DetectAsync(platform, release, platform == "android" ? [] : Candidates(), ProbeAsync, ct).ConfigureAwait(false);
+            _cached = await DetectAsync(platform, release, platform == "android" ? [] : Candidates(), ProbeAsync, ct,
+                linuxX11: X11RemoteInput.IsSession).ConfigureAwait(false);
+            if (!_cached.installed && FindWinGet() != null) _cached = _cached with { canInstallWithWinGet = true };
             _checkedAt = DateTimeOffset.UtcNow;
             return _cached;
         }
         finally { Gate.Release(); }
+    }
+
+    private static string? FindWinGet()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(appData)) return null;
+        string executable = Path.Combine(appData, "Microsoft", "WindowsApps", "winget.exe");
+        return File.Exists(executable) ? executable : null;
+    }
+
+    internal static async Task<FfmpegInstallResult> InstallWithWinGetAsync(CancellationToken ct)
+    {
+        if (FindWinGet() is not { } executable) return new(false, "WinGet no está disponible. Usa la guía de instalación manual.");
+        if (!await InstallGate.WaitAsync(0, ct).ConfigureAwait(false)) return new(false, "Ya hay una instalación de FFmpeg en curso.");
+        try
+        {
+            if ((await GetStatusAsync(true, ct).ConfigureAwait(false)).installed)
+                return new(true, "FFmpeg ya está disponible.");
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            using var process = new Process { StartInfo = WinGetStartInfo(executable) };
+            try
+            {
+                if (!process.Start()) return new(false, "No se pudo abrir WinGet. Usa la guía de instalación manual.");
+                await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+                    process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+                    process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+
+                if ((await GetStatusAsync(true, ct).ConfigureAwait(false)).installed)
+                    return new(true, "FFmpeg está instalado y QuicNet lo detectó.");
+                return new(false, process.ExitCode == 0
+                    ? "WinGet terminó, pero QuicNet aún no encuentra FFmpeg. Pulsa Volver a detectar."
+                    : "WinGet no completó la instalación. Prueba el comando en Terminal para ver si solicita alguna confirmación.");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            { return new(false, "WinGet tardó demasiado. Comprueba si FFmpeg está disponible o sigue la guía manual."); }
+            catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+            { return new(false, "No se pudo ejecutar WinGet. Usa la guía de instalación manual."); }
+            finally
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException) { }
+            }
+        }
+        finally { InstallGate.Release(); }
+    }
+
+    internal static ProcessStartInfo WinGetStartInfo(string executable)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (string arg in new[] { "install", "--id", WindowsPackage, "--exact", "--source", "winget",
+            "--scope", "user", "--disable-interactivity", "--no-upgrade" }) start.ArgumentList.Add(arg);
+        return start;
     }
 
     internal static string ResolveExecutable()
@@ -48,6 +113,11 @@ internal static class FfmpegInstallation
         var candidates = new List<string>();
         if (Environment.GetEnvironmentVariable("QUICNET_FFMPEG_PATH") is { Length: > 0 } configured) candidates.Add(configured);
         string name = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+        if (LinuxFfmpegPackage.IsSupported)
+        {
+            if (LinuxFfmpegPackage.ReadSelection() is { } selection && Path.IsPathFullyQualified(selection)) candidates.Add(selection);
+            candidates.Add(LinuxFfmpegPackage.Executable);
+        }
         // Explicit adjacent installations are supported, but the release does not ship one.
         candidates.Add(Path.Combine(AppContext.BaseDirectory, name));
         if (OperatingSystem.IsWindows())
@@ -82,27 +152,32 @@ internal static class FfmpegInstallation
             string directory = path.Trim().Trim('"');
             if (Path.IsPathRooted(directory)) candidates.Add(Path.Combine(directory, name));
         }
+        if (LinuxFfmpegPackage.IsSupported && Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home)
+            candidates.Add(Path.Combine(home, ".local", "bin", name));
         return candidates.Where(File.Exists).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
     }
 
     internal static async Task<FfmpegInstallationStatus> DetectAsync(string platform, string osRelease,
-        IEnumerable<string> candidates, Func<string, CancellationToken, Task<string?>> probe, CancellationToken ct)
+        IEnumerable<string> candidates, Func<string, CancellationToken, Task<string?>> probe, CancellationToken ct, bool linuxX11 = false)
     {
         if (platform == "android") return new(platform, "Android", true, true, null, "FFmpeg n8.1.3",
             "FFmpeg está integrado. Utiliza los componentes MediaCodec disponibles en este dispositivo.", []);
         var values = ParseOsRelease(osRelease);
         string system = platform == "windows" ? "Windows" : values.GetValueOrDefault("PRETTY_NAME", platform == "linux" ? "Linux" : "Este sistema");
+        bool native = platform == "windows" || platform == "linux" && linuxX11;
+        bool triedExecutable = false;
         foreach (string candidate in candidates)
         {
+            triedExecutable = true;
             string? version = await probe(candidate, ct).ConfigureAwait(false);
-            if (version != null) return new(platform, system, true, platform == "windows", candidate, version,
-                platform == "windows" ? "FFmpeg instalado. Los codificadores se comprueban por separado." :
-                "FFmpeg instalado. La captura nativa de esta aplicación está disponible actualmente en Windows; la captura nativa no está disponible aquí.", []);
+            if (version != null) return new(platform, system, true, native, candidate, version,
+                native ? "FFmpeg instalado. Los codificadores se comprueban por separado." :
+                "FFmpeg instalado. En Linux la captura nativa para llamadas requiere una sesión X11.", []);
         }
-        return new(platform, system, false, platform == "windows", null, null,
-            platform == "windows" ? "No se ha encontrado un FFmpeg que funcione. Instálalo para habilitar la captura nativa de pantalla y sus vistas previas. Puedes seguir usando la captura del navegador." :
-            "FFmpeg no está instalado. Su instalación es opcional: la captura nativa de esta aplicación está disponible actualmente en Windows. Aquí puedes usar la captura del navegador.",
-            InstallOptions(platform, values));
+        return new(platform, system, false, native, null, null,
+            native ? "Instala FFmpeg para habilitar la captura nativa y las vistas previas." :
+            "FFmpeg no está instalado. Puedes utilizar la captura del navegador si está disponible.",
+            InstallOptions(platform, values), incompatibleExecutable: triedExecutable);
     }
 
     internal static Dictionary<string, string> ParseOsRelease(string content)
@@ -126,8 +201,8 @@ internal static class FfmpegInstallation
     {
         if (platform == "android") return [];
         if (platform == "windows") return [
-            new("WinGet · yt-dlp.FFmpeg (recomendado)", "winget install --id yt-dlp.FFmpeg --exact --source winget",
-                "https://github.com/yt-dlp/FFmpeg-Builds/releases", "Compilaciones recientes de FFmpeg mantenidas por yt-dlp. Pega el comando en PowerShell o Terminal de Windows."),
+            new("WinGet · yt-dlp.FFmpeg (recomendado)", $"winget install --id {WindowsPackage} --exact --source winget",
+                "https://github.com/yt-dlp/FFmpeg-Builds/releases", "Ejecuta el comando en Terminal de Windows. Si prefieres el ZIP, descomprímelo y añade su carpeta bin al PATH."),
             new("WinGet · Gyan.FFmpeg", "winget install --id Gyan.FFmpeg --exact --source winget",
                 "https://www.gyan.dev/ffmpeg/builds/", "Alternativa de FFmpeg. Si no tienes WinGet, puedes descargar una compilación y añadir su carpeta bin al PATH.")];
         if (platform == "linux")

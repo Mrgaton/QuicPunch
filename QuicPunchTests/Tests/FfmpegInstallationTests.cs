@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 using QuicNet.Serialization;
+using QuicNet.Updates;
 using QuicNet.Video;
 
 namespace QuicPunchTests.Tests;
@@ -13,6 +15,9 @@ public static class FfmpegInstallationTests
         var windows = await FfmpegInstallation.DetectAsync("windows", "", [], (_, _) => throw new Exception("Unexpected probe"), default);
         Check(!windows.installed && windows.nativeCaptureSupported, "Missing FFmpeg must expose Windows installation help.");
         Check(windows.options[0].command == "winget install --id yt-dlp.FFmpeg --exact --source winget", "Recommend the user's modern FFmpeg package.");
+        var install = FfmpegInstallation.WinGetStartInfo("winget-fixture.exe");
+        Check(!install.UseShellExecute && install.ArgumentList.SequenceEqual(new[] { "install", "--id", "yt-dlp.FFmpeg", "--exact",
+            "--source", "winget", "--scope", "user", "--disable-interactivity", "--no-upgrade" }), "The local installation must use a fixed, user-scoped WinGet command.");
         Check(windows.options[1].command.Contains("Gyan.FFmpeg"), "Offer the alternative Windows package.");
         Check(Linux("ID=debian\nPRETTY_NAME=\"Debian GNU/Linux\"")[0].command == "sudo apt update && sudo apt install ffmpeg", "Debian command.");
         Check(Linux("ID=linuxmint\nID_LIKE=\"ubuntu debian\"")[0].command.Contains("apt install ffmpeg"), "Quoted derivative ID_LIKE.");
@@ -30,6 +35,8 @@ public static class FfmpegInstallationTests
         Check(installed.installed && installed.executable == "working" && installed.options.Length == 0, "Skip broken installs and accept the usable candidate.");
         var linux = await FfmpegInstallation.DetectAsync("linux", "ID=fedora", [], (_, _) => throw new Exception(), default);
         Check(!linux.nativeCaptureSupported && linux.options[0].command.Contains("ffmpeg-free"), "Installation guidance must not imply Linux native capture support.");
+        var broken = await FfmpegInstallation.DetectAsync("linux", "ID=fedora", ["broken"], (_, _) => Task.FromResult<string?>(null), default, linuxX11: true);
+        Check(!broken.installed && broken.incompatibleExecutable && !linux.incompatibleExecutable, "Distinguish unusable executables from an absent installation.");
         foreach (var status in new[] { windows, android, installed, linux })
         {
             string json = JsonSerializer.Serialize(status, SharedJson.Options);
@@ -38,8 +45,42 @@ public static class FfmpegInstallationTests
         }
         Check(await FfmpegInstallation.ProbeAsync(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing-ffmpeg"), default) == null,
             "Missing executable must return a recoverable status.");
+        await VerifyPortableDownloadAsync();
         var actual = await FfmpegInstallation.GetStatusAsync(true, default);
         Console.WriteLine($"FFmpeg detection: {actual.system}; installed={actual.installed}; {actual.version}");
         Console.WriteLine("FFmpeg installation tests passed.");
+    }
+
+    private static async Task VerifyPortableDownloadAsync()
+    {
+        byte[] content = [1, 2, 3, 4];
+        var feed = new Uri("https://cdn.example/QuicNet/latest.json");
+        string sha256 = Convert.ToHexString(SHA256.HashData(content));
+        using var rsa = RSA.Create(2048);
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes($$$$"""
+            {"schema":1,"version":"1.2.6","build":37,"artifacts":{"ffmpeg-linux-x64":{"url":"releases/QuicNet-ffmpeg-linux-x64.bin","sha256":"{{{{sha256}}}}","size":4}}}
+            """);
+        string envelope = $$"""
+            {"payload":"{{Convert.ToBase64String(payload)}}","signature":"{{Convert.ToBase64String(rsa.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))}}"}
+            """;
+        var artifact = UpdateManifest.Parse(System.Text.Encoding.UTF8.GetBytes(envelope), feed, LinuxFfmpegPackage.Platform, rsa.ExportRSAPublicKeyPem());
+        var directory = Directory.CreateTempSubdirectory("quicnet-ffmpeg-test-");
+        try
+        {
+            var destination = Path.Combine(directory.FullName, "ffmpeg.partial");
+            await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(content), destination, artifact, default);
+            foreach (byte[] invalid in new byte[][] { [1, 2], [1, 2, 3, 0], [1, 2, 3, 4, 5] })
+            {
+                File.Delete(destination);
+                try { await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(invalid), destination, artifact, default); }
+                catch (InvalidDataException) { continue; }
+                throw new InvalidDataException("The verified media installer must reject truncated, altered and oversized downloads.");
+            }
+            File.Delete(destination);
+            try { await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(content), destination, artifact, new CancellationToken(true)); }
+            catch (OperationCanceledException) { return; }
+            throw new InvalidDataException("The media installer must honor cancellation.");
+        }
+        finally { directory.Delete(recursive: true); }
     }
 }
