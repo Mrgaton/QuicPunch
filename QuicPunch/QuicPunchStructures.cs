@@ -17,7 +17,9 @@ namespace QuicPunch
             FinalHandshake = (byte)('F'),
             // 'D' is reserved for the retired UDP application-data format. Do not reuse it.
             Disconnect = (byte)('X'),
-            QuicReady = (byte)('Q')
+            QuicReady = (byte)('Q'),
+            LanChallenge = (byte)('L'),
+            LanChallengeReply = (byte)('l')
         }
         public enum HandShakeType : byte
         {
@@ -254,6 +256,8 @@ namespace QuicPunch
         public DateTime DiscoveredAt { get; set; } = DateTime.UtcNow;
         public DateTime LastSeen { get; set; } = DateTime.UtcNow;
         private long _lastNostrAnnouncementTicks;
+        internal long WanRouteRevision { get; set; }
+        internal System.Net.IPEndPoint[]? WanCandidates { get; set; }
         public DateTime? LastNostrAnnouncementUtc
         {
             get

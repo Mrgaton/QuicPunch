@@ -65,6 +65,7 @@ namespace QuicPunch
 
         public bool IsRunning => _runCts is { IsCancellationRequested: false };
         public int ConnectedRelayCount => _connections.Values.Count(c => c.IsOpen);
+        internal TimeSpan RelayKeepAliveInterval { get; init; } = TimeSpan.FromSeconds(10);
         public string ChannelTag => _channelTag;
         public string? Scope => _scope;
         public string PublicKeyHex => _publicKeyHex;
@@ -193,7 +194,7 @@ namespace QuicPunch
                 try
                 {
                     pendingSocket = new ClientWebSocket();
-                    pendingSocket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
+                    pendingSocket.Options.KeepAliveInterval = RelayKeepAliveInterval;
                     pendingSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
                     try { pendingSocket.Options.SetRequestHeader("User-Agent", "QuicPunch-Discovery/1.0"); } catch { }
 

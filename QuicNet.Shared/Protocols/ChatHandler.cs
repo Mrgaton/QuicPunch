@@ -64,6 +64,9 @@ namespace QuicNet.Protocols
 
         public event Action<PeerInfo, string, string, int?>? OnMessageReceived;
         public event Action<PeerInfo, string>? OnMessageAckReceived;
+        internal event Action<PeerInfo, string[]>? OnMessagesReadReceived;
+        internal event Func<Guid, string[]>? OnGetReadMessagesForPeer;
+        internal const int ReadReceiptBatchSize = 64;
         public event Action<PeerInfo, List<(string MsgId, string Sender, string Content, DateTime Timestamp, DateTime? ExpiresAtUtc)>>? OnHistorySyncReceived;
         public event Func<Guid, List<(string MsgId, string Sender, string Content, DateTime Timestamp, DateTime? ExpiresAtUtc)>>? OnGetHistoryForPeer;
         public event Action<PeerInfo>? OnPeerConnected;
@@ -260,6 +263,14 @@ namespace QuicNet.Protocols
                     case "chat_ack":
                         OnMessageAckReceived?.Invoke(peer, msgId);
                         break;
+                    case "chat_read":
+                    {
+                        var frame = JsonSerializer.Deserialize<global::QuicNet.Serialization.ChatReadFrame>(payload, global::QuicNet.Serialization.SharedJson.Options);
+                        if (frame?.msgIds is { Length: > 0 and <= ReadReceiptBatchSize } ids &&
+                            ids.All(id => id is { Length: > 0 and <= 256 }))
+                            OnMessagesReadReceived?.Invoke(peer, ids);
+                        break;
+                    }
                     case "chat_typing":
                     {
                         bool isTyping = root.TryGetProperty("isTyping", out var itEl) && itEl.GetBoolean();
@@ -322,6 +333,9 @@ namespace QuicNet.Protocols
                         }
                         var actions = OnGetActionsForPeer?.Invoke(peer.Id) ?? [];
                         if (actions.Length > 0) await session.SendJsonAsync(new global::QuicNet.Serialization.ChatActionFrame("chat_actions", actions), ct).ConfigureAwait(false);
+                        var readIds = OnGetReadMessagesForPeer?.Invoke(peer.Id) ?? [];
+                        foreach (var batch in readIds.Chunk(ReadReceiptBatchSize))
+                            await session.SendJsonAsync(new global::QuicNet.Serialization.ChatReadFrame("chat_read", batch), ct).ConfigureAwait(false);
                         await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage1("chat_sync_done"), ct).ConfigureAwait(false);
                         break;
                     }

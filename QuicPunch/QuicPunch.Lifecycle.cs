@@ -96,6 +96,7 @@ namespace QuicPunch
                 PeerStore = new PeerStore(Path.Combine(NodeAppDataPath, "peers.db"));
                 _automaticContactsStartedUtc = DateTime.UtcNow;
                 _reactivatedAutomaticContacts.Clear();
+                _pendingContactRouteProbes.Clear();
 
                 if (MsQuicDatagramChannel.IsSupported)
                 {
@@ -137,16 +138,19 @@ namespace QuicPunch
                     }
                 }
 
-                try
+                if (RunNostrMailbox)
                 {
-                    await Mailbox.StartAsync(Discovery.NostrRelays, lifecycleToken).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    QuicPunchLog.Info($"[NOSTR-MAILBOX] Startup warning: {ex.Message}");
-                }
+                    try
+                    {
+                        await StartMailboxRelaysAsync(lifecycleToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        QuicPunchLog.Info($"[NOSTR-MAILBOX] Startup warning: {ex.Message}");
+                    }
 
-                _mailboxOutboxTask = Task.Run(() => MailboxOutboxLoopAsync(lifecycleToken), lifecycleToken);
+                    _mailboxOutboxTask = Task.Run(() => MailboxOutboxLoopAsync(lifecycleToken), lifecycleToken);
+                }
             }
             catch (Exception)
             {
@@ -219,15 +223,7 @@ namespace QuicPunch
             try { udp?.Close(); udp?.Dispose(); udp = null; } catch { }
             try { PeerStore?.Dispose(); PeerStore = null; } catch { }
 
-            lock (_availablePeerAdmissionLock)
-            {
-                foreach (var peer in AvailablePeers.Values)
-                {
-                    try { peer.Dispose(); } catch { }
-                }
-                AvailablePeers.Clear();
-                _peersByCertHash.Clear();
-            }
+            _availablePeerRegistry.ClearAndDispose();
 
             CertManager.RenewSessionEntropy();
             if (!ReferenceEquals(TorCertManager, CertManager))

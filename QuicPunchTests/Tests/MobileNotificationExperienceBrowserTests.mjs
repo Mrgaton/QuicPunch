@@ -14,6 +14,7 @@ try {
   await page.route('**/api/app/preferences',async route=>{
     const response=await route.fetch(),data=await response.json();
     data.notificationStatus=status();data.settings.notifications.whileFocused=true;
+    data.batteryUsageSupported=true;
     await route.fulfill({json:data});
   });
   await page.route('**/api/notifications/status',route=>route.fulfill({json:status()}));
@@ -34,6 +35,11 @@ try {
   await mkdir('.artifacts/mobile-notifications',{recursive:true});
   await page.locator('#notificationSystemStatus').scrollIntoViewIfNeeded();
   await page.screenshot({path:'.artifacts/mobile-notifications/system-settings.png'});
+  await page.route('**/api/app/battery-settings',route=>route.fulfill({status:204}));
+  await page.locator('#settingsCategory').selectOption('startup');
+  const batteryRequest=page.waitForRequest(request=>request.url().endsWith('/api/app/battery-settings'));
+  await page.getByRole('button',{name:'Batería en Android'}).click();
+  assert.equal((await batteryRequest).method(),'POST');
   // Every settings category must remain usable on narrow, normal and landscape phones.
   const sections=await page.locator('#settingsCategory option').evaluateAll(es=>es.map(e=>e.value));
   for(const viewport of [{width:320,height:568},{width:390,height:844},{width:667,height:375}]){

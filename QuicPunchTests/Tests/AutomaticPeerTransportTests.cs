@@ -44,9 +44,9 @@ internal static class AutomaticPeerTransportTests
         catch (OperationCanceledException) { throw new Exception($"Timed out: {description}"); }
     }
 
-    private static async Task<QP> Node(string path, PeerTransportOptions? options = null)
+    private static async Task<QP> Node(string path, PeerTransportOptions? options = null, bool runNostrMailbox = true)
     {
-        var node = new QP(appDataPath: path) { EnableUpnp = false };
+        var node = new QP(appDataPath: path) { EnableUpnp = false, RunNostrMailbox = runNostrMailbox };
         if (options != null) node.PeerTransport = options;
         node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
         node.Discovery.WanNostrDiscoveryEnabled = false;
@@ -55,7 +55,7 @@ internal static class AutomaticPeerTransportTests
         node.ReputationFilter?.Dispose();
         node.ReputationFilter = null;
         await node.StartAsync();
-        await node.Mailbox.StopAsync();
+        if (runNostrMailbox) await node.Mailbox.StopAsync();
         node.CurrentPeer.Addresses = [IPAddress.Loopback];
         node.CurrentPeer.PortArray = [(ushort)node.LocalBoundPort];
         return node;
@@ -76,7 +76,12 @@ internal static class AutomaticPeerTransportTests
     private static async Task TestWarmTransportAndPermissions(string root)
     {
         await using var a = await Node(Path.Combine(root, "a"));
-        await using var b = await Node(Path.Combine(root, "b"));
+        await using var b = await Node(Path.Combine(root, "b"), new()
+        {
+            IdleHeartbeatInterval = () => TimeSpan.FromSeconds(10)
+        }, runNostrMailbox: false);
+        await b.StartMailboxRelaysAsync(CancellationToken.None);
+        Check(!b.Mailbox.IsRunning, "direct transport works with the unused mailbox disabled");
         var receiver = new Receiver(Voice);
         a.RegisterProtocol(new Receiver(Voice));
         b.RegisterProtocol(receiver);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using QuicPunch.Helpers;
 
 namespace QuicPunch;
@@ -20,6 +21,8 @@ public partial class QuicPunch
 
     private readonly Dictionary<Guid, int> _transportAttempts = new();
     private Task? _peerTransportTask;
+    internal Func<TimeSpan>? PeerMaintenanceInterval { get; init; }
+    private TimeSpan PeerMaintenanceDelay => PeerMaintenanceInterval?.Invoke() ?? TimeSpan.FromMilliseconds(250);
     internal bool HasActiveIncomingWorker(Guid id) => _activeIncomingWorkers.ContainsKey(id);
     internal int ReservedPeerTransportCount
     {
@@ -60,6 +63,7 @@ public partial class QuicPunch
         public bool Parked;
         public Multiplexer.QuicPeerMultiplexer? LastMultiplexer;
         public byte[]? SessionNonce;
+        public IPEndPoint? ControlEndPoint;
     }
 
     private async Task PeerTransportLoopAsync(long generation, CancellationToken token)
@@ -97,8 +101,12 @@ public partial class QuicPunch
                 foreach (var peer in AvailablePeers.Values)
                 {
                     if (!retries.TryGetValue(peer.Id, out var retry) || !ReferenceEquals(retry.Peer, peer) ||
-                        !(retry.SessionNonce ?? []).AsSpan().SequenceEqual(peer.SessionNonce ?? []))
-                        retries[peer.Id] = retry = new TransportRetry { Peer = peer, SessionNonce = peer.SessionNonce?.ToArray() };
+                        !(retry.SessionNonce ?? []).AsSpan().SequenceEqual(peer.SessionNonce ?? []) ||
+                        !Equals(retry.ControlEndPoint, peer.ActiveEndPoint))
+                        retries[peer.Id] = retry = new TransportRetry
+                        {
+                            Peer = peer, SessionNonce = peer.SessionNonce?.ToArray(), ControlEndPoint = peer.ActiveEndPoint
+                        };
 
                     bool keepConnected = peer.TryGetCertificateHash(out var savedHash) && PeerStore?.TryGet(savedHash, out var savedContact) == true && savedContact?.AutoConnect == true;
                     if (keepConnected) retry.Parked = false;
@@ -134,7 +142,7 @@ public partial class QuicPunch
                     if (attempts.Count >= PeerTransport.MaxConcurrentAttempts) continue;
                     attempts[peer.Id] = ConnectDiscoveredPeerAsync(peer, token);
                 }
-                await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+                await Task.Delay(PeerMaintenanceDelay, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

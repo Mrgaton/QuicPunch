@@ -4,6 +4,7 @@ namespace QuicNet.Serialization;
 
 internal sealed record ChatHandlerMessage1(string type);
 internal sealed record ChatHandlerMessage2(string type, string msgId, string status);
+internal sealed record ChatReadFrame(string type, string[] msgIds);
 internal sealed record ChatHandlerMessage3(string type, string msgId, string sender, string content, string timestamp, global::System.Nullable<long> expiresAtUnixMs);
 internal sealed record ChatHandlerMessage4(string type, bool isTyping);
 internal sealed record ChatHandlerMessage5(string type, string msgId, string sender, string fileId, string name, long size, string mime, string sha256, string timestamp);
