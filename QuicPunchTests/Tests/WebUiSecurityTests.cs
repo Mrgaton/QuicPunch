@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using QuicPunch;
@@ -23,15 +24,30 @@ using QuicNet.Watch.Web;
 namespace QuicPunchTests.Tests;
     public static class WebUiSecurityTests
     {
+        private sealed class ChatReceiptStream : MemoryStream
+        {
+            public Func<JsonElement, Task>? OnFrame { get; set; }
+
+            public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                await base.WriteAsync(buffer, cancellationToken);
+                if (OnFrame is not { } callback || buffer.Length <= 4 || buffer.Span[0] != '{') return;
+                using var frame = JsonDocument.Parse(buffer);
+                await callback(frame.RootElement);
+            }
+        }
+
         public static async Task RunAsync()
         {
             Console.WriteLine("==================================================");
             Console.WriteLine("   WEBUI & WEBSOCKET SECURITY INTEGRATION TESTS   ");
             Console.WriteLine("==================================================");
 
+            await TestHttpErrorResponseLifecycleAsync();
             await TestProbeAndStaticResourceBoundariesAsync();
             await TestWatchSocketBackpressureAsync();
             await TestWebSocketAdmissionIsolationAsync();
+            await TestLiveUpdateBackpressureAsync();
             await TestWebUiOriginAndCsrfAsync();
             await TestChatNostrPausedAsync();
             await TestChatOutboxAsync();
@@ -46,6 +62,40 @@ namespace QuicPunchTests.Tests;
             Console.WriteLine("==================================================");
             Console.WriteLine("   ALL WEBUI & SECURITY CHECKS PASSED!            ");
             Console.WriteLine("==================================================");
+        }
+
+        private static async Task TestHttpErrorResponseLifecycleAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            reservation.Start();
+            int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+            reservation.Stop();
+            string url = $"http://127.0.0.1:{port}/";
+            using var listener = new HttpListener();
+            listener.Prefixes.Add(url);
+            listener.Start();
+            using var client = new HttpClient();
+
+            var freshRequest = client.GetAsync(url, timeout.Token);
+            var fresh = await listener.GetContextAsync().WaitAsync(timeout.Token);
+            await WebUiServer.WriteHttpErrorAsync(fresh.Response, "Invalid request.", 400);
+            fresh.Response.Close();
+            using var badRequest = await freshRequest;
+            using var json = JsonDocument.Parse(await badRequest.Content.ReadAsStringAsync(timeout.Token));
+            if (badRequest.StatusCode != HttpStatusCode.BadRequest ||
+                json.RootElement.GetProperty("error").GetString() != "Invalid request.")
+                throw new Exception("A request without committed headers must receive the original JSON error.");
+
+            var startedRequest = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            var started = await listener.GetContextAsync().WaitAsync(timeout.Token);
+            started.Response.ContentLength64 = 20;
+            await started.Response.OutputStream.WriteAsync("started"u8.ToArray(), timeout.Token);
+            using var startedReply = await startedRequest;
+            await WebUiServer.WriteHttpErrorAsync(started.Response, "Response already started.", 500);
+            if (startedReply.StatusCode != HttpStatusCode.OK || startedReply.Content.Headers.ContentLength != 20)
+                throw new Exception("The fallback must preserve the headers already sent to the client.");
+            Console.WriteLine("[PASS] HTTP errors preserve committed response headers and fresh requests receive JSON errors.");
         }
 
         private static async Task TestProbeAndStaticResourceBoundariesAsync()
@@ -75,7 +125,7 @@ namespace QuicPunchTests.Tests;
                         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                         using var response = await client.SendAsync(request);
                         if (response.StatusCode != HttpStatusCode.Forbidden || calls != 0)
-                            throw new Exception("Probe performed network activity without a valid CSRF token: " + route);
+                            throw new Exception($"Probe CSRF rejection failed for {route}: status {(int)response.StatusCode}, handler calls {calls}.");
                     }
                     using (var oversized = new HttpRequestMessage(HttpMethod.Post, route))
                     {
@@ -94,6 +144,22 @@ namespace QuicPunchTests.Tests;
                             throw new Exception("Authorized probe no longer works: " + route);
                     }
                     calls = 0;
+                }
+                const string feedbackPath = "api/app/feedback";
+                using (var response = await client.PostAsync(feedbackPath, new StringContent("""{"message":"fixture"}""",
+                    Encoding.UTF8, "application/json")))
+                {
+                    if (response.StatusCode != HttpStatusCode.Forbidden)
+                        throw new Exception("Feedback was accepted without a CSRF token.");
+                }
+                foreach (string message in new[] { "   ", new string('a', 1001) })
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, feedbackPath);
+                    request.Headers.Add("X-QuicPunch-CSRF", server.CsrfToken);
+                    request.Content = new StringContent(JsonSerializer.Serialize(new { message }), Encoding.UTF8, "application/json");
+                    using var response = await client.SendAsync(request);
+                    if (response.StatusCode != HttpStatusCode.BadRequest)
+                        throw new Exception("Feedback validation did not reject an invalid message.");
                 }
                 foreach (string path in new[] { "release-public.pem", "Updates/release-public.pem", "QuicNet.Updates.release-public.pem", "Watch/wwwroot/index.html", "dashboard.html" })
                 {
@@ -314,6 +380,95 @@ namespace QuicPunchTests.Tests;
             }
         }
 
+        private static async Task TestLiveUpdateBackpressureAsync()
+        {
+            Console.Write("[TEST] Paused live updates retain only the latest bounded state... ");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var hub = new WebUiWebSocketHub(deadline, shutdownWhenNoClients: false);
+            int state = 1;
+            hub.GetStatusSnapshot = () => Volatile.Read(ref state).ToString();
+
+            var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            reservation.Start();
+            int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+            reservation.Stop();
+            using var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            listener.Start();
+            using var socket = new ClientWebSocket();
+            var connected = socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), deadline.Token);
+            var served = hub.AcceptSocketAsync(await listener.GetContextAsync().WaitAsync(deadline.Token));
+            await connected;
+
+            Task Send(string json) => socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)),
+                WebSocketMessageType.Text, true, deadline.Token);
+            async Task<JsonElement> Receive()
+            {
+                using var data = new MemoryStream();
+                byte[] buffer = new byte[4096];
+                WebSocketReceiveResult frame;
+                do
+                {
+                    frame = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), deadline.Token);
+                    if (frame.MessageType != WebSocketMessageType.Text) throw new Exception("Expected a text frame.");
+                    data.Write(buffer, 0, frame.Count);
+                } while (!frame.EndOfMessage);
+                using var json = JsonDocument.Parse(data.ToArray());
+                return json.RootElement.Clone();
+            }
+
+            try
+            {
+                await Receive(); // ws_connected
+                hub.BroadcastMetric("progress", "active", "first");
+                await Send("""{"type":"live_request","id":1,"refresh":true}""");
+                if ((await Receive()).GetProperty("id").GetInt32() != 1)
+                    throw new Exception("Initial live request did not return a batch.");
+
+                // Simulate a suspended renderer that has not requested the next batch.
+                for (int i = 0; i < 5000; i++)
+                {
+                    Volatile.Write(ref state, i);
+                    hub.NotifyStatusChanged();
+                    hub.BroadcastMetric("progress", "active", i.ToString());
+                }
+                await Task.Delay(250, deadline.Token);
+                await Send("""{"type":"ping"}""");
+                if ((await Receive()).GetProperty("type").GetString() != "pong")
+                    throw new Exception("Live batches accumulated without a client request.");
+
+                await Send("""{"type":"live_pause"}""");
+                for (int i = 0; i < 100; i++) hub.BroadcastMetric("other", i.ToString(), i.ToString());
+                hub.BroadcastMetric("progress", "active", "latest");
+                hub.BroadcastMetric("progress", "completed", "stale");
+                hub.DiscardMetrics("progress", "completed");
+                await hub.BroadcastAsync("completed", "saved");
+                if ((await Receive()).GetProperty("type").GetString() != "completed")
+                    throw new Exception("Pausing the live stream blocked discrete events.");
+
+                await Send("""{"type":"live_request","id":2,"refresh":true}""");
+                var batch = await Receive();
+                var events = batch.GetProperty("events").EnumerateArray().ToArray();
+                if (batch.GetProperty("id").GetInt32() != 2 || events.Length > 65 ||
+                    events.Single(e => e.GetProperty("type").GetString() == "status_updated").GetProperty("data").GetString() != "4999" ||
+                    events.Single(e => e.GetProperty("type").GetString() == "progress").GetProperty("data").GetString() != "latest")
+                    throw new Exception("Resume replayed stale metrics or exceeded the pending limit.");
+
+                // A batch can already have entered the socket when visibility changes.
+                // The new subscription must include the most recent value again.
+                await Send("""{"type":"live_request","id":3,"refresh":true}""");
+                var refreshed = (await Receive()).GetProperty("events").EnumerateArray();
+                if (!refreshed.Any(e => e.GetProperty("data").GetString() == "latest"))
+                    throw new Exception("A discarded in-flight batch lost its latest metric.");
+                Console.WriteLine("PASSED");
+            }
+            finally
+            {
+                socket.Abort();
+                await served.WaitAsync(deadline.Token);
+            }
+        }
+
         private static async Task TestChatOutboxAsync()
         {
             string directory = Path.Combine(Path.GetTempPath(), "qp_chat_outbox_" + Guid.NewGuid().ToString("N"));
@@ -349,7 +504,7 @@ namespace QuicPunchTests.Tests;
                         throw new Exception("Pending message was lost or duplicated on disk.");
                     using (var denied = await Post("api/chat/outbox", new { peerId = Guid.NewGuid(), msgId = Guid.NewGuid(), message = "Unknown" }))
                         if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("Outbox accepted an untrusted recipient.");
-                    using var wire = new MemoryStream(); using var session = new ChatHandler.ChatSession(peer, wire);
+                    using var wire = new ChatReceiptStream(); using var session = new ChatHandler.ChatSession(peer, wire);
                     var module = (QuicNet.WebUi.Modules.ChatApiModule)typeof(WebUiServer).GetField("_chatModule", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
                     var flush = module.GetType().GetMethod("FlushOutboxAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
                     var process = typeof(ChatHandler).GetMethod("ProcessFrameAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -358,6 +513,7 @@ namespace QuicPunchTests.Tests;
                     await Frame(new { type = "chat_sync_req" });
                     if (Encoding.UTF8.GetString(wire.ToArray()).Contains(queued.message)) throw new Exception("History sync sent a pending message.");
                     wire.SetLength(0); wire.Position = 0;
+                    node.AvailablePeers[peer.Id] = peer;
                     ChatHandler.ActiveChats[peer.Id] = session;
                     try
                     {
@@ -369,6 +525,54 @@ namespace QuicPunchTests.Tests;
                         if (wire.Length != bytes) throw new Exception("A sent message was resent.");
                         await Frame(new { type = "chat_ack", msgId = id });
                         if (history.GetMessage(queued.peerId, id)?.IsConfirmed != true) throw new Exception("Delivery receipt was not persisted.");
+                        if (history.GetMessage(queued.peerId, id)?.IsRead != false) throw new Exception("Delivery was mistaken for reading.");
+                        await Frame(new { type = "chat_read", msgIds = new[] { id } });
+                        await Frame(new { type = "chat_ack", msgId = id });
+                        if (history.LoadPage(queued.peerId, 50, null).Messages.Single(message => message.MsgId == id) is not { IsConfirmed: true, IsRead: true })
+                            throw new Exception("A read receipt was lost or a delivery receipt downgraded it.");
+
+                        const string inlineImage = "{\"type\":\"image\",\"data\":\"data:image/png;base64,AA==\"}";
+                        string? inlineId = null;
+                        wire.OnFrame = async frame =>
+                        {
+                            if (!frame.TryGetProperty("content", out var content) || content.GetString() != inlineImage) return;
+                            inlineId = frame.GetProperty("msgId").GetString();
+                            await Frame(new { type = "chat_ack", msgId = inlineId });
+                        };
+                        using (var inline = await Post("api/chat-send", new { queued.peerId, message = inlineImage })) inline.EnsureSuccessStatusCode();
+                        wire.OnFrame = null;
+                        if (inlineId == null || history.GetMessage(queued.peerId, inlineId) is not { IsConfirmed: true, IsRead: false })
+                            throw new Exception("An inline attachment lost the receipt that arrived during the send.");
+
+                        using var shareContent = new ByteArrayContent([1, 2, 3]);
+                        shareContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                        using var shared = await client.PostAsync($"api/chat/share-file?peerId={queued.peerId}", shareContent);
+                        if (!shared.IsSuccessStatusCode)
+                            throw new Exception($"Attachment offer failed ({shared.StatusCode}): {await shared.Content.ReadAsStringAsync()}");
+                        using var sharedResult = JsonDocument.Parse(await shared.Content.ReadAsStringAsync());
+                        string shareId = sharedResult.RootElement.GetProperty("msgId").GetString()!;
+                        if (history.GetMessage(queued.peerId, shareId) is not { DeliveryState: "sent", IsConfirmed: false })
+                            throw new Exception("Writing an attachment offer to the stream was mistaken for delivery.");
+                        await Frame(new { type = "chat_sync_item", msgId = shareId, content = "received offer", sender = "Test" });
+                        if (history.GetMessage(queued.peerId, shareId) is not { IsConfirmed: true, IsRead: false })
+                            throw new Exception("A reconnect did not restore a missing delivery receipt for a stored offer.");
+
+                        await Frame(new { type = "chat_msg", msgId = "seen-attachment", content = inlineImage, sender = "Test" });
+                        var read = new { queued.peerId, msgIds = new[] { "seen-attachment" } };
+                        ChatHandler.ActiveChats.TryRemove(peer.Id, out _);
+                        using (var viewed = await Post("api/chat/read", read)) viewed.EnsureSuccessStatusCode();
+                        if (history.GetMessage(queued.peerId, "seen-attachment")?.IsRead != true)
+                            throw new Exception("A visible incoming attachment was not marked as read while offline.");
+                        wire.SetLength(0); wire.Position = 0;
+                        ChatHandler.ActiveChats[peer.Id] = session;
+                        await Frame(new { type = "chat_sync_req" });
+                        if (!Encoding.UTF8.GetString(wire.ToArray()).Contains("\"type\":\"chat_read\",\"msgIds\":[\"seen-attachment\"]"))
+                            throw new Exception("Reconnection did not send the saved read receipt.");
+
+                        await Frame(new { type = "chat_msg", msgId = "ordinary-incoming", content = "Sin leer", sender = "Test" });
+                        await Frame(new { type = "chat_read", msgIds = new[] { "ordinary-incoming" } });
+                        if (history.GetMessage(queued.peerId, "ordinary-incoming")?.IsRead != false)
+                            throw new Exception("A peer marked their own outgoing message as read on our device.");
                         using (var reaction = await Post("api/chat/interactions", new { queued.peerId, msgId = id, kind = "reaction", key = "👍", active = true })) reaction.EnsureSuccessStatusCode();
                         using (var pin = await Post("api/chat/interactions", new { queued.peerId, msgId = id, kind = "pin", key = "", active = true })) pin.EnsureSuccessStatusCode();
                         if (history.GetPinnedMessages(queued.peerId).Length != 1 || history.GetActions(queued.peerId).Count(action => action.kind == "reaction" && action.active) != 1)
@@ -391,7 +595,11 @@ namespace QuicPunchTests.Tests;
                         using (var tooLate = await Post("api/chat/message/delete", new { queued.peerId, msgId = id, pendingOnly = true }))
                             if (tooLate.StatusCode != HttpStatusCode.Conflict) throw new Exception("A delivered message was reported as cancelled.");
                     }
-                    finally { ChatHandler.ActiveChats.TryRemove(peer.Id, out _); }
+                    finally
+                    {
+                        ChatHandler.ActiveChats.TryRemove(peer.Id, out _);
+                        node.AvailablePeers.TryRemove(peer.Id, out _);
+                    }
                     string cancelId = Guid.NewGuid().ToString();
                     using (var response = await Post("api/chat/outbox", new { queued.peerId, msgId = cancelId, message = "Cancelar" })) response.EnsureSuccessStatusCode();
                     using (var removed = await Post("api/chat/message/delete", new { queued.peerId, msgId = cancelId, pendingOnly = true })) removed.EnsureSuccessStatusCode();
@@ -460,9 +668,9 @@ namespace QuicPunchTests.Tests;
             if (node.CurrentPeer.Name != LocalUserProfile.DeviceName) throw new Exception("Default profile does not use the device name.");
             using (var denied = await client.PostAsync(endpoint, new StringContent("{\"displayName\":\"Denied\"}", Encoding.UTF8, "application/json")))
                 if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("Profile bypassed CSRF.");
-            async Task Post(string body, HttpStatusCode expected)
+            async Task Post(string body, HttpStatusCode expected, string query = "")
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint + query);
                 request.Headers.Add("X-QuicPunch-CSRF", csrf);
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var response = await client.SendAsync(request);
@@ -481,10 +689,21 @@ namespace QuicPunchTests.Tests;
             foreach (string invalid in new[] { "[]", "{}", "{\"displayName\":false}", "{\"displayName\":\"bad\\nname\"}", "{\"displayName\":\"" + new string('x', 65) + "\"}" })
                 await Post(invalid, HttpStatusCode.BadRequest);
             if (node.CurrentPeer.Name != expectedName || preferences.Snapshot().DisplayName != expectedName) throw new Exception("Invalid profile changed the name.");
+            const string torPrivateName = "Bruma privada";
+            await Post("{\"displayName\":\"Bruma privada\"}", HttpStatusCode.OK, "?network=tor");
+            using (var response = await client.GetAsync(endpoint + "?network=tor"))
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                if (json.RootElement.GetProperty("displayName").GetString() != torPrivateName || json.RootElement.GetProperty("deviceName").GetString() != torName)
+                    throw new Exception("Tor profile did not distinguish the private name and public pseudonym.");
+            }
+            if (node.CurrentPeer.Name != expectedName || node.TorCurrentPeer.Name != torName)
+                throw new Exception("The private Tor name changed a public identity.");
             await Post("{\"displayName\":\"\"}", HttpStatusCode.OK);
             reloaded = new AppPreferencesStore(Path.Combine(tempDir, "preferences.json")).Snapshot();
             LocalUserProfile.Apply(node, reloaded);
             if (reloaded.DisplayName != "" || node.CurrentPeer.Name != LocalUserProfile.DeviceName) throw new Exception("Restoring the device name did not persist.");
+            if (reloaded.TorDisplayName != torPrivateName) throw new Exception("Resetting the WAN name changed the persisted Tor profile.");
             if (node.CurrentPeer.Id != id || Convert.ToHexString(node.CertManager.PeerCertificate.RawData) != cert || node.TorCurrentPeer.Name != torName)
                 throw new Exception("Changing the profile changed the identity or exposed a name through Tor.");
             if (reloaded.WanEnabled || reloaded.TorVirtualPort != 8443) throw new Exception("Profile overwrote network preferences.");
@@ -649,11 +868,20 @@ namespace QuicPunchTests.Tests;
                 string path = Path.Combine(directory, "chat-history.db");
                 var first = new ChatHistoryStore(path);
                 first.SetDuration("peer-a", 60);
+                if (!first.SaveDraft("peer-a", "sin enviar", null, "first"))
+                    throw new Exception("The draft was not saved.");
                 var lasting = new WebUiServer.ChatMessage("peer-a", "lasting", "Me", "saved text", DateTime.Now, true, true);
                 var expiring = lasting with { MsgId = "expiring", ExpiresAtUtc = DateTime.UtcNow.AddSeconds(-1) };
                 first.Save(lasting);
                 first.Save(expiring);
                 var reopened = new ChatHistoryStore(path);
+                if (reopened.ReadDraft("peer-a") != ("sin enviar", "first") ||
+                    reopened.ReadDraft("peer-tor") != ("", null) ||
+                    !reopened.SaveDraft("peer-a", "", "first", "cleared") ||
+                    first.SaveDraft("peer-a", "stale", "first", "late") ||
+                    first.SaveDraft("peer-a", "stale", null, "late") ||
+                    reopened.ReadDraft("peer-a") != ("", "cleared"))
+                    throw new Exception("Draft persistence, isolation, or stale-write protection failed.");
                 if (reopened.GetDurations().GetValueOrDefault("peer-a") != 60 ||
                     reopened.LoadRecent(10).Count != 1 || reopened.LoadRecent(10)[0].Message != "saved text")
                     throw new Exception("Chat history or timer setting was not restored.");
@@ -697,6 +925,35 @@ namespace QuicPunchTests.Tests;
             }
         }
 
+        private static async Task TestVpnZoneApiAsync(HttpClient client, int port, string csrf)
+        {
+            string endpoint = $"http://127.0.0.1:{port}/api/vpn/zones";
+            using var snapshot = JsonDocument.Parse(await client.GetStringAsync(endpoint));
+            string subnet = snapshot.RootElement.GetProperty("suggestions")[1].GetString()!;
+            string body = JsonSerializer.Serialize(new { action = "create", name = "Zona de prueba", kind = 1, subnet });
+
+            async Task<HttpResponseMessage> Post(string path, string data, bool authorized)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(data, Encoding.UTF8, "application/json") };
+                if (authorized) request.Headers.Add("X-QuicPunch-CSRF", csrf);
+                return await client.SendAsync(request);
+            }
+
+            using (var denied = await Post(endpoint, body, false))
+                if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("VPN zones API accepted an unauthorized write.");
+            using var created = await Post(endpoint, body, true);
+            created.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+            var result = json.RootElement;
+            Guid id = result.GetProperty("id").GetGuid();
+            var zone = result.GetProperty("workspace").GetProperty("zones")[0].GetProperty("zone");
+            if (id != zone.GetProperty("id").GetGuid() || zone.GetProperty("subnet").GetString() != subnet)
+                throw new Exception("The live VPN zones endpoint did not persist and serialize the created zone.");
+            using var mtu = await Post(endpoint + "/mtu", JsonSerializer.Serialize(new { id, revision = 1 }), true);
+            if (mtu.StatusCode != HttpStatusCode.BadRequest) throw new Exception("MTU API must fail visibly when the zone has no active adapter.");
+            Console.WriteLine("[PASS] live zone creation and MTU API use the protected WebUI routes and typed response contracts");
+        }
+
         private static async Task TestWebUiOriginAndCsrfAsync()
         {
             Console.Write("[TEST] WebUi Origin & CSRF enforcement for WebSockets & API... ");
@@ -729,6 +986,9 @@ namespace QuicPunchTests.Tests;
                 cts,
                 watchWeb,
                 port: 5800);
+            var zoneWorkspace = new VpnZoneWorkspace(qp, () => vpnController.Configuration, vpnController.Compile);
+            await using var zoneProtocol = new VpnZoneProtocol(qp, zoneWorkspace, cts.Token, adapterPermission: () => false);
+            server.SetVpnZones(zoneWorkspace);
 
             try
             {
@@ -740,6 +1000,44 @@ namespace QuicPunchTests.Tests;
                 using var client = new HttpClient(handler);
                   await TestUiStructureAsync(client, port, csrf, preferences, tempDir);
                 await TestLocalProfileAsync(client, port, csrf, preferences, tempDir, qp);
+                preferences.Update(p => p.TorEnabled = true);
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/app/feedback");
+                    request.Headers.Add("X-QuicPunch-CSRF", csrf);
+                    request.Content = new StringContent("""{"message":"Comentario de prueba"}""", Encoding.UTF8, "application/json");
+                    using var response = await client.SendAsync(request);
+                    using var failure = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    if (response.StatusCode != HttpStatusCode.ServiceUnavailable ||
+                        failure.RootElement.GetProperty("error").GetString()?.Contains("Tor aún no está disponible", StringComparison.Ordinal) != true)
+                        throw new Exception("Feedback must wait for Tor when Tor is enabled but unavailable.");
+                }
+                finally { preferences.Update(p => p.TorEnabled = false); }
+                var photoDocuments = new VirtualDiskDocumentsTests.Documents();
+                server.DiskDocuments = photoDocuments;
+                async Task<HttpStatusCode> SavePhotoAsync(string mime, bool authorized = true)
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/chat/save-image?name=foto.png");
+                    if (authorized) request.Headers.Add("X-QuicPunch-CSRF", csrf);
+                    request.Content = new ByteArrayContent([137, 80, 78, 71]);
+                    request.Content.Headers.ContentType = new(mime);
+                    using var reply = await client.SendAsync(request);
+                    return reply.StatusCode;
+                }
+                if (await SavePhotoAsync("image/png", authorized: false) != HttpStatusCode.Forbidden ||
+                    await SavePhotoAsync("text/html") != HttpStatusCode.BadRequest ||
+                    photoDocuments.LastDownload != null)
+                    throw new Exception("Photo save reached the document picker without authorization or an image format.");
+                if (await SavePhotoAsync("image/png") != HttpStatusCode.OK ||
+                    photoDocuments.LastDownloadMime != "image/png" ||
+                    photoDocuments.LastDownload is not { Completed: true, Disposed: true } download ||
+                    !download.Buffer.ToArray().SequenceEqual(new byte[] { 137, 80, 78, 71 }))
+                    throw new Exception("Photo save did not preserve the original bytes.");
+                photoDocuments.CancelDownload = true;
+                if (await SavePhotoAsync("image/png") != HttpStatusCode.NoContent)
+                    throw new Exception("Canceling the photo picker did not leave the download unchanged.");
+                server.DiskDocuments = null;
+                await TestVpnZoneApiAsync(client, port, csrf);
                 // Cancel a queued outgoing attempt before a logical QUIC session exists.
                 var peerModule = typeof(WebUiServer).GetField("_peerModule", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
                 var cancellations = (System.Collections.Concurrent.ConcurrentDictionary<Guid, CancellationTokenSource>)peerModule.GetType()
@@ -1022,6 +1320,7 @@ namespace QuicPunchTests.Tests;
                 }
 
                 string conversationId = Guid.NewGuid().ToString();
+                long retentionRevision;
                 using (var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/chat/disappearing"))
                 {
                     req.Headers.Add("X-QuicPunch-CSRF", csrf);
@@ -1029,11 +1328,14 @@ namespace QuicPunchTests.Tests;
                     using var resp = await client.SendAsync(req);
                     if (resp.StatusCode != System.Net.HttpStatusCode.OK)
                         throw new Exception("Could not configure disappearing messages through the web API.");
+                    using var response = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    retentionRevision = response.RootElement.GetProperty("revision").GetInt64();
                 }
                 using (var resp = await client.GetAsync($"http://127.0.0.1:{port}/api/status"))
                 {
-                    string json = await resp.Content.ReadAsStringAsync();
-                    if (!json.Contains(conversationId) || !json.Contains("disappearingMessages"))
+                    using var snapshot = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    if (snapshot.RootElement.GetProperty("disappearingMessages").GetProperty(conversationId).GetInt32() != 60 ||
+                        snapshot.RootElement.GetProperty("chatRetentionRevision").GetInt64() != retentionRevision)
                         throw new Exception("Disappearing message settings were missing from the status snapshot.");
                 }
 
@@ -1195,11 +1497,6 @@ namespace QuicPunchTests.Tests;
         private static void TestTorPreExistingExecutableDetection()
         {
             Console.Write("[TEST] Tor pre-existing executable detection... ");
-            // Use reflection to invoke private static TryFindPreExistingTorExecutable
-            var method = typeof(TorRuntimeManager).GetMethod("TryFindPreExistingTorExecutable", BindingFlags.NonPublic | BindingFlags.Static);
-            if (method == null)
-                throw new Exception("TryFindPreExistingTorExecutable method not found on TorRuntimeManager.");
-
             string tempDir = Path.Combine(Path.GetTempPath(), "qp_test_tor_detection_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             try
@@ -1208,11 +1505,8 @@ namespace QuicPunchTests.Tests;
                 string dummyTor = Path.Combine(tempDir, exeName);
                 File.WriteAllText(dummyTor, "dummy-tor-binary");
 
-                object?[] args = new object?[] { tempDir, null };
-                bool found = (bool)method.Invoke(null, args)!;
-                string? detected = (string?)args[1];
-
-                if (!found || string.IsNullOrEmpty(detected) || !File.Exists(detected))
+                string? detected = TorRuntimeManager.FindPortableTorExecutable(tempDir);
+                if (detected != dummyTor)
                     throw new Exception("Failed to detect existing Tor executable in target directory.");
 
                 Console.WriteLine("PASSED");

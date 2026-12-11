@@ -82,13 +82,17 @@
     else state.avatar.textContent = QP.initials(label);
     if (!settings.showPresence) state.avatar.removeAttribute('data-user-presence');
     const hex = normalize(peer);
-    const pendingTor = peer.isTrusted === false && (peer.isTor || peer.networkType === 'Tor' || peer.onionAddress);
-    mark.title = hex ? (settings.showLatency ? 'Ver identidad y ping' : 'Ver huella del certificado') : 'La huella del certificado todavía no está disponible';
+    const torIdentity = !!(peer.isTor || peer.networkType === 'Tor' || peer.onionAddress);
+    const pendingTor = peer.isTrusted === false && torIdentity;
+    mark.toggleAttribute('data-tor-identity', torIdentity);
+    const identityTitle = hex ? (settings.showLatency ? 'Ver identidad y ping' : 'Ver huella del certificado') : 'La huella del certificado todavía no está disponible';
+    mark.title = torIdentity ? `Identidad Tor · ${identityTitle}` : identityTitle;
     if (state.interactive) {
       mark.disabled = !hex;
       mark.setAttribute('aria-label', `Ver identidad de ${label}${hex ? '' : ' · certificado no disponible'}`);
       const presence = settings.showPresence && QP.userPresence?.(peer, settings.snapshot || QP.state?.status);
-      if (presence) mark.setAttribute('aria-description', presence.label);
+      const description = [torIdentity && 'Identidad Tor', presence?.label].filter(Boolean).join(' · ');
+      if (description) mark.setAttribute('aria-description', description);
       else mark.removeAttribute('aria-description');
     }
     const visualHex = pendingTor ? null : hex;

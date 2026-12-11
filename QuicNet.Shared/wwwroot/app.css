@@ -3,6 +3,7 @@
 @import url('/design.css');
 @import url('/chat-social.css');
 @import url('/settings-navigation.css');
+@import url('/network-diagnostics.css');
 @import url('/voice-room.css');
 @import url('/presence.css');
 @import url('/conversation-ux.css');
@@ -17,6 +18,11 @@
 .tor-discovery-advice{padding:12px;border:1px solid var(--warn-border);border-radius:8px;background:var(--warn-soft);color:var(--warn)}
 .tor-discovery-acknowledgement{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:14px;line-height:1.5;margin:20px 0}
 .tor-discovery-acknowledgement input{margin-top:4px;flex-shrink:0}
+.tor-discovery-warning .dialog-actions { gap: 12px; }
+@media (max-width: 430px) {
+  .tor-discovery-warning .dialog-actions { flex-direction: column; }
+}
+html:has(dialog.privacy-overlay[open], dialog.tor-discovery-warning[open]) { overflow: hidden; }
 
 
 .app-behavior-settings fieldset { border: 0; margin: 0; min-width: 0; }
@@ -131,11 +137,46 @@
 .update-notice-copy strong { display: block; font-size: 12px; }
 .update-notice-copy span { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .update-notice progress { display: block; width: 100%; height: 6px; margin-top: 8px; }
-.update-notice-menu { flex-wrap: wrap; margin-top: 24px; }
-.update-notice-menu .btn { width: 100%; white-space: normal; }
+.update-notice-trigger.btn {
+  anchor-name: --desktop-update;
+  justify-content: center;
+  flex: none;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 12px;
+  padding-inline: 8px;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.update-notice-trigger.btn:hover { background: var(--surface-2); }
+.update-notice-trigger .icon { width: 20px; height: 20px; flex: none; }
+.update-notice-menu {
+  display: none;
+  position: fixed;
+  position-anchor: --desktop-update;
+  inset: auto auto 16px calc(var(--sidebar-width) + 12px);
+  inset-inline-start: calc(max(var(--sidebar-width), anchor(right, var(--sidebar-width))) + 12px);
+  inset-block-end: clamp(12px, anchor(bottom, 16px), 25dvh);
+  width: min(20rem, calc(100vw - var(--sidebar-width) - 24px));
+  max-height: 70dvh;
+  margin: 0;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: auto;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.update-notice-menu:popover-open { display: flex; }
+.update-notice-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-notice-heading strong { font-size: 15px; }
+.update-notice-menu #menuUpdateDetail { font-size: 12px; }
+.update-notice-close.btn { width: 32px; min-height: 32px; padding: 4px; justify-content: center; }
+.update-notice-close .icon { width: 18px; height: 18px; }
+#menuUpdateInstall { justify-content: center; white-space: normal; }
 .update-notice-mobile { display: none; }
 @media (max-width: 920px) {
-  .update-notice-menu { display: none; }
+  .update-notice-trigger.btn, .update-notice-menu:popover-open, .update-notice-desktop-status { display: none; }
   .update-notice-mobile { display: flex; align-items: center; }
   .update-notice-mobile .btn { flex: 0 1 150px; min-height: 44px; }
 }
@@ -270,31 +311,43 @@ body[data-page=watch] .watch-workspace { flex: 1 1 0; height: auto; min-height: 
 
 /* Bounded local telemetry, drawn only while the diagnostic panel is visible. */
 .telemetry-chart-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
-.telemetry-chart-toolbar > div { margin-right: auto; }
+.telemetry-chart-toolbar > :first-child { margin-right: auto; }
 .telemetry-chart-toolbar strong { font-size: 13px; }
 .telemetry-chart-toolbar small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
-.telemetry-chart-toolbar .select { width: auto; max-width: 200px; }
+.telemetry-chart-filters { display: grid; flex: 1 0 100%; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px 12px; }
+.telemetry-chart-filters .field { min-width: 0; margin: 0; }
+.telemetry-chart-filters .select { width: 100%; min-height: 44px; text-overflow: ellipsis; }
+.telemetry-chart-reading { display: flex; flex: 1 0 100%; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+.telemetry-chart-reading button { min-height: 44px; }
+.telemetry-chart-toolbar > .net-chart-note { flex: 1 0 100%; margin: 0; }
 #quicTelemetrySection .section-body { padding-top: 18px; }
 #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
-#quicTelemetrySection .kpi-card { min-width: 0; padding: 16px; gap: 6px; }
-#quicTelemetrySection .kpi-card:last-child { grid-column: span 2; }
-#quicTelemetrySection .kpi-card:not(:last-child)::after { content: ''; display: block; height: 17px; flex-shrink: 0; }
-#quicTelemetrySection .kpi-value { font-size: 20px; line-height: 1.5; overflow-wrap: anywhere; margin: 0; }
-#quicTelemetrySection .kpi-sub { font-size: 11px; min-height: 2.8em; }
-.net-chart { position: relative; min-width: 0; margin-top: auto; }
+#quicTelemetrySection .kpi-card { display: grid; grid-template-rows: 29px 30px 29px 132px auto; min-width: 0; padding: 14px; gap: 5px; }
+#quicTelemetrySection :is(.kpi-label,.kpi-sub) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3; }
+#quicTelemetrySection .kpi-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; line-height: 30px; margin: 0; font-variant-numeric: tabular-nums; }
+#quicTelemetrySection .kpi-sub { font-size: 11px; }
+#quicTelemetrySection .telemetry-traffic-value { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; font-size: clamp(12px, 1.6vw, 16px); }
+.telemetry-traffic-value > span { overflow: hidden; text-overflow: ellipsis; }
+.net-chart { position: relative; min-width: 0; }
 .net-chart svg { display: block; width: 100%; height: 132px; overflow: visible; border-radius: 4px; }
 .net-chart-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; }
 .net-chart-axis, .net-chart-empty { fill: var(--muted); font-size: 10px; }
 .net-chart-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
-.net-chart-series-1 { stroke: var(--cyan); stroke-dasharray: 5 3; }
+.net-chart-point { fill: var(--accent); }
+.net-chart-line.net-chart-series-1 { stroke: var(--warn); stroke-dasharray: 5 3; }
+.net-chart-point.net-chart-series-1 { fill: var(--warn); }
+.net-chart-line.net-chart-series-2 { stroke: var(--text); stroke-dasharray: 2 3; }
+.net-chart-point.net-chart-series-2 { fill: var(--text); }
 .net-chart-cursor { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; pointer-events: none; }
 .net-chart-tip { position: absolute; z-index: 1; top: 0; left: 8px; right: 8px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--text-strong); font-size: 11px; pointer-events: none; text-align: center; }
-.net-chart-legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 11px; }
+.net-chart-legend { display: flex; align-content: start; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; }
 .net-chart-legend > :first-child { color: var(--accent); }
-.net-chart-legend > :last-child { color: var(--cyan); }
-@media (min-width: 1800px) { #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: repeat(5,minmax(0,1fr)); } #quicTelemetrySection .kpi-card:last-child { grid-column: auto; } }
+.net-chart-legend > :nth-child(2) { color: var(--warn); }
+.net-chart-legend > :nth-child(3) { color: var(--text); }
+.net-chart-note { color: var(--muted); font-size: 11px; line-height: 1.4; }
 @media (max-width: 1100px) { #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
-@media (max-width: 680px) { #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: minmax(0,1fr); } #quicTelemetrySection .kpi-card:last-child { grid-column: auto; } #quicTelemetrySection .kpi-card::after { display: none; } .telemetry-chart-toolbar { padding: 14px 18px; } }
+@media (max-width: 680px) { #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: minmax(0,1fr); } #quicTelemetrySection .telemetry-traffic-value { font-size: 16px; } .telemetry-chart-toolbar { padding: 14px 18px; } }
+@media (max-width: 480px) { .telemetry-chart-filters { grid-template-columns: minmax(0,1fr); } }
 
 /* Live contact measurements update without rebuilding action buttons. */
 .contact-card-signals { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); margin: 10px 0; }

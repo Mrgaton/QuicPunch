@@ -3,6 +3,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const message = document.getElementById('feedbackMessage');
   const send = document.getElementById('sendFeedback');
   const status = document.getElementById('feedbackStatus');
+  const draftKey = 'quicnet.feedbackDraft';
+
+  try { message.value = sessionStorage.getItem(draftKey) ?? message.value; } catch { }
+  function saveDraft() {
+    try {
+      if (message.value) sessionStorage.setItem(draftKey, message.value);
+      else sessionStorage.removeItem(draftKey);
+    } catch { }
+  }
+  message.addEventListener('input', saveDraft);
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -24,6 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({ message: text })
       });
       form.reset();
+      saveDraft();
       status.textContent = 'Comentario recibido. Gracias por compartirlo.';
     } catch (error) {
       status.textContent = error.message || 'No se pudo enviar el comentario.';

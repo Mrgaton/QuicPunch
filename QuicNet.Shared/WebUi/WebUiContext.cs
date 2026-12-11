@@ -25,9 +25,11 @@ public static class WebUiContext
 
     public static long GetRequestBodyLimit(string path) => path switch
     {
+        Modules.FeedbackApiModule.Path => 8 * 1024,
         "/api/profile/avatar" => QuicNet.Settings.ProfileAvatarStore.MaxBytes,
         "/api/voice-send" => MaxVoiceBodyBytes,
-        "/api/chat-send" => MaxChatBodyBytes,
+        "/api/voice/remote-input" => 64 * 1024,
+        "/api/chat-send" or "/api/chat/save-image" => MaxChatBodyBytes,
         "/api/chat/share-file" => 1024L * 1024 * 1024 * 1024,
         "/api/virtual-disk/operation" => 256 * 1024,
         _ => MaxJsonBodyBytes

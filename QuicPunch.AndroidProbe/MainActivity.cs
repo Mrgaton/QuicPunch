@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content;
 using Android.Widget;
 using Android.Content.PM;
 using Android.Webkit;
@@ -11,9 +12,79 @@ namespace QuicPunch.AndroidProbe;
 public class MainActivity : Activity
 {
     private WebView? _webView;
+    private SystemInsetLayout? _content;
+    private string _webRoute = "/";
+    private Uri? _loadedWebOrigin;
+    private LinearLayout? _webStartup;
+    private TextView? _webStartupMessage;
+    private Button? _webStartupRetry;
     private MobileChromeClient? _chromeClient;
-    private bool _startupPermissionsPending;
-    internal static MainActivity? Foreground { get; private set; }
+    private ActivityBackCallback? _backCallback;
+    private bool _checkingWebBack;
+    private bool _visible;
+    private bool _recoveredRenderer;
+    private static int _visibleActivityCount;
+    internal static bool IsVisible => Volatile.Read(ref _visibleActivityCount) > 0;
+    internal static event Action? VisibilityChanged;
+    internal static event Action? LocalNetworkPermissionChanged;
+    private const int LocalNetworkPermissionRequest = 79;
+    private TaskCompletionSource? _localNetworkPermission;
+    private const int NotificationPermissionRequest = 78;
+    private TaskCompletionSource? _notificationPermission;
+
+    internal bool CanRequestNotificationPermission => OperatingSystem.IsAndroidVersionAtLeast(33) &&
+        CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted &&
+        (ShouldShowRequestPermissionRationale(Android.Manifest.Permission.PostNotifications) ||
+         GetPreferences(FileCreationMode.Private)?.GetBoolean("notificationPermissionRequested", false) != true);
+
+    internal Task RequestNotificationPermissionAsync()
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RunOnUiThread(() =>
+        {
+            if (!OperatingSystem.IsAndroidVersionAtLeast(33) || Foreground != this || !CanRequestNotificationPermission || _notificationPermission != null ||
+                _nativeCapturePermission != null || _localNetworkPermission != null || _chromeClient?.HasPendingOperation == true)
+            {
+                completion.TrySetException(new InvalidOperationException("Abre los ajustes de Android para revisar los permisos de avisos."));
+                return;
+            }
+            _notificationPermission = completion;
+            try { RequestPermissions([Android.Manifest.Permission.PostNotifications], NotificationPermissionRequest); }
+            catch (Exception ex) { _notificationPermission = null; completion.TrySetException(ex); }
+        });
+        return completion.Task;
+    }
+    internal bool CanRequestLocalNetworkPermission => OperatingSystem.IsAndroidVersionAtLeast(37) &&
+        !AndroidAppPlatform.HasLocalNetworkAccess(this) &&
+        (ShouldShowRequestPermissionRationale(AndroidAppPlatform.LocalNetworkPermission) ||
+         GetPreferences(FileCreationMode.Private)?.GetBoolean("localNetworkPermissionRequested", false) != true);
+
+    internal Task RequestLocalNetworkPermissionAsync()
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RunOnUiThread(() =>
+        {
+            if (AndroidAppPlatform.HasLocalNetworkAccess(this)) { completion.TrySetResult(); return; }
+            if (Foreground != this || !CanRequestLocalNetworkPermission || _localNetworkPermission != null ||
+                _notificationPermission != null || _nativeCapturePermission != null || _projectionPermission != null ||
+                _chromeClient?.HasPendingOperation == true)
+            {
+                completion.TrySetException(new InvalidOperationException("Abre QuicNet y termina cualquier solicitud pendiente, o revisa el permiso en Ajustes de Android."));
+                return;
+            }
+            _localNetworkPermission = completion;
+            try { RequestPermissions([AndroidAppPlatform.LocalNetworkPermission], LocalNetworkPermissionRequest); }
+            catch (Exception ex) { _localNetworkPermission = null; completion.TrySetException(ex); }
+        });
+        return completion.Task;
+    }
+
+    private static MainActivity? _foreground;
+    internal static MainActivity? Foreground
+    {
+        get => Volatile.Read(ref _foreground);
+        private set => Volatile.Write(ref _foreground, value);
+    }
     private TaskCompletionSource<Android.Content.Intent>? _projectionPermission;
     private const int ProjectionRequest = 74;
     private const int WatchVideoRequest = 75;
@@ -21,7 +92,8 @@ public class MainActivity : Activity
     private TaskCompletionSource<Android.Content.Intent?>? _diskSelection;
     private const int DiskSelectionRequest = 76;
 
-    internal Task<Android.Content.Intent?> PickDiskDocumentAsync(bool folder, string? name, CancellationToken cancellationToken)
+    internal Task<Android.Content.Intent?> PickDiskDocumentAsync(bool folder, string? name, CancellationToken cancellationToken,
+        string mime = "application/octet-stream")
     {
         var completion = new TaskCompletionSource<Android.Content.Intent?>(TaskCreationOptions.RunContinuationsAsynchronously);
         RunOnUiThread(() =>
@@ -34,7 +106,7 @@ public class MainActivity : Activity
                 var intent = new Android.Content.Intent(folder ? Android.Content.Intent.ActionOpenDocumentTree : Android.Content.Intent.ActionCreateDocument);
                 intent.AddFlags(Android.Content.ActivityFlags.GrantReadUriPermission | Android.Content.ActivityFlags.GrantWriteUriPermission);
                 if (folder) intent.AddFlags(Android.Content.ActivityFlags.GrantPersistableUriPermission | Android.Content.ActivityFlags.GrantPrefixUriPermission);
-                else { intent.SetType("application/octet-stream"); intent.AddCategory(Android.Content.Intent.CategoryOpenable); intent.PutExtra(Android.Content.Intent.ExtraTitle, name); }
+                else { intent.SetType(mime); intent.AddCategory(Android.Content.Intent.CategoryOpenable); intent.PutExtra(Android.Content.Intent.ExtraTitle, name); }
 #pragma warning disable CA1422
                 StartActivityForResult(intent, DiskSelectionRequest);
 #pragma warning restore CA1422
@@ -71,38 +143,54 @@ public class MainActivity : Activity
         return completion.Task.WaitAsync(cancellationToken);
     }
 
-    private TaskCompletionSource? _cameraPermission;
-    internal Task RequestNativeCameraAsync()
+    private const int NativeCapturePermissionRequest = 77;
+    private TaskCompletionSource<bool>? _nativeCapturePermission;
+    internal Task<bool> RequestNativeCapturePermissionAsync(string permission, CancellationToken ct)
     {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        RunOnUiThread(() => {
-            if (CheckSelfPermission(Android.Manifest.Permission.Camera) == Permission.Granted) { done.TrySetResult(); return; }
-            if (Foreground != this || _cameraPermission != null) { done.TrySetException(new InvalidOperationException("Abre QuicNet para autorizar la cámara.")); return; }
-            _cameraPermission = done;
-            RequestPermissions(new[] { Android.Manifest.Permission.Camera }, 77);
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RunOnUiThread(() =>
+        {
+            if (ct.IsCancellationRequested) { done.TrySetCanceled(ct); return; }
+            if (CheckSelfPermission(permission) == Permission.Granted) { done.TrySetResult(true); return; }
+            if (Foreground != this || _nativeCapturePermission != null || _projectionPermission != null || _localNetworkPermission != null ||
+                _notificationPermission != null || _chromeClient?.HasPendingOperation == true) { done.TrySetResult(false); return; }
+            _nativeCapturePermission = done;
+            try { RequestPermissions([permission], NativeCapturePermissionRequest); }
+            catch (Exception ex) { _nativeCapturePermission = null; done.TrySetException(ex); }
         });
-        return done.Task;
+        return done.Task.WaitAsync(ct);
     }
 
-    internal Task<Android.Content.Intent> RequestProjectionAsync()
+    internal async Task<Android.Content.Intent> RequestProjectionAsync(bool wholeDisplay, CancellationToken ct)
     {
         var completion = new TaskCompletionSource<Android.Content.Intent>(TaskCreationOptions.RunContinuationsAsynchronously);
         RunOnUiThread(() =>
         {
-            if (Foreground != this || _projectionPermission != null) { completion.TrySetException(new InvalidOperationException("Abre QuicNet para autorizar la pantalla.")); return; }
+            if (ct.IsCancellationRequested) { completion.TrySetCanceled(ct); return; }
+            if (Foreground != this || _projectionPermission != null || _nativeCapturePermission != null || _localNetworkPermission != null) { completion.TrySetException(new InvalidOperationException("Abre QuicNet para autorizar la pantalla.")); return; }
             _projectionPermission = completion;
             try
             {
                 var manager = (Android.Media.Projection.MediaProjectionManager)GetSystemService(MediaProjectionService)!;
-                StartActivityForResult(manager.CreateScreenCaptureIntent(), ProjectionRequest);
+                var intent = wholeDisplay && OperatingSystem.IsAndroidVersionAtLeast(34)
+                    ? manager.CreateScreenCaptureIntent(Android.Media.Projection.MediaProjectionConfig.CreateConfigForDefaultDisplay())
+                    : manager.CreateScreenCaptureIntent();
+                StartActivityForResult(intent, ProjectionRequest);
             }
             catch (Exception ex) { _projectionPermission = null; completion.TrySetException(ex); }
         });
-        return completion.Task;
+        using var registration = ct.Register(() => RunOnUiThread(() =>
+        {
+            completion.TrySetCanceled(ct);
+            if (_projectionPermission == completion) FinishActivity(ProjectionRequest);
+        }));
+        return await completion.Task.ConfigureAwait(false);
     }
 
     protected override void OnCreate(Android.OS.Bundle? savedInstanceState)
     {
+        if (FilesDir?.AbsolutePath is { } dataDirectory)
+            QuicNet.Diagnostics.CoreErrorReporter.Start(dataDirectory, typeof(MainActivity).Assembly);
         base.OnCreate(savedInstanceState);
         try
         {
@@ -111,75 +199,245 @@ public class MainActivity : Activity
             if (OperatingSystem.IsAndroidVersionAtLeast(30) && !OperatingSystem.IsAndroidVersionAtLeast(35))
                 Window!.SetDecorFitsSystemWindows(false);
             Window!.SetSoftInputMode(Android.Views.SoftInput.AdjustResize);
-            StartNodeService();
-
 #if DEBUG
             WebView.SetWebContentsDebuggingEnabled(true);
 #endif
-            _webView = new WebView(this);
-            _webView.SetBackgroundColor(Android.Graphics.Color.Rgb(16, 17, 22));
-            _webView.Settings.JavaScriptEnabled = true;
-            _webView.Settings.DomStorageEnabled = true;
-            _webView.Settings.MediaPlaybackRequiresUserGesture = false;
-            _webView.SetWebViewClient(new WebViewClient());
-            _chromeClient = new MobileChromeClient(this, AndroidConnectionService.Url);
-            _webView.SetWebChromeClient(_chromeClient);
             var content = new SystemInsetLayout(this);
+            _content = content;
             content.SetBackgroundColor(Android.Graphics.Color.Rgb(16, 17, 22));
-            content.AddView(_webView, new FrameLayout.LayoutParams(
-                Android.Views.ViewGroup.LayoutParams.MatchParent,
-                Android.Views.ViewGroup.LayoutParams.MatchParent));
+            _webRoute = NotificationRoute(Intent);
+            CreateWebView(content);
+            CreateWebStartupView(content);
             SetContentView(content);
-            QuicNet.Video.NativeMedia.qpv_android_init(Android.Runtime.JNIEnv.Handle);
-            QuicNet.Video.NativeVideoRuntime.Instance.Attach(new AndroidVideoHost(this, content));
-            content.RequestApplyInsets();
-            _webView.PostDelayed(() => OpenNotification(Intent), 300);
-
-            var missingPermissions = new List<string>();
-            foreach (string permission in new[] { Android.Manifest.Permission.RecordAudio })
-                if (CheckSelfPermission(permission) != Permission.Granted) missingPermissions.Add(permission);
-            if (OperatingSystem.IsAndroidVersionAtLeast(33) &&
-                CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
-                missingPermissions.Add(Android.Manifest.Permission.PostNotifications);
-            if (missingPermissions.Count > 0)
+            if (OperatingSystem.IsAndroidVersionAtLeast(33) && OnBackInvokedDispatcher is { } dispatcher)
             {
-                _startupPermissionsPending = true;
-                try { RequestPermissions(missingPermissions.ToArray(), 1); }
-                catch { _startupPermissionsPending = false; throw; }
+                _backCallback = new ActivityBackCallback(this);
+                dispatcher.RegisterOnBackInvokedCallback(Android.Window.IOnBackInvokedDispatcher.PriorityDefault, _backCallback);
             }
+            QuicNet.Video.NativeVideoRuntime.Instance.Attach(new AndroidVideoHost(this, content), warmCapabilities: false);
+            content.RequestApplyInsets();
         }
         catch (Exception ex)
         {
+            QuicNet.Diagnostics.CoreErrorReporter.Report("Actividad Android", ex);
             SetContentView(new Android.Widget.TextView(this) { Text = $"Could not start Android WebView: {ex}" });
+        }
+    }
+
+    private void CreateWebView(SystemInsetLayout content)
+    {
+        var webView = new WebView(this);
+        _webView = webView;
+        webView.SetBackgroundColor(Android.Graphics.Color.Rgb(16, 17, 22));
+        webView.Settings.JavaScriptEnabled = true;
+        webView.Settings.DomStorageEnabled = true;
+        webView.Settings.MediaPlaybackRequiresUserGesture = false;
+        webView.SetWebViewClient(new MobileWebViewClient(this));
+        webView.SetRendererPriorityPolicy(RendererPriority.Important, true);
+        _chromeClient = new MobileChromeClient(this, content);
+        webView.SetWebChromeClient(_chromeClient);
+        content.AddView(webView, 0, new FrameLayout.LayoutParams(
+            Android.Views.ViewGroup.LayoutParams.MatchParent,
+            Android.Views.ViewGroup.LayoutParams.MatchParent));
+        content.RequestApplyInsets();
+    }
+
+    private void CreateWebStartupView(SystemInsetLayout content)
+    {
+        var panel = _webStartup = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        panel.SetGravity(Android.Views.GravityFlags.Center);
+        panel.SetBackgroundColor(Android.Graphics.Color.Rgb(16, 17, 22));
+        var message = _webStartupMessage = new TextView(this)
+        {
+            Gravity = Android.Views.GravityFlags.Center,
+            TextSize = 16,
+            AccessibilityLiveRegion = Android.Views.AccessibilityLiveRegion.Polite
+        };
+        message.SetTextColor(Android.Graphics.Color.White);
+        var retry = _webStartupRetry = new Button(this) { Text = "Reintentar" };
+        retry.Click += (_, _) => OpenWebUi();
+        panel.AddView(message);
+        panel.AddView(retry);
+        content.AddView(panel, new FrameLayout.LayoutParams(
+            Android.Views.ViewGroup.LayoutParams.MatchParent, Android.Views.ViewGroup.LayoutParams.MatchParent));
+        ShowWebStartup();
+    }
+
+    private void ShowWebStartup(bool failed = false)
+    {
+        if (_webStartup == null || _webStartupMessage == null || _webStartupRetry == null) return;
+        _webStartupMessage.Text = failed ? "No se pudo abrir QuicNet." : "Abriendo QuicNet…";
+        _webStartupRetry.Visibility = failed ? Android.Views.ViewStates.Visible : Android.Views.ViewStates.Gone;
+        _webStartup.Visibility = Android.Views.ViewStates.Visible;
+    }
+
+    private bool IsWebUiUrl(string? url) => _loadedWebOrigin is { } origin &&
+        ReferenceEquals(origin, AndroidConnectionService.WebUiOrigin) &&
+        url?.StartsWith(origin.AbsoluteUri, StringComparison.Ordinal) == true;
+
+    private void OpenWebUi()
+    {
+        ShowWebStartup();
+        if (AndroidConnectionService.WebUiOrigin != null)
+        {
+            LoadWebRoute();
+            return;
+        }
+        try { StartNodeService(); }
+        catch (Exception ex)
+        {
+            QuicNet.Diagnostics.CoreErrorReporter.Report("Abrir QuicNet", ex);
+            ShowWebStartup(failed: true);
+        }
+    }
+
+    private void OnWebUiChanged()
+    {
+        if (AndroidConnectionService.WebUiOrigin == null) ShowWebStartup(failed: true);
+        else LoadWebRoute();
+    }
+
+    private void LoadWebRoute()
+    {
+        if (AndroidConnectionService.WebUiOrigin is not { } origin || _content == null) return;
+        if (_webView != null && _loadedWebOrigin != null && !ReferenceEquals(_loadedWebOrigin, origin))
+            DestroyWebView();
+        if (_webView == null) CreateWebView(_content);
+        _loadedWebOrigin = origin;
+        _webView!.LoadUrl(origin.AbsoluteUri.TrimEnd('/') + _webRoute);
+    }
+
+    private void DestroyWebView()
+    {
+        var webView = _webView;
+        _webView = null;
+        _loadedWebOrigin = null;
+        _checkingWebBack = false;
+        _chromeClient?.CancelPendingOperations();
+        _chromeClient = null;
+        if (webView == null) return;
+        _content?.RemoveView(webView);
+        webView.Destroy();
+        webView.Dispose();
+    }
+
+    private sealed class MobileWebViewClient(MainActivity activity) : WebViewClient
+    {
+        private bool _navigationFailed;
+
+        public override void OnPageStarted(WebView? view, string? url, Android.Graphics.Bitmap? favicon)
+        {
+            _navigationFailed = false;
+            base.OnPageStarted(view, url, favicon);
+        }
+
+        public override void DoUpdateVisitedHistory(WebView? view, string? url, bool isReload)
+        {
+            if (view == activity._webView && activity.IsWebUiUrl(url))
+                activity._webRoute = url![(activity._loadedWebOrigin!.AbsoluteUri.Length - 1)..];
+        }
+
+        public override void OnPageCommitVisible(WebView? view, string? url)
+        {
+            if (!_navigationFailed && view == activity._webView && activity.IsWebUiUrl(url) && activity._webStartup is { } startup)
+                startup.Visibility = Android.Views.ViewStates.Gone;
+        }
+
+        public override void OnReceivedError(WebView? view, IWebResourceRequest? request, WebResourceError? error)
+        {
+            if (view == activity._webView && request?.IsForMainFrame == true && activity.IsWebUiUrl(request.Url?.ToString()))
+            {
+                _navigationFailed = true;
+                activity.ShowWebStartup(failed: true);
+            }
+        }
+
+        public override bool OnRenderProcessGone(WebView? view, RenderProcessGoneDetail? detail)
+        {
+            if (view == null || view != activity._webView) return true;
+            activity.DestroyWebView();
+            if (activity._visible && !activity.IsFinishing && activity._content is { } content)
+            {
+                content.Post(() =>
+                {
+                    if (!activity._visible || activity.IsFinishing || activity.IsDestroyed || activity._webView != null) return;
+                    if (activity._recoveredRenderer) { activity.Finish(); return; }
+                    activity._recoveredRenderer = true;
+                    activity.OpenWebUi();
+                });
+            }
+            return true;
         }
     }
 
 #pragma warning disable CS0809, CA1422
     [Obsolete("Deprecated in Java")]
-    public override void OnBackPressed()
+    public override void OnBackPressed() => HandleBack();
+
+    private void HandleBack()
     {
         if (_chromeClient?.HideFullscreen() == true) return;
-        if (_webView != null && _webView.CanGoBack())
+        if (OperatingSystem.IsAndroidVersionAtLeast(30) && Window is { InsetsController: { } controller } window &&
+            window.DecorView.RootWindowInsets?.IsVisible(Android.Views.WindowInsets.Type.Ime()) == true)
         {
-            _webView.GoBack();
+            controller.Hide(Android.Views.WindowInsets.Type.Ime());
+            return;
         }
-        else
+
+        if (_checkingWebBack) return;
+        var webView = _webView;
+        if (webView == null || !IsWebUiUrl(webView.Url))
         {
-            base.OnBackPressed();
+            NavigateBack(webView);
+            return;
         }
+
+        _checkingWebBack = true;
+        webView.EvaluateJavascript(
+            "window.QP?.dismissChatImage?.() || window.QP?.dismissMobileTools?.() || window.QP?.backToChatList?.()",
+            new WebBackResult(handled =>
+            {
+                _checkingWebBack = false;
+                if (!handled && !IsFinishing && !IsDestroyed && _webView == webView) NavigateBack(webView);
+            }));
+    }
+
+    private void NavigateBack(WebView? webView)
+    {
+        if (webView?.CanGoBack() == true) webView.GoBack();
+        else base.OnBackPressed();
+    }
+
+    private sealed class WebBackResult(Action<bool> complete) : Java.Lang.Object, IValueCallback
+    {
+        public void OnReceiveValue(Java.Lang.Object? value) => complete(value?.ToString() == "true");
+    }
+
+    private sealed class ActivityBackCallback(MainActivity activity) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+    {
+        public void OnBackInvoked() => activity.HandleBack();
     }
 #pragma warning restore CS0809, CA1422
 
     protected override void OnPause()
     {
+        AndroidConnectionService.WebUiChanged -= OnWebUiChanged;
         Foreground = null;
+        QuicNet.WebUi.WebUiServer.Instance?.Notifications?.ClearChatPresence();
         AndroidAutoUpdate.ForegroundActivity = null;
         base.OnPause();
     }
 
     protected override void OnDestroy()
     {
-        _cameraPermission?.TrySetCanceled(); _cameraPermission = null;
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && _backCallback is { } callback)
+        {
+            OnBackInvokedDispatcher?.UnregisterOnBackInvokedCallback(callback);
+            _backCallback = null;
+        }
+        _nativeCapturePermission?.TrySetCanceled(); _nativeCapturePermission = null;
+        _notificationPermission?.TrySetCanceled(); _notificationPermission = null;
+        _localNetworkPermission?.TrySetCanceled(); _localNetworkPermission = null;
         _projectionPermission?.TrySetCanceled();
         _projectionPermission = null;
         _watchSelection?.TrySetResult(null);
@@ -187,15 +445,26 @@ public class MainActivity : Activity
         _diskSelection?.TrySetResult(null);
         _diskSelection = null;
         QuicNet.Video.NativeVideoRuntime.Instance.Detach();
-        _chromeClient?.CancelPendingOperations();
-        _webView?.Destroy();
+        DestroyWebView();
         base.OnDestroy();
+    }
+
+    protected override void OnStart()
+    {
+        base.OnStart();
+        _visible = true;
+        _recoveredRenderer = false;
+        Interlocked.Increment(ref _visibleActivityCount);
+        VisibilityChanged?.Invoke();
     }
 
     protected override void OnStop()
     {
         base.OnStop();
-        if (!IsChangingConfigurations && !_startupPermissionsPending && _projectionPermission == null && _cameraPermission == null && _watchSelection == null && _diskSelection == null && !AndroidWatchFilePicker.IsImporting && !AndroidScreenCaptureService.IsCapturing && _chromeClient?.HasPendingOperation != true && !AndroidAppPlatform.Preferences(this).RunInBackground)
+        _visible = false;
+        Interlocked.Decrement(ref _visibleActivityCount);
+        VisibilityChanged?.Invoke();
+        if (!IsChangingConfigurations && _notificationPermission == null && _localNetworkPermission == null && _projectionPermission == null && _nativeCapturePermission == null && _watchSelection == null && _diskSelection == null && !AndroidWatchFilePicker.IsImporting && !AndroidScreenCaptureService.IsCapturing && _chromeClient?.HasPendingOperation != true && !AndroidAppPlatform.Preferences(this).RunInBackground)
             StopService(new Android.Content.Intent(this, typeof(AndroidConnectionService)));
     }
 
@@ -203,34 +472,76 @@ public class MainActivity : Activity
     {
         base.OnNewIntent(intent);
         Intent = intent;
-        OpenNotification(intent);
+        string destination = _webRoute = NotificationRoute(intent);
+        if (_webView is not { } webView || !IsWebUiUrl(webView.Url))
+        {
+            if (Foreground == this) OpenWebUi();
+            return;
+        }
+        // Keep the existing chat state and unread counters when a notification opens the running app.
+        string route = System.Text.Json.JsonEncodedText.Encode(destination).ToString();
+        webView.EvaluateJavascript($"Boolean(document.readyState !== 'loading' && window.QP?.navigate && (QP.navigate(\"{route}\"), true))",
+            new WebBackResult(navigated =>
+            {
+                if (!navigated && webView == _webView && destination == _webRoute) LoadWebRoute();
+            }));
     }
-    private void OpenNotification(Android.Content.Intent? intent)
+    private static string NotificationRoute(Android.Content.Intent? intent)
     {
         string route = intent?.GetStringExtra("quicnetRoute") ?? "/";
         if (!route.StartsWith('/') || route.StartsWith("//") || route.Contains('\\')) route = "/";
-        _webView?.LoadUrl(AndroidConnectionService.Url.TrimEnd('/') + route);
+        return route;
     }
 
     protected override void OnResume()
     {
         base.OnResume();
         Foreground = this;
+        LocalNetworkPermissionChanged?.Invoke();
         QuicNet.WebUi.WebUiServer.Instance?.Updates?.ResetInstallAttempt();
         AndroidAutoUpdate.Resume(this);
-        bool reconnect = !AndroidConnectionService.Running;
-        StartNodeService();
-        if (reconnect && _webView != null) _webView.PostDelayed(() => _webView.Reload(), 400);
+        AndroidConnectionService.WebUiChanged += OnWebUiChanged;
+        if (_webView == null || !IsWebUiUrl(_webView.Url)) OpenWebUi();
+        else StartNodeService();
+    }
+
+    public override void OnWindowFocusChanged(bool hasFocus)
+    {
+        base.OnWindowFocusChanged(hasFocus);
+        if (hasFocus && Foreground == this)
+            _webView?.EvaluateJavascript("window.QP?.emit('notification_presence_refresh')", null);
     }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 1) _startupPermissionsPending = false;
-        if (requestCode == 77) {
-            var camera = _cameraPermission; _cameraPermission = null;
-            if (CheckSelfPermission(Android.Manifest.Permission.Camera) == Permission.Granted) camera?.TrySetResult();
-            else camera?.TrySetException(new UnauthorizedAccessException("Permiso de cámara denegado."));
+        if (requestCode == LocalNetworkPermissionRequest)
+        {
+            if (grantResults.Length > 0)
+                GetPreferences(FileCreationMode.Private)?.Edit()?.PutBoolean("localNetworkPermissionRequested", true)?.Apply();
+            var request = _localNetworkPermission;
+            _localNetworkPermission = null;
+            LocalNetworkPermissionChanged?.Invoke();
+            request?.TrySetResult();
+            _chromeClient?.ProcessPermissionQueue();
+            return;
+        }
+        if (requestCode == NotificationPermissionRequest)
+        {
+            if (grantResults.Length > 0)
+                GetPreferences(FileCreationMode.Private)?.Edit()?.PutBoolean("notificationPermissionRequested", true)?.Apply();
+            var notification = _notificationPermission;
+            _notificationPermission = null;
+            notification?.TrySetResult();
+            _chromeClient?.ProcessPermissionQueue();
+            return;
+        }
+        if (requestCode == NativeCapturePermissionRequest)
+        {
+            var capturePermission = _nativeCapturePermission;
+            _nativeCapturePermission = null;
+            capturePermission?.TrySetResult(grantResults is [Permission.Granted]);
+            _chromeClient?.ProcessPermissionQueue();
         }
         StartNodeService();
         _chromeClient?.CompletePermissionRequest(requestCode);
@@ -255,7 +566,7 @@ public class MainActivity : Activity
         {
             var completion = _projectionPermission; _projectionPermission = null;
             if (resultCode == Result.Ok && data != null) completion?.TrySetResult(data);
-            else completion?.TrySetCanceled();
+            else completion?.TrySetException(new UnauthorizedAccessException("Se ha rechazado la captura de pantalla en Android."));
         }
         _chromeClient?.CompleteFileSelection(requestCode, resultCode, data);
     }
@@ -284,53 +595,59 @@ public class MainActivity : Activity
         ushort port, [MarshalAs(UnmanagedType.LPUTF8Str)] string fingerprint,
         [Out] byte[] output, uint outputCapacity);
 
-    private sealed class MobileChromeClient(MainActivity activity, string localUrl) : WebChromeClient
+    private sealed class MobileChromeClient(MainActivity activity, SystemInsetLayout content) : WebChromeClient
     {
-        private Dialog? _fullscreenDialog;
-        private SystemInsetLayout? _fullscreenContent;
+        private Android.Views.View? _fullscreenView;
         private ICustomViewCallback? _fullscreenCallback;
+        private FullscreenBackCallback? _fullscreenBack;
+        private int _barsToRestore;
+        private int _previousBarsBehavior;
+        private Android.Views.SystemUiFlags _previousUiFlags;
 
         public override void OnShowCustomView(Android.Views.View? view, ICustomViewCallback? callback)
         {
-            if (view == null || callback == null || _fullscreenDialog != null || activity.IsFinishing || activity.IsDestroyed)
+            var window = activity.Window;
+            if (view == null || callback == null || _fullscreenView != null || window == null || activity.IsFinishing || activity.IsDestroyed)
             {
                 callback?.OnCustomViewHidden();
                 return;
             }
-            // A separate window leaves the activity's normal system-bar and inset
-            // configuration intact when fullscreen closes or the device rotates.
-            var dialog = new Dialog(activity, Android.Resource.Style.ThemeBlackNoTitleBarFullScreen);
-            var content = new SystemInsetLayout(activity);
-            content.SetBackgroundColor(Android.Graphics.Color.Black);
-            content.AddView(view, new FrameLayout.LayoutParams(
-                Android.Views.ViewGroup.LayoutParams.MatchParent, Android.Views.ViewGroup.LayoutParams.MatchParent));
-            _fullscreenDialog = dialog;
-            _fullscreenContent = content;
+            // Keep the fullscreen WebView content in the activity, between the
+            // original WebView and the native video textures that share its coordinates.
+            _fullscreenView = view;
             _fullscreenCallback = callback;
-            dialog.SetContentView(content);
-            dialog.CancelEvent += (_, _) => HideFullscreen(); // Includes Android's Back gesture.
             try
             {
-                dialog.Show();
-                var window = dialog.Window!;
-                window.SetLayout(Android.Views.ViewGroup.LayoutParams.MatchParent, Android.Views.ViewGroup.LayoutParams.MatchParent);
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 {
-                    if (!OperatingSystem.IsAndroidVersionAtLeast(35)) window.SetDecorFitsSystemWindows(false);
                     if (window.InsetsController is { } controller)
                     {
+                        var insets = content.RootWindowInsets;
+                        int status = Android.Views.WindowInsets.Type.StatusBars();
+                        int navigation = Android.Views.WindowInsets.Type.NavigationBars();
+                        _barsToRestore = (insets?.IsVisible(status) != false ? status : 0) |
+                            (insets?.IsVisible(navigation) != false ? navigation : 0);
+                        _previousBarsBehavior = controller.SystemBarsBehavior;
                         controller.SystemBarsBehavior = 2; // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        controller.Hide(Android.Views.WindowInsets.Type.SystemBars());
+                        controller.Hide(status | navigation);
                     }
                 }
                 else
                 {
 #pragma warning disable CA1422
+                    _previousUiFlags = window.DecorView.SystemUiFlags;
                     window.DecorView.SystemUiFlags =
-                        Android.Views.SystemUiFlags.Fullscreen | Android.Views.SystemUiFlags.HideNavigation |
+                        _previousUiFlags | Android.Views.SystemUiFlags.Fullscreen | Android.Views.SystemUiFlags.HideNavigation |
                         Android.Views.SystemUiFlags.ImmersiveSticky | Android.Views.SystemUiFlags.LayoutFullscreen |
                         Android.Views.SystemUiFlags.LayoutHideNavigation | Android.Views.SystemUiFlags.LayoutStable;
 #pragma warning restore CA1422
+                }
+                content.AddView(view, 1, new FrameLayout.LayoutParams(
+                    Android.Views.ViewGroup.LayoutParams.MatchParent, Android.Views.ViewGroup.LayoutParams.MatchParent));
+                if (OperatingSystem.IsAndroidVersionAtLeast(33) && activity.OnBackInvokedDispatcher is { } dispatcher)
+                {
+                    _fullscreenBack = new FullscreenBackCallback(this);
+                    dispatcher.RegisterOnBackInvokedCallback(Android.Window.IOnBackInvokedDispatcher.PriorityDefault, _fullscreenBack);
                 }
                 content.RequestApplyInsets();
             }
@@ -341,15 +658,41 @@ public class MainActivity : Activity
 
         public bool HideFullscreen()
         {
-            if (_fullscreenDialog == null) return false;
-            var dialog = _fullscreenDialog;
+            if (_fullscreenView is not { } view) return false;
             var callback = _fullscreenCallback;
-            _fullscreenDialog = null; _fullscreenCallback = null;
-            _fullscreenContent?.RemoveAllViews(); _fullscreenContent = null;
-            dialog.Dismiss();
-            dialog.Dispose();
+            _fullscreenView = null; _fullscreenCallback = null;
+            if (OperatingSystem.IsAndroidVersionAtLeast(33) && _fullscreenBack is { } back)
+            {
+                activity.OnBackInvokedDispatcher?.UnregisterOnBackInvokedCallback(back);
+                _fullscreenBack = null;
+                back.Dispose();
+            }
+            content.RemoveView(view);
+            if (activity.Window is { } window)
+            {
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    if (window.InsetsController is { } controller)
+                    {
+                        controller.SystemBarsBehavior = _previousBarsBehavior;
+                        if (_barsToRestore != 0) controller.Show(_barsToRestore);
+                    }
+                }
+                else
+                {
+#pragma warning disable CA1422
+                    window.DecorView.SystemUiFlags = _previousUiFlags;
+#pragma warning restore CA1422
+                }
+            }
+            content.RequestApplyInsets();
             callback?.OnCustomViewHidden();
             return true;
+        }
+
+        private sealed class FullscreenBackCallback(MobileChromeClient client) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+        {
+            public void OnBackInvoked() => client.HideFullscreen();
         }
 
         private IValueCallback? _fileCallback;
@@ -358,7 +701,7 @@ public class MainActivity : Activity
         {
             CancelFileSelection();
             if (filePathCallback == null) return false;
-            if (!Uri.TryCreate(webView?.Url, UriKind.Absolute, out var current) || current.GetLeftPart(UriPartial.Authority) != new Uri(localUrl).GetLeftPart(UriPartial.Authority)) return false;
+            if (webView != activity._webView || !activity.IsWebUiUrl(webView?.Url)) return false;
             _fileCallback = filePathCallback;
             try
             {
@@ -406,15 +749,16 @@ public class MainActivity : Activity
         private bool _closing;
         private const int MediaPermissionRequest = 42;
         public bool HasPendingOperation => _fileCallback != null || _pending != null || _runtimePermissionPending ||
-            _permissionQueue.Count > 0 || activity._startupPermissionsPending;
+            _permissionQueue.Count > 0;
         public override void OnPermissionRequest(PermissionRequest? request)
         {
             if (request is null) return;
             activity.RunOnUiThread(() =>
             {
-                string origin = request.Origin?.ToString() ?? "";
-                string expected = new Uri(localUrl).GetLeftPart(UriPartial.Authority);
-                if (_closing || activity.IsFinishing || activity.IsDestroyed || origin.TrimEnd('/') != expected ||
+                string? origin = request.Origin?.ToString();
+                if (_closing || activity.IsFinishing || activity.IsDestroyed ||
+                    activity._loadedWebOrigin is not { } expected || !ReferenceEquals(expected, AndroidConnectionService.WebUiOrigin) ||
+                    origin?.TrimEnd('/') != expected.GetLeftPart(UriPartial.Authority) ||
                     request.GetResources() is not { Length: > 0 } resources ||
                     resources.Any(resource => resource != PermissionRequest.ResourceAudioCapture && resource != PermissionRequest.ResourceVideoCapture))
                 {
@@ -427,12 +771,13 @@ public class MainActivity : Activity
             });
         }
 
-        private void ProcessPermissionQueue()
+        internal void ProcessPermissionQueue()
         {
             // Android's result code belongs to the one system dialog in flight.
             // Never replace its WebView request with a later camera/audio request.
             if (_closing) return;
-            while (!_closing && _pending == null && !_runtimePermissionPending && !activity._startupPermissionsPending &&
+            while (!_closing && _pending == null && !_runtimePermissionPending && activity._notificationPermission == null && activity._localNetworkPermission == null &&
+                activity._nativeCapturePermission == null &&
                 _permissionQueue.TryDequeue(out var next))
             {
                 if (activity.IsFinishing || activity.IsDestroyed) { next.Request.Deny(); continue; }
@@ -475,9 +820,7 @@ public class MainActivity : Activity
                 _runtimePermissionPending = false;
                 ResolvePermissionRequest();
             }
-            else if (code == 1 && activity.CheckSelfPermission(Android.Manifest.Permission.RecordAudio) != Permission.Granted)
-                _deniedPermissions.Add(Android.Manifest.Permission.RecordAudio);
-            if (code == MediaPermissionRequest || code == 1) ProcessPermissionQueue();
+            if (code == MediaPermissionRequest) ProcessPermissionQueue();
         }
 
         private void ResolvePermissionRequest()

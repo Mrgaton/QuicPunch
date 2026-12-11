@@ -13,16 +13,15 @@
     <h1>Aviso de privacidad</h1>
     <section>
       <h2>Informes automáticos de errores</h2>
-      <p>Si los activas, QuicNet puede enviar la versión, la plataforma y un resumen técnico para diagnosticar fallos. El envío usa HTTPS directo y se suspende en Solo Tor. Puedes retirar tu autorización en <strong>Ajustes → Privacidad</strong>. Al hacerlo, se descartan los informes que quedan en el dispositivo.</p>
+      <p>Si los activas, QuicNet puede enviar la versión, la plataforma y, en los fallos de interfaz, la página, el mensaje y la traza del error. Se ocultan datos sensibles reconocibles. El envío usa HTTPS directo y se suspende en Solo Tor. Puedes retirar tu autorización en <strong>Ajustes → Privacidad</strong>. Al hacerlo, se descartan los informes que quedan en el dispositivo.</p>
     </section>
     <section>
       <h2>Comentarios</h2>
-      <p>Cuando pulsas <strong>Enviar comentario</strong>, QuicNet envía por HTTPS directo el texto que escribiste, la versión, la plataforma y el estado de actualización. Puedes enviarlos aunque hayas desactivado los informes automáticos.</p>
+      <p>Cuando pulsas <strong>Enviar comentario</strong>, QuicNet envía por HTTPS el texto que escribiste, la versión, la plataforma y el estado de actualización. Si tienes Tor activado, el envío pasa por Tor y solo se puede completar cuando esté disponible. Puedes enviar comentarios aunque hayas desactivado los informes automáticos.</p>
     </section>
     <section>
       <h2>Destino y conservación</h2>
-      <p data-privacy-destination>Consultando el destino de esta instalación…</p>
-      <p>El destino predeterminado es CoreServer. Recibe la dirección IP de la conexión HTTPS y pone los informes y comentarios en una cola en memoria para reenviarlos a Discord. Pueden leer las copias quienes tengan acceso a los canales de destino.</p>
+      <p>El destino predeterminado es CoreServer. Recibe la dirección IP de la conexión HTTPS, que en los envíos por Tor corresponde al nodo de salida. Pone los informes y comentarios en una cola en memoria para reenviarlos a Discord. Pueden leer las copias quienes tengan acceso a los canales de destino.</p>
       <p>El código de CoreServer no programa el borrado de las copias en Discord. Su plazo de conservación está pendiente de confirmación. Un servidor personalizado puede aplicar otra política.</p>
     </section>
     <section>

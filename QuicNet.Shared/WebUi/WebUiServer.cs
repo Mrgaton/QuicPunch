@@ -22,9 +22,11 @@ public sealed class WebUiServer
     private readonly QuicPunch.QuicPunch? _qcc;
     private readonly ChatHandler? _chatHandler;
     private readonly IVirtualLanHandler? _lanHandler;
+    private readonly bool _temporary;
     private readonly VoiceCallHandler? _voiceHandler;
     private readonly SpeedTestHandler? _speedTestHandler;
     private readonly AppPreferencesStore? _preferences;
+    private readonly OnboardingApiModule? _onboarding;
     private readonly CancellationTokenSource _cts;
     private readonly SemaphoreSlim _requestSlots = new(WebUiContext.MaxConcurrentHttpRequests, WebUiContext.MaxConcurrentHttpRequests);
     private readonly SemaphoreSlim _webSocketSlots = new(WebUiContext.MaxConcurrentWebSocketRequests, WebUiContext.MaxConcurrentWebSocketRequests);
@@ -34,12 +36,17 @@ public sealed class WebUiServer
     private readonly ChatApiModule? _chatModule;
     private readonly VoiceApiModule? _voiceModule;
     private readonly LanApiModule? _lanModule;
+    internal void SetVpnZones(QuicNet.Vpn.VpnZoneWorkspace zones)
+    {
+        if (_lanModule != null) _lanModule.Zones = zones;
+    }
     private readonly SpeedTestApiModule? _speedTestModule;
     private readonly PeerApiModule? _peerModule;
     private readonly StatusApiModule? _statusModule;
     private readonly QuicNet.Networking.LocalIpGeolocation? _geolocation;
     private readonly AppSettingsApiModule? _appSettingsModule;
     private readonly QuicNet.Presence.UserPresenceService? _presence;
+    private readonly QuicNet.Notifications.ContactReviewNotifier? _contactReviews;
     internal QuicNet.Notifications.AppNotificationService? Notifications { get; }
     public QuicNet.Notifications.IAppPlatform? AppPlatform { get => Notifications?.Platform; set { if (Notifications != null) Notifications.Platform = value; } }
     public IChatFileOpener? ChatFiles
@@ -48,13 +55,27 @@ public sealed class WebUiServer
         set { if (_chatModule != null) _chatModule.FileOpener = value; }
     }
     internal QuicNet.Video.IPlatformScreenCapture? PlatformScreenCapture { get; set; }
+    internal Func<Task<string?>>? FfmpegExecutablePicker { get; set; }
+    internal CancellationToken Lifetime => _cts.Token;
+    private sealed record UpdateStartup(string Token, Action Confirm);
+    private UpdateStartup? _updateStartup;
+
+    internal void ArmUpdateStartup(Action confirm)
+    {
+        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        Volatile.Write(ref _updateStartup, new(token, confirm));
+    }
     private readonly LocalProfileApiModule? _profileModule;
     private readonly WatchWebServer? _watchWeb;
     private readonly VirtualDiskApiModule? _diskModule;
     public QuicNet.VirtualDisk.IVirtualDiskDocuments? DiskDocuments
     {
         get => _diskModule?.Service.Documents;
-        set { if (_diskModule != null) _diskModule.Service.Documents = value; }
+        set
+        {
+            if (_diskModule != null) _diskModule.Service.Documents = value;
+            if (_chatModule != null) _chatModule.PhotoDocuments = value;
+        }
     }
 
     private HttpListener? _listener;
@@ -78,9 +99,10 @@ public sealed class WebUiServer
     private void ConfigureUpdateSocket()
     {
         _hub.GetUpdateSnapshot = () => Updates?.Status;
-        _hub.ExecuteCommand = (command, data) => UpdatesApiModule.ExecuteAsync(Updates, command, data);
+        _hub.ExecuteCommand = (command, data) => UpdatesApiModule.ExecuteAsync(Updates, _voiceHandler, command, data);
     }
     public string Url => $"http://127.0.0.1:{_port}/";
+    public string? ListeningUrl => _listener is { IsListening: true } ? Url : null;
 
     public static ConcurrentQueue<string> EventLogs { get; } = new();
     public static ConcurrentQueue<UserNotification> UserNotifications { get; } = new();
@@ -90,7 +112,8 @@ public sealed class WebUiServer
     public static ConcurrentQueue<ClipboardItem> ClipboardItems => _instance?._peerModule?.ClipboardItems ?? _emptyClipboardItems;
     public static ConcurrentDictionary<Guid, PendingPetitionItem> PendingPetitions => _instance?._peerModule?.PendingPetitions ?? _emptyPetitions;
     public static ConcurrentDictionary<(Guid PeerId, Guid ProtocolId), Guid> InFlightConnections => _instance?._peerModule?.InFlightConnections ?? _emptyInFlight;
-    internal static void CancelPendingConnection(Guid peerId, Guid protocolId) => _instance?._peerModule?.CancelPendingConnection(peerId, protocolId);
+    internal static bool CancelPendingConnection(Guid peerId, Guid protocolId, Guid? expectedAttempt = null) =>
+        _instance?._peerModule?.CancelPendingConnection(peerId, protocolId, expectedAttempt) == true;
 
     private static readonly ConcurrentQueue<ChatMessage> _emptyChatMessages = new();
     private static readonly ConcurrentQueue<(string PeerId, string SignalType)> _emptyCallSignals = new();
@@ -101,9 +124,10 @@ public sealed class WebUiServer
     public record ChatMessage(string PeerId, string MsgId, string Sender, string Message, DateTime Timestamp, bool IsMe, bool IsConfirmed, DateTime? ExpiresAtUtc = null)
     {
         public string DeliveryState { get; init; } = "sent";
+        public bool IsRead { get; init; }
     }
     public record ClipboardItem(string PeerId, string PeerName, string Text, DateTime Timestamp, bool IsMe);
-    public record PendingPetitionItem(Guid RequestId, Guid ProtocolId, string ProtocolName, string PeerName, Guid PeerId, TaskCompletionSource<HandshakeDecision> Tcs);
+    public record PendingPetitionItem(Guid RequestId, Guid ProtocolId, string ProtocolName, string PeerName, Guid PeerId, TaskCompletionSource<HandshakeDecision> Tcs, bool Notify = true);
     public record UserNotification(string Id, string Type, string Message, DateTime Timestamp);
 
     public static void AddNotification(string type, string message)
@@ -112,7 +136,8 @@ public sealed class WebUiServer
         UserNotifications.Enqueue(notification);
         while (UserNotifications.Count > 60) UserNotifications.TryDequeue(out _);
         _instance?._hub.Broadcast("notification", notification);
-        _instance?.Notifications?.Publish("system", "QuicNet", message);
+        if (!string.Equals(type, "error", StringComparison.OrdinalIgnoreCase))
+            _instance?.Notifications?.Publish("system", "QuicNet", message);
     }
 
     public static void LogEvent(string message)
@@ -120,7 +145,6 @@ public sealed class WebUiServer
         string entry = $"[{DateTime.Now:HH:mm:ss}] {message}";
         EventLogs.Enqueue(entry);
         while (EventLogs.Count > 150) EventLogs.TryDequeue(out _);
-        _instance?._hub.Broadcast("log_event", new global::QuicNet.Serialization.WebUiServerMessage1(entry));
     }
 
     public static void ClearPeerPetitions(Guid peerId, Guid? protocolId = null) => _instance?._peerModule?.ClearPeerPetitions(peerId, protocolId);
@@ -137,7 +161,9 @@ public sealed class WebUiServer
         CancellationTokenSource cts,
         WatchWebServer? watchWeb = null,
         int port = 5000,
-        NodeCapabilities? capabilities = null)
+        NodeCapabilities? capabilities = null,
+        Func<AppPreferences, Task>? startAfterOnboarding = null,
+        bool temporary = false)
     {
         _qcc = qcc;
         _chatHandler = chatHandler;
@@ -149,16 +175,27 @@ public sealed class WebUiServer
         _cts = cts;
         _watchWeb = watchWeb;
         _port = port;
+        _temporary = temporary;
         Capabilities = capabilities ?? NodeCapabilities.CreateDesktop(lanHandler != null);
-        _diskModule = new(qcc, cts.Token);
-        cts.Token.Register(_diskModule.Dispose);
+        if (temporary)
+        {
+            Capabilities.Vpn = new(false, "No disponible en una sesión temporal");
+            Capabilities.Watch = new(false, "No disponible en una sesión temporal");
+        }
+        else
+        {
+            _diskModule = new(qcc, cts.Token);
+            cts.Token.Register(_diskModule.Dispose);
+        }
 
         _hub = new WebUiWebSocketHub(_cts, shutdownWhenNoClients: Capabilities.Platform != "android");
-        _hub.KeepRunning = () => _preferences.Snapshot().RunInBackground;
+        _hub.KeepRunning = () => !temporary && _preferences.Snapshot().RunInBackground;
         Notifications = new(_preferences, notice => _hub.Broadcast("app_notice", notice));
-        _diskModule.Service.FileReceived += receipt => Notifications.Publish("files", "Archivo recibido",
-            Path.GetFileName(receipt.Path), "/virtual-disk.html?share=" + receipt.ShareId,
-            Convert.ToHexString(Convert.FromBase64String(receipt.Actor)));
+        _contactReviews = new(qcc, preferences, Notifications, () => ScheduleStatusBroadcast(), cts.Token);
+        if (_diskModule != null)
+            _diskModule.Service.FileReceived += receipt => Notifications.Publish("files", "Archivo recibido",
+                Path.GetFileName(receipt.Path), "/virtual-disk.html?share=" + receipt.ShareId,
+                Convert.ToHexString(Convert.FromBase64String(receipt.Actor)));
         _presence = new(qcc, preferences, () => Notifications.Platform, cts.Token);
         _appSettingsModule = new(_preferences, Notifications, _presence);
         _instance = this;
@@ -168,39 +205,65 @@ public sealed class WebUiServer
                 Notifications.Publish("calls", peer.Name ?? "Llamada", "Llamada entrante", "/call.html", Convert.ToHexString(peer.CertHash),
                     playSound: true);
         };
-        _chatModule = new ChatApiModule(_qcc, _chatHandler, _hub);
+        _chatModule = new ChatApiModule(_qcc, _chatHandler, _hub,
+            downloadsPath: temporary ? Path.Combine(qcc.NodeAppDataPath, "downloads") : null);
         _voiceModule = new VoiceApiModule(_voiceHandler, _hub);
         _lanModule = new LanApiModule(_qcc, _lanHandler, _preferences);
         _speedTestModule = new SpeedTestApiModule(_qcc, _speedTestHandler, _hub, _cts);
         _peerModule = new PeerApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
+        Func<AppPreferences, Task>? startNode = null;
+        if (startAfterOnboarding != null)
+        {
+            startNode = async selected =>
+            {
+                await startAfterOnboarding(selected).ConfigureAwait(false);
+                ObservePeerStore();
+                _ = RestoreTorAsync();
+            };
+        }
+        _onboarding = new(preferences, () => Notifications.Platform, startNode, _peerModule.SetDiscoveryAsync,
+            qcc.TorCurrentPeer.Name ?? "");
         _geolocation = new();
-        _statusModule = new StatusApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule.Avatars, _geolocation, _presence);
+        _statusModule = new StatusApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _geolocation, _presence, Notifications, _contactReviews);
 
         _hub.GetStatusSnapshot = () => _statusModule.GetStatusObject();
         ConfigureUpdateSocket();
 
-        _qcc.OnPeerAvailable += peer =>
-        {
-            BroadcastStatusUpdate();
-            if (!_qcc.IsTrustedPeer(peer) && !_preferences.Snapshot().ReviewedUntrustedPeers.Contains(Convert.ToBase64String(peer.CertHash)))
-                Notifications.Publish("system", "Contacto por revisar", peer.Name ?? "Nuevo dispositivo", "/", Convert.ToHexString(peer.CertHash), "peer:" + peer.Id);
-        };
+        _qcc.OnPeerAvailable += _ => BroadcastStatusUpdate();
         _qcc.OnPeerDisconnected += _ => BroadcastStatusUpdate();
+        _qcc.RouterPortMappingsChanged += () => BroadcastStatusUpdate();
         _qcc.Discovery.PeerDiscovered += (_, _) => BroadcastStatusUpdate();
         _qcc.Discovery.PeerUpdated += (_, _) => BroadcastStatusUpdate();
         if (_qcc.NatCoordinator != null)
         {
             _qcc.NatCoordinator.MappingChanged += (_, _) => { BroadcastStatusUpdate(); };
         }
-        if (_qcc.PeerStore != null)
-        {
-            _qcc.PeerStore.PeerAdded += (_, _) => BroadcastStatusUpdate();
-            _qcc.PeerStore.PeerModified += (_, _) => BroadcastStatusUpdate();
-            _qcc.PeerStore.PeerRemoved += (_, _) => BroadcastStatusUpdate();
-        }
+        ObservePeerStore();
         if (_lanHandler != null)
         {
             _lanHandler.StateChanged += () => BroadcastStatusUpdate();
+        }
+    }
+
+    internal void ObservePeerStore()
+    {
+        if (_qcc?.PeerStore is not { } store) return;
+        store.PeerAdded += (_, _) => BroadcastStatusUpdate();
+        store.PeerModified += (_, _) => BroadcastStatusUpdate();
+        store.PeerRemoved += (_, _) => BroadcastStatusUpdate();
+    }
+
+    internal Task RecoverTorAsync() => _peerModule?.RecoverTorAsync() ?? Task.CompletedTask;
+
+    internal async Task RestoreTorAsync()
+    {
+        if (_peerModule == null || _preferences?.Snapshot().TorEnabled != true) return;
+        try { await _peerModule.RestoreTorAsync().ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Diagnostics.CoreErrorReporter.Report("Inicio automático de Tor", ex);
+            LogEvent($"[TOR] Automatic startup failed: {ex.Message}");
         }
     }
 
@@ -269,13 +332,17 @@ public sealed class WebUiServer
     {
         try { _listener?.Stop(); } catch { }
         try { _listener?.Close(); } catch { }
+        _profileModule?.Dispose();
         _chatModule?.Dispose();
+        _voiceModule?.Dispose();
         _diskModule?.Dispose();
         _geolocation?.Dispose();
+        _contactReviews?.Dispose();
         Notifications?.Dispose();
         _presence?.Dispose();
         Updates = null;
         _ = _hub.DisposeAsync();
+        Interlocked.CompareExchange(ref _instance, null, this);
     }
 
     private async Task ListenLoopAsync(CancellationToken stopToken)
@@ -310,7 +377,11 @@ public sealed class WebUiServer
             }
             catch (ObjectDisposedException) { break; }
             catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { LogEvent($"[HTTP] {ex.Message}"); }
+            catch (Exception ex)
+            {
+                Diagnostics.CoreErrorReporter.Report("Servidor HTTP local", ex);
+                LogEvent($"[HTTP] {ex.Message}");
+            }
         }
     }
 
@@ -328,6 +399,26 @@ public sealed class WebUiServer
             if (!IsAllowedOrigin(req))
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Cross-origin requests are not allowed."), 403).ConfigureAwait(false);
+                return;
+            }
+
+            bool onboardingRequired = _onboarding?.Required == true;
+            bool onboardingPage = path == "/onboarding.html";
+            bool privacyPage = path == "/privacy.html";
+            bool peerRoute = path == "/watch" || path.StartsWith("/watch/", StringComparison.Ordinal) ||
+                path.StartsWith("/virtual-disk-dav/", StringComparison.Ordinal);
+            if (req.HttpMethod == "GET" && ((onboardingPage && !onboardingRequired &&
+                    (_onboarding == null || (!_onboarding.PrivacyPending && req.QueryString["privacy"] != "embedded"))) ||
+                (onboardingRequired && !onboardingPage && !privacyPage && (path == "/" || path.EndsWith(".html") || peerRoute) && !req.IsWebSocketRequest)))
+            {
+                resp.Redirect(onboardingRequired ? "/onboarding.html" : "/");
+                return;
+            }
+            if (onboardingRequired && (peerRoute || req.IsWebSocketRequest ||
+                (path.StartsWith("/api/", StringComparison.Ordinal) && path is not ("/api/onboarding" or "/api/updates/startup-ready" or "/api/client-closing" or "/api/shutdown"))))
+            {
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false,
+                    "Completa la configuración inicial de QuicNet."), 409).ConfigureAwait(false);
                 return;
             }
 
@@ -422,6 +513,34 @@ public sealed class WebUiServer
                 }
             }
 
+            if (path == "/api/onboarding" && _onboarding != null)
+            {
+                await _onboarding.HandleAsync(req, resp).ConfigureAwait(false);
+                return;
+            }
+
+            if (path == "/api/updates/startup-ready" && req.HttpMethod == "POST")
+            {
+                if (!req.IsLocal || Volatile.Read(ref _updateStartup) is not { } startup ||
+                    !string.Equals(req.Headers["X-QuicNet-Update"], startup.Token, StringComparison.Ordinal) ||
+                    Interlocked.CompareExchange(ref _updateStartup, null, startup) != startup)
+                {
+                    resp.StatusCode = 404;
+                    return;
+                }
+                startup.Confirm();
+                resp.StatusCode = 204;
+                return;
+            }
+
+            if (path == FeedbackApiModule.Path)
+            {
+                bool useTor = _preferences?.Snapshot().TorEnabled == true;
+                var proxy = useTor && _qcc?.IsTorStarted == true ? _qcc.GetTorSocksProxy() : null;
+                await FeedbackApiModule.HandleAsync(req, resp, Updates?.Status, useTor, proxy, _cts.Token).ConfigureAwait(false);
+                return;
+            }
+
             // Probe handlers can initiate network activity, so they must run only
             // after the same CSRF and body-size checks as the other API writes.
             if ((path == "/api/probe/ping" || path == "/api/mobile/ping") && req.HttpMethod == "POST")
@@ -438,6 +557,14 @@ public sealed class WebUiServer
             }
 
             if (await TryServeStaticAsync(path, resp).ConfigureAwait(false)) return;
+
+            if (_temporary && req.HttpMethod == "POST" &&
+                path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install" or "/api/chat/open-file")
+            {
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(
+                    false, "Esta acción no está disponible en una sesión temporal."), 403).ConfigureAwait(false);
+                return;
+            }
 
             if (await UpdatesApiModule.HandleAsync(Updates, path, req, resp).ConfigureAwait(false)) return;
             if (_appSettingsModule != null && await _appSettingsModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
@@ -459,18 +586,23 @@ public sealed class WebUiServer
 
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Not found."), 404).ConfigureAwait(false);
         }
+        catch (HttpListenerException)
+        {
+            AbortHttpResponse(resp);
+        }
         catch (InvalidDataException ex)
         {
-            if (resp.OutputStream.CanWrite) await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, ex.Message), 400).ConfigureAwait(false);
+            await WriteHttpErrorAsync(resp, ex.Message, 400).ConfigureAwait(false);
         }
         catch (JsonException ex)
         {
-            if (resp.OutputStream.CanWrite) await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, $"Invalid JSON: {ex.Message}"), 400).ConfigureAwait(false);
+            await WriteHttpErrorAsync(resp, $"Invalid JSON: {ex.Message}", 400).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            Diagnostics.CoreErrorReporter.Report("Petición HTTP local", ex);
             LogEvent($"[HTTP] {ex.Message}");
-            if (resp.OutputStream.CanWrite) await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, ex.Message), 500).ConfigureAwait(false);
+            await WriteHttpErrorAsync(resp, ex.Message, 500).ConfigureAwait(false);
         }
         finally
         {
@@ -479,6 +611,25 @@ public sealed class WebUiServer
                 try { resp.Close(); } catch { }
             }
         }
+    }
+
+    internal static async Task WriteHttpErrorAsync(HttpListenerResponse response, string message, int statusCode)
+    {
+        try
+        {
+            await WebUiContext.WriteJsonAsync(response,
+                new global::QuicNet.Serialization.WebUiServerMessage2(false, message), statusCode).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpListenerException or IOException or InvalidOperationException)
+        {
+            // CanWrite remains true after headers are sent, including after a failed socket write.
+            AbortHttpResponse(response);
+        }
+    }
+
+    internal static void AbortHttpResponse(HttpListenerResponse response)
+    {
+        try { response.Abort(); } catch { }
     }
 
     private object GetFallbackStatusObject()
@@ -663,6 +814,11 @@ public sealed class WebUiServer
     {
         string token = JsonSerializer.Serialize(_csrfToken,global::QuicNet.WebUi.WebUiContext.JsonOptions);
         string caps = JsonSerializer.Serialize(Capabilities.ToResponseObject(), global::QuicNet.WebUi.WebUiContext.JsonOptionsFor(new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        string startup = Volatile.Read(ref _updateStartup) is { } update
+            ? "const updateStartup=" + JsonSerializer.Serialize(update.Token, WebUiContext.JsonOptions) + ";" +
+              "window.__qp_confirmUpdateStartup=async()=>{const response=await fetch('/api/updates/startup-ready',{method:'POST',headers:{'X-QuicNet-Update':updateStartup}});" +
+              "if(!response.ok)throw Error('No se pudo confirmar el inicio de QuicNet.');delete window.__qp_confirmUpdateStartup;};"
+            : "";
         string script = "<script>(()=>{const csrf=" + token + ";const caps=" + caps + ";window.__qp_csrf=csrf;window.__qp_capabilities=caps;" +
             "const isAnd=caps.platform==='android'||/Android/i.test(navigator.userAgent);" +
             "document.documentElement.classList.add(isAnd?'platform-android':'platform-desktop');" +
@@ -671,7 +827,7 @@ public sealed class WebUiServer
             "window.fetch=(input,init={})=>{const u=new URL(typeof input==='string'?input:input.url,location.href);" +
             "const m=(init.method||(typeof Request!=='undefined'&&input instanceof Request?input.method:'GET')).toUpperCase();" +
             "if(u.origin===location.origin&&!['GET','HEAD','OPTIONS'].includes(m)){const h=new Headers(init.headers||(typeof Request!=='undefined'&&input instanceof Request?input.headers:undefined));h.set('X-QuicPunch-CSRF',csrf);init={...init,headers:h};}" +
-            "return original(input,init);};})();</script>";
+            "return original(input,init);};" + startup + "})();</script>";
         int index = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         return index >= 0 ? html.Insert(index, script) : script + html;
     }

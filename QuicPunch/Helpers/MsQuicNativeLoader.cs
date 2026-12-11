@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -20,7 +21,11 @@ public static class MsQuicNativeLoader
 
 #pragma warning disable CA2255 // Deliberate: native QUIC must load before any System.Net.Quic static initialization.
     [ModuleInitializer]
-    internal static void InitializeModule() => EnsureLoaded();
+    internal static void InitializeModule()
+    {
+        // The desktop entry point configures its session directory before extracting native assets.
+        if (Assembly.GetEntryAssembly()?.GetName().Name != "QuicNet") EnsureLoaded();
+    }
 #pragma warning restore CA2255
 
     public static void LoadFromPath(string path)

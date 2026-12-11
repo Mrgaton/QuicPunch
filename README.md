@@ -30,6 +30,14 @@ A high-performance, decentralized P2P networking and virtual overlay mesh librar
 - **Asynchronous Rotating File Logger**: High-throughput non-blocking channel logger with 50MB size thresholds, date rolling, and background gzip compression.
 - **Dynamic Subservice Controls**: Activate, stop, or rebind **WAN UDP** and **Tor Onion** services on the fly via code or the embedded dashboard.
 - **Modular WebUI & Desktop GUI**: Built-in HTTP server, modular REST APIs, async WebSocket hub, real-time QUIC telemetry dashboard with polling, and native Photino window.
+
+### Remote control during calls
+
+Windows and Linux X11 can share their desktop or a monitor for remote control. On Android, enable the QuicNet accessibility service and choose whole-screen sharing for remote control in the call's video settings. Android 13 or later supports typing into focused editors through the accessibility input method.
+
+The sharer approves each request. The viewer can switch between monitors already included in the share, use physical keys and shortcuts in the focused viewer, and opt into text clipboard sync separately. Windows and Linux use the system clipboard. Android uses clipboard access granted to QuicNet while it is open.
+
+For Linux, build the native media library with `bash scripts/build-native-media.sh linux-x64` before building QuicNet. The build includes the pinned FFmpeg receiver libraries and the ScreenCast helper. On X11, FFmpeg handles capture and XTest and XRandR handle remote control. On Wayland, the desktop portal and PipeWire handle capture. See the [Linux packaging and runtime requirements](doc/deployment/auto-updates.md).
 - **Multi-Protocol Multiplexing**: Register custom protocols (`IProtocolHandler`) on a single authenticated tunnel. Included out-of-the-box:
   - **Direct Chat**: Structured JSON messaging with delivery receipts.
   - **Voice Calls**: Low-latency encrypted Opus audio streaming plane over QUIC datagrams.
@@ -113,6 +121,25 @@ await quicPunch.InitQuicConnection(
 ```
 
 ---
+
+## Remote error reporting
+
+Automatic error reporting starts after an explicit opt-in that covers the configured destination. Users can withdraw that choice in **Ajustes → Privacidad**. Reports pause in Solo Tor, including fatal reports. The build reads `CORE_LOGS_POST_KEY` from `.env` in the repository root. Use the `quic-net` publication key from CoreServer's `LOGS_DISCORD_POST_KEYS`. Reports and feedback send through CoreServer's `POST /logs/post` using that key. For a runtime override, put a private `core-logs.json` in the QuicNet data directory and restart the app. On Windows this is `%APPDATA%\QuicPunchV17`, on Linux it is `QuicPunchV17` in the user's application data directory, and on Android it is the app's private `FilesDir`.
+
+```json
+{
+  "writeToken": "<category publication key>",
+  "endpoint": "https://gato.ovh/logs/post"
+}
+```
+
+The endpoint is optional and defaults to the URL shown. A bundled key takes precedence for the default endpoint. A valid local configuration can set a custom HTTPS endpoint and its category key. Keep this file outside the source tree and shared backups. Reports go to `errores-windows`, `errores-linux`, or `errores-android` within the `quic-net` category. Web error reports include the page, context, message, and JavaScript stack trace within the browser diagnostic limits. QuicNet redacts recognized credentials and URL query strings and fragments. Native exceptions are reported as summaries. Delivery uses a bounded in-memory queue and retries for temporary failures.
+
+CoreServer queues reports and feedback in memory for Discord and returns `202 Accepted`. A Discord administrator provisions the category, channels, and webhooks. Automatic reports carry the platform, version, build, and a technical summary. Backend entries include the exception type and stack without source paths when available. The client discards queued reports and cancels active delivery on withdrawal. CoreServer does not schedule deletion of posted Discord messages. HTTP rejections are recorded locally by status code. See the [release guide](doc/deployment/auto-updates.md#claves-de-publicación-de-logs).
+
+**Ajustes → Enviar comentarios** uses the same endpoint and private configuration. Windows, Linux, and Android share the `feedback` channel. Each message includes the installed version and build, platform and architecture, whether the installed build is Beta, the selected update channel, and whether a newer build is known. An unverified update status is reported explicitly. When Tor is enabled, manual feedback requires Tor for both the submission and its proof-of-work retry. Manual feedback works independently of automatic error reports.
+
+TODO: Document centralized diagnostics in the privacy notice, including the data sent, its purpose, the destination, retention, and available controls. Review privacy requirements before expanding collection to performance diagnostics.
 
 ## Running Tests
 

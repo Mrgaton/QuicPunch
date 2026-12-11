@@ -72,11 +72,17 @@ internal static class VirtualDiskDocumentsTests
         internal const string Root = "content://test/tree/chosen%3AFolder";
         internal bool Enabled = true, FailPublish, CancelDownload;
         internal Download? LastDownload;
+        internal string? LastDownloadMime;
         internal Dictionary<string, byte[]> Files = new() { ["original.txt"] = Encoding.UTF8.GetBytes("original") };
         private readonly HashSet<string> _directories = [""];
         public Task<string?> PickFolderAsync(CancellationToken ct) => Task.FromResult<string?>(Root);
         public Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, CancellationToken ct)
             => Task.FromResult<IVirtualDiskDownload?>(CancelDownload ? null : LastDownload = new Download());
+        public Task<IVirtualDiskDownload?> CreateDownloadAsync(string name, string mime, CancellationToken ct)
+        {
+            LastDownloadMime = mime;
+            return CreateDownloadAsync(name, ct);
+        }
         public string ValidateRoot(string root, bool writable) { if (!Enabled || root != Root) throw new UnauthorizedAccessException(); return root; }
         public string GetName(string root) => "Phone documents";
         public DiskEntry[] GetRoots() => [new("Phone documents", Root, true)];

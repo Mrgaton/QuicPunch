@@ -1,9 +1,6 @@
 (() => {
   const api = '/api/onboarding';
   const hasPending = state => state?.reportsPending || state?.wanDiscoveryPending || state?.torDiscoveryPending;
-  const destinationText = destination => destination
-    ? `Destino: ${destination}`
-    : 'Esta instalación no tiene un destino de envío configurado.';
 
   if (!window.QP) {
     const back = document.getElementById('privacy-back');
@@ -15,14 +12,6 @@
         window.parent.postMessage({type: 'quicnet-privacy-close'}, location.origin);
       });
     }
-    fetch(api).then(response => {
-      if (!response.ok) throw new Error();
-      return response.json();
-    }).then(state => {
-      document.querySelector('[data-privacy-destination]').textContent = destinationText(state.reportingDestination);
-    }).catch(() => {
-      document.querySelector('[data-privacy-destination]').textContent = 'No se ha podido consultar el destino de esta instalación.';
-    });
     return;
   }
 
@@ -41,11 +30,11 @@
     let state;
 
     function render(message) {
-      for (const target of document.querySelectorAll('[data-privacy-destination]'))
-        target.textContent = destinationText(state.reportingDestination);
       reporting.disabled = !state.reportingDestination && state.sendErrorReports !== true;
       reporting.checked = state.sendErrorReports === true;
-      reportingStatus.textContent = message ?? (state.sendErrorReports == null && state.reportingDestination
+      reportingStatus.textContent = message ?? (!state.reportingDestination && !reporting.checked
+        ? 'El envío de informes no está disponible en esta instalación.'
+        : state.sendErrorReports == null && state.reportingDestination
         ? 'Elección pendiente. Los informes están desactivados.'
         : reporting.checked && state.soloTor ? 'Envío en pausa en modo Solo Tor.' : '');
       review.hidden = !hasPending(state);
@@ -110,6 +99,7 @@
     }
     document.getElementById('closePrivacyOverlay').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
+      if (dialog.open) return;
       frameSize?.disconnect();
       frame.removeAttribute('src');
       opener?.focus({preventScroll: true});

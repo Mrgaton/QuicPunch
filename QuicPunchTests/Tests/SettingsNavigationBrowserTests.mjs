@@ -31,12 +31,28 @@ try {
   assert.equal(customName,'Mi nuevo nombre');
   await page.locator('#settings-tab-contacts').click();
   await page.locator('[data-subtab="tab-saved-peers"]').click();
-  const savedRows = page.locator('#savedPeersBody tr');
-  assert.equal(await savedRows.nth(0).locator('td').nth(5).innerText(), 'Conectado');
-  assert.equal(await savedRows.nth(1).locator('td').nth(5).innerText(), 'Desconectado',
-    'A discovered contact without a QUIC tunnel must not be labelled connected');
+  const savedRows = page.locator('#savedPeersBody > li');
+  const identities = savedRows.locator('.identity-mark');
+  await identities.first().waitFor();
+  assert.equal(await identities.nth(0).locator('.ci-avatar').getAttribute('data-user-presence'), 'unknown',
+    'A contact with a QUIC tunnel and unknown presence is still connected');
+  assert.equal(await identities.nth(1).locator('.ci-avatar').getAttribute('data-user-presence'), 'offline',
+    'A contact without a QUIC tunnel or current announcement is offline');
+  assert.equal(await page.locator('#advancedContacts > summary').count(), 0);
+  assert.ok(await page.locator('.contact-connection-details').evaluate(details => details.open));
+  assert.equal(await savedRows.first().locator('.identity-fingerprint').count(), 0);
+  await identities.first().focus();
+  await page.keyboard.press('Enter');
+  const identity = page.getByRole('dialog', {name: /Identidad de Ana/});
+  await identity.waitFor();
+  assert.equal((await identity.locator('.identity-fingerprint').textContent()).replaceAll(' ', ''), '01'.repeat(32));
+  await page.keyboard.press('Escape');
+  await identity.waitFor({state: 'hidden'});
+  assert.ok(await identities.first().evaluate(button => document.activeElement === button));
   const sections=await page.locator('[data-settings-section]').evaluateAll(tabs=>tabs.map(tab=>tab.dataset.settingsSection));
-  assert.deepEqual(sections,['profile','notifications','startup','updates','connection','geolocation','contacts','diagnostics']);
+  assert.deepEqual(sections,['profile','notifications','startup','updates','privacy','feedback','connection','contacts','diagnostics']);
+  assert.deepEqual(await page.locator('#settingsCategory option').evaluateAll(options=>options.map(option=>option.value)),sections);
+  assert.deepEqual(await page.locator('[data-settings-panel]').evaluateAll(panels=>panels.map(panel=>panel.dataset.settingsPanel)).then(panels=>panels.sort()),[...sections].sort());
   for(const section of sections) {
     await page.locator('#settings-tab-'+section).click();
     assert.equal(await page.locator('[data-settings-panel]:visible').getAttribute('id'),'settings-'+section);
@@ -56,6 +72,61 @@ try {
   await page.keyboard.press('ArrowRight');
   await savedVolume;
   assert.equal(settings.notifications.volume, 61, 'Volume changed by keyboard was not saved');
+  const feedbackPosts = [];
+  await page.route('**/api/app/feedback', async route => {
+    feedbackPosts.push(route.request().postDataJSON());
+    if (feedbackPosts.length === 1) {
+      await route.fulfill({status: 503, json: {success: false, error: 'Servidor no disponible'}});
+      return;
+    }
+    await route.fulfill({status: 202, body: ''});
+  });
+  await page.locator('#settings-tab-feedback').click();
+  const feedback = page.getByLabel('Mensaje', {exact: true});
+  const feedbackStatus = page.locator('#feedbackStatus');
+  await feedback.fill('  ');
+  await page.getByRole('button', {name: 'Enviar comentario', exact: true}).click();
+  await feedbackStatus.filter({hasText: 'Escribe un comentario'}).waitFor();
+  assert.deepEqual(feedbackPosts, []);
+  const draft = 'Me gustaría poder personalizar los atajos.';
+  await feedback.fill(draft);
+  await page.locator('#settings-tab-updates').click();
+  await page.locator('#settings-tab-feedback').click();
+  assert.equal(await feedback.inputValue(), draft);
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.nav-link[data-page="chat"]').click();
+  await page.locator('.nav-link[data-page="settings"]').click();
+  await page.locator('#settings-feedback').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('section'), 'feedback');
+  assert.equal(await feedback.inputValue(), draft);
+  assert.ok(await feedback.evaluate(message => message === document.activeElement));
+  await page.reload();
+  await page.locator('#settings-feedback').waitFor();
+  assert.equal(await feedback.inputValue(), draft);
+  await page.setViewportSize({width:1440,height:1000});
+  await page.getByRole('button', {name: 'Enviar comentario', exact: true}).click();
+  await feedbackStatus.filter({hasText: 'Servidor no disponible'}).waitFor();
+  assert.equal(await feedback.inputValue(), draft);
+  await feedback.focus();
+  await page.keyboard.press('Tab');
+  const privacyLink = page.getByRole('link', {name: 'Consulta el aviso de privacidad'});
+  assert.equal(await privacyLink.evaluate(link => link === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  const notice = page.frameLocator('#privacyOverlayContent');
+  await notice.getByRole('heading', {name: 'Aviso de privacidad', exact: true}).waitFor();
+  assert.match(await notice.locator('main').textContent(), /CoreServer.*Discord/s);
+  await notice.getByRole('link', {name: 'Volver'}).click();
+  await page.locator('#privacyOverlay').waitFor({state: 'hidden'});
+  await page.locator('#privacyOverlayContent:not([src])').waitFor({state: 'attached'});
+  assert.equal(await privacyLink.evaluate(link => link === document.activeElement), true);
+  assert.equal(await feedback.inputValue(), draft);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#sendFeedback').evaluate(button => button === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await feedbackStatus.filter({hasText: 'Comentario recibido'}).waitFor();
+  assert.equal(await feedback.inputValue(), '');
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('quicnet.feedbackDraft')), null);
+  assert.deepEqual(feedbackPosts, [{message: draft}, {message: draft}]);
   for(const theme of ['dark']) {
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
     for(const width of [2048,1280,844,390,320]) {
@@ -87,7 +158,7 @@ try {
           assert.ok((await page.locator('#stunMappings').boundingBox()).width > 100,
             'Mobile STUN mapping text is clipped inside a zero-width table cell');
         }
-        if(['profile','notifications'].includes(section)&&[1280,390].includes(width))
+        if(['profile','notifications','feedback'].includes(section)&&[1280,390].includes(width))
           await page.screenshot({path:`.artifacts/settings-${section}-${theme}-${width}.png`});
       }
     }
@@ -96,6 +167,8 @@ try {
   await page.evaluate(()=>QP.navigate('settings'));
   await page.locator('#settings-profile').waitFor();
   await page.goto(url+'settings.html?section=unknown');await page.locator('#settings-profile').waitFor();
+  await page.goto(url+'settings.html?section=geolocation');await page.locator('#settings-profile').waitFor();
+  assert.equal(await page.locator('#settingsCategory').inputValue(),'profile');
   assert.deepEqual(errors,[]);
   console.log('PASS settings categories: profile default, all sections, keyboard, history, reload, safe fallback and 320–2048px dark layouts');
 } finally {await closeBrowserFixture(browser, server);}

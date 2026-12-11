@@ -586,7 +586,9 @@ body[data-page="chat"] #view-chat {
   color: var(--text-strong);
 }
 .drop-overlay-icon {
-  font-size: 38px;
+  width: 36px;
+  height: 36px;
+  color: var(--accent);
 }
 .drop-overlay-box strong {
   font-size: 15px;
@@ -650,55 +652,95 @@ body[data-page="chat"] #view-chat {
 }
 
 /* Image Lightbox */
-.chat-lightbox {
+.chat-lightbox[open] {
   position: fixed;
   inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--surface);
+  color: var(--text);
 }
-.lightbox-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(0,0,0,0.85);
-  backdrop-filter: blur(5px);
+.lightbox-stage {
+  overflow: hidden;
+  touch-action: none;
+  background: color-mix(in srgb, var(--surface) 45%, #000);
 }
-.lightbox-dialog {
-  position: relative;
-  z-index: 1001;
-  max-width: 90vw;
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
+.lightbox-stage.is-zoomed { cursor: grab; }
+.lightbox-stage:active.is-zoomed { cursor: grabbing; }
+.lightbox-canvas {
+  display: grid;
+  place-items: center;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
 }
-.lightbox-dialog img {
-  max-width: 85vw;
-  max-height: 80vh;
-  border-radius: 6px;
-  box-shadow: 0 15px 40px rgba(0,0,0,0.7);
-  object-fit: contain;
+.lightbox-canvas img {
+  display: block;
+  max-width: none;
+  user-select: none;
 }
 .lightbox-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  width: 100%;
-  gap: 12px;
+  padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  gap: 8px;
 }
+.lightbox-toolbar:first-child { padding-top: max(8px, env(safe-area-inset-top)); }
+.lightbox-toolbar:last-child { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 .lightbox-caption {
-  font-size: 12.5px;
-  color: #cbd5e1;
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lightbox-buttons {
+.lightbox-zoom {
   display: flex;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+.chat-lightbox .lightbox-action {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+  text-decoration: none;
+}
+.lightbox-action svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chat-lightbox .lightbox-action:not(:disabled):hover { background: var(--surface-2); }
+.lightbox-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.lightbox-action:disabled, .lightbox-action[aria-disabled=true] { opacity: .5; cursor: default; }
+.chat-lightbox .lightbox-scale { min-width: 53px; padding: 0 4px; font-variant-numeric: tabular-nums; }
+.chat-lightbox .lightbox-download { background: var(--surface-2); padding-inline: 12px; }
+.chat-lightbox .lightbox-download:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.lightbox-status:empty { display: none; }
+.lightbox-status:not(:empty) {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 12px;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
 }
 
 .composer {
@@ -1031,74 +1073,6 @@ input[type=range]::-moz-range-thumb {
 @media (max-width: 560px) {
   .remote-screen-modal .modal-body { grid-template-columns: minmax(0, 1fr); }
 }
-.stun-cell {
-  max-width: 0;
-  overflow: hidden;
-}
-.stun-mappings-cell {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
-.stun-mappings-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1 1 auto;
-  min-width: 0;
-  cursor: pointer;
-}
-.stun-dots-btn {
-  flex: 0 0 auto;
-  font-weight: 700;
-  letter-spacing: 1px;
-  padding: 2px 8px;
-  min-height: 22px;
-  line-height: 1;
-  border-color: var(--line-strong);
-  background: var(--surface-2);
-}
-.stun-dots-btn:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.stun-modal-card {
-  width: min(660px, 100%);
-}
-.stun-modal-stats {
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 8px 11px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.stun-modal-stats strong {
-  color: var(--text-strong);
-  margin-right: 2px;
-}
-.stun-modal-table-wrap {
-  max-height: 380px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-.stun-modal-table {
-  min-width: 100%;
-}
-.stun-modal-table td, .stun-modal-table th {
-  padding: 7px 10px;
-  font-size: 11.5px;
-}
-
 /* Token Conflict Modal Comparison */
 .comparison-grid {
   display: grid;
@@ -1851,8 +1825,3 @@ body[data-page="chat"] { background: #0b1018; }
 .capture-picker { display: flex; flex-direction: column; max-height: calc(100dvh - 36px); }
 .capture-picker > .modal-body { overflow: auto; min-height: 0; }
 .capture-picker > .modal-head, .capture-picker > .modal-foot { flex-shrink: 0; }
-
-.ffmpeg-install-guide { padding: 14px; margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
-.ffmpeg-install-option { margin: 14px 0; }
-.ffmpeg-install-option a { display: inline-block; margin: 8px; }
-.ffmpeg-install-command { display: block; box-sizing: border-box; width: 100%; max-width: 100%; padding: 10px; margin: 8px 0; font-family: monospace; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }

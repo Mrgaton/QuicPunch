@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using QuicPunch;
 using QuicPunch.Helpers;
 using QuicNet.Protocols;
+using QuicNet.Serialization;
 
 namespace QuicNet.WebUi.Modules;
 
@@ -16,9 +17,13 @@ internal sealed partial class ChatApiModule : IDisposable
     private readonly ChatHandler _chatHandler;
     private readonly WebUiWebSocketHub _hub;
     private readonly object _chatQueueLock = new();
+    private readonly Dictionary<(string PeerId, string MsgId), (bool Delivered, bool Read)> _immediateReceipts = new();
     private long _chatHistoryBytes;
     private readonly ChatHistoryStore _history;
     private readonly ConcurrentDictionary<string, int> _disappearingSeconds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _retentionLock = new();
+    private long _retentionRevision = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private IReadOnlyDictionary<string, int>? _retentionSnapshot;
     private readonly Timer _expiryTimer;
 
     private readonly string _chatOutboxPath;
@@ -102,22 +107,21 @@ internal sealed partial class ChatApiModule : IDisposable
         {
             if (_history.IsHidden(peer.Id.ToString(), msgId) || _history.GetMessage(peer.Id.ToString(), msgId) != null) return;
             WebUiServer.Instance?.Notifications?.Publish("messages", peer.Name ?? "Mensaje", MessagePreview(message), "/chat.html?peer=" + peer.Id,
-                Convert.ToHexString(peer.CertHash), "message:" + peer.Id + ":" + msgId);
+                Convert.ToHexString(peer.CertHash), "message:" + peer.Id + ":" + msgId, chatPeerId: peer.Id);
             bool isOffline = _chatHandler.NostrMessagingEnabled && !ChatHandler.ActiveChats.ContainsKey(peer.Id);
             var msg = EnqueueChat(new WebUiServer.ChatMessage(peer.Id.ToString(), msgId, peer.Name ?? "Unknown", message, DateTime.Now, false, true), remoteDisappearSeconds);
             WebUiServer.LogEvent($"[CHAT{(isOffline ? " NOSTR" : "")}] Message received from {peer.Name ?? "Unknown"}.");
             _hub.Broadcast("chat_msg", new global::QuicNet.Serialization.ChatApiModuleMessage2(msg.PeerId, msg.MsgId, msg.Sender, msg.Message, msg.Timestamp.ToString("HH:mm:ss"), msg.IsMe, msg.IsConfirmed, isOffline, ToUnixMs(msg.ExpiresAtUtc)) { timestampMs = new DateTimeOffset(msg.Timestamp).ToUnixTimeMilliseconds() });
         };
 
-        _chatHandler.OnMessageAckReceived += (_, msgId) =>
-        {
-            MarkChatConfirmed(msgId);
-            _hub.Broadcast("chat_ack", new global::QuicNet.Serialization.ChatApiModuleMessage3(msgId));
-        };
+        _chatHandler.OnMessageAckReceived += ReceiveDeliveryReceipt;
+        _chatHandler.OnMessagesReadReceived += ReceiveReadReceipts;
+        _chatHandler.OnGetReadMessagesForPeer += GetReadReceipts;
 
         _chatHandler.OnTypingReceived += (peer, isTyping) =>
         {
-            _hub.Broadcast("chat_typing", new global::QuicNet.Serialization.ChatApiModuleMessage4(peer.Id.ToString(), peer.Name ?? "Peer", isTyping));
+            _hub.BroadcastMetric("chat_typing", peer.Id.ToString(),
+                new global::QuicNet.Serialization.ChatApiModuleMessage4(peer.Id.ToString(), peer.Name ?? "Peer", isTyping));
         };
         _chatHandler.OnActionsReceived += ReceiveActions;
         _chatHandler.OnGetActionsForPeer += GetActionsForPeer;
@@ -137,19 +141,23 @@ internal sealed partial class ChatApiModule : IDisposable
 
         _chatHandler.OnHistorySyncReceived += (peer, items) =>
         {
+            string peerId = peer.Id.ToString();
             bool anyNew = false;
             foreach (var item in items)
             {
                 if (item.ExpiresAtUtc is { } expiry && expiry <= DateTime.UtcNow) continue;
-                if (!_history.IsHidden(peer.Id.ToString(), item.MsgId) && !ChatMessages.Any(m => m.MsgId == item.MsgId))
+                var stored = _history.GetMessage(peerId, item.MsgId);
+                if (stored is { IsMe: true, IsConfirmed: false, DeliveryState: "sent" or "failed" or "sending" or "pending" } && _qcc.IsTrustedPeer(peer))
+                    RecordReceipts(peerId, [item.MsgId], outgoing: true, read: false);
+                if (stored == null && !_history.IsHidden(peerId, item.MsgId))
                 {
-                    EnqueueChat(new WebUiServer.ChatMessage(peer.Id.ToString(), item.MsgId, item.Sender, item.Content, item.Timestamp, false, true, item.ExpiresAtUtc));
+                    EnqueueChat(new WebUiServer.ChatMessage(peerId, item.MsgId, item.Sender, item.Content, item.Timestamp, false, true, item.ExpiresAtUtc));
                     anyNew = true;
                 }
             }
             if (anyNew)
             {
-                _hub.Broadcast("chat_sync", new global::QuicNet.Serialization.ChatApiModuleMessage5(peer.Id.ToString()));
+                _hub.Broadcast("chat_sync", new global::QuicNet.Serialization.ChatApiModuleMessage5(peerId));
             }
         };
 
@@ -189,7 +197,11 @@ internal sealed partial class ChatApiModule : IDisposable
         return message[..Math.Min(message.Length, 180)].Replace('\r', ' ').Replace('\n', ' ');
     }
 
-    public IReadOnlyDictionary<string, int> DisappearingSeconds => _disappearingSeconds;
+    public (IReadOnlyDictionary<string, int> Durations, long Revision) GetRetentionSnapshot()
+    {
+        lock (_retentionLock)
+            return (_retentionSnapshot ??= new Dictionary<string, int>(_disappearingSeconds, StringComparer.OrdinalIgnoreCase), _retentionRevision);
+    }
     public IReadOnlyDictionary<string, long> ConversationActivity => _history.GetConversationActivity();
 
     private int GetDisappearingSeconds(string peerId) =>
@@ -250,6 +262,8 @@ internal sealed partial class ChatApiModule : IDisposable
     private void ReceiveFileOffer(PeerInfo peer, string msgId, ChatHandler.FileOffer offer, string sender)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        string peerId = peer.Id.ToString();
+        if (_history.IsHidden(peerId, msgId)) return;
         Guid fileId = offer.FileId;
         string fileName = offer.Name;
         long fileSize = offer.Size;
@@ -259,12 +273,13 @@ internal sealed partial class ChatApiModule : IDisposable
             if (_receivedOffers.Count >= 1024 && !_receivedOffers.ContainsKey((peer.Id, fileId))) return;
             _receivedOffers[(peer.Id, fileId)] = offer;
         }
+        if (_history.GetMessage(peerId, msgId) != null) return;
         string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage8("file_offer", fileId.ToString(), fileName, fileSize, offer.Sha256, mime),global::QuicNet.WebUi.WebUiContext.JsonOptions);
-        var msg = EnqueueChat(new WebUiServer.ChatMessage(peer.Id.ToString(), msgId, sender, offerPayload, DateTime.Now, false, true));
+        var msg = EnqueueChat(new WebUiServer.ChatMessage(peerId, msgId, sender, offerPayload, DateTime.Now, false, true));
         WebUiServer.LogEvent($"[CHAT] File offered by {sender}: {fileName} ({fileSize / 1024.0 / 1024.0:F1} MB)");
         _hub.Broadcast("chat_msg", new global::QuicNet.Serialization.ChatApiModuleMessage9(msg.PeerId, msg.MsgId, msg.Sender, msg.Message, msg.Timestamp.ToString("HH:mm:ss"), msg.IsMe, msg.IsConfirmed, ToUnixMs(msg.ExpiresAtUtc)) { timestampMs = new DateTimeOffset(msg.Timestamp).ToUnixTimeMilliseconds() });
         WebUiServer.Instance?.Notifications?.Publish("files", peer.Name ?? "Archivo recibido", fileName, "/chat.html?peer=" + peer.Id,
-            Convert.ToHexString(peer.CertHash), "file-offer:" + peer.Id + ":" + msgId);
+            Convert.ToHexString(peer.CertHash), "file-offer:" + peer.Id + ":" + msgId, chatPeerId: peer.Id);
     }
 
     private void StartUpload(PeerInfo peer, Guid fileId, long offset)
@@ -310,7 +325,7 @@ internal sealed partial class ChatApiModule : IDisposable
                 if (DateTime.UtcNow - lastProgress > TimeSpan.FromMilliseconds(150))
                 {
                     lastProgress = DateTime.UtcNow;
-                    _hub.Broadcast("chat_file_progress", new global::QuicNet.Serialization.ChatApiModuleMessage10(peer.Id.ToString(), item.FileId.ToString(), true, currentOffset, item.Size, item.Size > 0 ? (int)(100.0 * currentOffset / item.Size) : 100));
+                    BroadcastFileProgress(peer.Id, item.FileId, true, currentOffset, item.Size, emptyPercent: 100);
                 }
             }
             // An explicit empty terminal frame also completes zero-byte files and fully resumed ranges.
@@ -321,12 +336,14 @@ internal sealed partial class ChatApiModule : IDisposable
             try { _transferStore.UpdateUpload(peer.Id, item.FileId, record => record with { Completed = true, Received = record.Size }); }
             catch { WebUiServer.LogEvent("[CHAT] El contacto verificó el archivo, pero no se pudo guardar el recibo local."); }
             WebUiServer.LogEvent($"[CHAT] File received and verified by {peer.Name}: {item.Name}");
-            _hub.Broadcast("chat_file_sent", new global::QuicNet.Serialization.ChatApiModuleMessage11(peer.Id.ToString(), item.FileId.ToString(), item.Size));
+            BroadcastFileState("chat_file_sent", peer.Id, item.FileId,
+                new global::QuicNet.Serialization.ChatApiModuleMessage11(peer.Id.ToString(), item.FileId.ToString(), item.Size));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             if (!_fileLifetime.IsCancellationRequested)
-                _hub.Broadcast("chat_file_cancelled", new global::QuicNet.Serialization.ChatApiModuleMessage12(peer.Id.ToString(), item.FileId.ToString()));
+                BroadcastFileState("chat_file_cancelled", peer.Id, item.FileId,
+                    new global::QuicNet.Serialization.ChatApiModuleMessage12(peer.Id.ToString(), item.FileId.ToString()));
         }
         catch (Exception ex)
         {
@@ -356,17 +373,19 @@ internal sealed partial class ChatApiModule : IDisposable
         {
             if (!_qcc.IsTrustedPeer(peer)) throw new UnauthorizedAccessException("Peer trust was revoked.");
             bool completed = await download.WriteChunkAsync(peer.Id, offset, data, isEnd, ct).ConfigureAwait(false);
-            if (DateTime.UtcNow - download.LastProgressBroadcastUtc > TimeSpan.FromMilliseconds(120) || completed)
+            if (!completed && DateTime.UtcNow - download.LastProgressBroadcastUtc > TimeSpan.FromMilliseconds(120))
             {
                 download.LastProgressBroadcastUtc = DateTime.UtcNow;
-                _hub.Broadcast("chat_file_progress", new global::QuicNet.Serialization.ChatApiModuleMessage10(peer.Id.ToString(), fileId.ToString(), false, download.ReceivedBytes, download.TotalSize, download.TotalSize > 0 ? (int)(100.0 * download.ReceivedBytes / download.TotalSize) : 100));
+                BroadcastFileProgress(peer.Id, fileId, false, download.ReceivedBytes, download.TotalSize, emptyPercent: 100);
             }
             if (!completed) return;
             _completedDownloads[key] = download.FinalPath;
             _activeDownloads.TryRemove(new KeyValuePair<(Guid, Guid), ChatFileDownload>(key, download));
             await download.DisposeAsync().ConfigureAwait(false);
-            _hub.Broadcast("chat_file_complete", new global::QuicNet.Serialization.ChatApiModuleMessage13(peer.Id.ToString(), fileId.ToString(), download.FileName, download.FinalPath));
-            WebUiServer.Instance?.Notifications?.Publish("files", peer.Name ?? "Archivo recibido", download.FileName, "/chat.html?peer=" + peer.Id, Convert.ToHexString(peer.CertHash));
+            BroadcastFileState("chat_file_complete", peer.Id, fileId,
+                new global::QuicNet.Serialization.ChatApiModuleMessage13(peer.Id.ToString(), fileId.ToString(), download.FileName, download.FinalPath, download.TotalSize));
+            WebUiServer.Instance?.Notifications?.Publish("files", peer.Name ?? "Archivo recibido", download.FileName,
+                "/chat.html?peer=" + peer.Id, Convert.ToHexString(peer.CertHash), chatPeerId: peer.Id);
             await ChatHandler.SendFileCompletionAsync(peer.Id, fileId, download.Sha256, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -384,10 +403,24 @@ internal sealed partial class ChatApiModule : IDisposable
         }
     }
 
+    private void BroadcastFileProgress(Guid peerId, Guid fileId, bool isUpload, long received, long total, int emptyPercent)
+    {
+        int percent = total > 0 ? (int)(100.0 * received / total) : emptyPercent;
+        _hub.BroadcastMetric("chat_file_progress", $"{peerId}:{fileId}",
+            new global::QuicNet.Serialization.ChatApiModuleMessage10(peerId.ToString(), fileId.ToString(), isUpload, received, total, percent));
+    }
+
+    private void BroadcastFileState(string type, Guid peerId, Guid fileId, object data)
+    {
+        _hub.DiscardMetrics("chat_file_progress", $"{peerId}:{fileId}");
+        _hub.Broadcast(type, data);
+    }
+
     private void BroadcastFileError(Guid peerId, Guid fileId, string error)
     {
         WebUiServer.LogEvent($"[CHAT] File transfer failed: {error}");
-        _hub.Broadcast("chat_file_error", new global::QuicNet.Serialization.ChatApiModuleMessage14(peerId.ToString(), fileId.ToString(), error));
+        BroadcastFileState("chat_file_error", peerId, fileId,
+            new global::QuicNet.Serialization.ChatApiModuleMessage14(peerId.ToString(), fileId.ToString(), error));
     }
 
     private async Task MaintainTransfersAsync()
@@ -526,10 +559,9 @@ internal sealed partial class ChatApiModule : IDisposable
             }
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _fileLifetime.Token);
             if (state.IsRestoring)
-                _hub.Broadcast("chat_file_verifying", GetDownloadStatuses(peerId).First(r => r.fileId == fileId.ToString()));
+                BroadcastFileState("chat_file_verifying", peerId, fileId, GetDownloadStatuses(peerId).First(r => r.fileId == fileId.ToString()));
             await state.RestoreAsync(lifetime.Token).ConfigureAwait(false);
-            _hub.Broadcast("chat_file_progress", new global::QuicNet.Serialization.ChatApiModuleMessage10(peerId.ToString(), fileId.ToString(), false,
-                state.ReceivedBytes, state.TotalSize, state.TotalSize > 0 ? (int)(100.0 * state.ReceivedBytes / state.TotalSize) : 0));
+            BroadcastFileProgress(peerId, fileId, false, state.ReceivedBytes, state.TotalSize, emptyPercent: 0);
             if (!await ChatHandler.RequestFileAsync(peerId, fileId, state.ReceivedBytes, lifetime.Token).ConfigureAwait(false))
                 throw new IOException("Could not request the file from its sender.");
             return (false, false, null);
@@ -575,15 +607,59 @@ internal sealed partial class ChatApiModule : IDisposable
         catch (JsonException) { }
     }
 
-    public void MarkChatConfirmed(string msgId)
+    private void ReceiveDeliveryReceipt(PeerInfo peer, string msgId)
+    {
+        if (msgId.Length is > 0 and <= 256 && _qcc.IsTrustedPeer(peer))
+            RecordReceipts(peer.Id.ToString(), [msgId], outgoing: true, read: false);
+    }
+
+    private void ReceiveReadReceipts(PeerInfo peer, string[] msgIds)
+    {
+        if (_qcc.IsTrustedPeer(peer)) RecordReceipts(peer.Id.ToString(), msgIds, outgoing: true, read: true);
+    }
+
+    private string[] GetReadReceipts(Guid peerId) =>
+        IsTrustedConversation(peerId) ? _history.GetRecentReadIds(peerId.ToString()) : [];
+
+    private string[] RecordReceipts(string peerId, string[] msgIds, bool outgoing, bool read)
     {
         lock (_chatQueueLock)
         {
+            if (outgoing)
+            {
+                foreach (string id in msgIds)
+                {
+                    var key = (peerId, id);
+                    if (_immediateReceipts.TryGetValue(key, out var receipt))
+                        _immediateReceipts[key] = (true, receipt.Read || read);
+                }
+            }
+            var updated = _history.RecordReceipt(peerId, msgIds, outgoing, read);
+            if (updated.Length == 0) return updated;
+            var ids = updated.ToHashSet(StringComparer.Ordinal);
             var items = ChatMessages.ToArray();
             while (ChatMessages.TryDequeue(out _)) { }
             foreach (var item in items)
-                ChatMessages.Enqueue(item.MsgId == msgId ? item with { IsConfirmed = true, DeliveryState = "sent" } : item);
-            _history.Confirm(msgId);
+                ChatMessages.Enqueue(item.PeerId == peerId && item.IsMe == outgoing && ids.Contains(item.MsgId)
+                    ? item with { IsConfirmed = true, IsRead = item.IsRead || read, DeliveryState = "sent" } : item);
+            if (read) _hub.Broadcast("chat_read", new ChatReadEvent(peerId, updated));
+            else _hub.Broadcast("chat_ack", new ChatApiModuleMessage3(peerId, updated[0]));
+            return updated;
+        }
+    }
+
+    private async Task SendReadReceiptsAsync(Guid peerId, string[] ids)
+    {
+        if (ids.Length == 0 || !ChatHandler.ActiveChats.TryGetValue(peerId, out var session)) return;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_fileLifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            await session.SendJsonAsync(new ChatReadFrame("chat_read", ids), timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _disposed) == 0) WebUiServer.LogEvent($"[CHAT] Read receipts will sync on reconnect: {ex.Message}");
         }
     }
 
@@ -616,6 +692,55 @@ internal sealed partial class ChatApiModule : IDisposable
         if (await HandleDownloadRequestAsync(path, req, resp).ConfigureAwait(false)) return true;
         if (await HandleSocialRequestAsync(path, req, resp).ConfigureAwait(false)) return true;
         if (await HandleOutboxRequestAsync(path, req, resp).ConfigureAwait(false)) return true;
+        if (path == "/api/chat/read" && req.HttpMethod == "POST")
+        {
+            using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
+            if (!IsTrustedConversation(peerId))
+            {
+                await WebUiContext.WriteJsonAsync(resp, new ChatApiModuleMessage18(false, "Elige un contacto de confianza."), 403).ConfigureAwait(false);
+                return true;
+            }
+            if (!doc.RootElement.TryGetProperty("msgIds", out var array) || array.ValueKind != JsonValueKind.Array ||
+                array.GetArrayLength() is not (> 0 and <= ChatHandler.ReadReceiptBatchSize) ||
+                array.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: > 0 and <= 256 }))
+                throw new InvalidDataException("Identificadores de lectura no válidos.");
+            var ids = array.EnumerateArray().Select(id => id.GetString()!).ToArray();
+            _ = SendReadReceiptsAsync(peerId, RecordReceipts(peerId.ToString(), ids, outgoing: false, read: true));
+            await WebUiContext.WriteJsonAsync(resp, new ChatApiModuleMessage25(true)).ConfigureAwait(false);
+            return true;
+        }
+        if (path == "/api/chat/draft" && req.HttpMethod is "GET" or "POST")
+        {
+            string peerId = req.QueryString["peerId"] ?? "";
+            if (peerId != "global")
+            {
+                if (!Guid.TryParse(peerId, out var peer) || !IsTrustedConversation(peer))
+                    throw new InvalidDataException("Elige una conversación de confianza.");
+                peerId = peer.ToString();
+            }
+            if (req.HttpMethod == "GET")
+            {
+                var draft = _history.ReadDraft(peerId);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatDraftResponse(draft.Text, draft.Revision)).ConfigureAwait(false);
+                return true;
+            }
+            using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            string text = doc.RootElement.GetProperty("text").GetString() ?? "";
+            string? expected = doc.RootElement.GetProperty("revision").GetString();
+            string revision = doc.RootElement.GetProperty("nextRevision").GetString() ?? "";
+            if (Encoding.UTF8.GetByteCount(text) > 64 * 1024 || !Guid.TryParseExact(revision, "D", out _) ||
+                (expected != null && !Guid.TryParseExact(expected, "D", out _)))
+                throw new InvalidDataException("Borrador inválido o superior a 64 KB.");
+            if (_history.SaveDraft(peerId, text, expected, revision))
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatDraftResponse(text, revision)).ConfigureAwait(false);
+            else
+            {
+                var current = _history.ReadDraft(peerId);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatDraftResponse(current.Text, current.Revision)).ConfigureAwait(false);
+            }
+            return true;
+        }
         if (path == "/api/chat/messages" && req.HttpMethod == "GET")
         {
             string peerId = req.QueryString["peerId"] ?? "";
@@ -646,10 +771,16 @@ internal sealed partial class ChatApiModule : IDisposable
             int seconds = doc.RootElement.GetProperty("seconds").GetInt32();
             if (seconds is not (0 or 60 or 3600 or 86400 or 604800 or 2592000))
                 throw new InvalidDataException("Choose a supported disappearing message duration.");
-            _history.SetDuration(peerId, seconds);
-            _disappearingSeconds[peerId] = seconds;
+            long revision;
+            lock (_retentionLock)
+            {
+                _history.SetDuration(peerId, seconds);
+                _disappearingSeconds[peerId] = seconds;
+                _retentionSnapshot = null;
+                revision = ++_retentionRevision;
+            }
             WebUiServer.BroadcastStatusUpdate();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage17(true, peerId, seconds)).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage17(true, peerId, seconds, revision)).ConfigureAwait(false);
             return true;
         }
 
@@ -686,17 +817,27 @@ internal sealed partial class ChatApiModule : IDisposable
             Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
             myName = LocalSenderName(peerId);
             int disappearAfterSeconds = GetDisappearingSeconds(peerId.ToString());
-            var (sent, msgId, isOffline) = await _chatHandler.SendMessageAsync(peerId, myName, message,
-                disappearAfterSeconds: disappearAfterSeconds).ConfigureAwait(false);
-
-            if (sent)
+            var key = (PeerId: peerId.ToString(), MsgId: Guid.NewGuid().ToString());
+            lock (_chatQueueLock) _immediateReceipts.Add(key, default);
+            try
             {
-                _qcc.RecordPeerUsage(peerId);
-                var myMsg = EnqueueChat(new WebUiServer.ChatMessage(peerId.ToString(), msgId, "Me", message, DateTime.Now, true, isOffline));
-                _hub.Broadcast("chat_msg", new global::QuicNet.Serialization.ChatApiModuleMessage2(myMsg.PeerId, myMsg.MsgId, myMsg.Sender, myMsg.Message, myMsg.Timestamp.ToString("HH:mm:ss"), true, myMsg.IsConfirmed, isOffline, ToUnixMs(myMsg.ExpiresAtUtc)) { timestampMs = new DateTimeOffset(myMsg.Timestamp).ToUnixTimeMilliseconds() });
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage21(true, msgId, isOffline)).ConfigureAwait(false);
-                return true;
+                var (sent, msgId, isOffline) = await _chatHandler.SendMessageAsync(peerId, myName, message,
+                    disappearAfterSeconds: disappearAfterSeconds, messageId: key.MsgId).ConfigureAwait(false);
+                if (sent)
+                {
+                    _qcc.RecordPeerUsage(peerId);
+                    lock (_chatQueueLock)
+                    {
+                        var receipt = msgId == key.MsgId ? _immediateReceipts[key] : default;
+                        var myMsg = EnqueueChat(new WebUiServer.ChatMessage(key.PeerId, msgId, "Me", message, DateTime.Now, true, receipt.Delivered)
+                        { IsRead = receipt.Read });
+                        _hub.Broadcast("chat_msg", ToWebMessage(myMsg) with { viaNostr = isOffline });
+                    }
+                    await WebUiContext.WriteJsonAsync(resp, new ChatApiModuleMessage21(true, msgId, isOffline)).ConfigureAwait(false);
+                    return true;
+                }
             }
+            finally { lock (_chatQueueLock) _immediateReceipts.Remove(key); }
 
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "No se pudo enviar el mensaje porque el contacto está desconectado. El borrador se conserva; vuelve a intentarlo cuando se conecte."), 409).ConfigureAwait(false);
             return true;
@@ -778,14 +919,16 @@ internal sealed partial class ChatApiModule : IDisposable
                 ExpiresAtUtc: disappearSeconds > 0 ? DateTime.UtcNow.AddSeconds(disappearSeconds) : null);
             _transferStore.Save(uploadRecord);
 
-            var (sent, msgId) = await ChatHandler.SendFileOfferAsync(peerId, LocalSenderName(peerId), fileId, fileName, totalBytes, mime, sha256, _fileLifetime.Token).ConfigureAwait(false);
-
+            string msgId = Guid.NewGuid().ToString();
             string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage22("file_offer", fileId.ToString(), fileName, totalBytes, sha256, mime, true, outboxFilePath),global::QuicNet.WebUi.WebUiContext.JsonOptions);
 
-            var myMsg = EnqueueChat(new WebUiServer.ChatMessage(peerId.ToString(), msgId, "Me", offerPayload, DateTime.Now, true, sent));
-            _transferStore.UpdateUpload(peerId, fileId, record => record with { ExpiresAtUtc = myMsg.ExpiresAtUtc });
-
-            _hub.Broadcast("chat_msg", new global::QuicNet.Serialization.ChatApiModuleMessage9(myMsg.PeerId, myMsg.MsgId, myMsg.Sender, myMsg.Message, myMsg.Timestamp.ToString("HH:mm:ss"), myMsg.IsMe, myMsg.IsConfirmed, ToUnixMs(myMsg.ExpiresAtUtc)) { timestampMs = new DateTimeOffset(myMsg.Timestamp).ToUnixTimeMilliseconds() });
+            var myMsg = EnqueueChat(new WebUiServer.ChatMessage(peerId.ToString(), msgId, "Me", offerPayload, DateTime.Now, true, false, uploadRecord.ExpiresAtUtc)
+            { DeliveryState = "failed" });
+            var (sent, _) = await ChatHandler.SendFileOfferAsync(peerId, LocalSenderName(peerId), fileId, fileName, totalBytes, mime, sha256,
+                _fileLifetime.Token, msgId).ConfigureAwait(false);
+            var stored = _history.SetDeliveryState(myMsg.PeerId, msgId, sent ? "sent" : "failed");
+            if (stored != null) PublishStoredMessage(stored);
+            sent |= stored?.IsConfirmed == true;
 
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage23(sent, sent ? null : "The recipient disconnected before the offer was delivered.", msgId, fileId.ToString(), fileName, totalBytes)).ConfigureAwait(false);
             return true;
@@ -815,8 +958,8 @@ internal sealed partial class ChatApiModule : IDisposable
                     shared.Size, shared.Mime, shared.Sha256, _fileLifetime.Token, messageId).ConfigureAwait(false);
                 if (sent)
                 {
-                    MarkChatConfirmed(messageId);
-                    _hub.Broadcast("chat_ack", new global::QuicNet.Serialization.ChatApiModuleMessage3(messageId));
+                    var updated = _history.SetDeliveryState(peerId.ToString(), messageId, "sent");
+                    if (updated != null) PublishStoredMessage(updated);
                 }
             }
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage23(sent,
@@ -854,7 +997,8 @@ internal sealed partial class ChatApiModule : IDisposable
             if (_activeDownloads.TryRemove(key, out var download)) await download.DisposeAsync().ConfigureAwait(false);
             DiscardSavedDownload(peerId, fileId, preserveCompleted: true);
             await ChatHandler.CancelFileAsync(peerId, fileId, _fileLifetime.Token).ConfigureAwait(false);
-            _hub.Broadcast("chat_file_cancelled", new global::QuicNet.Serialization.ChatApiModuleMessage12(peerId.ToString(), fileId.ToString()));
+            BroadcastFileState("chat_file_cancelled", peerId, fileId,
+                new global::QuicNet.Serialization.ChatApiModuleMessage12(peerId.ToString(), fileId.ToString()));
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage25(true)).ConfigureAwait(false);
             return true;
         }
@@ -971,26 +1115,12 @@ internal sealed partial class ChatApiModule : IDisposable
                 return true;
             }
 
-            string? filePath = null;
-            string? mime = null;
-
-            if (_completedDownloads.FirstOrDefault(e => e.Key.FileId == fileId).Value is { } cdPath && File.Exists(cdPath))
-            {
-                filePath = cdPath;
-            }
-            else if (_sharedFiles.TryGetValue(fileId, out var sf) && File.Exists(sf.FullPath))
-            {
-                filePath = sf.FullPath;
-                mime = sf.Mime;
-            }
-
-            if (filePath == null || !File.Exists(filePath))
+            if (FindViewableAttachment(fileId) is not { } attachment)
             {
                 resp.StatusCode = 404;
                 return true;
             }
-
-            mime ??= GetMimeFromExtension(Path.GetExtension(filePath));
+            var (filePath, mime) = attachment;
 
             try
             {
@@ -1062,6 +1192,8 @@ internal sealed partial class ChatApiModule : IDisposable
             ".gif" => "image/gif",
             ".webp" => "image/webp",
             ".bmp" => "image/bmp",
+            ".avif" => "image/avif",
+            ".ico" => "image/x-icon",
             ".svg" => "image/svg+xml",
             ".mp3" => "audio/mpeg",
             ".wav" => "audio/wav",
@@ -1081,6 +1213,9 @@ internal sealed partial class ChatApiModule : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _expiryTimer.Dispose();
+        _chatHandler.OnMessageAckReceived -= ReceiveDeliveryReceipt;
+        _chatHandler.OnMessagesReadReceived -= ReceiveReadReceipts;
+        _chatHandler.OnGetReadMessagesForPeer -= GetReadReceipts;
         _chatHandler.OnActionsReceived -= ReceiveActions;
         _chatHandler.OnGetActionsForPeer -= GetActionsForPeer;
         _fileLifetime.Cancel();

@@ -1,5 +1,5 @@
 <div id="view-settings" class="spa-view hidden"><main class="workspace">
-<header class="page-head"><div><h1>Ajustes</h1><p>Tu experiencia, tus conexiones y el control de tu privacidad.</p></div></header>
+<header class="page-head"><div><h1>Ajustes de QuicNet</h1></div></header>
 <div class="settings-layout">
 <aside class="settings-sidebar" aria-label="Categorías de ajustes"><div class="settings-tabs" role="tablist" aria-label="Categorías de ajustes" aria-orientation="vertical">
 <span class="settings-nav-group" role="presentation">TU CUENTA</span>
@@ -17,18 +17,19 @@
 </div><div class="settings-mobile-nav"><label for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="TU CUENTA"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option></optgroup><optgroup label="APLICACIÓN"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="AVANZADO"><option value="connection">Conexión y Tor</option><option value="contacts">Contactos y permisos</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
 <div class="settings-content">
 <div id="settings-profile" data-settings-panel="profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0"><section class="section"><div class="section-head"><div><h2>Tu perfil</h2><p>El nombre con el que te verán tus contactos.</p></div></div>
+<div class="section-body"><div class="field"><label for="profileNetwork">Perfil de red</label><select class="select" id="profileNetwork" aria-describedby="profileNetworkHelp"><option value="wan">WAN</option><option value="tor">Tor</option></select><p class="inline-help" id="profileNetworkHelp">El nombre y la foto que usas en WAN.</p></div></div>
 <div class="section-body profile-photo-row">
 <div id="profilePhotoPreview" class="avatar profile-photo-preview" aria-label="Tu foto de perfil"></div>
 <div class="profile-photo-actions"><div class="toolbar"><button class="btn" id="profileChoosePhoto" type="button">Elegir imagen o vídeo</button><button class="btn ghost" id="profileRemovePhoto" type="button" disabled>Quitar foto</button></div>
-<p class="inline-help">Recorta tu imagen o vídeo aquí. Se convierte a AVIF de hasta 512 KB; las imágenes fijas, hasta 512 × 512 píxeles, y las animadas, hasta 320 × 320. Tu foto no se comparte por Tor.</p>
+<p class="inline-help">Recorta tu imagen o vídeo aquí. Se convierte a AVIF de hasta 512 KB. Las imágenes fijas pueden medir hasta 512 × 512 píxeles y las animadas hasta 320 × 320.</p>
 <p id="profilePhotoStatus" class="muted" role="status"></p></div>
 <input id="profilePhotoFile" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif,video/*" hidden>
 </div>
 <form id="profileForm" class="section-body profile-form">
 <div class="toolbar"><button class="btn ghost" id="profilePresenceButton" type="button" aria-haspopup="dialog" aria-controls="userPresenceDialog">Configurar estado</button><span id="profilePresenceText" class="muted">Tu estado</span></div>
 <div class="field"><label for="profileDisplayName">Nombre de usuario</label><input class="input" id="profileDisplayName" type="text" maxlength="64" autocomplete="nickname" aria-describedby="profileNameHelp" disabled>
-<p class="inline-help" id="profileNameHelp">Por defecto usamos el nombre de tu equipo. En Tor sigues usando un seudónimo.</p></div>
-<p class="muted">Nombre del equipo: <strong id="profileDeviceName">—</strong></p>
+<p class="inline-help" id="profileNameHelp">Por defecto usamos el nombre de tu equipo.</p></div>
+<p class="muted"><span id="profileDefaultNameLabel">Nombre del equipo</span> <strong id="profileDeviceName">—</strong></p>
 <div class="toolbar"><button class="btn accent" id="profileSave" type="submit" disabled>Guardar nombre</button><button class="btn" id="profileReset" type="button" disabled>Usar nombre del equipo</button></div>
 <p id="profileSaveStatus" class="muted" role="status">Consultando perfil…</p>
 <button class="btn" id="profileRetry" type="button" hidden>Reintentar carga del perfil</button>
@@ -63,7 +64,7 @@
 <p id="noticeGlobalWarning" class="notice-global-warning" role="status" hidden></p>
 <p class="inline-help behavior-rules-help">Las excepciones sustituyen los valores predeterminados. Los controles generales, No molestar, el horario silencioso y las reglas por función siguen teniendo prioridad.</p>
 </section>
-<div class="behavior-layout"><section class="behavior-card"><div class="behavior-card-head"><h3>Cómo recibir los avisos</h3><p>Controles generales para todos los contactos y la aplicación.</p></div>
+<div class="behavior-layout"><section class="behavior-card notice-delivery"><div class="behavior-card-head"><h3>Cómo recibir los avisos</h3><p>Controles generales para todos los contactos y la aplicación.</p></div>
 <div class="settings-options">
 <label class="check-line"><input id="noticeDesktop" type="checkbox">Notificaciones del sistema</label>
 <label class="check-line"><input id="noticeInApp" type="checkbox">Avisos dentro de QuicNet</label>
@@ -80,7 +81,7 @@
 <div class="behavior-card-foot"><button class="btn sm" type="button" id="testAppNotification">Probar notificación</button><button class="btn sm" type="button" id="testCallRingtone" aria-pressed="false">Probar tono de llamada</button></div>
 <p class="inline-help">La prueba de tono reproduce una muestra al volumen elegido, incluso en No molestar.</p>
 <audio id="notificationRingtonePreview" preload="none" hidden></audio></section>
-<section class="behavior-card"><div class="behavior-card-head"><h3>Tu tiempo, sin interrupciones</h3><p>Silencia los avisos cuando lo necesites.</p></div>
+<section class="behavior-card notice-schedule"><div class="behavior-card-head"><h3>Tu tiempo, sin interrupciones</h3><p>Silencia los avisos cuando lo necesites.</p></div>
 <label class="check-line"><input id="noticeDnd" type="checkbox" role="switch" aria-controls="noticeDndOptions"><span><strong>No molestar</strong><small>Silenciar todos los avisos y sonidos.</small></span></label>
 <div class="toolbar"><button class="btn" type="button" data-notice-snooze="1">Durante 1 hora</button><button class="btn" type="button" data-notice-snooze="8">Durante 8 horas</button></div>
 <div id="noticeDndOptions" class="field space-top" hidden><label for="noticeDndUntil">Silenciar hasta</label><input class="input" id="noticeDndUntil" type="datetime-local"><small>Déjalo vacío para silenciar indefinidamente.</small></div>
@@ -101,6 +102,8 @@
 <div id="settings-updates" data-settings-panel="updates" role="tabpanel" aria-labelledby="settings-tab-updates" tabindex="0" hidden><section class="section"><div class="section-head"><div><h2>Actualizaciones</h2><p>Mantén QuicNet al día con descargas verificadas.</p></div><span class="badge" id="updateStatus" role="status">Pendiente</span></div>
 <div class="section-body">
 <p>Instalada · <strong id="updateVersion">—</strong></p>
+<p id="updateExecutableRow" class="inline-help" hidden>Ejecutable en uso · <bdi id="updateExecutable" style="overflow-wrap:anywhere"></bdi></p>
+<p id="updateInstallResult" class="inline-help" role="status" style="overflow-wrap:anywhere" hidden></p>
 <div class="field space-top"><label for="updateChannel">Canal de actualizaciones</label><select class="select" id="updateChannel" aria-describedby="updateChannelHelp" disabled><option value="stable">Estable · versiones publicadas</option><option value="beta">Beta · incluye versiones de prueba</option></select><p class="inline-help" id="updateChannelHelp">Estable recibe versiones publicadas. Beta incluye versiones de prueba más recientes.</p></div>
 <label class="checkbox-row"><input type="checkbox" id="updateAutomatic" checked> Descargar e instalar actualizaciones automáticamente</label>
 <p class="inline-help" id="updateAutomaticFeedback" role="status"></p>
@@ -109,7 +112,7 @@
 <p class="muted"><span id="updateLatestLabel">Última publicada en Estable</span> · <span id="updateLatest">—</span></p>
 <p class="muted">Última comprobación · <span id="updateLastCheck">—</span></p>
 <p class="inline-help" id="updatePlatformHelp"></p>
-<div class="toolbar"><button class="btn" id="updateCheck">Buscar ahora</button><button class="btn accent" id="updateInstall" hidden>Instalar y reiniciar</button><a class="btn" href="/updates-help.html" target="_blank" rel="noopener">Ayuda con las actualizaciones</a></div>
+<div class="toolbar"><button class="btn" id="updateCheck">Buscar ahora</button><button class="btn accent" id="updateInstall" hidden>Instalar y reiniciar</button><button class="btn" id="updateInstallForUser" hidden>Instalar para mi usuario</button><a class="btn" href="/updates-help.html" target="_blank" rel="noopener">Ayuda con las actualizaciones</a></div>
 </div></section></div>
 <div id="settings-privacy" class="privacy-settings" data-settings-panel="privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" tabindex="0" hidden>
   <header class="connection-heading">
@@ -123,10 +126,9 @@
     <section class="behavior-card" aria-labelledby="errorReportingTitle">
       <div class="behavior-card-head"><h3 id="errorReportingTitle">Informes automáticos de errores</h3></div>
       <label class="connection-switch-row" for="sendErrorReports">
-        <span><strong>Enviar informes de errores automáticamente</strong><small id="errorReportingHelp">Incluyen la versión, la plataforma y un resumen técnico. En Solo Tor se suspende el envío.</small></span>
-        <input id="sendErrorReports" type="checkbox" role="switch" aria-label="Enviar informes de errores automáticamente" aria-describedby="errorReportingHelp errorReportingDestination errorReportingStatus" disabled>
+        <span><strong>Enviar informes de errores automáticamente</strong><small id="errorReportingHelp">Incluyen la versión, la plataforma y detalles del fallo. Se ocultan datos sensibles reconocibles. En Solo Tor se suspende el envío.</small></span>
+        <input id="sendErrorReports" type="checkbox" role="switch" aria-label="Enviar informes de errores automáticamente" aria-describedby="errorReportingHelp errorReportingStatus" disabled>
       </label>
-      <p class="inline-help privacy-destination" id="errorReportingDestination" data-privacy-destination></p>
       <p id="errorReportingStatus" class="inline-help" role="status"></p>
     </section>
     <section class="behavior-card" aria-labelledby="privacyDiscoveryTitle">
@@ -161,7 +163,7 @@
     <div class="field">
       <label for="feedbackMessage">Mensaje</label>
       <textarea class="textarea" id="feedbackMessage" rows="5" maxlength="1000" required aria-describedby="feedbackHelp"></textarea>
-      <p class="inline-help" id="feedbackHelp">Puedes escribir hasta 1000 caracteres. Tu mensaje viaja por HTTPS directo con la versión, la plataforma y el estado de actualización de QuicNet. <a href="/privacy.html?from=feedback" data-privacy-page>Consulta el aviso de privacidad</a>.</p>
+      <p class="inline-help" id="feedbackHelp">Puedes escribir hasta 1000 caracteres. Tu mensaje incluye la versión, la plataforma y el estado de actualización de QuicNet. Si tienes Tor activado, solo puedes enviarlo a través de Tor. <a href="/privacy.html?from=feedback" data-privacy-page>Consulta el aviso de privacidad</a>.</p>
     </div>
     <div class="toolbar space-top"><button class="btn primary" id="sendFeedback" type="submit">Enviar comentario</button></div>
     <p id="feedbackStatus" class="inline-help space-top" role="status"></p>
@@ -169,14 +171,17 @@
 </section>
 </div>
 <div id="settings-connection" data-settings-panel="connection" role="tabpanel" aria-labelledby="settings-tab-connection" tabindex="0" hidden>
-<header class="connection-heading"><div><h2>Conexión y Tor</h2><p>Elige cómo conectar con tus contactos. Puedes usar ambas conexiones a la vez.</p></div><a class="btn ghost sm" href="/settings.html?section=diagnostics">Diagnóstico de red</a></header>
+<header class="connection-heading"><div><h2>Conexión y Tor</h2><p>Elige cómo conectar con tus contactos. Puedes usar ambas conexiones a la vez.</p></div><div class="router-ports-actions"><button class="btn ghost sm" id="showRouterPorts" type="button">Puertos del router</button><a class="btn ghost sm" href="/settings.html?section=diagnostics">Diagnóstico de red</a></div></header>
 <div class="connection-mode-bar">
   <div class="connection-mode-selector" role="group" aria-label="Modo de conexión">
     <button type="button" data-connection-mode="wan" aria-pressed="false">Solo WAN</button>
     <button type="button" data-connection-mode="tor" aria-pressed="false">Solo Tor</button>
     <button type="button" data-connection-mode="both" aria-pressed="false">Ambas</button>
   </div>
-  <p id="settingsConnectionModeStatus" role="status"></p>
+  <div class="connection-mode-summary">
+    <p id="settingsConnectionModeStatus" role="status"></p>
+    <p id="settingsDirectNetworkSummary" role="status"></p>
+  </div>
 </div>
 <div class="connection-cards">
 <section class="connection-card" id="wanConnectionCard" aria-labelledby="wanConnectionTitle">
@@ -190,7 +195,7 @@
   <button class="btn sm" id="requestLocalNetworkPermission" type="button" hidden>Permitir acceso a la red local</button>
   <button class="btn sm" id="openLocalNetworkPermissionSettings" type="button" hidden>Ajustes de Android</button>
 </div>
-<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo directamente.</p></div><button class="btn sm" id="copyWanInline" type="button" disabled>Copiar código</button></div><details class="connection-token"><summary>Ver código</summary><div class="code-box selectable" id="wanTokenBox">Preparando código…</div></details></div>
+<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo directamente.</p></div><button class="btn sm" id="copyWanInline" type="button" disabled>Copiar código</button></div><button class="btn ghost sm connection-token" type="button" data-connection-code="wan" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> WAN</span></button></div>
 <a href="/settings.html?section=privacy">Descubrimiento y privacidad</a>
 <details class="connection-advanced" id="wanConnectionDetails">
   <summary>Opciones de conexión directa</summary>
@@ -209,7 +214,7 @@
       <div id="localInvitationList"></div>
     </div>
     <div id="directNetworkDiagnostics" hidden>
-      <dl class="connection-facts"><div><dt>Escucha de descubrimiento local</dt><dd id="lanSocketStatus"></dd></div><div><dt>Mapeo UDP del router</dt><dd id="routerMappingStatus"></dd></div></dl>
+      <dl class="connection-facts"><div><dt>Escucha de descubrimiento local</dt><dd id="lanSocketStatus"></dd></div></dl>
       <button class="btn sm" id="checkHostFirewall" type="button" hidden>Consultar firewall de Windows</button>
       <p class="connection-detail" id="hostFirewallStatus" role="status"></p>
     </div>
@@ -229,11 +234,77 @@
 <div class="connection-service-control"><span class="connection-status" id="homeTorServiceStatus" role="status">Consultando…</span><button class="btn" id="homeTorToggleBtn" type="button" aria-pressed="false" aria-describedby="homeTorServiceStatus" disabled>Activar Tor</button></div>
 <button type="button" class="btn ghost sm connection-error" id="torErrorLogs" hidden>Ver error en el registro</button>
 </div>
-<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo por Tor.</p></div><button class="btn sm" id="copyTorInline" type="button" disabled>Copiar código</button></div><details class="connection-token"><summary>Ver código</summary><div class="code-box selectable" id="torTokenBox">Tor está desactivado.</div></details></div>
+<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo por Tor.</p></div><button class="btn sm" id="copyTorInline" type="button" disabled>Copiar código</button></div><button class="btn ghost sm connection-token" type="button" data-connection-code="tor" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> Tor</span></button></div>
 <a href="/settings.html?section=privacy">Descubrimiento y privacidad</a>
 <details class="connection-advanced" id="torConnectionDetails"><summary>Circuitos y detalles de Tor</summary><div class="connection-advanced-body"><dl class="connection-facts"><div><dt>Estado del servicio</dt><dd id="torMeta">Consultando…</dd></div></dl><div class="connection-row-heading"><div><h4>Renovar circuitos</h4><p>Solicita nuevos circuitos a Tor.</p></div><button class="btn sm" id="torNewNymBtn" type="button" disabled>Nuevos circuitos</button></div></div></details>
 </section>
 </div>
+<dialog id="connectionCodeDialog" class="chat-dialog" aria-labelledby="connectionCodeTitle">
+  <h2 id="connectionCodeTitle">Código de invitación</h2>
+  <div class="connection-code-value code-box selectable" id="wanTokenBox" tabindex="0" hidden>Preparando código…</div>
+  <div class="connection-code-value code-box selectable" id="torTokenBox" tabindex="0" hidden>Tor está desactivado.</div>
+  <form method="dialog" class="dialog-actions"><button class="btn" type="submit" autofocus>Cerrar</button></form>
+</dialog>
+<details class="connection-transport">
+  <summary>Método de conexión a Tor <span id="torTransportCurrent">Consultando…</span></summary>
+  <form id="torTransportForm">
+    <label class="sr-only" for="torTransportMode">Método de conexión a Tor</label>
+    <p class="inline-help" id="torTransportHelp">Puedes usar un puente si tu red bloquea la conexión directa a Tor.</p>
+    <div class="connection-transport-controls">
+      <select class="select" id="torTransportMode" aria-describedby="torTransportHelp" disabled>
+        <option value="AutoCascade">Automático</option><option value="Direct">Directa</option><option value="Snowflake">Snowflake</option><option value="Obfs4">obfs4</option>
+      </select>
+      <button type="submit" class="btn sm" id="torTransportSave" disabled>Guardar conexión Tor</button>
+    </div>
+    <p class="connection-detail" id="torTransportStatus" role="status"></p>
+  </form>
+</details>
+<section class="section router-ports" aria-labelledby="routerPortsTitle">
+  <header class="section-head">
+    <div>
+      <h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3>
+      <p>Consulta y configura los mapeos UDP que QuicNet solicita para la conexión directa.</p>
+    </div>
+    <p id="routerPortsState" class="connection-status" role="status">Consultando…</p>
+  </header>
+  <div class="section-body">
+    <form id="routerPortsForm" class="router-ports-controls">
+      <div>
+        <label for="routerPortsMode">Método de apertura</label>
+        <div class="router-ports-actions">
+          <select class="input" id="routerPortsMode" aria-describedby="routerPortsHelp" disabled>
+            <option value="automatic">Automático</option>
+            <option value="pcp">PCP</option>
+            <option value="natpmp">NAT-PMP</option>
+            <option value="upnp">UPnP</option>
+            <option value="disabled">Desactivado</option>
+          </select>
+          <button class="btn primary" id="applyRouterPorts" type="submit" disabled>Guardar método</button>
+          <button class="btn" id="retryRouterPorts" type="button" disabled>Reintentar apertura</button>
+        </div>
+      </div>
+      <p class="router-ports-note" id="routerPortsHelp">Automático prueba PCP, NAT-PMP y UPnP en ese orden. Cambiar el método puede interrumpir conexiones directas activas.</p>
+      <p class="router-ports-note" id="routerPortsFeedback" role="status"></p>
+    </form>
+    <div class="router-ports-details">
+      <div>
+        <h4>Mapeos activos</h4>
+        <p id="routerPortsListener" class="router-ports-note" hidden></p>
+        <p id="routerPortsEmpty" class="router-ports-note">Consultando los mapeos de QuicNet…</p>
+        <ul id="routerPortsLeases" class="router-ports-leases" aria-label="Mapeos activos" hidden></ul>
+        <p class="router-ports-note">Un mapeo concedido por el router no confirma que el puerto sea accesible desde Internet.</p>
+      </div>
+      <div>
+        <h4>Último intento de apertura por método</h4>
+        <dl class="router-ports-attempts">
+          <div><dt>PCP</dt><dd id="routerPortsPcp">—</dd></div>
+          <div><dt>NAT-PMP</dt><dd id="routerPortsNatPmp">—</dd></div>
+          <div><dt>UPnP</dt><dd id="routerPortsUpnp">—</dd></div>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
 <footer class="connection-footer"><p>Configuración de <strong id="nodeName">este dispositivo</strong></p><a href="/settings.html?section=contacts">Gestionar contactos y permisos</a></footer>
 <section class="section mobile-tools"><div class="section-head"><div><h2>Herramientas</h2><p>Conecta tus equipos y comprueba su rendimiento.</p></div></div><div class="section-body toolbar"><a class="btn" href="/vpn.html">Red privada</a><a class="btn" href="/speedtest.html">Prueba de velocidad</a></div></section>
 </div>
@@ -251,9 +322,11 @@
 
         <div id="tab-saved-peers" data-group-target="peerdir">
           <div class="contact-directory-toolbar">
+            <label for="savedContactNetwork">Red</label><select class="select" id="savedContactNetwork"><option value="all">Todas</option><option value="wan">WAN</option><option value="tor">Tor</option></select>
             <button class="btn sm ghost" id="clearOfflineSavedBtn">Eliminar desconectados</button>
             <button class="btn sm primary" id="addSavedPeerBtn">Añadir contacto</button>
           </div>
+          <p class="saved-contacts-empty" id="savedPeersLoading" role="status">Cargando contactos…</p>
           <p class="saved-contacts-empty" id="savedPeersEmpty" hidden>Todavía no has guardado contactos.</p>
           <ul class="saved-contacts" id="savedPeersBody" role="list" aria-label="Contactos guardados"></ul>
         </div>
@@ -316,7 +389,7 @@
           </div>
         </div>
       </section>
-<details class="contact-connection-details" open>
+<details class="contact-connection-details" id="contactConnectionDetails" open hidden>
   <summary>Estado de conexiones y sesiones</summary>
   <div class="contact-connection-panels">
       <section class="section">
@@ -326,7 +399,7 @@
             <p>Contactos con un túnel QUIC establecido.</p>
           </div>
           <div class="toolbar">
-            <button class="btn sm" id="saveAllBtn" title="Guardar todos los contactos conectados en la base de datos local">Guardar todos en libreta</button>
+            <button class="btn sm" id="saveAllBtn" type="button" aria-labelledby="saveAllLabel" title="Guardar todos los contactos conectados en la base de datos local"><span id="saveAllLabel">Guardar todos en libreta</span></button>
           </div>
         </div>
         <div class="section-body no-pad">
@@ -386,14 +459,8 @@
 </details>
 </div>
 <div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><details class="section settings-disclosure" id="networkDiagnostics"><summary><span><strong>Diagnóstico de red</strong><small>Rendimiento, direcciones públicas y registro de eventos</small></span></summary><div class="disclosure-body">      <!-- ADVANCED TELEMETRY & DIAGNOSTICS SECTION (Progressive Disclosure) -->
-      <section class="section">
-        <div class="section-head">
-          <div>
-            <h2>Detalles de la conexión</h2>
-            <p>Métricas microsegundo de MsQuic, control de congestión BBR, mapeos NAT por STUN y registros de eventos.</p>
-          </div>
-        </div>
-        <div class="subtabs-bar">
+      <section class="section network-diagnostics-panel">
+        <div class="subtabs-bar diagnostics-tabs">
           <button class="subtab-btn active" data-group="diagtabs" data-subtab="quicTelemetrySection">Rendimiento QUIC</button>
           <button class="subtab-btn" data-group="diagtabs" data-subtab="tab-stun-mapping">Mapeos STUN / NAT</button>
           <button class="subtab-btn" data-group="diagtabs" data-subtab="tab-activity-logs">Registro de eventos</button>
@@ -401,30 +468,89 @@
 
         <!-- Tab 1: QUIC Telemetry -->
         <div id="quicTelemetrySection" data-group-target="diagtabs">
+          <section class="diagnostics-sessions" aria-labelledby="quicSessionsTitle">
+            <header class="diagnostics-heading">
+              <h2 id="quicSessionsTitle">Conexiones QUIC por contacto</h2>
+              <span class="badge" id="quicTelemetryStatusBadge"><span class="status-dot"></span>0 conexiones activas</span>
+            </header>
+            <p class="diagnostics-empty" id="quicSessionsEmpty">Las métricas aparecerán cuando haya una conexión QUIC activa.</p>
+            <ul id="quicTelemetryBody" class="quic-sessions" role="list"></ul>
+            <template id="quicSessionTemplate">
+              <li>
+                <details class="quic-session">
+                  <summary>
+                    <span class="quic-session-peer">
+                      <strong data-field="name"></strong>
+                      <code data-field="id"></code>
+                      <span class="quic-session-route"><span class="badge" data-field="transport"></span><span data-field="protocol"></span></span>
+                    </span>
+                    <span class="quic-session-metric"><span>RTT</span><strong data-field="rtt"></strong></span>
+                    <span class="quic-session-metric"><span>Pérdida estimada</span><strong data-field="loss"></strong></span>
+                    <span class="quic-session-metric"><span>CWND</span><strong data-field="cwnd"></strong><small data-field="mtu"></small></span>
+                    <span class="quic-session-metric"><span>Tráfico acumulado</span><strong data-field="tx"></strong><small data-field="rx"></small></span>
+                    <svg class="icon quic-session-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </summary>
+                  <div class="quic-session-details">
+                    <section><h3>Latencia y pérdida</h3><dl>
+                      <div><dt>RTT mínimo</dt><dd data-field="minRtt"></dd></div>
+                      <div><dt>RTT máximo</dt><dd data-field="maxRtt"></dd></div>
+                      <div><dt>Variación RTT</dt><dd data-field="rttVariance"></dd></div>
+                      <div><dt>Pérdidas estimadas</dt><dd data-field="lost"></dd></div>
+                      <div><dt>Retransmisibles</dt><dd data-field="retransmittable"></dd></div>
+                    </dl></section>
+                    <section><h3>Transporte y seguridad</h3><dl>
+                      <div><dt>Extremo remoto</dt><dd><code data-field="endpoint"></code></dd></div>
+                      <div><dt>Cifrado</dt><dd><code data-field="cipher"></code></dd></div>
+                      <div><dt>ALPN</dt><dd><code data-field="alpn"></code></dd></div>
+                      <div><dt>Handshake</dt><dd data-field="handshake"></dd></div>
+                    </dl></section>
+                    <section><h3>Paquetes y diagnóstico</h3><dl>
+                      <div><dt>Enviados</dt><dd data-field="sent"></dd></div>
+                      <div><dt>Recibidos</dt><dd data-field="received"></dd></div>
+                      <div><dt>Descartados</dt><dd data-field="dropped"></dd></div>
+                      <div><dt>Duplicados</dt><dd data-field="duplicate"></dd></div>
+                      <div><dt>ECN</dt><dd data-field="ecn"></dd></div>
+                      <div data-quic-xdp hidden><dt>XDP</dt><dd>Solicitado · uso por confirmar</dd></div>
+                    </dl></section>
+                  </div>
+                </details>
+              </li>
+            </template>
+          </section>
           <div class="telemetry-chart-toolbar">
-            <div><strong>Rendimiento en el tiempo</strong><small>Historial de esta pestaña · se reinicia al recargar</small></div>
-            <label for="telemetryRange" class="sr-only">Intervalo de las gráficas</label><select id="telemetryRange" class="select"><option value="1">Último minuto</option><option value="5" selected>Últimos 5 minutos</option><option value="10">Últimos 10 minutos</option></select>
-            <span class="badge" id="quicTelemetryStatusBadge"><span class="status-dot"></span>0 conexiones activas</span>
+            <div><h2>Rendimiento en el tiempo</h2><small>Historial de esta pestaña · se reinicia al recargar</small></div>
+            <div class="telemetry-chart-filters">
+              <label class="field" for="telemetryConnection">Conexión<select id="telemetryConnection" class="select"><option value="">Todas las conexiones</option></select></label>
+              <label class="field" for="telemetryRange">Periodo<select id="telemetryRange" class="select"><option value="1">Último minuto</option><option value="5" selected>Últimos 5 minutos</option><option value="10">Últimos 10 minutos</option></select></label>
+            </div>
+            <div class="telemetry-chart-reading">
+              <span id="telemetryReadingTime">Última muestra</span>
+              <button class="btn sm" id="telemetryLive" type="button" disabled>Volver al directo</button>
+            </div>
+            <p class="net-chart-note">Toca una gráfica para comparar las señales en la misma muestra. Se actualizan aproximadamente cada 2,5 s.</p>
           </div>
           <div class="section-body">
             <div class="telemetry-kpi-grid">
               <div class="kpi-card">
-                <span class="kpi-label">Conexiones Activas</span>
-                <strong class="kpi-value" id="kpiQuicConnections">0</strong>
-                <span class="kpi-sub" id="kpiQuicTransports">WAN / Tor</span>
-                <div class="net-chart"><svg data-net-chart="connections" tabindex="0" role="img" aria-label="Historial de conexiones activas"></svg><span class="net-chart-tip" hidden></span></div>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">Latencia RTT Media</span>
+                <span class="kpi-label">Latencia QUIC · RTT</span>
                 <strong class="kpi-value" id="kpiQuicRtt">—</strong>
-                <span class="kpi-sub" id="kpiQuicRttRange">Mín: — · Máx: — · Var: —</span>
+                <span class="kpi-sub" id="kpiQuicRttRange">Variación RTT · —</span>
                 <div class="net-chart"><svg data-net-chart="rtt" tabindex="0" role="img" aria-label="Historial de latencia"></svg><span class="net-chart-tip" hidden></span></div>
+                <div class="net-chart-legend"><span>RTT</span><span id="kpiQuicRttPeak">Pico —</span><span id="kpiQuicRttTail">P99 —</span></div>
+                <span class="net-chart-note">El P99 resume los picos de RTT muestreados en los últimos 2 min.</span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Pérdida por intervalo</span>
-                <strong class="kpi-value" id="kpiQuicLoss">0.00%</strong>
-                <span class="kpi-sub" id="kpiQuicLossDetails">0 perdidos · 0 retrans</span>
+                <span class="kpi-label">Pérdida estimada en el envío</span>
+                <strong class="kpi-value" id="kpiQuicLoss">—</strong>
+                <span class="kpi-sub" id="kpiQuicLossDetails">—</span>
                 <div class="net-chart"><svg data-net-chart="loss" tabindex="0" role="img" aria-label="Historial de pérdida de paquetes"></svg><span class="net-chart-tip" hidden></span></div>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Eventos de congestión QUIC</span>
+                <strong class="kpi-value" id="kpiQuicCongestion">—</strong>
+                <span class="kpi-sub" id="kpiQuicCongestionDetails">— persistentes · — ECN</span>
+                <div class="net-chart"><svg data-net-chart="congestion" tabindex="0" role="img" aria-label="Historial de eventos de congestión QUIC"></svg><span class="net-chart-tip" hidden></span></div>
+                <span class="net-chart-note">Aumentos de los contadores de congestión de QUIC en cada intervalo.</span>
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">Ventana de congestión · CWND</span>
@@ -434,69 +560,55 @@
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">Tráfico de red por segundo</span>
-                <strong class="kpi-value" id="kpiQuicThroughput">—</strong>
-                <span class="kpi-sub" id="kpiQuicPackets">Tx: 0 pkts · Rx: 0 pkts</span>
+                <strong class="kpi-value telemetry-traffic-value" id="kpiQuicThroughput"><span id="kpiQuicTxRate">↑ —</span><span id="kpiQuicRxRate">↓ —</span></strong>
+                <span class="kpi-sub" id="kpiQuicPackets">—</span>
                 <div class="net-chart"><svg data-net-chart="traffic" tabindex="0" role="img" aria-label="Historial de tráfico enviado y recibido"></svg><span class="net-chart-tip" hidden></span></div><span class="net-chart-legend"><span>↑ Enviado</span><span>↓ Recibido</span></span>
               </div>
-            </div>
-            <div class="table-wrap borderless space-top">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Peer / Identidad</th>
-                    <th>Protocolo / Transporte</th>
-                    <th>RTT (Mín / Med / Máx)</th>
-                    <th>Pérdida %</th>
-                    <th>CWND / MTU de Ruta</th>
-                    <th>Transferencia (Tx / Rx)</th>
-                    <th>Seguridad / ALPN</th>
-                    <th>Diagnóstico / Handshake</th>
-                  </tr>
-                </thead>
-                <tbody id="quicTelemetryBody"></tbody>
-              </table>
+              <div class="kpi-card">
+                <span class="kpi-label">Conexiones activas</span>
+                <strong class="kpi-value" id="kpiQuicConnections">0</strong>
+                <span class="kpi-sub" id="kpiQuicTransports">WAN / Tor</span>
+                <div class="net-chart"><svg data-net-chart="connections" tabindex="0" role="img" aria-label="Historial de conexiones activas"></svg><span class="net-chart-tip" hidden></span></div>
+              </div>
             </div>
           </div>
         </div>
 
         <!-- Tab 2: STUN / Public Mapping -->
         <div id="tab-stun-mapping" data-group-target="diagtabs" class="hidden">
-          <div class="section-body no-pad">
-            <table class="detail-table stun-table">
-              <tbody>
-                <tr>
-                  <th>Direcciones IP públicas</th>
-                  <td id="stunAddresses" class="mono wrap">Descubriendo…</td>
-                  <th>Puerto(s) observado(s)</th>
-                  <td id="stunPorts" class="mono">—</td>
-                </tr>
-                <tr>
-                  <th>Mapeos STUN exactos</th>
-                  <td colspan="3" class="stun-cell">
-                    <div class="stun-mappings-cell">
-                      <span id="stunMappings" class="mono stun-mappings-text" title="Clic para ver todos los mapeos STUN">Sin mapeo exacto aún</span>
-                      <button type="button" class="btn sm stun-dots-btn hidden" id="openStunModalBtn" title="Ver todas las respuestas STUN">…</button>
-                    </div>
-                  </td>
-                </tr>
-                <tr>
-                  <th>Direcciones locales</th>
-                  <td id="localAddresses" class="mono wrap">—</td>
-                  <th>Servidores STUN cargados</th>
-                  <td id="stunServerCount">0</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="diagnostics-stun">
+            <div class="diagnostics-heading">
+              <h2 id="stunMappingsTitle">Mapeos STUN exactos</h2>
+              <button type="button" class="btn sm" id="openStunModalBtn" aria-haspopup="dialog" aria-controls="stunModal" disabled>Ver respuestas STUN</button>
+            </div>
+            <ul id="stunMappings" class="stun-values stun-endpoints" aria-labelledby="stunMappingsTitle" role="list">
+              <li class="diagnostics-empty">Todavía no hay mapeos STUN.</li>
+            </ul>
+            <dl class="stun-facts">
+              <div><dt>Puertos observados</dt><dd id="stunPorts">—</dd></div>
+              <div><dt>Servidores STUN cargados</dt><dd id="stunServerCount">0</dd></div>
+            </dl>
+            <div class="stun-addresses">
+              <section aria-labelledby="stunPublicTitle">
+                <h3 id="stunPublicTitle">Direcciones IP públicas</h3>
+                <ul id="stunAddresses" class="stun-values" role="list"><li class="diagnostics-empty">Descubriendo…</li></ul>
+              </section>
+              <section aria-labelledby="stunLocalTitle">
+                <h3 id="stunLocalTitle">Direcciones locales</h3>
+                <ul id="localAddresses" class="stun-values" role="list"><li class="diagnostics-empty">—</li></ul>
+              </section>
+            </div>
           </div>
         </div>
 
         <!-- Tab 3: Recent Activity Logs -->
         <div id="tab-activity-logs" data-group-target="diagtabs" class="hidden">
-          <div style="padding: 10px 18px; border-bottom: 1px solid var(--line); display: flex; justify-content: flex-end; background: rgba(0,0,0,0.1);">
-            <button class="btn sm ghost" id="clearLogsBtn">Limpiar vista de registros</button>
-          </div>
-          <div class="section-body no-pad">
-            <div class="log-list" id="logs" style="max-height: 380px; overflow-y: auto; padding: 14px 18px;"></div>
+          <div class="diagnostics-logs">
+            <div class="diagnostics-heading">
+              <h2>Registro de eventos</h2>
+              <button class="btn sm ghost" id="clearLogsBtn">Limpiar vista de registros</button>
+            </div>
+            <div class="log-list" id="logs"></div>
           </div>
         </div>
       </section>
