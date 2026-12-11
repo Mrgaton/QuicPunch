@@ -1,15 +1,22 @@
 // Continuous 48 kHz mono PCM playout. Packet boundaries never restart the
 // waveform; a short jitter buffer absorbs network/main-thread scheduling bursts.
 export class ScreenAudioBuffer {
-  constructor(outputSampleRate = 48000) {
-    this.samples = new Float32Array(24000);
-    this.targetFrames = 3840; // 80 ms at the wire sample rate.
-    this.maximumFrames = 11520; // Discard stale audio after a long stall (240 ms).
+  constructor(outputSampleRate = 48000, bufferMs = 80) {
     this.step = 48000 / outputSampleRate;
     this.fadeFrames = Math.max(1, Math.round(outputSampleRate * .005));
     this.read = 0; this.write = 0; this.playing = false;
     this.last = 0; this.tail = 0; this.tailRemaining = 0;
     this.transitionFrom = 0; this.transitionRemaining = 0; this.drift = 0;
+    this.configure(bufferMs);
+  }
+
+  configure(bufferMs) {
+    const target = Math.round(Math.min(500, Math.max(40, bufferMs)) * 48);
+    if (!Number.isFinite(target) || target === this.targetFrames) return;
+    this.targetFrames = target;
+    this.maximumFrames = target + 7680;
+    this.samples = new Float32Array(this.maximumFrames * 2);
+    this.reset();
   }
 
   get bufferedFrames() { return Math.max(0, this.write - this.read); }
