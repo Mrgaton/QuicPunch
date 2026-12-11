@@ -1,11 +1,12 @@
 import {ScreenAudioBuffer} from './screen-audio-buffer.js';
 
 class ScreenAudioPlayback extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.queue = new ScreenAudioBuffer(sampleRate);
+    this.queue = new ScreenAudioBuffer(sampleRate, options.processorOptions?.bufferMs);
     this.port.onmessage = event => {
       if (event.data === 'reset') this.queue.reset();
+      else if (typeof event.data === 'number') this.queue.configure(event.data);
       else if (event.data instanceof Float32Array) this.queue.push(event.data);
     };
   }
