@@ -7,13 +7,14 @@
     return { state: afk ? accepts ? 'afk' : 'afk-dnd' : accepts ? 'available' : 'dnd',
       label: afk ? accepts ? 'Ausente' : 'Ausente · No molestar' : accepts ? 'Disponible' : 'No molestar' };
   };
-  QP.isPeerAvailable = (peer, now = Date.now()) => !!peer?.isQuicConnected ||
-    (typeof peer?.discoveryAvailableUntilUtc === 'string' && Date.parse(peer.discoveryAvailableUntilUtc) > now);
+  QP.hasRecentDiscovery = (peer, now = Date.now()) =>
+    typeof peer?.discoveryAvailableUntilUtc === 'string' && Date.parse(peer.discoveryAvailableUntilUtc) > now;
+  QP.isPeerAvailable = (peer, now = Date.now()) => !!peer?.isQuicConnected || QP.hasRecentDiscovery(peer, now);
   QP.userPresence = (peer, status = QP.state.status) => {
-    if (peer?.id && peer.id === status?.node?.id) return describe(status.presence);
+    if (peer?.id && (peer.id === status?.node?.id || peer.id === status?.node?.torId)) return describe(status.presence);
     if (!peer?.isQuicConnected && peer?.connectionState === 'connecting') return { state: 'connecting', label: 'Conectando…' };
-    if (!peer?.isQuicConnected) return QP.isPeerAvailable(peer)
-      ? { state: 'available', label: 'Disponible' } : { state: 'offline', label: 'Sin conexión' };
+    if (!peer?.isQuicConnected) return QP.hasRecentDiscovery(peer)
+      ? { state: 'discovered', label: 'Anuncio reciente' } : { state: 'offline', label: 'Sin conexión' };
     return describe(status?.peerPresence?.[peer.id]);
   };
   document.addEventListener('DOMContentLoaded', () => {
@@ -33,7 +34,6 @@
       $('presenceCurrentBadge').dataset.userPresence = info.state;
       $('presenceCurrentIcon').setAttribute('href', `#presence-icon-${info.state === 'unknown' ? 'available' : info.state}`);
       dialog.setAttribute('aria-busy', String(busy));
-      $('selfPresenceButton').setAttribute('aria-label', `Configurar estado: ${info.label}`);
       $('selfPresenceButton').title = info.label;
       for (const [id, dnd] of [['presenceAvailable', false], ['presenceDnd', true]]) {
         $(id).setAttribute('aria-pressed', String(value.doNotDisturb === dnd)); $(id).disabled = busy;

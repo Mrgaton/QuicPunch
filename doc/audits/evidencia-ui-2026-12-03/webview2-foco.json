@@ -1,0 +1,389 @@
+{
+  "version": "158.0.4370.45",
+  "checked": [
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 296.5625,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 296.5625,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 263.484375,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 263.484375,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 263.46875,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 263.46875,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 267.8125,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 320,
+        "height": 568
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 131.8125,
+        "navTop": 490,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 434.640625,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 434.640625,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.9375,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.9375,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.28125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.28125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 406.484375,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 390,
+        "height": 844
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 367.484375,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 748.28125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "notifications",
+      "selector": "#noticeInApp",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 343.28125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 758.03125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "connection",
+      "selector": "#routerPortsMode",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.03125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "contacts",
+      "selector": "#connectedPeers button",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 401.125,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 679.515625,
+        "navTop": 766,
+        "hit": true
+      }
+    },
+    {
+      "size": {
+        "width": 680,
+        "height": 844
+      },
+      "section": "diagnostics",
+      "selector": "[data-net-chart=\"congestion\"]",
+      "direction": "Shift+Tab",
+      "result": {
+        "focused": true,
+        "focusVisible": true,
+        "bottom": 131.515625,
+        "navTop": 766,
+        "hit": true
+      }
+    }
+  ]
+}

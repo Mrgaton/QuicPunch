@@ -1,0 +1,40 @@
+{
+  "connectionClosed": {
+    "wanHeight": 395.765625,
+    "torHeight": 395.765625,
+    "wanInvite": 446.359375,
+    "torInvite": 446.359375,
+    "wanPrivacy": 546.359375,
+    "torPrivacy": 546.359375
+  },
+  "connectionMethodOpen": {
+    "wanHeight": 395.765625,
+    "torHeight": 395.765625,
+    "wanInvite": 446.359375,
+    "torInvite": 446.359375,
+    "wanPrivacy": 546.359375,
+    "torPrivacy": 546.359375
+  },
+  "wanCodeOpen": {
+    "wanHeight": 395.765625,
+    "torHeight": 395.765625,
+    "wanInvite": 446.359375,
+    "torInvite": 446.359375,
+    "wanPrivacy": 546.359375,
+    "torPrivacy": 546.359375
+  },
+  "torCodeOpen": {
+    "wanHeight": 395.765625,
+    "torHeight": 395.765625,
+    "wanInvite": 446.359375,
+    "torInvite": 446.359375,
+    "wanPrivacy": 546.359375,
+    "torPrivacy": 546.359375
+  },
+  "adaptedSummary": {
+    "focused": true,
+    "outline": "solid",
+    "forcedColors": true,
+    "reducedMotion": true
+  }
+}

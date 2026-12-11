@@ -1,4 +1,4 @@
-import {launchBrowser, startPreviewServer, closeBrowserFixture} from '../Fixtures/BrowserFixture.mjs';
+import {launchBrowser, startPreviewServer, closeBrowserFixture, mapStatusMessage} from '../Fixtures/BrowserFixture.mjs';
 import {mkdirSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const server = startPreviewServer([]);
@@ -10,16 +10,16 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   let port = 55222, rejectPort = false, releaseStart;
   let tor = {desiredEnabled:false,isStarted:false}, wan = {desiredEnabled:true,isStarted:true};
-  const patch = status => ({...status, node:{...status.node,name:'Mi ordenador',networkType:'DynamicAddress',listenerPort:port,
-    wanToken:'QP://'+('INVITACION-DE-PRUEBA-'.repeat(15)),torToken:tor.isStarted?'QP://TOR-PRUEBA':''},wan,tor});
+  const patch = status => {
+    const routerPorts = status.directNetwork.routerPorts;
+    return {...status, node:{...status.node,name:'Mi ordenador',networkType:'DynamicAddress',listenerPort:port,
+      wanToken:'QP://'+('INVITACION-DE-PRUEBA-'.repeat(15)),torToken:tor.isStarted?'QP://TOR-PRUEBA':''},wan,tor,
+      directNetwork:{...status.directNetwork, routerPorts:{...routerPorts, listenerPort:port,
+        leases:routerPorts.leases.map(lease => lease.purpose === 'listener' ? {...lease, internalPort:port} : lease)}}};
+  };
   await page.routeWebSocket('**/ws?*', socket => {
     const backend = socket.connectToServer(); socket.onMessage(message=>backend.send(message));
-    backend.onMessage(message=>{
-      if(typeof message!=='string') return socket.send(message);
-      const payload=JSON.parse(message);
-      if(payload.data?.node) payload.data=patch(payload.data);
-      socket.send(JSON.stringify(payload));
-    });
+    backend.onMessage(message => socket.send(mapStatusMessage(message, patch)));
   });
   await page.route('**/api/wan-stop', route=>{calls.push('wan-stop');return route.fulfill({status:503,json:{error:'Prueba: no se pudo detener'}});});
   await page.route('**/api/tor-start', async route=>{
@@ -34,16 +34,35 @@ try {
   });
   await page.goto(url+'settings.html?section=connection');
   await page.waitForFunction(()=>QP.state.status&&QP.isWsConnected);
+  await page.locator('#torConnectionCard .connection-icon img').evaluate(icon => icon.decode());
   assert.equal(await page.locator('#wanToggle,#torToggle').count(),0,'Duplicated service controls remain');
   assert.equal(await page.locator('#wanConnectionDetails').getAttribute('open'),null);
   assert.equal(await page.locator('#copyTorInline').isDisabled(),true);
   assert.equal(await page.locator('#torDiscoveryToggle').isDisabled(),true);
+  const reputation = page.getByRole('switch', {name:'Bloqueo por reputación IP'});
+  await page.locator('#wanConnectionDetails summary').press('Enter');
+  assert.equal(await reputation.isChecked(),true);
+  const saved = page.locator('#wanPreferencesFeedback').filter({hasText:'Ajuste guardado.'});
+  await reputation.press('Space');
+  await saved.waitFor();
+  await page.waitForFunction(()=>!document.getElementById('reputationBlocking').hasAttribute('aria-disabled'));
+  assert.equal(await reputation.evaluate(input => input === document.activeElement),true);
+  await page.reload();
+  await page.waitForFunction(()=>QP.state.status&&QP.isWsConnected);
+  await page.locator('#wanConnectionDetails summary').click();
+  assert.equal(await page.locator('#wanConnectionDetails').getByText('Búsqueda continua').count(),0);
+  assert.equal(await reputation.isChecked(),false);
+  await page.route('**/api/wan/preferences', route=>route.fulfill({status:503,json:{error:'No se pudo guardar'}}), {times:1});
+  await reputation.click();
+  await page.locator('#wanPreferencesFeedback').filter({hasText:'No se pudo guardar'}).waitFor();
+  assert.equal(await reputation.isChecked(),false);
+  await page.locator('#wanConnectionDetails summary').click();
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Clipboard unavailable');}}}));
   await page.locator('#copyWanInline').click();
   assert.equal(await page.locator('#wanTokenBox').isVisible(),true);
   await page.evaluate(async()=>{await refreshDashboard();});
   assert.equal(await page.evaluate(()=>getSelection().toString()),'QP://'+'INVITACION-DE-PRUEBA-'.repeat(15));
-  await page.locator('#wanConnectionCard .connection-token summary').click();
+  await page.keyboard.press('Escape');
   await page.locator('#homeWanToggleBtn').click();
   await page.waitForFunction(()=>!document.getElementById('homeWanToggleBtn').disabled);
   assert.equal(await page.locator('#homeWanToggleBtn').getAttribute('aria-pressed'),'true','Failure changed confirmed state');
@@ -74,19 +93,83 @@ try {
   await page.locator('#discardPortBtn').click();
   assert.equal(await page.locator('#listenerPortInput').inputValue(),'60000');
   await page.locator('#wanConnectionDetails summary').click();
+  await page.getByRole('button', {name:'Puertos del router'}).press('Enter');
+  assert.equal(await page.locator('#routerPortsTitle').evaluate(title => title === document.activeElement),true);
+  const mapping = page.locator('#routerPortsState');
+  const modeSelect = page.getByLabel('Método de apertura');
+  const saveMode = page.getByRole('button', {name:'Guardar método'});
+  const retryMapping = page.getByRole('button', {name:'Reintentar apertura'});
+  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
+  assert.match(await page.locator('#routerPortsLeases').innerText(),/UDP local 60000 → externo 5021/);
+  assert.match(await page.locator('#routerPortsPcp').innerText(),/Tiempo de espera agotado/);
+  assert.equal(await retryMapping.isDisabled(),true);
+  await modeSelect.selectOption('natpmp');
+  await page.evaluate(async()=>{await refreshDashboard();});
+  assert.equal(await modeSelect.inputValue(),'natpmp','Live status overwrote the router-port draft');
+  await page.route('**/api/wan/router-ports', route=>route.fulfill({status:503,json:{error:'No se pudo guardar el método'}}), {times:1});
+  await saveMode.click();
+  await page.locator('#routerPortsFeedback').filter({hasText:'No se pudo guardar el método'}).waitFor();
+  assert.equal(await modeSelect.inputValue(),'natpmp');
+  await saveMode.click();
+  await mapping.filter({hasText:'Puerto de escucha sin mapeo'}).waitFor();
+  await retryMapping.click();
+  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
+  assert.match(await page.locator('#routerPortsLeases').innerText(),/Escucha · NAT-PMP/);
+  await modeSelect.selectOption('disabled');
+  await saveMode.click();
+  await mapping.filter({hasText:'Apertura desactivada'}).waitFor();
+  assert.equal(await page.locator('#routerPortsLeases').isVisible(),false);
+  assert.equal(await retryMapping.isDisabled(),true);
+  await modeSelect.selectOption('automatic');
+  await saveMode.click();
+  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
   await page.locator('.toast').evaluateAll(nodes=>nodes.forEach(node=>node.remove()));
-  for(const width of [1920,1280,844,390,320]) {
+  for(const width of [1920,1536,1280,1201,844,390,320]) {
     await page.setViewportSize({width,height:1080});await page.evaluate(()=>scrollTo(0,0));
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Overflow at '+width);
+    if (width >= 1201) {
+      for (const [wanAction, torAction] of [
+        ['#homeWanToggleBtn', '#homeTorToggleBtn'],
+        ['#copyWanInline', '#copyTorInline']
+      ]) {
+        const direct = await page.locator(wanAction).boundingBox();
+        const tor = await page.locator(torAction).boundingBox();
+        assert.equal(direct.y, tor.y, 'Matching actions should be on the same row at '+width);
+        assert.equal(direct.height, tor.height, 'Matching actions should be the same height at '+width);
+        assert.equal(direct.width, tor.width, 'Matching actions should be the same width at '+width);
+      }
+    } else {
+      const direct = await page.locator('#wanConnectionCard').boundingBox();
+      const tor = await page.locator('#torConnectionCard').boundingBox();
+      assert.ok(tor.y >= direct.y + direct.height, 'Connection cards should stack at '+width);
+    }
     await page.screenshot({path:`.artifacts/connection-settings/connection-${width}.png`,fullPage:true});
-    await page.locator('#wanConnectionCard .connection-token summary').click();
+    const transport = page.locator('.connection-transport > summary');
+    const cards = page.locator('.connection-cards');
+    const cardGeometry = () => cards.evaluate(el => {
+      const {x, y, width, height} = el.getBoundingClientRect();
+      return {x, y: y + scrollY, width, height};
+    });
+    const closedCards = await cardGeometry();
+    await transport.click();
+    await page.locator('#torTransportMode').waitFor();
+    assert.deepEqual(await cardGeometry(), closedCards, 'Opening the Tor method must leave the cards in place');
+    await transport.click();
+    for (const service of ['wan', 'tor']) {
+      const trigger = page.locator(`[data-connection-code="${service}"]`);
+      await trigger.press('Enter');
+      await page.locator('#' + service + 'TokenBox').waitFor();
+      assert.deepEqual(await cardGeometry(), closedCards, 'Opening a code must leave both cards in place');
+      await page.keyboard.press('Escape');
+      await page.locator('#connectionCodeDialog').waitFor({state:'hidden'});
+      assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    }
     await page.locator('#wanConnectionDetails summary').click();
     await page.locator('#torConnectionDetails summary').click();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Expanded content overflows at '+width);
-    await page.locator('#wanConnectionCard .connection-token summary').click();
     await page.locator('#wanConnectionDetails summary').click();
     await page.locator('#torConnectionDetails summary').click();
   }
   assert.deepEqual(errors,[]);
-  console.log('PASS connection settings: single controls, clipboard fallback, pending/failed service, Tor progress, port draft/retry/validation and 320–1920px layouts');
+  console.log('PASS connection settings: service changes, listener port, router mapping method and retry, and 320–1920px layouts');
 } finally {await closeBrowserFixture(browser,server);}

@@ -9,7 +9,14 @@ try {
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  let installs = 0, rejectChannel = false, socket, connections = 0, statusRequests = 0, holdStatus = false, heldStatus;
+  await page.addInitScript(() => {
+    window.__qp_confirmUpdateStartup = async () => {
+      window.updateStartupConfirmed = window.QP?.isWsConnected === true;
+      delete window.__qp_confirmUpdateStartup;
+    };
+  });
+  let installs = 0, callActive = false, confirmedInstalls = 0, userInstalls = 0;
+  let rejectChannel = false, socket, connections = 0, statusRequests = 0, holdStatus = false, heldStatus;
   const httpPolls=[], commands=[];
   page.on('request', request => { if (/\/api\/(status|updates)(\/|$|\?)/.test(request.url())) httpPolls.push(request.url()); });
   let status = { CurrentVersion: '1.1.0', CurrentBuild: 2, Platform: 'win-x64', Automatic: true, Channel:'stable', CurrentChannel:'stable',
@@ -32,15 +39,53 @@ try {
         status={...status,Channel:request.data.channel,Stage:'current',LatestBuild:null,LatestVersion:null};
       }
       if(request.command==='updates.automatic')status={...status,Automatic:request.data.enabled};
-      if(request.command==='updates.install')installs++;
+      if (request.command === 'updates.install') {
+        if (callActive && request.data?.endCalls !== true) {
+          route.send(JSON.stringify({type:'response', id:request.id, success:true, data:{...status, ConfirmEndCalls:true}}));
+          return;
+        }
+        installs++;
+        if (request.data?.forUser === true) userInstalls++;
+        if (request.data?.endCalls === true) { confirmedInstalls++; callActive = false; }
+      }
       push();route.send(JSON.stringify({type:'response',id:request.id,success:true,data:status}));
     });
     push();
   });
   await page.goto(url);
+  await page.waitForFunction(() => window.updateStartupConfirmed === true);
   const menu = page.locator('#menuUpdateNotice'), mobile = page.locator('#mobileUpdateNotice');
+  const trigger = page.getByRole('button', {name:'Actualización disponible',exact:true});
+  await trigger.waitFor();
+  assert.equal(await menu.isVisible(), false, 'Only the compact update button is visible initially');
+  await page.evaluate(() => QP.navigate('/call.html'));
+  const sidebar = page.locator('.nav-wrap');
+  const sidebarHeight = await sidebar.evaluate(el => el.scrollHeight);
+  const callLayout = await page.locator('#view-voice').boundingBox();
+  const compact = await trigger.boundingBox();
+  assert.ok(compact.height >= 44 && compact.height <= 56, 'The folded update button fits on one row');
+  await trigger.press('Enter');
   await menu.waitFor({ state: 'visible' });
   assert.equal(await mobile.isVisible(), false);
+  assert.equal(await sidebar.evaluate(el => el.scrollHeight), sidebarHeight, 'Opening the notice does not stretch navigation');
+  assert.deepEqual(await page.locator('#view-voice').boundingBox(),callLayout,'The call view does not move when the notice opens');
+  const menuBounds = await menu.boundingBox(), sidebarBounds = await sidebar.boundingBox();
+  assert.ok(menuBounds.x >= sidebarBounds.x + sidebarBounds.width && menuBounds.width >= 280,
+    'Update details have their own reading width outside the sidebar');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({state:'hidden'});
+  assert.equal(await trigger.evaluate(button => button === document.activeElement),true);
+  callActive = true;
+  await trigger.press('Enter');
+  await menu.getByRole('button', {name:'Instalar y reiniciar'}).click();
+  const desktopConfirm = page.getByRole('dialog', {name:'¿Actualizar igualmente?'});
+  await desktopConfirm.getByRole('button', {name:'Seguir en llamada'}).click();
+  await desktopConfirm.waitFor({state:'hidden'});
+  await page.waitForFunction(() => document.activeElement.id === 'menuUpdateTrigger');
+  assert.equal(installs,0,'Opening the update details or canceling does not end a call');
+  callActive = false;
+  await page.evaluate(() => QP.navigate('/'));
+  await trigger.press('Enter');
   await menu.getByRole('button', { name: 'Instalar y reiniciar' }).click();
   assert.equal(installs, 1);
   assert.equal(new URL(page.url()).pathname, '/', 'Install does not navigate to settings');
@@ -48,6 +93,7 @@ try {
     await page.setViewportSize({ width, height: 844 });
     await mobile.waitFor({ state: 'visible' });
     assert.equal(await menu.isVisible(), false);
+    assert.equal(await trigger.isVisible(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `No horizontal overflow at ${width}px`);
     const notice = await mobile.boundingBox(), nav = await page.locator('.nav-wrap').boundingBox();
     if (width <= 680) assert.ok(notice.y + notice.height < nav.y, 'Update never covers mobile navigation');
@@ -55,18 +101,109 @@ try {
     assert.ok(button.x >= 0 && button.x + button.width <= width && button.height >= 44, 'Install button fits and is touch sized');
   }
   const refresh = async () => { push(); };
-  status = { ...status, Platform: 'android-arm64' };
+  status = { ...status, Platform: 'android-arm64', Message: 'Confirma la instalación en Android.' };
   await refresh();
   await mobile.getByRole('button', { name: 'Instalar actualización' }).waitFor();
   await mobile.getByRole('button', { name: 'Instalar actualización' }).click();
   assert.equal(installs, 2);
   await page.waitForFunction(() => !document.getElementById('mobileUpdateInstall').disabled);
+  callActive = true;
+  const installButton = mobile.getByRole('button', { name: 'Instalar actualización' });
+  const confirm = page.getByRole('dialog', { name: '¿Actualizar igualmente?' });
+  await installButton.click();
+  await confirm.waitFor();
+  assert.match(await confirm.innerText(), /Hay una llamada en curso/);
+  const keepCall = confirm.getByRole('button', { name: 'Seguir en llamada' });
+  assert.equal(await keepCall.evaluate(button => button === document.activeElement), true);
+  const bounds = await confirm.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Confirmation fits at 320px');
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement.id === 'mobileUpdateInstall');
+  assert.equal(installs, 2, 'Dismissing the dialog kept the call');
+  await installButton.click();
+  await confirm.getByRole('button', { name: 'Sí, actualizar' }).click();
+  await page.waitForFunction(() => !document.getElementById('mobileUpdateInstall').disabled);
+  assert.equal(confirmedInstalls, 1, 'Explicit consent starts exactly one installation');
   if (process.env.QUICNET_UPDATE_SCREENSHOT) await page.screenshot({ path: process.env.QUICNET_UPDATE_SCREENSHOT });
   await page.locator('.nav-link[data-page=chat]').click();
   assert.equal(await mobile.isVisible(), true, 'Update stays visible after SPA navigation');
   const chat = await page.locator('.direct-chat').boundingBox();
   const navigation = await page.locator('.nav-wrap').boundingBox();
   assert.ok(chat.y + chat.height <= navigation.y + 2, 'Conversation fits above mobile navigation with the notice visible');
+  await page.locator('#chatNewBtn').click();
+  await page.locator('#chatNewPeers button').filter({ hasText: 'Ana · Portátil' }).click();
+  await page.locator('#messageInput').waitFor({ state: 'visible' });
+  await page.locator('#messageInput').blur();
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 800;
+    onRealtimeMessage({ peerId: '00000000-0000-0000-0000-000000000001', msgId: 'portrait-preview',
+      message: JSON.stringify({ type: 'image', name: 'image-preview.png', data: canvas.toDataURL() }),
+      timestampMs: Date.now(), isMe: true, sender: 'Tú' });
+  });
+  await page.waitForFunction(() => document.querySelector('[data-message-id="portrait-preview"] img')?.naturalHeight === 800);
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 568 }, { width: 667, height: 375 }]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const layout = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const history = rect('#messages');
+      const image = rect('[data-message-id="portrait-preview"] img');
+      return {
+        header: rect('.topbar').height, top: rect('.workspace-top').height, notice: rect('#mobileUpdateNotice').height,
+        history: history.height, composer: rect('.direct-composer').bottom,
+        imageFits: image.top >= history.top - 1 && image.bottom <= history.bottom + 1,
+        nav: rect('.nav-wrap').height ? rect('.nav-wrap').top : innerHeight,
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+    const context = `${viewport.width}×${viewport.height}: ${JSON.stringify(layout)}`;
+    assert.ok(layout.header === 0 && layout.notice <= 90 && layout.top - layout.notice <= 6,
+      `Only the update notice may take chat space at ${context}`);
+    assert.ok(layout.history >= viewport.height * 0.25, `Too little room for messages at ${context}`);
+    assert.ok(layout.imageFits, `The latest image is cropped at ${context}`);
+    assert.ok(layout.composer <= layout.nav + 1 && layout.overflow <= 1, `Chat controls are clipped at ${context}`);
+  }
+  await page.setViewportSize({ width: 320, height: 300 });
+  await page.locator('#messageInput').fill('Probando el teclado');
+  assert.ok(await page.locator('#messageInput').evaluate(input => input.getBoundingClientRect().bottom <= innerHeight &&
+    document.getElementById('messages').clientHeight > 0), 'The keyboard-sized viewport keeps a visible editor and history');
+  await page.locator('#messageInput').blur();
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.locator('#mobileUpdateInstall').click({ trial: true });
+  await page.locator('[data-message-id="portrait-preview"] img').click();
+  await page.locator('#chatLightbox').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#navMore').isVisible(),false);
+  const options = page.locator('#chatOptionsMenu summary');
+  const panel = page.locator('.conversation-menu-panel');
+  for (const viewport of [{width:667,height:375},{width:320,height:300}]) {
+    await page.setViewportSize(viewport);
+    await options.press('Enter');
+    await panel.waitFor();
+    const actions = panel.getByRole('button');
+    assert.deepEqual(await actions.allTextContents(), ['Cambiar nombre local…','Cerrar conversación','Borrar historial local…']);
+    assert.ok(await actions.evaluateAll(buttons => buttons.every(button => {
+      const {x,y,width,height} = button.getBoundingClientRect();
+      return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x+width/2,y+height/2));
+    })), `Chat actions must be touch sized and reachable at ${viewport.width} × ${viewport.height}`);
+    await page.keyboard.press('Tab');
+    assert.equal(await actions.first().evaluate(button=>button===document.activeElement), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await options.evaluate(node=>node===document.activeElement), true);
+  }
+  assert.equal(await page.locator('#messageInput').inputValue(),'Probando el teclado');
+  await page.locator('#chatMobileBackBtn').click();
+  const more = page.locator('#navMore');
+  assert.ok(await more.isVisible(), 'Back restores navigation on short screens');
+  await more.click();
+  await page.getByRole('dialog', { name:'Más', exact:true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await more.evaluate(node=>node===document.activeElement), true);
+  await page.setViewportSize({width:667,height:375});
   status = { ...status, Stage: 'downloading', Downloaded: 4 };
   await refresh();
   await page.waitForFunction(() => document.getElementById('mobileUpdateDetail').textContent.includes('40 %'));
@@ -115,6 +252,18 @@ try {
   assert.equal(await page.evaluate(async()=>(await window.testStatusResult).node.name),'Estado más reciente','Old RPC response replaced a newer pushed status');
   await page.waitForTimeout(3500);
   assert.deepEqual(httpPolls,[],'Status and updates must never fall back to HTTP polling');
+  status = { ...status, Platform:'linux-x64', Stage:'error', CanInstallForUser:true,
+    ExecutablePath:'/home/demo/Descargas/QuicNet (1).bin', LastInstallResult:'Se conserva la versión anterior.' };
+  await refresh();
+  await page.locator('#updateExecutable').filter({hasText:'QuicNet (1).bin'}).waitFor();
+  assert.equal(await page.locator('#updateInstallResult').textContent(), 'Se conserva la versión anterior.');
+  const beforeMigration = status.Revision;
+  await page.locator('#updateInstallForUser').click();
+  const migration = page.getByRole('dialog', { name:'Instalar QuicNet para mi usuario' });
+  await migration.getByRole('button', { name:'Instalar y reiniciar' }).click();
+  await page.waitForFunction(revision => QP.state.updates?.Revision > revision, beforeMigration);
+  await page.waitForFunction(() => !document.getElementById('updateInstallForUser').disabled);
+  assert.equal(userInstalls, 1);
   assert.deepEqual(errors, [], 'Shared application scripts produced no uncaught errors');
   console.log('PASS WebSocket updates: push/progress, commands, reconnect/replay, stale revision, zero HTTP polling, channel guards and responsive notices');
 } finally {

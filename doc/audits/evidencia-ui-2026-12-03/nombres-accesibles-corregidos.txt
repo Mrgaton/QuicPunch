@@ -1,0 +1,17 @@
+compact [
+  '#selfPresenceButton',
+  '.contact-card-name.has-settings > button[aria-description="Disponible"][title="Ver identidad y ping"][data-edge="square"]',
+  '.contact-card-name.has-settings > button[aria-description="Sin conexión"][aria-label="Ver identidad de Mi ordenador"][title="Ver identidad y ping"]'
+]
+expanded AX - button "Configurar estado Mi portátil · Vista de prueba Disponible":
+  - text: Configurar estado
+  - strong: Mi portátil · Vista de prueba
+  - text: Disponible
+expanded [
+  '#selfPresenceButton',
+  '.contact-card-name.has-settings > button[aria-description="Disponible"][title="Ver identidad y ping"][data-edge="square"]',
+  '.contact-card-name.has-settings > button[aria-description="Sin conexión"][aria-label="Ver identidad de Mi ordenador"][title="Ver identidad y ping"]'
+]
+diagnostic without decorative initials []
+saveAll AX - button "Guardar todos en libreta"
+invite AX - button "Copiar invitación"

@@ -15,55 +15,50 @@
 <body>
   <a class="skip-link" href="#roomTitle">Saltar a la sala</a>
   <header class="topbar">
-    <div><span class="eyebrow">UN PLAN, ESTÉIS DONDE ESTÉIS</span><h1>Ver juntos<span class="accent-text">.</span></h1><p>La misma película. El mismo momento.</p></div>
+    <h1>Ver juntos</h1>
     <div class="status" role="status"><span id="liveDot" class="dot"></span><span id="connectionText">Conectando…</span><button id="retryConnection" type="button" hidden>Reintentar</button></div>
   </header>
   <main class="layout">
     <section class="stage" aria-labelledby="roomTitle">
       <header class="stage-head">
-        <div class="room-heading"><span class="room-icon" aria-hidden="true">▷</span><div><span class="eyebrow">TU SALA DE CINE</span><h2 id="roomTitle" tabindex="-1">Sala de vídeo</h2></div></div>
-        <span id="roleBadge" class="badge">Sin sala</span>
+        <h2 id="roomTitle" tabindex="-1">Sala de vídeo</h2>
+        <span id="roleBadge" class="room-role" hidden></span>
       </header>
       <div class="player-shell" id="playerShell">
         <video id="player" controls playsinline preload="metadata" aria-label="Vídeo compartido"></video>
         <div id="emptyPlayer" class="empty-player">
-          <div class="cinema-art" aria-hidden="true"><div class="cinema-orbit"></div><div class="cinema-screen"><span>▷</span><i></i></div><span class="cinema-spark spark-one">✦</span><span class="cinema-spark spark-two">✦</span></div>
-          <span class="eyebrow">CERCA, AUNQUE ESTÉIS LEJOS</span>
           <h3 id="emptyTitle">Crea una sala</h3>
           <p id="emptyDescription">Invita a tus contactos y mirad el mismo vídeo de forma sincronizada.</p>
-          <button id="startWatching" class="primary" type="button">Preparar mi sala <span aria-hidden="true">↗</span></button>
-          <small id="emptyHint">Tú eliges quién entra y quién controla el vídeo.</small>
+          <button id="startWatching" class="primary" type="button" disabled>Configurar sala</button>
         </div>
-        <button id="resumePlayback" class="resume-playback primary" type="button" hidden>▶ Toca para unirte a la reproducción</button>
+        <button id="resumePlayback" class="resume-playback primary" type="button" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7Z"/></svg>Unirse a la reproducción</button>
       </div>
       <div class="now-playing">
-        <div class="media-copy"><span class="eyebrow">EN PANTALLA</span><strong id="mediaName">Tu próximo momento compartido</strong><small id="mediaMeta">Elige un vídeo después de crear la sala.</small></div>
-        <button id="fullscreenBtn" class="icon-button" type="button" disabled aria-label="Ver vídeo a pantalla completa">⛶ <span>Pantalla completa</span></button>
+        <div class="media-copy"><strong id="mediaName"></strong><small id="mediaMeta"></small></div>
+        <button id="fullscreenBtn" class="icon-button" type="button" disabled aria-label="Ver vídeo a pantalla completa"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></svg><span>Pantalla completa</span></button>
       </div>
-      <div class="playback-status" role="status"><span id="playbackStatus">Todo a vuestro ritmo</span><span id="cacheText">Calidad original · Sin recodificar</span></div>
-      <div class="progress" role="progressbar" aria-label="Vídeo disponible localmente" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cacheProgress"><i id="cacheBar"></i></div>
-      <ol class="steps" aria-label="Cómo empezar"><li id="stepRoom"><b>01</b><div><strong>Prepara la sala</strong><span>Ponle nombre a vuestro plan.</span></div></li><li id="stepPeople"><b>02</b><div><strong>Invita a tu gente</strong><span>Conecta e invita a tus contactos.</span></div></li><li id="stepMedia"><b>03</b><div><strong>Dale al play</strong><span>El vídeo se sincroniza para todos.</span></div></li></ol>
+      <div class="playback-status" role="status"><span id="playbackStatus"></span><span id="cacheText">Calidad original · Sin recodificar</span></div>
+      <div class="progress" role="progressbar" aria-label="Vídeo disponible localmente" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="cacheProgress"><span id="cacheBar"></span></div>
     </section>
     <aside class="sidebar" aria-label="Preparar y gestionar la sala">
       <section class="panel actions" aria-labelledby="setupTitle">
-        <div class="section-title"><h2 id="setupTitle">Prepara tu sala</h2></div>
-        <form id="roomForm"><label for="roomName">Nombre de la sala</label><input id="roomName" value="Noche de cine" maxlength="60" required autocomplete="off"><button id="createRoom" type="submit" class="primary wide">Crear sala</button></form>
-        <div class="media-action"><button id="pickMedia" class="secondary wide" type="button" disabled>Elegir vídeo</button><p id="mediaHelp">Primero crea una sala. Después podrás elegir un vídeo de tu dispositivo.</p></div>
-        <details id="pathDetails"><summary>Abrir un archivo por su ruta</summary><form id="pathForm" class="path-form"><label class="sr-only" for="pathInput">Ruta del archivo de vídeo</label><input id="pathInput" placeholder="Ruta completa del vídeo" required><button class="secondary" type="submit">Abrir</button></form></details>
+        <div class="section-title"><h2 id="setupTitle">Configurar sala</h2></div>
+        <form id="roomForm"><label for="roomName">Nombre de la sala</label><input id="roomName" value="Noche de cine" maxlength="60" required autocomplete="off"><button id="createRoom" type="submit" class="primary wide" disabled>Crear sala</button></form>
+        <div class="media-action" id="mediaActions" hidden><button id="pickMedia" class="secondary wide" type="button" disabled>Elegir vídeo</button><p id="mediaHelp" role="status"></p></div>
+        <details id="pathDetails" hidden><summary>Abrir un archivo por su ruta</summary><form id="pathForm" class="path-form"><label class="sr-only" for="pathInput">Ruta del archivo de vídeo</label><input id="pathInput" placeholder="Ruta completa del vídeo" required><button class="secondary" type="submit">Abrir</button></form></details>
         <button id="leaveRoom" class="danger wide" type="button" hidden>Salir de la sala</button>
       </section>
       <section class="panel" aria-labelledby="peopleTitle">
-        <div class="section-title"><div><span class="eyebrow">MEJOR EN COMPAÑÍA</span><h2 id="peopleTitle">Tu gente</h2></div><span id="peerCount" class="count" aria-label="Contactos conectados">0</span></div>
+        <div class="section-title"><div><h2 id="peopleTitle">Contactos</h2></div><span id="peerCount" class="count" aria-label="Contactos conectados">0</span></div>
         <p id="peopleHelp" class="panel-description">Selecciona contactos para invitarlos al crear la sala.</p>
         <div id="peerList" class="peer-list"><p class="muted">Tus contactos aparecerán aquí.</p></div>
         <details id="joinDetails" class="join-details"><summary>Tengo una invitación</summary><form id="tokenForm" class="inline-form"><label class="sr-only" for="tokenInput">Código de invitación</label><input id="tokenInput" autocomplete="off" spellcheck="false" placeholder="Pega el código de invitación" required><button type="submit" class="secondary">Conectar</button></form></details>
       </section>
       <section class="identity-panel" aria-label="Tu invitación">
-        <div class="section-title"><div><span class="eyebrow">TÚ EN ESTA SALA</span><h2 id="localName">Este dispositivo</h2></div><button id="copyToken" class="icon-button" type="button" disabled aria-label="Copiar mi invitación">Copiar invitación</button></div>
+        <div class="section-title"><div><h2 id="localName">Este dispositivo</h2></div><button id="copyToken" class="icon-button" type="button" disabled>Copiar invitación</button></div>
         <details><summary>Ver mi código</summary><div id="myToken" class="token">Preparando invitación…</div></details>
       </section>
     </aside>
-    <footer class="watch-footer"><span aria-hidden="true">◇</span> De tu dispositivo a los suyos. Un espacio para compartir.</footer>
   </main>
   <dialog id="closeRoomDialog" class="room-dialog confirmation-dialog" aria-labelledby="closeRoomTitle" aria-describedby="closeRoomDescription">
     <h2 id="closeRoomTitle">¿Cerrar la sala para todos?</h2>
