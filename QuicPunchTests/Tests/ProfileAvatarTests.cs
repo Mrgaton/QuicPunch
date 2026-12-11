@@ -74,6 +74,12 @@ internal static class ProfileAvatarTests
         await Post("", animation, HttpStatusCode.OK);
         using (var response = await client.GetAsync(endpoint))
             if (!(await response.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(animation)) throw new Exception("Animation was flattened or changed during storage.");
+        await Post("?network=tor", image, HttpStatusCode.OK);
+        using (var torResponse = await client.GetAsync(endpoint + "?network=tor"))
+            if (!(await torResponse.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(image)) throw new Exception("Tor avatar was not saved separately.");
+        await Post("/remove?network=tor", [], HttpStatusCode.OK);
+        using (var wanResponse = await client.GetAsync(endpoint))
+            if (!(await wanResponse.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(animation)) throw new Exception("Removing the Tor avatar changed the WAN avatar.");
         image = animation;
         store = new ProfileAvatarStore(Path.Combine(dataPath, "avatars"));
         if (store.Read()?.AsSpan().SequenceEqual(animation) != true) throw new Exception("Animation did not persist.");

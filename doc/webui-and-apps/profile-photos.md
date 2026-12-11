@@ -10,9 +10,9 @@ La conversión se realiza sin conexión en `avatar-encode-worker.js`, con libavi
 
 El recorte se dibuja en un lienzo nuevo y se envían únicamente sus píxeles RGBA al codificador: no se copian EXIF, GPS, XMP ni el nombre del archivo. El resultado AVIF se guarda de forma atómica en el directorio `avatars` junto a `ui-settings.json`. La API `/api/profile/avatar` comprueba AVIF fijo o secuencial, dimensiones cuadradas de hasta 512 y un límite de 512 KiB; exige CSRF para guardar o quitar. `POST /api/profile/avatar/remove` elimina la foto.
 
-La foto viaja por sesiones directas autenticadas del protocolo de chat, en mensajes `peer_avatar` / `peer_avatar_req`, sin publicar imágenes en Nostr ni añadirlas al token UDP. El receptor atribuye la imagen a la identidad autenticada de la sesión. Se sincroniza al conectar, al inicializar la interfaz con sesiones ya abiertas y al cambiar/eliminar la imagen. No se envía ni se acepta por Tor, y la interfaz conserva las iniciales del seudónimo para esos contactos. La identidad criptográfica no cambia.
+El selector **Perfil de red** permite editar el nombre y la foto de WAN o Tor. El perfil Tor guarda sus fotos en `avatars-tor` y comparte su nombre personalizado y su foto por una sesión Tor autenticada con contactos de confianza. El descubrimiento público usa el seudónimo Tor. Cada foto se sincroniza al establecer el transporte con un contacto de confianza y cuando se cambia o se elimina. El receptor indica qué revisión SHA-256 tiene guardada y recibe los bytes AVIF solo si la foto cambió. Los clientes WAN antiguos sincronizan al abrir el chat mediante `peer_avatar` y `peer_avatar_req`.
 
-`StatusApiModule` anuncia revisiones SHA-256 en el mapa `avatars`; los componentes de contactos, mensajes, participantes de llamadas y la barra lateral usan URLs locales con esa revisión. Los contratos JSON nuevos tienen metadatos generados para Native AOT.
+`StatusApiModule` anuncia revisiones SHA-256 en `avatars` para WAN y `torAvatars` para Tor. Los componentes de contactos, mensajes, participantes de llamadas y la barra lateral usan URLs locales con esa revisión. Los contratos JSON tienen metadatos generados para Native AOT.
 
 ## Contenedor animado
 

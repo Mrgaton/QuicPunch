@@ -4,12 +4,11 @@ This Android ARM64 app serves the shared `QuicNet.Shared/wwwroot` interface from
 
 ## Build
 
-Requirements: .NET 11 Android workload, Android SDK API 35 or newer, Android NDK r27c, CMake, Ninja, and the patched MsQuic source with initialized OpenSSL submodule. The build script applies `QuicPunch.NativeBuilder/msquic-ack-frequency.patch` idempotently so outgoing ACK_FREQUENCY frames respect the receiver's advertised minimum timer interval. The MsQuic source must include `QuicPunch.NativeBuilder/msquic-openssl-pqc.patch` and should be kept in a short Linux path (for example `/opt/qp-msquic-android`).
+Requirements: .NET 11 and its Android workload, Android SDK API 37, Android NDK r27c, CMake and Ninja. The native build script resolves MsQuic, OpenSSL and the patches from the same source lock as desktop. The APK build verifies the bridge and library hashes and packages their provenance manifest.
 
 Inside WSL/Linux:
 
 ```bash
-export MSQUIC_SOURCE=/opt/qp-msquic-android
 export ANDROID_NDK_HOME=/opt/android/android-ndk-r27c
 ./QuicPunch.AndroidProbe/build-native-android.sh
 ```
@@ -24,16 +23,45 @@ dotnet run --project QuicPunch.AndroidProbe.Desktop -- server 44555
 ```
 
 Tor uses Guardian Project's [Tor Android](https://github.com/guardianproject/tor-android)
-0.4.9.11 ARM64 executable. The preparation script verifies the pinned archive SHA-256.
-The APK extracts `libtor.so` into Android's native library directory and executes it
-there, since Android blocks execution from writable app data. Tor data, cookie
-authentication and onion identity stay in private app storage. Saved Tor enablement
-and Tor Nostr discovery settings are restored on startup. This package supports
-direct Tor connections; Snowflake/obfs4 helpers are not included.
+0.4.9.17 executable and Lyrebird from the [Tor Expert Bundle](https://archive.torproject.org/tor-package-archive/torbrowser/16.0.1/)
+for Snowflake and obfs4. The preparation script verifies the pinned archives and
+executables. Android extracts both executables into the native library directory.
+Tor data, cookie authentication and the onion identity stay in private app storage.
+QuicNet restores the saved connection method and discovery settings on startup.
+Choose the method in **Ajustes → Conexión y Tor**.
 
 Install `QuicPunch.AndroidProbe/bin/Debug/net11.0-android37.0/org.quicpunch.androidprobe-Signed.apk` on an ARM64 Android device. The build copies the complete ARM64 APK to this top-level path. Always rebuild before copying the APK to another device. Grant camera, microphone and notification permissions when prompted. The foreground connection service keeps the node and voice capture running when the activity goes into the background; the notification offers **Desconectar**. Closing the task or using that action stops the service. For the separate diagnostic, **Prueba QUIC** connects to the desktop probe server using its LAN IPv4, UDP port and printed SHA-256 certificate fingerprint.
 
 For a manual WebRTC call, open **Llamada rápida** in the Android app and `/mobile.html` in the desktop app. One side creates an invitation and sends its text to the other side; the other side pastes it, creates a response and sends that back; the first side pastes the response and applies it. WebRTC currently uses local ICE candidates, so both devices should be on the same LAN. The WebRTC call is independent of the QuicPunch QUIC peer session.
+
+### x86-64 emulator
+
+Build a native x86-64 QA APK for a Google APIs x86-64 system image. The QA package uses `org.quicpunch.androidprobe.qa` and has no production updater. Build the x86-64 native libraries in WSL/Linux with the same toolchain environment as above.
+
+```bash
+./QuicPunch.AndroidProbe/build-native-android.sh x86_64
+./scripts/build-native-media.sh android-x64
+```
+
+Then build and install from Windows.
+
+```powershell
+./QuicPunch.AndroidProbe/prepare-tor-android.ps1 -Abi x86_64
+dotnet build QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj -c Debug -r android-x64 -p:AndroidPackageFormats=apk
+adb install QuicPunch.AndroidProbe/bin/Debug/net11.0-android37.0/android-x64/org.quicpunch.androidprobe.qa-Signed.apk
+```
+
+On a fresh install, open **Inicio** without permission prompts. Open **Ajustes → Notificaciones → Permitir avisos** to exercise notification permission and **Llamadas → Ajustes → Audio → Probar micrófono** to exercise microphone permission. Cold-start the app again after granting and after denying the permissions.
+
+### Android 17 local network permission
+
+Install the SDK 37 APK on a disposable Android 17 device or emulator, complete setup in WAN mode, and open **Ajustes → Conexión y Tor**.
+
+1. Select **Permitir acceso a la red local** and deny the system prompt. Check that the permission remains blocked. Under **Opciones de conexión directa**, LAN discovery should be inactive while the direct service stays active.
+2. Request the permission again or open **Ajustes de Android → Permisos → Dispositivos cercanos** to grant it. Return to QuicNet and check that the discovery listener reports UDP 7227. Use a second trusted QuicNet node on the same non-isolated LAN and deliver a chat message in both directions.
+3. Revoke the permission in Android settings and reopen QuicNet. Check that LAN discovery is inactive again and that WAN remains selected. Repeating grant and revoke must not require reinstalling or resetting the node identity.
+
+Use the same flow on Android 16 as a compatibility check. The Android 17 permission prompt should be absent there.
 
 ## Verification status
 
