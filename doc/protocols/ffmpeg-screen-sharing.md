@@ -1,6 +1,6 @@
 # Native FFmpeg call video
 
-Call video uses FFmpeg on Windows and Android. WebCodecs, browser video decoding,
+Call video uses FFmpeg on Windows, Linux and Android. WebCodecs, browser video decoding,
 and decoded pixel transfer through JavaScript are removed. The WebView controls
 settings and native surface geometry. The native Opus microphone pipeline is independent.
 
@@ -16,6 +16,13 @@ and camera encoding uses a separately installed FFmpeg executable, detected by
 GPU encoder candidates must pass a synthetic encode, including usable output
 configuration, before being advertised. The selected settings are checked again
 when capture starts. Available implementations include NVENC, AMF and CPU codecs.
+
+Linux ships the viewer's FFmpeg libraries in the AOT binary. For sending a screen,
+the desktop can install a signed per-user H.264 FFmpeg executable, use an existing
+executable, or guide the user through the system package. X11 uses `x11grab`.
+On Wayland the ScreenCast portal presents the system picker, then a helper
+forwards the authorized PipeWire stream to the existing FFmpeg encoder. Wayland
+requires the desktop's portal and the GStreamer PipeWire and YUV4MPEG elements.
 
 Android bundles ARM64 FFmpeg libraries. MediaProjection or Camera2 supplies an
 input Surface; FFmpeg owns the MediaCodec encoder. Component selection is explicit.
@@ -43,10 +50,12 @@ bitrate, CBR/VBR, keyframe interval and applicable encoder-specific settings.
 The chosen codec is not silently replaced because a recipient cannot decode it.
 Controls unavailable on the selected backend are disabled.
 
-Reception is configured independently: automatic / hardware only / software only,
-0–250 ms playout buffer and 2–32 queued compressed units. Game and film presets
-use 0 ms / 4 units and 80 ms / 16 units respectively. Local preview bypasses the
-playout delay. This is not complete audiovisual synchronization.
+Reception is configured independently. The low-latency, balanced and smooth
+presets use 0 ms / 4 units, 80 ms / 16 units and 350 ms / 64 units respectively.
+Custom playback supports 0–500 ms and 2–96 queued units. The decoder can run in
+automatic, hardware-only or software-only mode. Local preview bypasses the video
+buffer. Shared PCM audio follows the selected buffer with a 40 ms minimum and
+its own clock. Microphone playout remains independent.
 
 The compatibility matrix distinguishes verified hardware, verified software,
 unsupported and pending per participant and codec. A baseline result is supported
@@ -55,6 +64,9 @@ preference. It does not certify arbitrary profiles, resolution or FPS. Remote
 results are peer announcements. Peer requests read the cached codec inventory without allocating decoder surfaces.
 The final profile and effective playback are validated by the first real frames.
 Concurrent call joins share one detection task; only explicit refresh repeats it.
+The codec picker summarizes hardware decoding for the recipients and lists
+each participant's evidence. A peer authorized to adjust a remote transmission
+can see the same evidence for that transmission's audience.
 
 Native HWND/SurfaceView presentation is outside the WebView. Header controls occupy
 a separate rectangle, including fullscreen, and remain accessible without native
@@ -92,8 +104,14 @@ Each receiver owns its FFmpeg decoder and presentation context on one worker.
 Queue overflow clears dependent compressed units and waits for a keyframe. The
 queue also has a 16 MiB ceiling and a 2 MiB access-unit limit. Stale generations
 are ignored. Decoded intermediate frames may be discarded before presentation.
-The reliable transport can still incur head-of-line latency; the measured decoder
-processing time is not an end-to-end latency measurement.
+On native QUIC with media streams negotiated, each video unit travels on a
+cancellable unidirectional stream. The receiver's buffer is advertised as an
+optional big-endian `uint16` in bytes 14–15 of the codec capability payload
+(`0x24`). A sender without the extension uses its existing deadline. Updated
+peers allow `250 ms + bufferMs` for video delivery and wait up to
+`max(20 ms, bufferMs)` for a predecessor. Keyframe recovery resumes playback when
+dependencies are missing. Shared audio keeps a separate transport budget.
+
 
 ## Build and verification
 

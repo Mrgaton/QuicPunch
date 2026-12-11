@@ -34,6 +34,8 @@ globalThis.QuicNetNativeVideo = (() => {
   }
   function layout() {
     const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open],.voice-person-menu[open]');
+    const contactsCover = matchMedia('(max-width:760px)').matches && !!document.querySelector('#voiceDrawer:not([hidden])');
+    const keepDecoding = contactsCover || !!document.querySelector('#screenShareSettingsModal:not(.hidden)');
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.is-tile-fullscreen');
     for(const [peer,entry] of streams){
       const box=entry.nativeTarget.getBoundingClientRect();
@@ -52,13 +54,15 @@ globalThis.QuicNetNativeVideo = (() => {
       const volume = entry.headerEl?.querySelector('.screen-tile-vol-group[open] .screen-tile-volume-panel');
       if (volume && getComputedStyle(volume).visibility === 'visible')
         top = Math.max(top, volume.getBoundingClientRect().bottom);
-      const visible = !document.hidden && !covered && (!fullscreen || fullscreen.contains(entry.nativeTarget)) &&
+      const onScreen = !document.hidden && (!fullscreen || fullscreen.contains(entry.nativeTarget)) &&
         entry.nativeTarget.getClientRects().length > 0 && right - left > 1 && bottom - top > 1;
+      const visible = onScreen && !covered && !contactsCover;
       // Round edges in viewport coordinates, then subtract their common origin.
       const x = Math.round(rect.left), y = Math.round(rect.top);
       const value = {
         peerId: peer, x, y, width: Math.round(rect.right) - x, height: Math.round(rect.bottom) - y,
-        visible, scale: devicePixelRatio || 1, zoom: entry.viewer?.zoom ?? 1,
+        visible, keepDecoding: onScreen && !visible && keepDecoding, scale: devicePixelRatio || 1,
+        zoom: entry.viewer?.zoom ?? 1, fullScreen: entry.cardEl === fullscreen,
         clipX: Math.max(0, Math.round(left) - x), clipY: Math.max(0, Math.round(top) - y),
         clipWidth: Math.max(0, Math.round(right) - Math.round(left)),
         clipHeight: Math.max(0, Math.round(bottom) - Math.round(top))
@@ -107,22 +111,76 @@ globalThis.QuicNetNativeVideo = (() => {
   }
   async function refresh(force=false){
     if(pendingRefresh)return pendingRefresh;
-    pendingRefresh=QP.api('/api/voice/native-video'+(force?'?refresh=1':'')).then(data=>{snapshot=data;for(const current of data.streams||[])state(current);renderMatrix();return data;}).finally(()=>pendingRefresh=null);
+    pendingRefresh=QP.api('/api/voice/native-video'+(force?'?refresh=1':'')).then(data=>{snapshot=data;for(const current of data.streams||[])state(current);renderMatrix();QP.emit('native_video_inventory');return data;}).finally(()=>pendingRefresh=null);
     return pendingRefresh;
   }
-  async function applyPlayback(){
-    const value={bufferMs:Number(document.getElementById('nativePlaybackBuffer')?.value||0),maxQueueFrames:Number(document.getElementById('nativePlaybackFrames')?.value||4),decoder:document.getElementById('screenDecoderAccelerationSelect')?.value||'auto'};
-    await QP.api('/api/voice/native-video/playback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-    try{localStorage.setItem('qp_native_playback',JSON.stringify(value));}catch{}
-  }
   function initPlayback(){
-    let saved;try{saved=JSON.parse(localStorage.getItem('qp_native_playback'));}catch{}
-    for(const [id,key] of [['nativePlaybackBuffer','bufferMs'],['nativePlaybackFrames','maxQueueFrames'],['screenDecoderAccelerationSelect','decoder']]){
-      const field=document.getElementById(id);if(!field)continue;if(saved&&saved[key]!=null)field.value=String(saved[key]);
-      field.addEventListener('change',()=>{const preset=document.getElementById('nativePlaybackPreset');if(preset)preset.value='custom';applyPlayback().catch(e=>QP.toast(e.message,'error'));});
+    const buffer = document.getElementById('nativePlaybackBuffer');
+    const frames = document.getElementById('nativePlaybackFrames');
+    const decoder = document.getElementById('screenDecoderAccelerationSelect');
+    const preset = document.getElementById('nativePlaybackPreset');
+    const manual = document.getElementById('nativePlaybackManual');
+    if (!buffer || !frames || !decoder || !preset || !manual) return;
+    const description = document.getElementById('nativePlaybackDescription');
+    const feedback = document.getElementById('nativePlaybackStatus');
+    const presets = {
+      '0': [4, '0 ms de búfer. Prioriza la respuesta en directo y descarta fotogramas atrasados.'],
+      '80': [16, '80 ms de búfer para absorber variaciones breves de la red.'],
+      '350': [64, '350 ms de búfer y más tiempo para recuperar fotogramas. Adecuado para películas y conexiones irregulares.']
+    };
+    const render = () => {
+      manual.hidden = preset.value !== 'custom';
+      description.textContent = presets[preset.value]?.[1] || 'Más búfer da tiempo a los fotogramas retrasados. La cola admite hasta 16 MiB.';
+    };
+    let queued = null, sending = false;
+    const save = async () => {
+      feedback.removeAttribute('data-error');
+      if (!buffer.checkValidity() || !frames.checkValidity()) {
+        feedback.toggleAttribute('data-error', true);
+        feedback.textContent = 'Introduce un búfer entre 0 y 500 ms y entre 2 y 96 fotogramas.';
+        return;
+      }
+      queued = { bufferMs: buffer.valueAsNumber, maxQueueFrames: frames.valueAsNumber, decoder: decoder.value };
+      feedback.textContent = 'Aplicando…';
+      if (sending) return;
+      sending = true;
+      try {
+        while (queued) {
+          const current = queued;
+          queued = null;
+          try {
+            await QP.api('/api/voice/native-video/playback', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(current) });
+            QP.emit('native_playback_changed', current);
+            try { localStorage.setItem('qp_native_playback', JSON.stringify(current)); } catch {}
+            if (!queued && !feedback.hasAttribute('data-error')) feedback.textContent = 'Aplicado en este dispositivo.';
+          } catch (error) {
+            if (!queued) {
+              feedback.toggleAttribute('data-error', true);
+              feedback.textContent = 'No se pudo aplicar el ajuste. ' + error.message;
+            }
+          }
+        }
+      } finally { sending = false; }
+    };
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem('qp_native_playback')); } catch {}
+    if (saved && Number.isInteger(saved.bufferMs) && saved.bufferMs >= 0 && saved.bufferMs <= 500 &&
+        Number.isInteger(saved.maxQueueFrames) && saved.maxQueueFrames >= 2 && saved.maxQueueFrames <= 96) {
+      buffer.value = String(saved.bufferMs);
+      frames.value = String(saved.maxQueueFrames);
+      if (['auto', 'hardware', 'software'].includes(saved.decoder)) decoder.value = saved.decoder;
+      preset.value = presets[buffer.value]?.[0] === saved.maxQueueFrames ? buffer.value : 'custom';
+      void save();
     }
-    document.getElementById('nativePlaybackPreset')?.addEventListener('change',event=>{if(event.target.value==='custom')return;document.getElementById('nativePlaybackBuffer').value=event.target.value;document.getElementById('nativePlaybackFrames').value=event.target.value==='0'?'4':'16';applyPlayback().catch(e=>QP.toast(e.message,'error'));});
-    if(saved)applyPlayback().catch(()=>{});
+    render();
+    for (const field of [buffer, frames, decoder]) field.addEventListener('change', save);
+    preset.addEventListener('change', () => {
+      render();
+      if (!manual.hidden) return;
+      buffer.value = preset.value;
+      frames.value = presets[preset.value][0];
+      void save();
+    });
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initPlayback,{once:true});else initPlayback();
   const observer=new ResizeObserver(schedule);
@@ -147,9 +205,9 @@ globalThis.QuicNetNativeVideo = (() => {
   document.addEventListener('webkitfullscreenchange',schedule);
   document.addEventListener('focusin',schedule);
   document.addEventListener('focusout',schedule);
-  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.screen-tile-vol-group')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
+  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.screen-tile-vol-group,#voiceDrawer')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
   QP.on('native_video_state',state);
   QP.on('native_video_capabilities',caps=>{snapshot.local=caps;renderMatrix();});
   QP.on('screen_codec_capabilities',()=>{void refresh().catch(()=>{});});
-  return {attach,detach,fitRect,fitEntry,frameGeometry,refresh,schedule,applyPlayback,get snapshot(){return snapshot;}};
+  return {attach,detach,fitRect,fitEntry,frameGeometry,refresh,schedule,get snapshot(){return snapshot;}};
 })();

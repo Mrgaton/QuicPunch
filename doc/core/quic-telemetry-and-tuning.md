@@ -1,233 +1,65 @@
 ---
 title: MsQuic Native Telemetry and Transport Tuning
 description: Native MsQuic telemetry, XDP policy, and configuration before connection startup.
-ms.date: 10/23/2026
+ms.date: 11/24/2026
 ms.topic: conceptual
 ms.service: quicpunch
 ---
 
 # MsQuic Native Telemetry and Transport Tuning
 
-This document describes native QUIC telemetry and configuration before connection startup.
+## Native transport and configuration
+
+`QuicPunch.QuicConnection` wraps `MsQuicBridgeTransport`. The native `qp_transport` bridge owns its `HQUIC` handles and uses the public function table returned by `MsQuicOpen2`. It exposes connection settings, statistics, endpoint addresses and negotiated TLS parameters to managed code. Compatibility overloads for `System.Net.Quic.QuicConnection` can expose its public endpoint properties. Native tuning requires a connection created by the bridge.
+
+The default policy configures BBR, pacing, ECN, PMTU discovery, migration and datagrams before the connection starts. It sets 16 MiB connection and 4 MiB stream receive windows, a 1,248-byte minimum MTU and round-robin stream scheduling. Choose BBR or CUBIC before startup. A live request to set the algorithm succeeds only when that algorithm is already active. Apply a different algorithm when creating a new connection.
 
 ## XDP datapath
 
-Windows x64 now requests XDP for the QUIC connection itself, including streams and RFC 9221 datagrams. The pinned MsQuic implements **XDP for Windows**, not Linux AF_XDP. Linux and Android retain their OS UDP datapaths. See the pinned upstream [XDP documentation](https://github.com/microsoft/msquic/blob/80a065112426bce68c1da42d026478d3e40fd45e/docs/XDP.md).
+Windows x64 requests XDP for QUIC streams and RFC 9221 datagrams. Linux and Android use their OS UDP datapaths. The bridge sets `QUIC_PARAM_GLOBAL_SETTINGS.XdpEnabled` before the first listener binds and sets the client policy before startup. MsQuic uses its socket path if the driver, permissions, adapter or route cannot use XDP. See the [pinned upstream XDP documentation](https://github.com/microsoft/msquic/blob/d9c912419f6e80f2ace5e8aa64ac2fd7fd831e9d/docs/XDP.md).
 
-`MsQuicNativeLoader` initializes the tuner after loading the native library. The tuner sets `QUIC_PARAM_GLOBAL_SETTINGS.XdpEnabled` before the first listener binds: listeners select their datapath from global settings, before the server configuration callback. Client configurations also explicitly receive the XDP policy before connection startup. In the pinned ABI, `IsSet.XdpEnabled` is bit 43 at offset 0 and `XdpEnabled` is bit 6 in `Flags` at offset 120. Active-connection tuning does not change the datapath.
-
-MsQuic retains its normal socket fallback when the driver, permissions, adapter, or route cannot use XDP. It still reserves an OS UDP port even when XDP carries packets. An ordinary socket's existence alone therefore does not prove that bypass is inactive.
-
-Install the production XDP runtime from an **Administrator PowerShell 7**:
+The following command installs the pinned production runtime 1.4.0 from an Administrator PowerShell 7 session.
 
 ```powershell
 ./scripts/install-quic-xdp.ps1
 ```
 
-The installer pins Microsoft's production runtime 1.4.0 to a SHA-256 digest and validates the driver/catalog signatures. `-PrepareOnly` downloads and verifies without installing. It does not enable test signing or change Secure Boot. Downloads are disposable under `.artifacts/`; Windows installs the runtime in its own driver store/system directories. Restart QuicNet after installation so MsQuic initializes against the new driver. Direct rule programming also requires elevated permission for QuicNet; separating rule programming into a privileged XDP maps broker is not implemented here.
+`-PrepareOnly` downloads and verifies its hash and signatures without installing. Restart QuicNet after installation. Set `$env:QUICNET_XDP='0'` before launching the process to disable the request.
 
-Set `$env:QUICNET_XDP='0'` **before launching the process** to disable the request. The default on Windows is enabled. No machine-wide MsQuic registry values are changed.
+`MsQuicTuner.IsXdpRequested` and the JSON field `xdpRequested` report the request setting. Use MsQuic and XDP traces to confirm the physical datapath. Compare CPU, latency, loss and throughput on the same hosts, adapters and route.
 
-`MsQuicTuner.IsXdpRequested`, `TryGetXdpEnabled`, and the `xdpRequested` field in `/api/status` and `/api/telemetry` report the native **request setting**, not actual bypass. A true value can coexist with socket fallback. Validate an active XDP route with MsQuic/XDP tracing and compare throughput, loss, latency, and CPU on the same physical path; loopback tests cannot establish NIC bypass or an XDP speedup.
+## Connection telemetry
 
-## Performance review (2026-10-23)
+`qp_get_stats` reads `QUIC_STATISTICS_V2` using the pinned native headers. Callers with the original 21-value buffer still receive the original layout. The extended 30-value result includes more counters and settings. `MsQuicBridgeTransport.TryGetTelemetry` maps the result to `QuicConnectionTelemetry`.
 
-- Existing configuration already enables BBR before connection startup, pacing, ECN, PMTU discovery, 16 MiB connection and 4 MiB stream receive windows, and round-robin scheduling. These are preserved. The [earlier performance audit](../audits/quic-performance-2026-10-15.md) explains why setting BBR after connecting was ineffective.
-- Native QUIC datagram sends now place `QUIC_BUFFER` and payload in one allocation, reducing native allocation/free calls from two to one per datagram. The buffer is still tracked until MsQuic's send callback; failed sends and callbacks share a removal path to prevent double frees. This reduces allocator work; no end-to-end speedup is claimed without comparative measurement.
-- Busy polling, forced CPU affinity, larger windows, larger MTUs, disabled send buffering, and crypto offload are not enabled speculatively. Measure CPU saturation, bandwidth-delay product, route MTU, queueing, and hardware support first. Keep pacing and bounded queues so bulk transfers do not overwhelm interactive traffic.
-- `--test-quic-optimizations` checks global policy before listener binding, first-client/server native settings, status serialization, and an 8 MiB SHA-256-verified stream transfer. Run it in fresh processes both with the default environment and with `QUICNET_XDP=0`. `--test-quic-datagrams` verifies concurrent variable-size payloads and completion cleanup. `--benchmark-quic` exercises the real multiplexor over an artificial 80 ms path with periodic loss; it is not a physical-NIC XDP benchmark.
+| Field | Meaning |
+| --- | --- |
+| `ecnEnabled`, `pacingEnabled` | Settings read from the native connection configuration. Unavailable settings are null. |
+| `ecnCapable`, `greaseBitNegotiated`, `encryptionOffloaded`, `pathMtu` | Observations from native connection statistics. |
+| `sendRetransmittablePackets` | Transmissions containing retransmittable frames. |
+| `sendSuspectedLostPackets`, `sendSpuriousLostPackets` | Separate counters for suspected and spurious losses. |
+| `packetLossRatio` | Suspected lost packets divided by transmitted packets. |
+| `correlationId` | MsQuic connection ID expressed as a decimal string in JSON to preserve all 64 bits. |
+| `rttMs`, `minRttMs`, `maxRttMs`, `rttVarianceMs` | Native microseconds converted to milliseconds. |
 
-## Overview
+`GET /api/telemetry` returns an object containing active `sessions`, `peers`, a timestamp and a session count. The WebUI reads `quicTelemetry` from status and live WebSocket messages. Its diagnostics show the endpoints, MTU, negotiated TLS group, XDP request and observed ECN capability. `POST /api/quic/congestion-control` accepts `peerId`, optional `protocolId` and `algorithm`. It checks whether the live connection already uses the requested algorithm.
 
-QuicPunch utilizes `System.Net.Quic` backed by the native MsQuic library. While the high-level .NET managed abstractions provide stream and datagram I/O, enterprise diagnostics, quality of service (QoS) enforcement, and congestion control tuning require direct access to the underlying `HQUIC` connection handle and native MsQuic API tables.
+The diagnostics timeline can be filtered to a physical QUIC connection. All
+plots share a selected sample. RTT P99 uses the peaks observed in the previous
+two minutes of status samples. A newly increased MsQuic maximum contributes at
+the time it was observed. Estimated outbound loss, inbound discards,
+congestion, ECN and reordering use transport counter differences. The status feed is normally sampled
+about every 2.5 seconds.
 
-The `MsQuicTuner` component establishes a reflection bridge into `System.Net.Quic` internals, exposing:
-- Microsecond-precision round-trip time (RTT), minimum RTT, maximum RTT, and RTT variance.
-- Comprehensive transmission statistics, including packet loss ratios, retransmissions, spurious losses, and congestion window (CWND) sizes.
-- Reception diagnostics, including packet reordering, drops, duplicate frames, and decryption failures.
-- Cryptographic handshake metrics, TLS cipher suites, ALPN tokens, and key rotation counts.
-- Congestion control selected before connection startup, with readback on live connections.
+## Verification and comparative benchmarks
 
----
+`--test-quic-optimizations` checks settings before listener binding and on both sides of the first connection. It also verifies telemetry serialization and an 8 MiB stream transfer by SHA-256. Run it in fresh processes with the default environment and with `QUICNET_XDP=0`. `--test-quic-datagrams` checks concurrent payloads and completion cleanup.
 
-## Native Architecture and Interop Mechanism
+Build `QuicPunchTests` in the `Test` configuration and run one process per algorithm.
 
-MsQuic exposes its functionality via a C function table (`QUIC_API_TABLE`). `MsQuicTuner` dynamically resolves the internal managed pointers to this table and the connection handle:
-
-```
-+-------------------------------------------------------------+
-|                      System.Net.Quic                        |
-|                                                             |
-|  QuicConnection                                             |
-|    └─ _handle (MsQuicContextSafeHandle)                    |
-|         └─ DangerousGetHandle() ──> HQUIC Connection Handle |
-+-------------------------------------------------------------+
-                               │
-                               ▼
-+-------------------------------------------------------------+
-|                  MsQuic Native API Table                    |
-|                                                             |
-|  GetParam(HQUIC, Level, Param, BufferLength, Buffer)        |
-|  SetParam(HQUIC, Level, Param, BufferLength, Buffer)        |
-+-------------------------------------------------------------+
+```powershell
+dotnet QuicPunchTests/bin/Test/net11.0/QuicPunchTests.dll --benchmark-quic --rtt-ms=80 --loss-every=500 --verbose
+dotnet QuicPunchTests/bin/Test/net11.0/QuicPunchTests.dll --benchmark-quic-cubic --rtt-ms=80 --loss-every=500 --verbose
 ```
 
-### Parameter Level and Identifiers
-
-MsQuic parameters are queried and assigned using specific level constants and parameter flags:
-
-| Parameter Constant | Numeric Value | Scope | Description |
-| :--- | :--- | :--- | :--- |
-| `QUIC_PARAM_CONN_STATISTICS_V2` | `0x05000016` | Connection | Queries comprehensive connection telemetry using the `QUIC_STATISTICS_V2` structure. |
-| `QUIC_PARAM_CONN_SETTINGS` | `0x05000004` | Connection | Gets or sets connection-specific settings, including the active congestion control algorithm. |
-| `QUIC_PARAM_CONN_LOCAL_ADDRESS` | `0x05000001` | Connection | Returns the native local IP endpoint (`sockaddr`). |
-| `QUIC_PARAM_CONN_REMOTE_ADDRESS` | `0x05000002` | Connection | Returns the native remote IP endpoint (`sockaddr`). |
-| `QUIC_PARAM_STREAM_PRIORITY` | `0x08000003` | Stream | Gets or sets a 16-bit stream priority (0 to 65535). |
-
----
-
-## The QUIC_STATISTICS_V2 Structure
-
-The native layout is defined by `QuicStatisticsV2` in `QuicPunch/Helpers/MsQuicTuner.cs`, matching the pinned `msquic.h`. Use that definition rather than copying an abbreviated structure: native field widths, ordering, alignment, and returned buffer length must agree. `TryGetTelemetry` maps the raw values to `QuicConnectionTelemetry`.
-
-### Key Derived Metrics
-
-From the raw native structure, `MsQuicTuner` calculates higher-level operational metrics:
-- **Round-Trip Time (ms)**: `RttUs / 1000.0`
-- **Minimum / Maximum RTT (ms)**: `MinRttUs / 1000.0` and `MaxRttUs / 1000.0`
-- **Packet Loss Ratio**: Calculated as `SendSuspectedLostPackets / (double)SendTotalPackets`.
-- **Transmission Efficiency**: Evaluated via total bytes vs. total stream payload bytes.
-
----
-
-## Congestion Control Selection
-
-Select BBR or CUBIC on the configuration before connecting. A live `TrySetCongestionControl` call only accepts an idempotent request for the existing algorithm; changing it requires a new connection. Updating the stored native field after startup does not reinitialize MsQuic's active controller.
-
-### Native Setting Layout
-
-In MsQuic, the congestion control algorithm is stored within `QUIC_SETTINGS`:
-- **Byte Offset**: Offset 92 within `QUIC_SETTINGS`.
-- **Bitfield Flag**: Bit 17 in `IsSetFlags` at offset 0 marks the algorithm field as explicitly specified (bitmask `0x00020000`).
-- **Enumeration Values**:
-  - `0`: CUBIC (Loss-based congestion control).
-  - `1`: BBR (Bottleneck Bandwidth and Round-trip propagation time, model-based).
-
-### Programmatic Invocation
-
-```csharp
-using QuicPunch.Helpers;
-
-// This succeeds only if the connection already uses BBR.
-bool success = MsQuicTuner.TrySetCongestionControl(quicConnection, QuicCongestionAlgorithm.Bbr);
-
-// Verify active algorithm
-if (MsQuicTuner.TryGetCongestionControl(quicConnection, out var currentAlgo))
-{
-    Console.WriteLine($"Active Congestion Algorithm: {currentAlgo}");
-}
-```
-
----
-
-## QuicPunch High-Level Telemetry API
-
-The core `QuicPunch` class exposes high-level telemetry models that abstract over underlying managed `QuicConnection` and `PeerInfo` instances:
-
-```csharp
-// Retrieve real-time telemetry snapshots for all active protocol sessions
-IReadOnlyList<QuicSessionTelemetryInfo> sessions = quicPunch.GetActiveSessionsTelemetry();
-
-foreach (var s in sessions)
-{
-    Console.WriteLine($"Session: {s.ProtocolName} with Peer: {s.PeerName}");
-    if (s.Telemetry != null)
-    {
-        Console.WriteLine($"  RTT: {s.Telemetry.RttMs:F2} ms");
-        Console.WriteLine($"  Algorithm: {s.Telemetry.CongestionAlgorithmName}");
-        Console.WriteLine($"  CWND: {s.Telemetry.SendCongestionWindow} bytes");
-        Console.WriteLine($"  Loss Ratio: {s.Telemetry.PacketLossRatio:P2}");
-    }
-}
-
-// Dynamically change congestion control for a specific peer session
-bool updated = quicPunch.TrySetSessionCongestionControl(peerId, protocolId, QuicCongestionAlgorithm.Bbr);
-```
-
----
-
-## Web API Reference
-
-The embedded WebUI backend exposes REST endpoints for automated telemetry collection and monitoring dashboards:
-
-### 1. Get Real-Time Telemetry Snapshot
-- **Endpoint**: `GET /api/telemetry`
-- **Response**: JSON array containing active sessions, per-peer transport metrics, and MsQuic counters.
-
-```json
-{
-  "success": true,
-  "timestamp": "2026-09-05T00:46:18.123Z",
-  "sessionCount": 1,
-  "sessions": [
-    {
-      "peerId": "e18bc25b-2405-4c07-aeef-bcad99385bf5",
-      "peerName": "RemotePeerAlpha",
-      "protocolId": "11111111-2222-3333-4444-555555555555",
-      "protocolName": "Direct Chat",
-      "transportType": "Wan",
-      "telemetry": {
-        "rttMs": 3.86,
-        "minRttMs": 0.22,
-        "maxRttMs": 5.61,
-        "rttVarianceMs": 1.20,
-        "pathMtu": 1500,
-        "sendTotalPackets": 13,
-        "sendRetransmittablePackets": 0,
-        "sendSuspectedLostPackets": 0,
-        "sendTotalBytes": 7072,
-        "sendCongestionWindow": 12520,
-        "recvTotalPackets": 13,
-        "recvDroppedPackets": 0,
-        "recvTotalBytes": 7072,
-        "congestionAlgorithm": "BBR",
-        "nativeLocalEndpoint": "127.0.0.1:47191",
-        "nativeRemoteEndpoint": "127.0.0.1:33155",
-        "cipherSuite": "TLS_AES_128_GCM_SHA256",
-        "alpn": "qp-proto",
-        "packetLossPercentage": 0.00
-      }
-    }
-  ]
-}
-```
-
-### 2. Update Congestion Control Algorithm
-- **Endpoint**: `POST /api/quic/congestion-control`
-- **Request Headers**: `Content-Type: application/json`
-- **Request Body**:
-```json
-{
-  "peerId": "e18bc25b-2405-4c07-aeef-bcad99385bf5",
-  "protocolId": "11111111-2222-3333-4444-555555555555",
-  "algorithm": "bbr"
-}
-```
-- **Response**:
-```json
-{
-  "success": true,
-  "algorithm": "Bbr",
-  "peerId": "e18bc25b-2405-4c07-aeef-bcad99385bf5",
-  "protocolId": "11111111-2222-3333-4444-555555555555"
-}
-```
-
----
-
-## Web Dashboard Polling Integration
-
-The WebUI client executes automated polling against `/api/status` at 1.3-second intervals (`setInterval(refreshDashboard, 1300)`). On each tick:
-1. Active session telemetry is unpacked from `quicTelemetry`.
-2. The KPI cards display aggregated metrics: active connections, mean RTT, overall packet loss ratio, global congestion window volume, and total wire throughput.
-3. The table lists active QUIC links with endpoints, cryptographic parameters, and loss statistics. Changing a live connection's congestion algorithm is rejected; reconnect using a new configuration instead.
+Both commands use the multiplexer and a loopback UDP proxy. Set `--loss-every=0` for a clean path, `--loss-every=100` for periodic 1% loss, and `--rtt-ms=160` for a longer path. Record throughput, baseline and loaded RTT, loaded p95, sample count and process CPU time. CPU includes both peers and the proxy. Exclude runs that report queue overflow. The [earlier performance audit](../audits/quic-performance-2026-10-15.md) records the context for selecting BBR before startup.

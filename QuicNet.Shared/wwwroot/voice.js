@@ -12,6 +12,11 @@
   };
 
   const callOperations = new Map();
+  let outgoingRevision = 0;
+  const outgoingLabels = {
+    preparing: 'Preparando micrófono…', connecting: 'Conectando…', pending: 'Esperando respuesta…',
+    cancelling: 'Cancelando…', failed: 'No se pudo completar la llamada.'
+  };
   const voiceSignalVersions = new Map();
   const localPeerVolumes = new Map();
   const localPeerMutes = new Map();
@@ -20,44 +25,85 @@
   const talkingPeers = new Set();
   let localSpeaking = false;
   let floatingSpeakerId = '';
+  let audioDeviceFeedback = '';
+  let micTestPending = false;
+  let micTestOwned = false;
+  let micTestRevision = 0;
+  let voiceStateRevision = 0;
   const participantCards = new Map();
-  let voiceDrawerTab = 'contacts';
   let settingsReturnToPicker = false;
   const decoderDiagnostics = new Map();
   const decoderWarnings = new Map();
   let codecPreviewTarget = null;
+  let codecPickerSignature = '';
   function codecReceiverState(codecName, target = null) {
     const definition = screenCodecDefinitions.find(d => d.name === codecName);
-    const bit = codecMaskBit(definition?.id || 1), profile = getScreenProbeProfile();
-    return (voiceState.activeCalls || []).filter(call => call.screenShareAllowed !== false &&
-      (!target || normalizePeerId(call.peerId) === normalizePeerId(target))).map(call => {
-      const id = normalizePeerId(call.peerId), reported = remoteScreenCodecCapabilities.get(id);
-      const mask = reported?.decoderCodecMask ?? call.screenDecoderCodecMask;
-      const known = !!reported || call.screenCapabilitiesReceived || Number(mask) > 0;
-      let supported = known ? !!(Number(mask) & bit) : null;
+    const bit = codecMaskBit(definition.id);
+    const peers = globalThis.QuicNetNativeVideo?.snapshot.peers ?? [];
+    const byId = new Map(peers.map(peer => [normalizePeerId(peer.peerId), peer]));
+    const calls = voiceState.activeCalls?.length ? voiceState.activeCalls : peers;
+    return calls.map(call => {
+      const id = normalizePeerId(call.peerId), peer = byId.get(id), reported = remoteScreenCodecCapabilities.get(id);
+      const item = peer?.capabilities?.decoders?.find(decoder => decoder.codecId === definition.id);
       const hardwareMask = reported?.decoderHardwarePreferenceMask ?? call.screenDecoderHardwarePreferenceMask;
-      let hardware = hardwareMask == null ? null : !!(Number(hardwareMask) & bit);
-      let reason = supported === null ? 'Todavía no ha enviado su compatibilidad.' : supported ? 'Códec anunciado por el receptor. El perfil exacto se comprueba al compartir.' : 'El receptor no anuncia soporte para este códec.';
-      const diagnostic = decoderDiagnostics.get('remote:' + id);
-      const family = diagnostic?.codec?.startsWith('avc1') ? 'h264' : /^(hvc1|hev1)/.test(diagnostic?.codec || '') ? 'hevc' : diagnostic?.codec?.startsWith('vp09') ? 'vp9' : diagnostic?.codec?.startsWith('av01') ? 'av1' : null;
-      if (family === codecName && diagnostic.width === profile.width && diagnostic.height === profile.height) {
-        supported = /no respondió|timeout/i.test(diagnostic.reason || '') ? null : diagnostic.supported === true;
-        hardware = supported && diagnostic.mode === 'prefer-hardware' ? true : supported === null ? null : hardware;
-        reason = diagnostic.reason || (supported ? 'Perfil aceptado.' : 'Perfil no compatible.');
-      }
-      return {id, name:call.peerName || resolvePeerName(id), supported, hardware, reason};
+      const mask = reported?.decoderCodecMask ?? call.screenDecoderCodecMask;
+      const receiving = call.screenShareAllowed !== false && localScreenAllowed.get(call.peerId) !== false &&
+        (!target || id === normalizePeerId(target));
+      return { name: call.peerName || peer?.name || resolvePeerName(id), receiving,
+        hardware: item ? item.hardware : hardwareMask == null ? null : !!(hardwareMask & bit),
+        software: item ? item.software : mask != null && (reported || call.screenCapabilitiesReceived || mask) && !(mask & bit) ? false : null };
     });
   }
+
+  function codecReception(rows) {
+    const receivers = rows.filter(row => row.receiving !== false);
+    const accelerated = receivers.filter(row => row.hardware === true).length;
+    const pending = receivers.some(row => row.hardware == null);
+    const badge = QP.el('span', 'codec-reception-badge');
+    if (!receivers.length) {
+      badge.dataset.support = 'pending';
+      badge.textContent = 'Sin receptores';
+    } else if (pending) {
+      badge.dataset.support = 'pending';
+      badge.textContent = `${accelerated}/${receivers.length} por hardware · pendiente`;
+    } else {
+      badge.dataset.support = accelerated === receivers.length ? 'all' : accelerated ? 'some' : 'none';
+      badge.textContent = `${accelerated}/${receivers.length} por hardware`;
+    }
+    if (!rows.length) return badge;
+    const details = QP.el('details', 'codec-receivers');
+    const summary = QP.el('summary', '');
+    summary.append(badge);
+    const list = QP.el('ul', 'codec-receiver-list');
+    for (const { name, hardware, software, receiving } of rows) {
+      const label = hardware === true ? 'Hardware' : hardware == null ?
+        (software === true ? 'Software · hardware pendiente' : 'Pendiente') : software === true ? 'Software' :
+          software === false ? 'Sin soporte' : 'Software por confirmar';
+      const item = QP.el('li', '');
+      item.append(QP.el('span', '', name), QP.el('span', '', receiving === false ? label + ' · fuera del envío' : label));
+      list.append(item);
+    }
+    details.append(summary, list);
+    return details;
+  }
+
   function renderCodecCompatibility() {
     const select=document.getElementById('screenCodecSelect'),host=document.getElementById('screenCodecOptions');
     if(!select||!host)return;
-    const focus=host.contains(document.activeElement)?document.activeElement.dataset.value:null;
+    const cards = screenCodecDefinitions.map(({name, label}) => ({ codec: name, label, rows: codecReceiverState(name, codecPreviewTarget) }));
+    const signature = JSON.stringify([cards, select.value, Array.from(select.options, option => [option.value, option.disabled])]);
+    if (signature === codecPickerSignature) return;
+    codecPickerSignature = signature;
+    const focused = document.activeElement;
+    const focus = host.contains(focused) ? focused.dataset.value : null;
+    const focusedDetails = host.contains(focused) ? focused.closest('.codec-choice')?.dataset.codec : null;
+    const expanded = new Set(Array.from(host.querySelectorAll('.codec-receivers[open]'), detail => detail.parentElement.dataset.codec));
     host.replaceChildren();
-    const descriptions={h264:['H.264 / AVC','Compatibilidad amplia'],hevc:['H.265 / HEVC','Compresión eficiente'],vp9:['VP9','Alternativa abierta'],av1:['AV1','Más compresión, mayor exigencia']};
-    for(const [codec,[name,description]] of Object.entries(descriptions)){
+    for(const { codec, label: name, rows } of cards){
       const card=document.createElement('div');card.className='codec-choice';card.dataset.codec=codec;
       const title=document.createElement('strong');title.textContent=name;
-      const note=document.createElement('span');note.className='codec-choice-description';note.textContent=description;
+      const reception = codecReception(rows);
+      if (expanded.has(codec) && reception.matches('details')) reception.open = true;
       const choices=document.createElement('div');choices.className='codec-processing';choices.setAttribute('role','group');choices.setAttribute('aria-label',name);
       for(const mode of ['gpu','cpu']){
         const value=codec+':'+mode,option=Array.from(select.options).find(o=>o.value===value);
@@ -70,9 +116,10 @@
         choices.append(button);
       }
       card.classList.toggle('is-selected',select.value.startsWith(codec+':'));
-      card.append(title,note,choices);host.append(card);
+      card.append(title,choices,reception);host.append(card);
     }
     if(focus)host.querySelector(`[data-value="${focus}"]`)?.focus({preventScroll:true});
+    else if (focusedDetails) host.querySelector(`[data-codec="${focusedDetails}"] summary`)?.focus({preventScroll:true});
   }
   function initCodecPicker() {
     const host=document.getElementById('screenCodecOptions');if(!host)return;
@@ -146,9 +193,7 @@
     renderDecoderWarnings(); renderCodecCompatibility();
   }
   function updateCaptureEncodingSummary() {
-    const summary = document.getElementById('screenCaptureEncodingSummary');
-    renderCodecCompatibility();
-    if (summary) summary.textContent = `${getCodecNameFromId(getCodecId(screenShareConfig.codec))} · ${screenShareConfig.resolution === 'native' ? 'Resolución original' : screenShareConfig.resolution + 'p'} · ${screenShareConfig.fps} FPS · ${screenShareConfig.bitrate / 1000000} Mbps`;
+    renderScreenQuality();
   }
   let screenDecoderAcceleration = 'no-preference';
   let decoderPreferenceRevision = 0;
@@ -169,35 +214,33 @@
   }
   globalThis.addEventListener?.('pagehide', () => {
     if (tileFullscreenMode === 'desktop') setDesktopVideoFullscreen(false);
+    stopOwnedMicTest(true);
   });
 
-  // The full studio always lives outside the narrow contacts drawer.
-  function mountVoiceSettings() {
-    const settings = document.getElementById('screenShareSettingsModal');
-    if (!settings) return;
-    settings.classList.add('modal-backdrop');
-    settings.setAttribute('role', 'dialog'); settings.setAttribute('aria-modal', 'true');
-    const camera = document.getElementById('voiceCameraOptions');
-    const actions = document.querySelector('#view-voice .voice-call-action');
-    if (camera && actions && !actions.contains(camera)) actions.prepend(camera);
-  }
-
-  function setVoiceDrawer(open, tab = voiceDrawerTab) {
+  function setVoiceDrawer(open) {
     const drawer = document.getElementById('voiceDrawer');
-    const toggle = document.getElementById('voiceTrayToggle');
+    const toggle = document.getElementById('voiceStartCallBtn');
     if (!drawer || !toggle) return;
     if (!open && drawer.contains(document.activeElement)) {
-      const opener = toggle.checkVisibility() ? toggle : document.getElementById(tab === 'settings' ? 'voiceScreenSettingsBtn' : 'voiceInviteBtn');
-      opener?.focus({ preventScroll: true });
+      toggle.focus({ preventScroll: true });
     }
-    voiceDrawerTab = tab;
     drawer.hidden = !open; drawer.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.title = open ? 'Cerrar panel lateral' : 'Abrir contactos y ajustes';
-    QP.setText('voiceTrayLabel', open ? 'Cerrar panel' : 'Contactos y ajustes');
-    document.getElementById('voiceContactsTab')?.setAttribute('aria-pressed', 'true');
-    document.getElementById('voiceDrawerContacts').hidden = false;
-    document.getElementById('voiceInviteBtn')?.setAttribute('aria-expanded', String(open && tab === 'contacts'));
+    syncVoiceDrawerOcclusion();
+    if (open) {
+      renderVoicePeers(QP.trusted(voiceStatus || QP.state?.status || {}), roomCallsList());
+      const addContact = document.getElementById('voiceAddContactBtn');
+      const search = document.getElementById('voiceContactSearch');
+      (search.closest('label').hidden ? addContact : search).focus({ preventScroll: true });
+    }
+  }
+
+  function syncVoiceDrawerOcclusion() {
+    const media = document.getElementById('voiceRoomMedia');
+    const drawer = document.getElementById('voiceDrawer');
+    const covered = !drawer.hidden && window.matchMedia('(max-width:760px)').matches;
+    if (covered && media.contains(document.activeElement)) document.getElementById('voiceContactSearch').focus();
+    media.inert = covered;
   }
 
   let mediaIdleTimer;
@@ -216,16 +259,14 @@
   }
 
   function initVoiceDrawer() {
-    const toggle = document.getElementById('voiceTrayToggle');
+    const toggle = document.getElementById('voiceStartCallBtn');
     const drawer = document.getElementById('voiceDrawer');
     const navigation = document.querySelector('.nav-wrap');
     const sizeNavigation = () => document.documentElement.style.setProperty('--voice-nav-height', window.matchMedia('(max-width:680px)').matches ? `${navigation?.getBoundingClientRect().height || 0}px` : '0px');
     if (navigation) new ResizeObserver(sizeNavigation).observe(navigation);
     window.addEventListener('resize', sizeNavigation); sizeNavigation();
-    toggle.addEventListener('click', () => {
-      if (drawer.hidden && voiceDrawerTab === 'settings') openScreenSettingsModal('audio');
-      else setVoiceDrawer(drawer.hidden);
-    });
+    window.matchMedia('(max-width:760px)').addEventListener('change', syncVoiceDrawerOcclusion);
+    toggle.addEventListener('click', () => setVoiceDrawer(drawer.hidden));
     document.getElementById('voiceDrawerClose').addEventListener('click', () => setVoiceDrawer(false));
     for (const event of ['pointermove', 'pointerdown', 'pointerup', 'keydown', 'focusin', 'wheel', 'scroll']) document.addEventListener(event, revealMediaLabels, { passive: true, capture: true });
     document.addEventListener('toggle', event => {
@@ -237,21 +278,11 @@
       }
     }, true);
     revealMediaLabels();
-    document.getElementById('voiceContactsTab').addEventListener('click', () => setVoiceDrawer(true, 'contacts'));
-    document.getElementById('voiceSettingsTab').addEventListener('click', () => openScreenSettingsModal('audio'));
-    document.querySelector('.voice-drawer-tabs').addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      const ids = ['voiceContactsTab', 'voiceSettingsTab'];
-      const next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids[1] : ids[event.target.id === ids[0] ? 1 : 0];
-      document.getElementById(next)?.focus();
-    });
     document.getElementById('view-voice').addEventListener('keydown', event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !drawer.hidden && !document.querySelector('dialog[open], .voice-person-menu[open], .modal-backdrop:not(.hidden):not(#screenShareSettingsModal)')) {
         setVoiceDrawer(false); toggle.focus({ preventScroll: true }); event.preventDefault();
       }
     });
-    mountVoiceSettings(document.body.dataset.page === 'voice');
   }
 
   function voiceIcon(name, crossed = false) {
@@ -420,12 +451,16 @@
     fps: 60,
     bitrate: 12000000,
     backend: '', encoder: '', encoderPreset: '', acceleration: 'gpu', source: '', preset: 'balanced',
-    rateControl: 'cbr', quality: 23, keyFrameIntervalMs: 1000, bufferMs: 50
+    rateControl: 'cbr', quality: 23, keyFrameIntervalMs: 1000, bufferMs: 50, content: 'auto'
   };
 
   let currentIncomingCall = null;
+  const answeredIncomingCalls = new Set();
   let nativeCapabilities = null;
   let nativeCapabilitiesPromise = null;
+  let pendingScreenStart = null;
+  let captureSetupBusy = '';
+  let captureSetupMessage = '';
   let nativeSharing = false;
   let browserCaptureSelected = false;
   let browserSourceBounds = null;
@@ -433,17 +468,19 @@
   let screenGeneration = Date.now();
   let fallbackInProgress = false;
   let remoteBrowserChangeInFlight = false;
-  let browserStateTimer = null;
+  let mediaEvidenceTimer = null;
+  let roomDurationTimer = null;
+  let roomStartedAt = null;
+  let capturePickerSource = null;
+  let mediaEvidence = null;
+  let mediaEvidencePromise = null;
+  let screenSettingsOriginal = null;
+  const screenReception = new Map();
 
   function syncNativeScreenState(state) {
-    if (!state.isNativeScreenSharing || !state.nativeSettings) return;
-    const q = state.nativeSettings;
-    activeScreenTargetPeerId = state.screenShareTargetPeerId || null;
-    screenShareConfig = { ...screenShareConfig, codec: q.Codec, resolution: String(q.Height), fps: q.Fps,
-      bitrate: q.Bitrate, encoder: q.Encoder, encoderPreset: q.EncoderPreset || '', source: q.Source, preset: q.Preset, rateControl: q.RateControl,
-      quality: q.Quality, keyFrameIntervalMs: q.KeyFrameIntervalMs, bufferMs: q.BufferMs };
-    try { localStorage.setItem('qp_screen_config', JSON.stringify(screenShareConfig)); } catch {}
-    updateScreenSettingsSubtitle();
+    if (state.isNativeScreenSharing) activeScreenTargetPeerId = state.screenShareTargetPeerId || null;
+    else screenReception.clear();
+    renderScreenQuality();
   }
 
   async function remoteScreenCommand(peerId, action, extra = {}) {
@@ -453,7 +490,6 @@
 
 
 
-  async function publishBrowserScreenState(){}
 
 
 
@@ -498,7 +534,30 @@
         select.value = String(current); if (!select.value) select.selectedIndex = 0;
         controls[key] = select; container.append(select); body.append(container);
       };
-      field('Codec', 'Códec', caps.Codecs.map(c => [c, c.toUpperCase()]), caps.Current.Codec);
+      const advertised = Array.isArray(caps.Receivers) ? caps.Receivers.slice(0, 32).filter(receiver => receiver && typeof receiver.Name === 'string') : [];
+      const receiversByCodec = new Map(screenCodecDefinitions.map(({name, id}) => {
+        const local = QuicNetNativeVideo.snapshot.local.decoders?.find(decoder => decoder.codecId === id);
+        const support = mask => Number.isInteger(mask) ? !!(mask & codecMaskBit(id)) : null;
+        const rows = advertised.map(receiver => ({ name: receiver.IsRequester === true ? 'Este dispositivo' : receiver.Name.slice(0, 64),
+          hardware: support(receiver.HardwareMask), software: support(receiver.SoftwareMask) }));
+        if (!advertised.some(receiver => receiver.IsRequester === true))
+          rows.unshift({ name: 'Este dispositivo', hardware: local?.hardware, software: local?.software });
+        return [name, rows];
+      }));
+      const codecGroup = QP.el('fieldset', 'remote-codec-picker');
+      codecGroup.append(QP.el('legend', '', 'Códec del emisor'));
+      const selection = caps.Codecs.includes(caps.Current.Codec) ? caps.Current.Codec : caps.Codecs[0];
+      for (const {name, label} of screenCodecDefinitions.filter(codec => caps.Codecs.includes(codec.name))) {
+        const row = QP.el('div', 'remote-codec-option');
+        const option = QP.el('label', 'remote-codec-label');
+        const radio = document.createElement('input');
+        radio.type = 'radio'; radio.name = 'remoteScreenCodec'; radio.value = name; radio.checked = name === selection;
+        option.append(radio, document.createTextNode(label));
+        row.append(option, codecReception(receiversByCodec.get(name)));
+        codecGroup.append(row);
+      }
+      const selectedCodec = () => codecGroup.querySelector('input:checked').value;
+      body.append(codecGroup);
       field('Height', 'Resolución máxima (16:9)', caps.Heights.map(h => [h, `${h}p`]), caps.Current.Height);
       field('Fps', 'Fotogramas por segundo', caps.FrameRates.map(f => [f, `${f} FPS`]), caps.Current.Fps);
       const bitrateField = QP.el('label', 'field', `Bitrate (Mbps, ${caps.MinBitrate / 1e6}–${caps.MaxBitrate / 1e6})`);
@@ -514,7 +573,7 @@
         const refreshEncoders = () => {
           const selected = controls.Encoder.value;
           controls.Encoder.replaceChildren();
-          for (const encoder of caps.Encoders.filter(e => e !== 'auto' && encoderCodec(e) === controls.Codec.value))
+          for (const encoder of caps.Encoders.filter(e => e !== 'auto' && encoderCodec(e) === selectedCodec()))
             controls.Encoder.append(new Option(encoder, encoder));
           controls.Encoder.value = selected;
           if (!controls.Encoder.value) controls.Encoder.selectedIndex = 0;
@@ -528,7 +587,7 @@
         };
         controls.Encoder.addEventListener('change', refreshQuality);
         controls.RateControl.addEventListener('change', refreshQuality);
-        controls.Codec.addEventListener('change', refreshEncoders); refreshEncoders();
+        codecGroup.addEventListener('change', refreshEncoders); refreshEncoders();
       }
       const numericFields = [
         ['KeyFrameIntervalMs', 'Intervalo de fotogramas clave (ms)', caps.MinKeyFrameIntervalMs, caps.MaxKeyFrameIntervalMs],
@@ -544,7 +603,7 @@
       const apply = QP.button('Aplicar en el emisor', 'accent', async () => {
         apply.disabled = true; error.textContent = '';
         try {
-          const settings = { ...caps.Current };
+          const settings = { ...caps.Current, Codec: selectedCodec() };
           for (const [key, control] of Object.entries(controls)) settings[key] = ['Height','Fps','Quality','KeyFrameIntervalMs','BufferMs'].includes(key) ? Number(control.value) : control.value;
           settings.Width = settings.Height * 16 / 9; settings.Bitrate = Math.round(Number(bitrate.value) * 1e6);
           if (!Number.isFinite(settings.Bitrate) || settings.Bitrate < caps.MinBitrate || settings.Bitrate > caps.MaxBitrate) throw new Error('Bitrate fuera del rango disponible.');
@@ -579,8 +638,7 @@
   const encoders=nativeCapabilities?.nativeEncoders||[];
   let selected=encoders.find(e=>e.Available&&e.Id===screenShareConfig.encoder&&e.Codec===screenShareConfig.codec);
   if(!selected)selected=encoders.find(e=>e.Available&&e.Codec===screenShareConfig.codec&&encoderHardware(e)===(screenShareConfig.acceleration!=='cpu'));
-  if(!selected&&!screenShareConfig.encoder)selected=encoders.find(e=>e.Available&&e.Codec===screenShareConfig.codec);
-  if(selected){screenShareConfig.encoder=selected.Id;screenShareConfig.acceleration=encoderHardware(selected)?'gpu':'cpu';}
+  if(selected && encoderHardware(selected)===(screenShareConfig.acceleration!=='cpu'))screenShareConfig.encoder=selected.Id;
 }
 
   async function ensureMicrophonePermission() {
@@ -608,53 +666,163 @@
     }
   }
 
-  function renderFfmpegInstallation(installation) {
+  function captureIssue(data) {
+    if (!data || data.error) return 'detection';
+    if (data.ffmpeg?.nativeCaptureSupported === false) return 'platform';
+    if (data.ffmpeg?.installed === false) return 'missing';
+    if (data.nativeCaptureAvailable === false || !screenEncoderAvailable()) return 'encoder';
+    return pendingScreenStart?.failure ? 'start' : '';
+  }
+
+  function captureAlternative(issue) {
+    if (!['encoder', 'start'].includes(issue)) return null;
+    const encoders = (nativeCapabilities?.nativeEncoders || []).filter(encoder => encoder.Available &&
+      (encoder.Codec !== screenShareConfig.codec || encoderHardware(encoder) !== (screenShareConfig.acceleration !== 'cpu')));
+    if (issue === 'start') return encoders.find(encoder => !encoderHardware(encoder) && encoder.Codec === screenShareConfig.codec) ||
+      encoders.find(encoder => !encoderHardware(encoder)) || null;
+    return encoders.find(encoder => encoderHardware(encoder) === (screenShareConfig.acceleration !== 'cpu')) ||
+      encoders.find(encoder => encoder.Codec === screenShareConfig.codec) || encoders[0] || null;
+  }
+
+  function renderCaptureSetup() {
     const panel = document.getElementById('ffmpegInstallationGuide');
     if (!panel) return;
+    const installation = nativeCapabilities?.ffmpeg;
+    const issue = captureIssue(nativeCapabilities);
+    const previous = panel.contains(document.activeElement) ? document.activeElement.dataset.captureAction || 'heading' : '';
+    const linux = installation?.platform === 'linux';
+    const instructionsOpen = panel.querySelector('details')?.open ?? !linux;
+    const visible = !!(pendingScreenStart || captureSetupBusy || captureSetupMessage || (nativeCapabilities && issue));
+    panel.classList.toggle('hidden', !visible);
     panel.replaceChildren();
-    panel.classList.toggle('hidden', !installation || installation.installed || installation.platform === 'android');
-    if (!installation || installation.installed || installation.platform === 'android') return;
-    const title = document.createElement('h3');
-    title.textContent = 'Instalar FFmpeg · ' + installation.system;
-    const description = document.createElement('p');
-    description.textContent = installation.message;
-    panel.append(title, description);
-    const instructions = document.createElement('p');
-    instructions.textContent = 'En el equipo que ejecuta QuicNet, abre una terminal y ejecuta una de estas opciones. Después pulsa «Ya lo he instalado · comprobar». La recepción utiliza las bibliotecas FFmpeg integradas.';
-    panel.append(instructions);
-    for (const option of installation.options || []) {
-      const item = document.createElement('div'); item.className = 'ffmpeg-install-option';
-      const heading = document.createElement('h4'); heading.textContent = option.title;
-      const note = document.createElement('p'); note.className = 'inline-help'; note.textContent = option.note;
-      item.append(heading, note);
+    if (!visible) return;
+    const alternative = captureAlternative(issue);
+    const codec = screenCodecDefinitions.find(item => item.name === screenShareConfig.codec)?.label || screenShareConfig.codec;
+    const [heading, description] = {
+      missing: [installation?.incompatibleExecutable ? 'FFmpeg no se puede ejecutar' : 'FFmpeg no detectado', installation?.canInstallForUser
+        ? 'Instala FFmpeg en tu cuenta para compartir pantalla. Puedes hacerlo sin permisos de administrador.'
+        : installation?.canInstallWithWinGet
+          ? 'WinGet lo instala para tu usuario. QuicNet comprobará el resultado automáticamente.'
+          : `Sigue la guía para instalar FFmpeg en el equipo que ejecuta QuicNet (${installation?.system || 'sistema local'}).`],
+      platform: ['Captura de pantalla no disponible en esta sesión', installation?.platform === 'linux'
+        ? (installation.captureError ? installation.captureError + ' También puedes compartir desde una sesión X11.' :
+          'Inicia una sesión X11 para compartir pantalla desde QuicNet.') : 'Este sistema no ofrece la captura de pantalla que utiliza QuicNet.'],
+      detection: ['No se pudo detectar la captura de pantalla', 'Vuelve a consultar el equipo para comprobar FFmpeg y los codificadores disponibles.'],
+      encoder: [nativeCapabilities?.nativeCaptureAvailable === false ? 'No hay codificadores disponibles' :
+        `${codec} · ${screenShareConfig.acceleration === 'cpu' ? 'CPU' : 'GPU'} no disponible`,
+        installation?.platform === 'android' ? 'QuicNet comprobó los codificadores del dispositivo.' :
+          screenShareConfig.acceleration === 'gpu' ? 'FFmpeg está disponible. Si actualizas el controlador gráfico, vuelve a detectar los codificadores.' :
+            'FFmpeg está disponible. El equipo no ha confirmado un codificador de CPU para este formato.'],
+      start: ['No se pudo iniciar la captura', pendingScreenStart?.failure || 'Vuelve a intentar compartir la pantalla.'],
+      '': ['Captura de pantalla disponible', 'QuicNet ha detectado un codificador para el perfil seleccionado.']
+    }[issue];
+    panel.dataset.captureState = issue || 'ready';
+    const title = QP.el('h3', '', heading);
+    title.id = 'captureSetupTitle'; title.tabIndex = -1;
+    const status = QP.el('p', 'capture-setup-status', captureSetupBusy || captureSetupMessage);
+    status.setAttribute('role', 'status'); status.hidden = !status.textContent;
+    const actions = QP.el('div', 'capture-setup-actions');
+    const addAction = (key, label, handler, primary = false) => {
+      const button = QP.button(label, primary ? 'primary' : '', handler);
+      button.dataset.captureAction = key; button.disabled = !!captureSetupBusy;
+      actions.append(button);
+    };
+
+    if (!issue && pendingScreenStart) addAction('continue', {
+      wayland: 'Abrir selector del escritorio',
+      x11: 'Elegir pantalla'
+    }[installation?.captureBackend] || 'Elegir pantalla o ventana', () => continueScreenStart(), true);
+    if (issue === 'missing' && installation?.canInstallWithWinGet) addAction('install', 'Instalar con WinGet', () => void checkCaptureSetup('winget'), true);
+    if (alternative) {
+      const name = screenCodecDefinitions.find(item => item.name === alternative.Codec)?.label || alternative.Codec;
+      const mode = encoderHardware(alternative) ? 'GPU' : 'CPU';
+      addAction('alternative', `Usar ${name} con ${mode}`, () => continueScreenStart(alternative), true);
+    }
+    if ((issue === 'missing' || issue === 'encoder' && !alternative) && installation?.canInstallForUser)
+      addAction('install', 'Instalar FFmpeg para mi usuario', () => void checkCaptureSetup('portable'), true);
+    if (['missing', 'encoder', 'start'].includes(issue) && installation?.canChooseExecutable)
+      addAction('choose', 'Elegir un FFmpeg existente', () => void checkCaptureSetup('choose'));
+    if (issue) addAction('check', 'Volver a detectar', () => void checkCaptureSetup(), !actions.childElementCount);
+    panel.append(title, QP.el('p', 'capture-setup-description', description), status);
+    if (actions.childElementCount) panel.append(actions);
+    if (installation?.installed === false && installation.options?.length && !(linux && issue === 'platform'))
+      panel.append(captureInstallGuide(installation, instructionsOpen));
+    if (previous) (panel.querySelector(`[data-capture-action="${previous}"]:not(:disabled)`) ||
+      panel.querySelector('button.primary:not(:disabled)') || title).focus({ preventScroll: true });
+  }
+
+  function captureInstallGuide(installation, open) {
+    const guide = QP.el('details', 'capture-install-guide');
+    guide.open = open;
+    guide.append(QP.el('summary', '', installation.platform === 'linux' ? 'Ver instalación del sistema' : 'Guía y descargas'));
+    for (const option of installation.options) {
+      const item = QP.el('div', 'capture-install-option');
+      item.append(QP.el('h4', '', option.title), QP.el('p', 'inline-help', option.note));
       if (option.command) {
-        const command = document.createElement('textarea');
-        command.className = 'ffmpeg-install-command'; command.readOnly = true; command.rows = 3;
-        command.value = option.command; command.setAttribute('aria-label', 'Comando: ' + option.title);
-        const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'btn sm'; copy.textContent = 'Copiar comando';
-        copy.addEventListener('click', async () => {
-          try {
-            if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(option.command);
-            else { command.focus(); command.select(); if (!document.execCommand('copy')) throw new Error('copy'); }
-            copy.textContent = 'Copiado';
-          } catch {
-            command.focus(); command.select(); copy.textContent = 'Seleccionado · pulsa Ctrl+C';
-          }
+        const command = QP.el('textarea', 'capture-install-command');
+        command.value = option.command; command.readOnly = true; command.rows = 3;
+        command.setAttribute('aria-label', 'Comando de ' + option.title);
+        const copy = QP.button('Copiar comando', '', async () => {
+          try { await navigator.clipboard.writeText(option.command); copy.textContent = 'Comando copiado'; }
+          catch { command.focus(); command.select(); copy.textContent = 'Comando seleccionado'; }
         });
         item.append(command, copy);
       }
-      // The backend supplies fixed documentation URLs. Never render commands as HTML.
       if (/^https:\/\//.test(option.url || '')) {
-        const link = document.createElement('a'); link.href = option.url; link.target = '_blank';
-        link.rel = 'noopener noreferrer'; link.textContent = 'Ver instrucciones y descargas';
+        const link = QP.el('a', 'btn', installation.platform === 'windows' ? 'Abrir descargas' : 'Ver paquete o guía');
+        link.href = option.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
         item.append(link);
       }
-      panel.append(item);
+      guide.append(item);
     }
-    const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'btn primary';
-    refresh.textContent = 'Ya lo he instalado · comprobar';
-    refresh.addEventListener('click', () => document.getElementById('refreshMediaCapabilitiesBtn')?.click());
-    panel.append(refresh);
+    return guide;
+  }
+
+  async function checkCaptureSetup(action) {
+    if (captureSetupBusy) return;
+    captureSetupBusy = {
+      winget: 'WinGet está descargando e instalando FFmpeg…',
+      portable: 'Descargando y verificando FFmpeg para tu usuario…',
+      choose: 'Elige el archivo FFmpeg en la ventana de QuicNet…'
+    }[action] || 'Comprobando FFmpeg y los codificadores…';
+    captureSetupMessage = '';
+    renderCaptureSetup();
+    try {
+      if (action) {
+        await QP.api('/api/voice/ffmpeg/' + (action === 'choose' ? 'choose' : 'install'), { method: 'POST' });
+        captureSetupBusy = 'Comprobando FFmpeg y los codificadores…';
+        renderCaptureSetup();
+      }
+      if (nativeCapabilitiesPromise) await nativeCapabilitiesPromise;
+      const capabilities = await loadNativeCapabilities(true);
+      if (capabilities.error) throw new Error('No se pudo consultar el equipo.');
+      if (pendingScreenStart) pendingScreenStart.failure = '';
+      captureSetupMessage = capabilities.ffmpeg?.installed === false ? 'QuicNet sigue sin encontrar FFmpeg.' :
+        captureIssue(capabilities) ? 'Detección completada. Revisa las opciones disponibles para compartir.' : 'Detección completada.';
+      void refreshScreenCodecCapabilities().catch(() => {});
+    } catch (error) {
+      captureSetupMessage = error.details?.message || error.message;
+    } finally {
+      captureSetupBusy = '';
+      renderCaptureSetup();
+    }
+  }
+
+  function continueScreenStart(encoder) {
+    const request = pendingScreenStart;
+    const config = { ...screenShareConfig };
+    if (encoder) Object.assign(config, { codec: encoder.Codec, codecExplicit: true, encoder: encoder.Id, encoderPreset: '',
+      acceleration: encoderHardware(encoder) ? 'gpu' : 'cpu' });
+    if (request) closeScreenSettingsModal();
+    screenShareConfig = config;
+    if (encoder) {
+      const select = document.getElementById('screenCodecSelect');
+      if (select) select.value = codecSelection();
+      syncMediaControls();
+    }
+    captureSetupMessage = '';
+    renderCaptureSetup();
+    if (request) void startScreenShare(request.targetPeerId, request.forControl);
   }
 
   async function loadNativeCapabilities(refresh = false) {
@@ -665,18 +833,19 @@
     nativeCapabilitiesPromise = QP.api('/api/voice/media-capabilities' + (refresh ? '?refresh=1' : ''))
       .then(data => {
         nativeCapabilities = data;
-        renderFfmpegInstallation(data.ffmpeg);
         screenShareConfig.backend='ffmpeg';
         chooseConcreteDefaults();
+        renderCaptureSetup();
         const help = document.getElementById('screenNativeStatus');
         if (help) help.textContent = data.nativeCaptureAvailable
           ? 'FFmpeg codifica con el componente seleccionado. GPU y CPU se prueban por separado; el perfil exacto se comprueba al iniciar.'
           : data.ffmpeg?.message || 'FFmpeg no disponible: ' + (data.nativeEncoders?.find(e => e.Reason)?.Reason || 'no hay codificadores operativos en este dispositivo.');
-        if (status) status.textContent = `Equipo consultado · ${(data.displays || []).length} pantalla(s) · audio ${data.audioBackend || 'del dispositivo'}`;
+        if (status) status.textContent = `${(data.displays || []).length} pantallas detectadas`;
         return data;
       }).catch(error => {
         nativeCapabilities = null; // A temporary backend failure must be retryable.
         if (status) status.textContent = 'No se pudo consultar el equipo. Puedes volver a detectar desde los ajustes de vídeo.';
+        renderCaptureSetup();
         return { nativeEncoders: [], error: error.message };
       }).finally(() => { nativeCapabilitiesPromise = null; });
     return nativeCapabilitiesPromise;
@@ -725,15 +894,9 @@
     const summary=document.getElementById('screenTuningSummary');
     if(summary)summary.textContent=`${encoder || 'Sin codificador'} · ${androidCapture?'ajustes MediaCodec':'preset '+(screenShareConfig.encoderPreset || automatic[screenShareConfig.preset] || screenShareConfig.preset)} · ${screenShareConfig.fps} FPS · ${screenShareConfig.bitrate/1000000} Mbps · ${screenShareConfig.rateControl.toUpperCase()} · clave cada ${screenShareConfig.keyFrameIntervalMs} ms`;
     if(androidCapture){if(help)help.textContent='FFmpeg controla MediaCodec. Se aplican códec, resolución, FPS, bitrate, CBR/VBR e intervalo de fotogramas clave; los presets y CRF no están disponibles.';const quality=document.getElementById('screenQualityInput');if(quality)quality.disabled=true;const buffer=document.getElementById('screenBufferInput');if(buffer)buffer.disabled=true;}
-    const decoder = document.getElementById('screenDecoderAccelerationSelect');
-    if (decoder) { decoder.disabled=false; }
-    const decoderHelp = document.getElementById('screenDecoderHelp');
-
   }
 
-  async function changeDecoderPreference(){await QuicNetNativeVideo.applyPlayback();}
-
-  function captureBounds() {
+  function captureBounds(sourceId = screenShareConfig.source) {
     if (usesBrowserCapture()) {
       const track = browserSourceBounds || screenStream?.getVideoTracks()[0]?.getSettings();
       return track?.width && track?.height ? { width: track.width, height: track.height, exact: true, fps: track.frameRate } : null;
@@ -745,12 +908,12 @@
       if (displays.length) return { width: Math.max(...displays.map(d => d.Width)), height: Math.max(...displays.map(d => d.Height)), exact: false };
       return null;
     }
-    const source = nativeCapabilities?.sources?.find(item => item.Id === screenShareConfig.source);
+    const source = nativeCapabilities?.sources?.find(item => item.Id === sourceId);
     if (source?.Width && source?.Height) return { width: source.Width, height: source.Height, exact: true, fps: source.RefreshRate };
     // Output 0 is not necessarily the primary display. Bound presets by real
     // display modes without pretending to know the DXGI-to-Win32 association.
     const displays = nativeCapabilities?.displays || [];
-    if (screenShareConfig.source === 'dxgi:0' && displays.length) {
+    if (sourceId === 'dxgi:0' && displays.length) {
       const largest = displays.reduce((a, b) => a.Width * a.Height >= b.Width * b.Height ? a : b);
       return { width: largest.Width, height: largest.Height, exact: false };
     }
@@ -763,11 +926,10 @@
   if(encoders.length&&!encoders.some(e=>e.Id===screenShareConfig.encoder)){screenShareConfig.encoder=encoders[0].Id;screenShareConfig.encoderPreset='';}
   const selector=document.getElementById('screenEncoderSelect');if(selector){selector.replaceChildren(...encoders.map(e=>new Option(e.Id,e.Id)));selector.value=screenShareConfig.encoder;}
   const field=document.getElementById('screenEncoderField');if(field)field.hidden=false;
-  const bounds=captureBounds()||{width:1920,height:1080};
-  const resolutions=document.getElementById('screenResolutionSelect');if(resolutions){const current=screenShareConfig.resolution;resolutions.replaceChildren(new Option('Original · '+bounds.width+'×'+bounds.height,'native'),...[360,480,720,1080,1440,2160,4320].filter(h=>h<=Math.max(bounds.width,bounds.height)).map(h=>new Option(h+'p',String(h))));resolutions.value=String(current);if(!resolutions.value)resolutions.value='native';}
-  const fps=document.getElementById('screenFpsSelect');if(fps){fps.replaceChildren(...[15,24,30,60,90,120,144].filter(n=>!androidCapture||n<=60).map(n=>new Option(n+' FPS',String(n))));fps.value=String(screenShareConfig.fps);if(!fps.value)fps.value='30';}
+  fillQualityControls('settings');
+  fillQualityControls('picker');
   const status=document.getElementById('screenNativeStatus');if(status)status.textContent=androidCapture?'FFmpeg nativo · MediaProjection / Camera2 → codificador del sistema.':'FFmpeg nativo · '+encoders.length+' codificador(es) disponibles para la selección.';
-  syncEncoderTuning();renderCodecMatrix();renderCodecCompatibility();
+  syncEncoderTuning();renderCodecMatrix();renderCodecCompatibility();renderScreenQuality();
 }
 
   function renderCodecMatrix(){
@@ -783,6 +945,12 @@
       encoderHardware(e) === (acceleration !== 'cpu'));
   }
 
+  function screenEncoderAvailable() {
+    return !screenShareConfig.codecExplicit
+      ? !!nativeCapabilities?.nativeEncoders?.some(encoder => encoder.Available)
+      : nativeCanEncode(screenShareConfig.codec);
+  }
+
 
 
   function chooseNativeSource(targetPeerId = null) {
@@ -791,47 +959,55 @@
       initialSource: screenShareConfig.source,
       getSources: () => QP.api('/api/voice/screen-share/sources'),
       onSources: sources => { if (nativeCapabilities) nativeCapabilities.sources = sources; },
+      onSelection: source => {
+        capturePickerSource = source;
+        fillQualityControls('picker');
+        updateCaptureEncodingSummary();
+      },
       updateEncodingSummary: updateCaptureEncodingSummary,
       setCancel: cancel => { cancelNativeSourcePicker = cancel; },
       onCancel: () => { settingsReturnToPicker = false; },
       onEncodingSettings: () => {
         settingsReturnToPicker = true;
         openScreenSettingsModal('video');
+        document.getElementById('videoFormatDetails').open = true;
       }
     });
   }
 
-  async function startNativeScreenShare(targetPeerId, reuseSource = false, cancelled = () => false, inventory = loadNativeCapabilities()) {
+  async function startNativeScreenShare(targetPeerId, cancelled, usePortal = false) {
     nativeStartPending = true;
     try {
-      const source = reuseSource ? screenShareConfig.source : await chooseNativeSource(targetPeerId);
+      const source = usePortal ? 'wayland-portal' : await chooseNativeSource(targetPeerId);
       if (cancelled()) return true;
       if (source === 'cancel') return true;
-      // The source picker can open while FFmpeg probes the computer's encoders.
-      await inventory;
-      if (cancelled()) return true;
-      if (!nativeCanEncode(screenShareConfig.codec))
+      if (!usePortal) selectQuality('picker');
+      if (!screenEncoderAvailable())
         throw new Error('El formato y codificador elegidos no están disponibles. Revisa la tabla de compatibilidad.');
 
       screenShareConfig.source = source;
-      syncMediaControls();
-      const profile = getScreenProbeProfile();
+      const profile = screenTransmissionConfig(usePortal ? 'settings' : 'picker', targetPeerId);
+      if (usePortal) QP.toast('Elige qué compartir en el selector de tu escritorio.', 'info');
       const result = await QP.api('/api/voice/screen-share/native-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...screenShareConfig, width: profile.width, height: profile.height, targetPeerId })
+        body: JSON.stringify({ ...profile, source, targetPeerId })
       });
       const p = result.profile;
       if (cancelled()) { await stopScreenShare(); return true; }
       nativeSharing = true;
       voiceState.isScreenSharing = true;
+      voiceState.nativeEncoder = p;
       activeScreenTargetPeerId = targetPeerId;
-      try { localStorage.setItem('qp_screen_config', JSON.stringify(screenShareConfig)); } catch { }
       createOrUpdateScreenTile('local', 'Tú · Pantalla', p.Width, p.Height, p.CodecId, p.Fps, true);
       renderVoice();
-      updateEffectiveFpsStatus(profile.fps, p.Fps);
-      QP.toast('Captura FFmpeg activa · ' + p.Encoder + ' · ' + p.CaptureMode, 'success');
-      return true;
-    } finally { nativeStartPending = false; }
+      QP.toast('Compartiendo pantalla · ' + formatOutput(p), 'success');
+      void refreshMediaEvidence();
+      return p;
+    } finally {
+      nativeStartPending = false;
+      capturePickerSource = null;
+      codecPreviewTarget = null;
+    }
   }
 
 
@@ -892,37 +1068,44 @@
     if (banner) banner.classList.add('hidden');
   }
 
-  async function acceptIncomingCall() {
-    if (!currentIncomingCall) return;
-    const petition = currentIncomingCall;
-    hideIncomingCall();
-    try {
-      await ensureMicrophonePermission();
-      await QP.api('/api/respond-petition', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: petition.requestId, accept: true })
-      });
-      QP.toast(`Llamada aceptada con ${petition.peerName || 'el contacto'}`, 'success');
-      QP.navigate('voice');
-      refreshVoice();
-    } catch (e) {
-      QP.toast(e.message, 'error');
-    }
+  function isIncomingVoiceCall(petition) {
+    return petition?.requestId && petition.notify !== false &&
+      /voice|call/i.test(petition.protocolName || '') && !answeredIncomingCalls.has(petition.requestId);
   }
 
-  async function declineIncomingCall() {
+  function syncIncomingCall(status) {
+    const petitions = status?.pendingPetitions;
+    if (!Array.isArray(petitions)) return;
+    for (const id of answeredIncomingCalls) {
+      if (!petitions.some(petition => petition.requestId === id)) answeredIncomingCalls.delete(id);
+    }
+    const current = petitions.find(petition => petition.requestId === currentIncomingCall?.requestId && isIncomingVoiceCall(petition));
+    const next = current || petitions.find(isIncomingVoiceCall);
+    if (next) showIncomingCall(next);
+    else hideIncomingCall();
+  }
+
+  async function respondToIncomingCall(accept) {
     if (!currentIncomingCall) return;
     const petition = currentIncomingCall;
+    answeredIncomingCalls.add(petition.requestId);
     hideIncomingCall();
     try {
+      if (accept) await ensureMicrophonePermission();
       await QP.api('/api/respond-petition', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: petition.requestId, accept: false })
+        body: JSON.stringify({ requestId: petition.requestId, accept })
       });
-      QP.toast('Llamada rechazada');
-    } catch { }
+      if (accept) {
+        QP.navigate('voice');
+        void refreshVoice();
+      }
+    } catch (error) {
+      answeredIncomingCalls.delete(petition.requestId);
+      syncIncomingCall(voiceStatus);
+      QP.toast(error.message, 'error');
+    }
   }
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -992,43 +1175,17 @@
     const panelScreenBtn = document.getElementById('voicePanelScreenBtn');
     if (panelScreenBtn) panelScreenBtn.addEventListener('click', toggleScreenShare);
     document.getElementById('voiceLeaveBtn')?.addEventListener('click', hangupAll);
-    const callPicker = document.getElementById('voiceCallPicker');
-    const callSearch = document.getElementById('voiceCallPickerSearch');
+    const callSearch = document.getElementById('voiceContactSearch');
     const addContact = document.getElementById('voiceAddContactBtn');
-    document.getElementById('voiceStartCallBtn')?.addEventListener('click', () => {
-      document.getElementById('voiceCallPickerSearch').value = '';
-      QP.setText('voiceCallPickerHelp', activeCallsList().length ? 'Llama a otro contacto para añadirlo a la conversación.' : 'Elige a quién quieres llamar.');
-      callPicker.showModal();
-      renderVoicePeers(QP.trusted(voiceStatus), activeCallsList());
-      (callSearch.closest('label').hidden ? addContact : callSearch).focus();
-    });
     addContact?.addEventListener('click', () => {
-      callPicker.close();
+      setVoiceDrawer(false);
       QP.openContactInvitation(addContact, { restore(accepted) {
         if (QP.currentPage !== 'voice') return;
         if (accepted) { callSearch.value = ''; void QP.getStatus(true).catch(() => {}); }
-        callPicker.showModal();
-        renderVoicePeers(QP.trusted(voiceStatus), activeCallsList());
-        (addContact.hidden ? callSearch : addContact).focus();
+        setVoiceDrawer(true);
       }});
     });
-    document.getElementById('voiceCallPickerClose')?.addEventListener('click', () => callPicker.close());
-    callPicker?.addEventListener('keydown', event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation(); callPicker.close();
-    });
-    callPicker?.addEventListener('close', () => QP.clear(document.getElementById('voiceCallPickerPeers')));
-    callPicker?.addEventListener('click', event => {
-      if (event.target !== callPicker) return;
-      const bounds = callPicker.getBoundingClientRect();
-      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) callPicker.close();
-    });
-    document.getElementById('voiceCallPickerSearch')?.addEventListener('input', () => renderVoicePeers(QP.trusted(voiceStatus), activeCallsList()));
-    document.getElementById('voiceContactSearch')?.addEventListener('input', () => renderVoicePeers(QP.trusted(voiceStatus), activeCallsList()));
-    document.getElementById('voiceInviteBtn')?.addEventListener('click', () => {
-      setVoiceDrawer(true, 'contacts');
-      document.getElementById('voiceContactSearch')?.focus();
-    });
+    document.getElementById('voiceContactSearch')?.addEventListener('input', () => renderVoicePeers(QP.trusted(voiceStatus || {}), roomCallsList()));
     document.addEventListener('click', event => {
       document.querySelectorAll('.voice-person-menu[open]').forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
     });
@@ -1058,10 +1215,10 @@
 
     // Incoming Call Banner Buttons
     const acceptCallBtn = document.getElementById('acceptIncomingCallBtn');
-    if (acceptCallBtn) acceptCallBtn.addEventListener('click', acceptIncomingCall);
+    if (acceptCallBtn) acceptCallBtn.addEventListener('click', () => void respondToIncomingCall(true));
 
     const declineCallBtn = document.getElementById('declineIncomingCallBtn');
-    if (declineCallBtn) declineCallBtn.addEventListener('click', declineIncomingCall);
+    if (declineCallBtn) declineCallBtn.addEventListener('click', () => void respondToIncomingCall(false));
 
     // Device Selects
     const micSelect = document.getElementById('micSelect');
@@ -1093,7 +1250,6 @@
     const testBtn = document.getElementById('testMicBtn');
     if (testBtn) testBtn.addEventListener('click', toggleTestMic);
 
-    document.getElementById('screenDecoderAccelerationSelect')?.addEventListener('change', changeDecoderPreference);
     for (const tab of ['Video', 'Audio']) {
       const button = document.getElementById(`media${tab}Tab`);
       button?.addEventListener('click', () => selectMediaTab(tab.toLowerCase()));
@@ -1109,13 +1265,19 @@
     }
     document.getElementById('refreshMediaCapabilitiesBtn')?.addEventListener('click', async event => {
       event.target.disabled = true;
-      try { await loadNativeCapabilities(true); await refreshScreenCodecCapabilities(true); }
+      try { await checkCaptureSetup(false); }
       finally { event.target.disabled = false; }
     });
 
     document.getElementById('saveOpusModalBtn')?.addEventListener('click', saveOpusModal);
     document.getElementById('retryVoiceAudioBtn')?.addEventListener('click', async () => {
-      try { await ensureMicrophonePermission(); await setDevice('input', voiceState.currentInputDevice || 'default'); await refreshVoice(); }
+      try {
+        if (!activeCallsList().length) await toggleTestMic();
+        else {
+          await ensureMicrophonePermission();
+          await setDevice('input', voiceState.currentInputDevice || 'default');
+        }
+      }
       catch (error) { QP.toast(error.message, 'error'); }
     });
 
@@ -1127,10 +1289,13 @@
     if (screenGlobalSettingsBtn) screenGlobalSettingsBtn.addEventListener('click', openScreenSettingsModal);
 
     const closeScreenBtn = document.getElementById('closeScreenModalBtn');
-    if (closeScreenBtn) closeScreenBtn.addEventListener('click', closeScreenSettingsModal);
+    if (closeScreenBtn) closeScreenBtn.addEventListener('click', () => closeScreenSettingsModal());
 
     const saveScreenBtn = document.getElementById('saveScreenModalBtn');
-    if (saveScreenBtn) saveScreenBtn.addEventListener('click', saveScreenSettingsModal);
+    if (saveScreenBtn) saveScreenBtn.addEventListener('click', () => saveScreenSettingsModal(false));
+    document.getElementById('applyScreenModalBtn')?.addEventListener('click', () => saveScreenSettingsModal(true));
+    document.getElementById('outgoingToneEnabled')?.addEventListener('change', event => void updateOutgoingTone({ enabled: event.target.checked }));
+    document.getElementById('outgoingTonePreview')?.addEventListener('click', () => void updateOutgoingTone({ preview: true }));
 
     document.getElementById('remoteScreenRequestStartBtn')?.addEventListener('click', () => {
       const request = pendingRemoteScreen;
@@ -1140,10 +1305,13 @@
       void startScreenShare(request.peerId, request.forControl);
     });
 
-    for (const id of ['screenResolutionSelect', 'screenFpsSelect', 'screenBitrateSelect']) {
-      const control = document.getElementById(id);
-      if (control) control.addEventListener('change', () => {readNativeControls();refreshScreenCodecCapabilities();});
+    for (const surface of ['settings', 'picker']) {
+      const [resolution, fps, content] = qualityControls(surface);
+      for (const control of [resolution, fps])
+        control?.addEventListener('change', () => selectQuality(surface, true));
+      content?.addEventListener('change', () => selectQuality(surface));
     }
+    document.getElementById('screenBitrateSelect')?.addEventListener('change', () => { readNativeControls(); updateCaptureEncodingSummary(); });
 
     initCodecPicker();
     loadScreenShareSettings();
@@ -1152,7 +1320,12 @@
     try { codecTuning = JSON.parse(localStorage.getItem('qp_screen_codec_tuning') || '{}'); } catch {}
     const tuningFields = [['screenEncoderSelect','encoder'], ['screenEncoderPresetSelect','encoderPreset'], ['screenPresetSelect','preset'], ['screenRateControlSelect','rateControl'],
       ['screenGopInput','keyFrameIntervalMs'], ['screenBufferInput','bufferMs'], ['screenQualityInput','quality']];
+    document.getElementById('screenAutomaticCodec')?.addEventListener('click', () => {
+      screenShareConfig.codecExplicit = false;
+      renderScreenQuality();
+    });
     document.getElementById('screenCodecSelect')?.addEventListener('change', event => {
+      screenShareConfig.codecExplicit = true;
       readNativeControls();
       codecTuning[screenShareConfig.codec] = Object.fromEntries(tuningFields.map(([, key]) => [key, screenShareConfig[key]]));
       readCodecSelection(event.target.value);
@@ -1166,7 +1339,12 @@
       updateScreenCodecOptions();
     });
     for (const id of ['screenEncoderSelect', 'screenEncoderPresetSelect', 'screenPresetSelect', 'screenRateControlSelect']) {
-      document.getElementById(id)?.addEventListener('change', () => { readNativeControls(); syncEncoderTuning(); });
+      document.getElementById(id)?.addEventListener('change', () => {
+        if (id === 'screenEncoderSelect' || id === 'screenEncoderPresetSelect') screenShareConfig.codecExplicit = true;
+        readNativeControls();
+        syncEncoderTuning();
+        renderScreenQuality();
+      });
     }
 
     // WebSocket Events
@@ -1221,33 +1399,33 @@
       QP.on('screen_platform_consent', data =>
         QP.toast(`${data.peerName || 'El otro dispositivo'} solicita compartir tu pantalla. Confirma en Android para continuar.`));
       QP.on('screen_codec_capabilities', onScreenCodecCapabilities);
+      QP.on('native_video_inventory', renderCodecCompatibility);
+      QP.on('native_playback_changed', value => configureScreenAudioPlayback(value.bufferMs));
+      QP.on('screen_reception', status => {
+        if (!status?.peerId) return;
+        screenReception.set(normalizePeerId(status.peerId), { status, at: performance.now() });
+        renderScreenQuality();
+      });
       QP.on('screen_frame', onScreenFrameReceived);
       QP.on('ws_binary', onWsBinaryReceived);
       QP.on('petition_received', petition => {
-        if (!petition || petition.notify === false) return;
-        const proto = (petition.protocolName || '').toLowerCase();
-        if (proto.includes('voice') || proto.includes('call')) {
-          showIncomingCall(petition);
-        }
+        if (!currentIncomingCall && isIncomingVoiceCall(petition)) showIncomingCall(petition);
       });
       QP.on('status_updated', status => {
         voiceStatus = status;
-        if (currentIncomingCall) {
-          const stillPending = (status?.pendingPetitions || []).some(
-            p => (currentIncomingCall.requestId && p.requestId === currentIncomingCall.requestId)
-              || (currentIncomingCall.id && p.id === currentIncomingCall.id)
-          );
-          if (!stillPending) {
-            hideIncomingCall();
-          } else showIncomingCall(currentIncomingCall);
-        }
+        syncIncomingCall(status);
         renderVoice();
       });
       QP.on('peer_connected', () => refreshVoice());
       QP.on('peer_disconnected', () => refreshVoice());
+      QP.on('ws_status', event => {
+        if (event?.connected && (QP.currentPage === 'voice' || callOperations.size || roomCallsList().length)) void refreshVoice();
+      });
       QP.on('view_changed', data => {
-        if (data?.page !== 'voice') exitTileFullscreen();
-        mountVoiceSettings(data?.page === 'voice');
+        if (data?.page !== 'voice') {
+          exitTileFullscreen();
+          stopOwnedMicTest();
+        }
         renderVoice();
         if (data && data.page === 'voice') refreshVoice();
       });
@@ -1255,12 +1433,17 @@
 
     loadAudioDevices();
     refreshScreenCodecCapabilities();
-    if (browserStateTimer) clearInterval(browserStateTimer);
-    browserStateTimer = setInterval(() => publishBrowserScreenState().catch(() => {}), 10000);
+    if (mediaEvidenceTimer) clearInterval(mediaEvidenceTimer);
+    mediaEvidenceTimer = setInterval(() => {
+      if (!document.hidden && document.querySelector('#screenShareSettingsModal:not(.hidden,[data-capture-recovery]) #mediaVideoPanel:not(.hidden), #screenNativeCaptureModal:not(.hidden)'))
+        void refreshMediaEvidence();
+    }, 2500);
     refreshVoice();
   });
 
   async function loadAudioDevices() {
+    const controls = ['micSelect', 'speakerSelect'].map(id => document.getElementById(id)).filter(Boolean);
+    controls.forEach(control => { control.disabled = true; });
     try {
       const res = await QP.api('/api/voice/devices');
       if (!res) return;
@@ -1271,7 +1454,7 @@
         res.inputs.forEach(dev => {
           const opt = document.createElement('option');
           opt.value = dev.id;
-          opt.textContent = dev.name;
+          opt.textContent = dev.id === 'default' ? 'Predeterminado del sistema' : dev.name;
           if (dev.id === res.currentInput) opt.selected = true;
           micSelect.appendChild(opt);
         });
@@ -1283,38 +1466,90 @@
         res.outputs.forEach(dev => {
           const opt = document.createElement('option');
           opt.value = dev.id;
-          opt.textContent = dev.name;
+          opt.textContent = dev.id === 'default' ? 'Predeterminado del sistema' : dev.name;
           if (dev.id === res.currentOutput) opt.selected = true;
           speakerSelect.appendChild(opt);
         });
       }
-    } catch (e) {
-      console.warn('Could not load native audio devices', e);
+      audioDeviceFeedback = '';
+    } catch (e) { audioDeviceFeedback = 'No se pudieron consultar los dispositivos: ' + e.message; }
+    finally {
+      controls.forEach(control => { control.disabled = !control.options.length; });
+      renderVoice();
+    }
+  }
+
+  async function updateOutgoingTone(change) {
+    const toggle = document.getElementById('outgoingToneEnabled');
+    const preview = document.getElementById('outgoingTonePreview');
+    if (!toggle || !preview) return;
+    let enabled = toggle.dataset.saved === 'true';
+    toggle.disabled = preview.disabled = true;
+    QP.setText('outgoingToneStatus', change?.preview ? 'Reproduciendo la muestra…' : change ? 'Guardando…' : 'Cargando preferencia…');
+    try {
+      const state = await QP.api('/api/voice/outgoing-tone', change ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change)
+      } : undefined);
+      if (typeof state?.enabled !== 'boolean') throw new Error('La preferencia no está disponible.');
+      enabled = state.enabled;
+      toggle.dataset.saved = String(enabled);
+      QP.setText('outgoingToneStatus', change?.preview ? (state.played ? 'Muestra finalizada.' : 'La muestra está disponible fuera de una llamada.') : change ? 'Preferencia guardada.' : '');
+    } catch (error) { QP.setText('outgoingToneStatus', error.message); }
+    finally {
+      toggle.checked = enabled;
+      toggle.disabled = preview.disabled = toggle.dataset.saved === undefined;
     }
   }
 
   async function setDevice(type, deviceId) {
+    const control = document.getElementById(type === 'input' ? 'micSelect' : 'speakerSelect');
+    if (control) control.disabled = true;
+    audioDeviceFeedback = 'Aplicando dispositivo…';
+    renderVoice();
     try {
-      await QP.api('/api/voice/device', {
+      const result = await QP.api('/api/voice/device', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type, deviceId })
       });
-      QP.toast(type === 'input' ? 'Micrófono actualizado' : 'Dispositivo de salida actualizado');
+      await refreshVoice();
+      if (result?.deviceId && control) control.value = result.deviceId;
+      const device = control?.selectedOptions[0]?.textContent;
+      const label = type === 'input' ? 'Micrófono' : 'Salida';
+      audioDeviceFeedback = device ? `${label} seleccionado · ${device}` : `${label} actualizado.`;
     } catch (e) {
-      QP.toast(e.message, 'error');
+      await loadAudioDevices();
+      audioDeviceFeedback = e.message;
+    } finally {
+      if (control) control.disabled = !control.options.length;
+      renderVoice();
     }
   }
 
   async function refreshVoice() {
     try {
       const netPromise = (QP.state && QP.state.status) ? Promise.resolve(QP.state.status) : (QP.getStatus ? QP.getStatus() : QP.api('/api/status'));
-      const [status, state] = await Promise.all([
+      const revision = outgoingRevision;
+      const stateRevision = voiceStateRevision;
+      const [status, state, outgoing] = await Promise.all([
         netPromise,
-        QP.api('/api/voice/state').catch(() => null)
+        QP.api('/api/voice/state').catch(() => null),
+        QP.api('/api/voice/outgoing').catch(() => null)
       ]);
-      voiceStatus = status;
-      if (state) {
+      const latestStatus = QP.state?.status || status;
+      syncIncomingCall(latestStatus);
+      if (stateRevision === voiceStateRevision) {
+        voiceStatus = state && Array.isArray(state.activeCalls)
+          ? { ...latestStatus, activeVoiceCalls: state.activeCalls } : latestStatus;
+      }
+      if (revision === outgoingRevision && Array.isArray(outgoing)) {
+        for (const [peerId, operation] of callOperations) {
+          if (operation.attemptId && operation.state !== 'failed' && operation.state !== 'cancelling' &&
+              !outgoing.some(attempt => attempt.attemptId === operation.attemptId)) callOperations.delete(peerId);
+        }
+        for (const attempt of outgoing) updateOutgoingAttempt({...attempt, signal: 'call-' + attempt.state});
+      }
+      if (state && stateRevision === voiceStateRevision) {
         voiceState = state;
         nativeSharing = !!state.isNativeScreenSharing;
         syncNativeScreenState(state);
@@ -1338,8 +1573,10 @@
 
   function onVoiceStateUpdated(state) {
     if (!state) return;
+    voiceStateRevision++;
     voiceState = state;
     if (Array.isArray(state.activeCalls)) {
+      voiceStatus = { ...(voiceStatus || QP.state?.status), activeVoiceCalls: state.activeCalls };
       for (const [key, item] of decoderWarnings) if (!state.activeCalls.some(call => normalizePeerId(call.peerId) === item.peerId)) decoderWarnings.delete(key);
       renderDecoderWarnings();
     }
@@ -1357,30 +1594,72 @@
     }
     syncCodecParticipants();
     renderVoice();
-    publishBrowserScreenState().catch(() => {});
   }
 
   function onVoiceSignal(data) {
     if (!data) return;
+    if (data.attemptId) {
+      outgoingRevision++;
+      updateOutgoingAttempt(data);
+      renderVoice();
+      return;
+    }
+    voiceStateRevision++;
     voiceSignalVersions.set(data.peerId, (voiceSignalVersions.get(data.peerId) || 0) + 1);
     const operation = callOperations.get(data.peerId);
     if (data.signal === 'call-established') {
-      hideIncomingCall();
-      if (operation?.state !== 'cancelling') QP.toast('Llamada conectada', 'success');
+      outgoingRevision++;
+      if (currentIncomingCall?.peerId === data.peerId) hideIncomingCall();
+      const reconnected = voiceState.logicalCalls?.some(call => call.peerId === data.peerId && call.reconnecting);
+      if (operation?.state !== 'cancelling') {
+        if (operation) callOperations.delete(data.peerId);
+        if (!activeCallsList().some(call => call.peerId === data.peerId)) {
+          voiceStatus = { ...(voiceStatus || QP.state?.status), activeVoiceCalls: [...activeCallsList(), {
+            peerId: data.peerId, peerName: resolvePeerName(data.peerId)
+          }] };
+        }
+        renderVoice();
+        if (QP.currentPage !== 'voice' && !reconnected) QP.toast('Llamada conectada', 'success');
+      }
       refreshVoice();
     } else if (data.signal === 'call-ended' || data.signal === 'call-failed') {
       remoteScreenCodecCapabilities.delete(normalizePeerId(data.peerId));
       decoderDiagnostics.delete('remote:' + normalizePeerId(data.peerId));
       decoderDiagnostics.delete('local:' + normalizePeerId(data.peerId));
-      if (operation?.state === 'calling') operation.state = 'failed';
+      if (operation && ['preparing', 'connecting', 'pending'].includes(operation.state)) operation.state = 'failed';
       if (operation?.state === 'cancelling') operation.ended = true;
       talkingPeers.delete(data.peerId);
       if (voiceStatus?.activeVoiceCalls) voiceStatus.activeVoiceCalls = voiceStatus.activeVoiceCalls.filter(call => call.peerId !== data.peerId);
       if (!activeCallsList().length) void stopScreenShare();
-      hideIncomingCall();
+      if (currentIncomingCall?.peerId === data.peerId) hideIncomingCall();
       removeScreenTile(data.peerId);
       renderVoice();
       refreshVoice();
+    }
+  }
+
+  function updateOutgoingAttempt({ peerId, attemptId, signal, reason }) {
+    const state = signal === 'call-connecting' || signal === 'call-accepted' ? 'connecting' : signal === 'call-pending' ? 'pending' : null;
+    let operation = callOperations.get(peerId);
+    if (operation?.request && !operation.attemptId) {
+      operation.signals?.set(attemptId, { peerId, attemptId, signal, reason });
+      return;
+    }
+    if (state && (!operation || (operation.state === 'failed' && operation.attemptId !== attemptId))) {
+      if (activeCallsList().some(call => call.peerId === peerId)) return;
+      operation = { attemptId, state };
+      callOperations.set(peerId, operation);
+    }
+    if (!operation || operation.attemptId !== attemptId) return;
+    if (state) {
+      if (operation.state === 'connecting' || operation.state === 'pending') operation.state = state;
+    } else if (operation.state === 'cancelling') {
+      operation.ended = true;
+    } else if (signal === 'call-cancelled') {
+      callOperations.delete(peerId);
+    } else {
+      operation.state = 'failed';
+      operation.reason = reason;
     }
   }
 
@@ -1428,6 +1707,38 @@
     return voiceStatus?.activeVoiceCalls || [];
   }
 
+  function roomCallsList() {
+    const calls = new Map(activeCallsList().map(call => [call.peerId, call]));
+    for (const logical of voiceState.logicalCalls || []) {
+      if (logical.reconnecting || calls.has(logical.peerId))
+        calls.set(logical.peerId, { ...calls.get(logical.peerId), ...logical });
+    }
+    return [...calls.values()];
+  }
+
+  function updateRoomDuration(calls) {
+    const timer = document.getElementById('voiceRoomDuration');
+    if (!timer) return;
+    const times = calls.map(call => call.startedAtUnixMs).filter(value => Number.isFinite(value) && value > 0);
+    roomStartedAt = times.length ? Math.min(...times) : null;
+    timer.hidden = roomStartedAt === null;
+    if (timer.hidden) {
+      clearInterval(roomDurationTimer);
+      roomDurationTimer = null;
+      return;
+    }
+    update();
+    roomDurationTimer ??= setInterval(update, 1000);
+
+    function update() {
+      const seconds = Math.max(0, Math.floor((Date.now() - roomStartedAt) / 1000));
+      const parts = [Math.floor(seconds / 60) % 60, seconds % 60].map(value => String(value).padStart(2, '0'));
+      if (seconds >= 3600) parts.unshift(String(Math.floor(seconds / 3600)));
+      const duration = parts.join(':');
+      if (timer.textContent !== duration) timer.textContent = duration;
+    }
+  }
+
   function updateLocalSpeaking() {
     if (voiceState.isMuted || voiceState.captureRunning === false || voiceState.captureError || !activeCallsList().length) localSpeaking = false;
     const self = document.querySelector('.voice-self-tile');
@@ -1445,20 +1756,30 @@
   }
 
   function renderVoice() {
-    const calls = activeCallsList();
+    const connected = activeCallsList().filter(call => !voiceState.logicalCalls?.some(logical => logical.peerId === call.peerId && logical.reconnecting));
+    const calls = roomCallsList();
     for (const {peerId} of calls) {
       if (callOperations.get(peerId)?.state !== 'cancelling') callOperations.delete(peerId);
     }
-    const calling = [...callOperations.values()].some(operation => operation.state !== 'failed');
     syncMediaSettingsVisibility(calls);
     const peers = QP.trusted(voiceStatus || QP.state?.status || {});
-    const microphoneFailed = !!voiceState.captureError || (calls.length > 0 && voiceState.captureRunning === false);
+    const apply = document.getElementById('applyScreenModalBtn');
+    const save = document.getElementById('saveScreenModalBtn');
+    if (apply && save) {
+      const portalStream = (voiceState.nativeSettings?.Source ?? voiceState.nativeSettings?.source ?? screenShareConfig.source) === 'wayland-portal';
+      apply.hidden = !nativeSharing || settingsReturnToPicker || portalStream;
+      save.classList.toggle('primary', apply.hidden);
+      apply.disabled = save.disabled = videoSettingsPending || !!videoStopPending;
+    }
+    const microphoneFailed = !!voiceState.captureError || (connected.length > 0 && voiceState.captureRunning === false);
 
     const audioStatus = document.getElementById('voiceAudioStatus');
-    if (audioStatus) audioStatus.textContent = voiceState.captureError || voiceState.playbackError ||
+    const audioStatusText = voiceState.captureError || voiceState.playbackError || audioDeviceFeedback ||
+      (micTestPending ? 'Preparando la prueba de micrófono…' : voiceState.isTestLoopback ? 'Prueba activa. Habla para escucharte en tu dispositivo.' : '') ||
       (voiceState.captureRunning ? 'Micrófono abierto y capturando audio.' : 'El micrófono se abrirá al llamar o al iniciar una prueba.');
+    if (audioStatus && audioStatus.textContent !== audioStatusText) audioStatus.textContent = audioStatusText;
     // Badges & Top Actions
-    QP.setText('voiceBadge', `${calls.length} active`);
+    QP.setText('voiceBadge', String(calls.length));
     const voiceBadge = document.getElementById('voiceBadge');
     if (voiceBadge) {
       if (calls.length > 0) voiceBadge.classList.remove('hidden');
@@ -1486,23 +1807,23 @@
     }
 
     // One predictable control dock; state changes do not change button size.
-    const cameraActive = localVideoKind === 'camera' && !!screenStream;
+    const cameraActive = localVideoKind === 'camera' && (nativeSharing || voiceState.isScreenSharing || !!screenStream);
     const screenActive = localVideoKind !== 'camera' && (!!screenStream || !!voiceState.isScreenSharing);
     setVoiceControl('Mic', 'mic', 'Micrófono', microphoneFailed ? 'Micrófono no disponible: abre Ajustes para reintentarlo' : voiceState.isMuted ? 'Activar micrófono' : 'Silenciar micrófono', voiceState.isMuted || microphoneFailed ? 'is-muted' : '');
     setVoiceControl('Deafen', 'headphones', 'Audio', voiceState.isDeafened ? 'Activar audio de la llamada' : 'Silenciar audio de la llamada', voiceState.isDeafened ? 'is-muted' : '');
     setVoiceControl('Camera', 'camera', 'Cámara', cameraActive ? 'Desactivar cámara' : 'Activar cámara', cameraActive ? 'is-on' : '');
     setVoiceControl('Screen', 'screen', 'Pantalla', screenActive ? 'Dejar de compartir pantalla' : 'Compartir pantalla', screenActive ? 'is-on' : '');
     for (const id of ['voicePanelCameraBtn', 'voicePanelScreenBtn']) {
-      const button = document.getElementById(id); if (button) button.disabled = videoStartPending || !!videoStopPending || cameraPickerPending || !calls.length;
-      if (button && !calls.length) button.title = 'Disponible durante una llamada';
+      const button = document.getElementById(id); if (button) button.disabled = videoStartPending || !!videoStopPending || cameraPickerPending || !connected.length;
+      if (button && !connected.length) button.title = 'Disponible durante una llamada conectada';
     }
     const stage = document.querySelector('.voice-stage');
-    stage?.classList.toggle('has-session-controls', !!(calls.length || calling));
+    stage?.classList.toggle('has-session-controls', calls.length > 0);
     stage?.classList.toggle('has-outgoing-calls', callOperations.size > 0);
     const leave = document.getElementById('voiceLeaveBtn');
     if (leave) {
       const restoreFocus = leave === document.activeElement;
-      leave.disabled = !calls.length && !calling;
+      leave.disabled = !calls.length;
       leave.parentElement.hidden = leave.disabled;
       if (leave.disabled && restoreFocus) document.getElementById('voiceStartCallBtn')?.focus({ preventScroll: true });
     }
@@ -1522,11 +1843,28 @@
       const control = document.getElementById(id); if (control) control.disabled = videoStartPending || videoSettingsPending || !!videoStopPending;
     }
     if (!calls.length && document.getElementById('voiceCameraPicker')?.open) document.getElementById('voiceCameraPicker').close();
-    stage?.classList.toggle('in-call', calls.length > 0);
+    if (!calls.length && document.getElementById('androidScreenSharePicker')?.open) document.getElementById('androidScreenSharePicker').close();
+    stage?.classList.toggle('in-call', connected.length > 0);
+    stage?.classList.toggle('is-reconnecting', calls.some(call => call.reconnecting));
     const roomStatus = document.getElementById('voiceRoomStatus');
-    const roomLabel = calls.length ? 'En llamada' : calling ? 'Llamando…' : callOperations.size ? 'Llamada no completada' : 'Listo para llamar';
+    const roomLabel = calls.length ? (connected.length ? 'En llamada' : 'Reconectando…') : callOperations.size ? 'Llamadas' : 'Listo para llamar';
     if (roomStatus && roomStatus.textContent !== roomLabel) roomStatus.textContent = roomLabel;
     QP.setText('voiceRoomCount', calls.length ? `${calls.length + 1} participantes` : '');
+    updateRoomDuration(calls);
+    const start = document.getElementById('voiceStartCallBtn');
+    if (start) {
+      const buttonLabel = calls.length ? 'Añadir persona' : 'Llamar a alguien';
+      const caption = start.querySelector('span');
+      if (caption.textContent !== buttonLabel) caption.textContent = buttonLabel;
+      if (!calls.length && callOperations.size && start.getAttribute('aria-expanded') === 'true') setVoiceDrawer(false);
+      start.hidden = !calls.length && callOperations.size > 0;
+      const action = document.getElementById(calls.length ? 'voiceDockInvite' : 'voiceIdleCallAction');
+      if (action && start.parentElement !== action) {
+        const restoreFocus = start === document.activeElement;
+        action.append(start);
+        if (restoreFocus && !start.hidden) start.focus({ preventScroll: true });
+      }
+    }
     const dockHint = microphoneFailed ? 'El micrófono necesita atención. Abre Ajustes.' : voiceState.isMuted ? 'Tu micrófono está silenciado' : '';
     QP.setText('voiceDockHint', dockHint);
     const dockHintElement = document.getElementById('voiceDockHint');
@@ -1543,9 +1881,18 @@
 
     // Test Mic Button text
     const testBtn = document.getElementById('testMicBtn');
+    const retryMic = document.getElementById('retryVoiceAudioBtn');
+    if (retryMic) {
+      retryMic.classList.toggle('hidden', !microphoneFailed);
+      retryMic.hidden = !microphoneFailed;
+      retryMic.disabled = micTestPending;
+    }
     if (testBtn) {
       testBtn.textContent = voiceState.isTestLoopback ? 'Detener prueba' : 'Probar micrófono';
       testBtn.className = voiceState.isTestLoopback ? 'btn danger' : 'btn';
+      testBtn.disabled = micTestPending || (calls.length > 0 && !voiceState.isTestLoopback);
+      testBtn.hidden = microphoneFailed || (calls.length > 0 && !voiceState.isTestLoopback);
+      testBtn.classList.toggle('hidden', testBtn.hidden);
     }
 
     // Master Volume Slider
@@ -1560,6 +1907,7 @@
     for (const id of talkingPeers) if (!calls.some(call => call.peerId === id)) talkingPeers.delete(id);
     renderActiveCalls(calls, peers);
     renderVoicePeers(peers, calls);
+    renderScreenQuality();
     updateLocalSpeaking();
     renderFloatingCallSpeaker(calls);
     for (const entry of activeScreenStreams.values()) paintScreenAvatar(entry);
@@ -1570,12 +1918,13 @@
     if (!host) return;
     const ids = new Set([...calls.map(call => call.peerId), ...callOperations.keys()]);
     document.getElementById('voiceCallEmpty')?.classList.toggle('hidden', ids.size > 0);
-    host.dataset.count = String(ids.size + 1);
+    host.dataset.count = String(calls.length ? calls.length + 1 : ids.size);
     for (const [id, entry] of participantCards) if (!ids.has(id)) { entry.menu.remove(); entry.card.remove(); participantCards.delete(id); }
     if (!ids.size) { document.querySelector('.voice-self-tile')?.remove(); updateGridState(); return; }
     for (const id of ids) {
       const operation = callOperations.get(id);
-      const peer = peers.find(p => p.id === id) || operation?.peer || { id, name: calls.find(call => call.peerId === id)?.peerName || 'Contacto' };
+      const call = calls.find(item => item.peerId === id);
+      const peer = peers.find(p => p.id === id) || operation?.peer || { id, name: call?.peerName || 'Contacto' };
       let entry = participantCards.get(peer.id);
       if (!entry) {
         const card = QP.el('article', 'voice-participant'); card.dataset.callPeerId = peer.id;
@@ -1606,6 +1955,7 @@
         const divider = QP.el('div', 'voice-menu-divider'); panel.append(divider);
         action('screen', 'Pedir que comparta pantalla', requestPeerScreenShare);
         action('screen', 'Solicitar control remoto', peerId => globalThis.QuicNetRemoteInput?.requestWithCapture(peerId));
+        action('settings', 'Reproducción de vídeo', () => { summary.focus(); openScreenSettingsModal('video', true); });
         action('settings', 'Ajustes de su transmisión', openRemoteScreenSettings);
         const hangupButton = action('hangup', 'Finalizar esta llamada', hangup); hangupButton.classList.add('is-danger');
         menu.append(summary, panel);
@@ -1619,12 +1969,9 @@
         });
         const callActions = QP.el('div', 'voice-outgoing-actions');
         const retry = QP.el('button', 'btn primary', 'Volver a llamar'); retry.type = 'button';
-        const cancel = QP.el('button', 'btn', 'Cancelar'); cancel.type = 'button';
+        const cancel = QP.el('button', 'btn', 'Cancelar llamada'); cancel.type = 'button';
         retry.addEventListener('click', () => { startCall(id); cancel.focus({preventScroll:true}); });
-        cancel.addEventListener('click', () => {
-          document.getElementById('voiceStartCallBtn')?.focus({preventScroll:true});
-          hangup(id);
-        });
+        cancel.addEventListener('click', () => void hangup(id, { restoreFocus: true }));
         callActions.append(retry, cancel);
         card.append(menu, avatar, name, status, flags, meta, callActions); host.append(card);
         entry = { card, menu, avatar, name, status, meta, flags, heading, summary, mute, outbound, screen, slider, value, callActions, retry, cancel }; participantCards.set(peer.id, entry);
@@ -1635,18 +1982,19 @@
       entry.menu.hidden = entry.flags.hidden = entry.meta.hidden = !!operation;
       entry.callActions.hidden = !operation;
       entry.card.classList.toggle('is-outgoing', !!operation);
-      entry.card.classList.toggle('is-ringing', operation?.state === 'calling');
+      entry.card.classList.toggle('is-waiting', !!operation && operation.state !== 'failed' && operation.state !== 'cancelling');
       entry.status.classList.toggle('live-badge', !operation);
       if (operation) {
         const failed = operation.state === 'failed';
         const cancelling = operation.state === 'cancelling';
-        const label = failed ? 'No se completó la llamada' : cancelling ? 'Cancelando…' : 'Esperando respuesta…';
+        const label = operation.reason || outgoingLabels[operation.state];
         entry.status.setAttribute('aria-live', 'polite');
         if (entry.status.textContent !== label) entry.status.textContent = label;
         entry.retry.hidden = !failed;
         entry.retry.setAttribute('aria-label', `Volver a llamar a ${peer.name}`);
-        entry.cancel.disabled = cancelling;
-        entry.cancel.setAttribute('aria-label', `Cancelar llamada a ${peer.name}`);
+        entry.cancel.setAttribute('aria-disabled', String(cancelling));
+        entry.cancel.textContent = failed ? 'Cerrar' : 'Cancelar llamada';
+        entry.cancel.setAttribute('aria-label', failed ? `Cerrar intento con ${peer.name}` : `Cancelar llamada a ${peer.name}`);
         continue;
       }
       if (focusWasInActions) entry.summary.focus({preventScroll:true});
@@ -1655,8 +2003,11 @@
       entry.summary.title = 'Opciones de ' + peer.name;
       entry.meta.textContent = Number.isFinite(peer.ping) ? `${Math.round(peer.ping)} ms` : '';
       entry.slider.setAttribute('aria-label', 'Volumen de ' + peer.name);
-      const speaking = talkingPeers.has(peer.id); entry.avatar.classList.toggle('talking', speaking); entry.card.classList.toggle('is-speaking', speaking);
-      entry.status.textContent = speaking ? 'Hablando' : 'En llamada';
+      const speaking = !call?.reconnecting && talkingPeers.has(peer.id);
+      entry.avatar.classList.toggle('talking', speaking);
+      entry.card.classList.toggle('is-speaking', speaking);
+      const label = call?.reconnecting ? 'Reconectando…' : speaking ? 'Hablando' : 'En llamada';
+      if (entry.status.textContent !== label) entry.status.textContent = label;
       entry.mute.setAttribute('aria-pressed', String(!!localPeerMutes.get(peer.id)));
       entry.outbound.setAttribute('aria-pressed', String(!!localOutboundMutes.get(peer.id)));
       entry.screen.setAttribute('aria-pressed', String(localScreenAllowed.get(peer.id) !== false));
@@ -1673,6 +2024,11 @@
       entry.value.textContent = entry.slider.value + '%';
     }
     let self = document.querySelector('.voice-self-tile');
+    if (!calls.length) {
+      self?.remove();
+      updateGridState();
+      return;
+    }
     if (!self) {
       self = QP.el('article', 'voice-participant voice-self-tile');
       const avatar = QP.el('div', 'avatar voice-participant-avatar local-avatar'); avatar.id = 'voiceSelfAvatar'; avatar.append(voiceIcon('user'));
@@ -1685,27 +2041,25 @@
   }
 
   function renderVoicePeers(peers, calls) {
-    QP.setText('voiceContactCount', String(peers.length));
-    renderVoicePeerList(peers, calls, 'voicePeers', 'voiceContactSearch');
-    if (document.getElementById('voiceCallPicker')?.open) renderVoicePeerList(peers, calls, 'voiceCallPickerPeers', 'voiceCallPickerSearch', true);
-  }
-
-  function renderVoicePeerList(peers, calls, listId, searchId, picker = false) {
-    const box = document.getElementById(listId); if (!box) return;
-    const field = document.getElementById(searchId);
-    if (picker) {
-      field.closest('label').hidden = peers.length === 0;
-      document.getElementById('voiceAddContactBtn').hidden = peers.length > 0;
-    }
+    const box = document.getElementById('voicePeers'); if (!box) return;
+    const field = document.getElementById('voiceContactSearch');
+    const loaded = !!(voiceStatus || QP.state?.status);
+    field.closest('label').hidden = loaded && peers.length === 0;
+    document.getElementById('voiceAddContactBtn').hidden = !loaded || peers.length > 0;
     const search = (peers.length ? field?.value || '' : '').trim().toLocaleLowerCase();
-    const filtered = peers.filter(peer => (peer.name || 'Contacto').toLocaleLowerCase().includes(search));
+    const filtered = peers.filter(peer => (peer.name || 'Contacto').toLocaleLowerCase().includes(search))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '') || a.id.localeCompare(b.id));
     if (!filtered.length) {
-      if (!box.querySelector('.voice-no-contacts')) box.replaceChildren(QP.el('p', 'voice-no-contacts'));
-      box.firstElementChild.textContent = !voiceStatus ? 'Cargando contactos…' : peers.length ? 'No hay contactos con ese nombre.'
-        : picker ? 'Añade un contacto de confianza para empezar.' : 'Añade contactos de confianza desde Inicio.';
-      if (picker && search && !box.querySelector('button')) box.append(QP.button('Limpiar búsqueda', '', () => {
-        field.value = ''; renderVoicePeerList(peers, calls, listId, searchId, true); field.focus();
+      if (!box.querySelector('.voice-no-contacts')) {
+        box.replaceChildren(QP.el('p', 'voice-no-contacts'));
+        box.firstElementChild.setAttribute('role', 'status');
+      }
+      const message = !loaded ? 'Cargando contactos…' : peers.length ? 'No hay contactos con ese nombre.' : 'Añade un contacto de confianza para llamar.';
+      if (box.firstElementChild.textContent !== message) box.firstElementChild.textContent = message;
+      if (search && !box.querySelector('button')) box.append(QP.button('Limpiar búsqueda', '', () => {
+        field.value = ''; field.dispatchEvent(new Event('input')); field.focus();
       }));
+      if (!search) box.querySelector('button')?.remove();
       return;
     }
     const focused = box.contains(document.activeElement) ? document.activeElement : null;
@@ -1713,9 +2067,11 @@
     const keep = new Set(filtered.map(peer => peer.id));
     for (const row of [...box.children]) if (!keep.has(row.dataset.peerId)) row.remove();
     for (const [index, peer] of filtered.entries()) {
-      const inCall = calls.some(call => call.peerId === peer.id);
+      const call = calls.find(item => item.peerId === peer.id);
+      const inCall = !!call;
       const callState = callOperations.get(peer.id)?.state;
-      const calling = callState === 'calling', cancelling = callState === 'cancelling';
+      const cancelling = callState === 'cancelling';
+      const calling = !!callState && callState !== 'failed' && !cancelling;
       let row = existing.get(peer.id);
       if (!row) {
         row = QP.el('div', 'voice-contact'); row.dataset.peerId = peer.id;
@@ -1723,10 +2079,10 @@
         copy.append(QP.identity.createCapsule(peer, {snapshot: voiceStatus, slot: 'voice-peer', size: 'compact'}), QP.el('span', 'voice-contact-status'));
         const action = QP.el('button', 'voice-contact-call'); action.type = 'button';
         action.addEventListener('click', () => {
-          if (picker) document.getElementById('voiceCallPicker').close();
-          if (callOperations.get(peer.id)?.state === 'calling') hangup(peer.id);
+          const current = callOperations.get(peer.id)?.state;
+          if (current && current !== 'failed') void hangup(peer.id);
           else {
-            setVoiceDrawer(false, 'contacts');
+            if (!activeCallsList().length) setVoiceDrawer(false);
             startCall(peer.id);
           }
         });
@@ -1735,62 +2091,79 @@
       QP.identity.updateCapsule(row.querySelector('.ci'), peer, {snapshot: voiceStatus});
       const status = row.querySelector('.voice-contact-status');
       status.classList.toggle('is-connected', inCall);
-      status.textContent = inCall ? 'En llamada' : cancelling ? 'Cancelando…' : calling ? 'Llamando…' : QP.userPresence?.(peer, voiceStatus)?.label || (peer.isQuicConnected ? 'Disponible' : 'Sin conexión directa');
+      const presence = QP.userPresence?.(peer, voiceStatus);
+      const labelText = inCall ? (call.reconnecting ? 'Reconectando…' : 'En llamada') : calling || cancelling ? outgoingLabels[callState] :
+        presence?.state === 'unknown' ? 'Conectado' : presence?.label || (peer.isQuicConnected ? 'Disponible' : 'Sin conexión directa');
+      if (status.textContent !== labelText) status.textContent = labelText;
       const button = row.querySelector('.voice-contact-call');
-      const mode = inCall ? 'active' : calling ? 'calling' : 'ready';
+      const mode = inCall ? 'active' : calling || cancelling ? 'calling' : 'ready';
       if (button.dataset.mode !== mode) {
         button.dataset.mode = mode;
-        button.replaceChildren(voiceIcon(calling ? 'close' : 'phone'));
-        if (picker) button.append(QP.el('span', '', inCall ? 'En llamada' : calling ? 'Cancelar' : 'Llamar'));
+        button.replaceChildren(voiceIcon(mode === 'calling' ? 'close' : 'phone'), QP.el('span', '', mode === 'calling' ? 'Cancelar' : 'Llamar'));
       }
-      const label = (inCall ? 'En llamada con ' : calling ? 'Cancelar llamada a ' : 'Llamar a ') + (peer.name || 'Contacto');
-      button.setAttribute('aria-label', label); button.title = label; button.disabled = inCall || cancelling;
+      const label = (mode === 'calling' ? 'Cancelar llamada a ' : 'Llamar a ') + (peer.name || 'Contacto');
+      button.setAttribute('aria-label', label); button.title = label; button.hidden = inCall;
+      button.setAttribute('aria-disabled', String(cancelling));
       button.classList.toggle('is-danger', calling);
       if (box.children[index] !== row) box.insertBefore(row, box.children[index] || null);
     }
-    if (focused?.isConnected && !focused.disabled && document.activeElement !== focused) focused.focus({preventScroll: true});
+    if (focused?.isConnected && !focused.hidden && document.activeElement !== focused) focused.focus({preventScroll: true});
   }
 
   async function startCall(peerId) {
     const previous = callOperations.get(peerId);
-    if ((previous && previous.state !== 'failed') || activeCallsList().some(call => call.peerId === peerId)) return;
+    if ((previous && previous.state !== 'failed') || roomCallsList().some(call => call.peerId === peerId)) return;
     const peer = QP.trusted(voiceStatus || QP.state?.status || {}).find(peer => peer.id === peerId) || previous?.peer;
-    const operation = { state: 'calling', peer };
+    const operation = { state: 'preparing', peer, signals: new Map() };
     callOperations.set(peerId, operation);
     renderVoice();
+    if (!activeCallsList().length && QP.currentPage === 'voice') participantCards.get(peerId)?.cancel.focus({preventScroll:true});
     try {
       await ensureMicrophonePermission();
-      if (callOperations.get(peerId) !== operation || operation.state !== 'calling') return;
+      if (callOperations.get(peerId) !== operation || operation.state !== 'preparing') return;
+      operation.state = 'connecting';
       operation.request = QP.api('/api/connect-peer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ peerId, protocol: 'voice' })
       });
-      await operation.request;
+      renderVoice();
+      const response = await operation.request;
+      if (callOperations.get(peerId) !== operation) return;
+      operation.attemptId = response?.attemptId;
+      const signal = operation.signals.get(operation.attemptId);
+      delete operation.signals;
+      if (signal) updateOutgoingAttempt(signal);
+      if (response?.reused) void refreshVoice();
+      renderVoice();
     } catch (e) {
-      if (callOperations.get(peerId) !== operation || operation.state !== 'calling') return;
+      if (callOperations.get(peerId) !== operation || operation.state === 'cancelling') return;
+      operation.reason = e.message;
       operation.state = 'failed';
       renderVoice();
-      QP.toast(e.message, 'error');
     }
   }
 
-  async function hangup(peerId) {
+  async function hangup(peerId, { restoreFocus = false } = {}) {
     const operation = callOperations.get(peerId);
     if (operation?.state === 'cancelling') return;
-    if (operation?.state === 'failed' || (operation && !operation.request)) {
+    if (operation?.state === 'failed' || operation?.state === 'preparing') {
       callOperations.delete(peerId);
       renderVoice();
+      if (restoreFocus) document.getElementById('voiceStartCallBtn')?.focus({preventScroll:true});
       return;
     }
+    const priorPhase = operation?.state;
     if (operation) {
       operation.state = 'cancelling';
       renderVoice();
       // Register the outgoing request before cancelling it on the server.
-      await operation.request.catch(() => { operation.ended = true; });
+      await operation.request?.catch(() => { operation.ended = true; });
     }
     const signalVersion = voiceSignalVersions.get(peerId) || 0;
     const previousCall = activeCallsList().find(call => call.peerId === peerId);
+    const previousLogical = voiceState.logicalCalls?.find(call => call.peerId === peerId);
+    if (previousLogical) voiceState.logicalCalls = voiceState.logicalCalls.filter(call => call.peerId !== peerId);
     const previousStateCall = voiceState.activeCalls?.find(call => call.peerId === peerId);
     talkingPeers.delete(peerId);
     if (Array.isArray(voiceState.activeCalls)) {
@@ -1812,25 +2185,27 @@
       await QP.api('/api/voice-hangup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ peerId })
+        body: JSON.stringify({ peerId, attemptId: operation?.attemptId })
       });
       if (operation) callOperations.delete(peerId);
       else QP.toast('Llamada finalizada');
     } catch (e) {
       console.warn('Error hanging up', e);
-      if (operation) operation.state = operation.ended ? 'failed' : 'calling';
+      if (operation) operation.state = operation.ended ? 'failed' : priorPhase;
       if ((voiceSignalVersions.get(peerId) || 0) === signalVersion) {
         if (previousCall && !activeCallsList().some(call => call.peerId === peerId)) voiceStatus.activeVoiceCalls.push(previousCall);
         if (previousStateCall && !voiceState.activeCalls?.some(call => call.peerId === peerId)) (voiceState.activeCalls ||= []).push(previousStateCall);
+        if (previousLogical && !voiceState.logicalCalls?.some(call => call.peerId === peerId)) (voiceState.logicalCalls ||= []).push(previousLogical);
         QP.toast('No se pudo colgar. Puedes volver a intentarlo: ' + e.message, 'error');
       }
     }
     renderVoice();
+    if (restoreFocus && !callOperations.has(peerId)) document.getElementById('voiceStartCallBtn')?.focus({preventScroll:true});
     refreshVoice();
   }
 
   async function hangupAll() {
-    const calls = activeCallsList();
+    const calls = roomCallsList();
     const ids = new Set([
       ...calls.map(c => c.peerId),
       ...callOperations.keys(),
@@ -1967,19 +2342,42 @@
   }
 
   async function toggleTestMic() {
+    if (micTestPending || (!voiceState.isTestLoopback && roomCallsList().length)) return;
+    const revision = ++micTestRevision;
+    const enabled = !voiceState.isTestLoopback;
+    micTestPending = true;
+    audioDeviceFeedback = '';
+    renderVoice();
     try {
-      if (!voiceState.isTestLoopback) await ensureMicrophonePermission();
-      const res = await QP.api('/api/voice/test-mic', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !voiceState.isTestLoopback })
-      });
-      voiceState.isTestLoopback = res.isTestLoopback;
-      renderVoice();
-      QP.toast(voiceState.isTestLoopback ? 'Prueba de micrófono iniciada: habla para escucharte por los altavoces' : 'Prueba de micrófono detenida');
+      if (enabled) await ensureMicrophonePermission();
+      if (revision !== micTestRevision) return;
+      await setMicTest(enabled);
+      micTestOwned = enabled && voiceState.isTestLoopback;
+      if (revision !== micTestRevision) stopOwnedMicTest();
     } catch (e) {
-      QP.toast(e.message, 'error');
+      audioDeviceFeedback = e.message;
+    } finally {
+      micTestPending = false;
+      renderVoice();
     }
+  }
+
+  async function setMicTest(enabled, keepalive = false) {
+    const result = await QP.api('/api/voice/test-mic', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }), keepalive
+    });
+    voiceState.isTestLoopback = result.isTestLoopback;
+  }
+
+  function stopOwnedMicTest(keepalive = false) {
+    micTestRevision++;
+    if (!micTestOwned) return;
+    micTestOwned = false;
+    if (voiceState.isTestLoopback)
+      void setMicTest(false, keepalive).then(renderVoice).catch(error => {
+        audioDeviceFeedback = error.message;
+        renderVoice();
+      });
   }
 
   function syncOpusPreference() {
@@ -2040,6 +2438,7 @@
   function onScreenCodecCapabilities(data) {
     updateRemoteScreenCodecCapabilities(data);
     updateScreenCodecOptions();
+    void refreshMediaEvidence();
   }
 
   function pickLevel(load, levels, frameSize = 0, bitrate = 0) {
@@ -2120,14 +2519,227 @@
     const resolution = (!camera && document.getElementById('screenResolutionSelect')?.value) || screenShareConfig.resolution;
     const fps = Number((!camera && document.getElementById('screenFpsSelect')?.value) || screenShareConfig.fps || 60);
     const bitrate = Number((!camera && document.getElementById('screenBitrateSelect')?.value) || screenShareConfig.bitrate || 12000000);
-    const bounds = captureBounds();
+    return { ...dimensionsForResolution(qualityBounds('settings'), resolution), fps, bitrate };
+  }
+
+  function dimensionsForResolution(bounds, resolution) {
     let width = bounds?.width || 1280, height = bounds?.height || 720;
     if (resolution !== 'native' && Number(resolution) > 0) {
       const scale = Math.min(1, Number(resolution) / height, Number(resolution) * 16 / 9 / width);
       width *= scale; height *= scale;
     }
     const scale = Math.min(1, 7680 / width, 4320 / height);
-    return { width: Math.max(2, Math.floor(width * scale / 2) * 2), height: Math.max(2, Math.floor(height * scale / 2) * 2), fps, bitrate };
+    return { width: Math.max(2, Math.floor(width * scale / 2) * 2), height: Math.max(2, Math.floor(height * scale / 2) * 2) };
+  }
+
+  function qualityControls(surface) {
+    const prefix = surface === 'picker' ? 'screenCapture' : 'screen';
+    return ['Resolution', 'Fps', 'Content'].map(suffix => document.getElementById(prefix + suffix + 'Select'));
+  }
+
+  function qualityBounds(surface) {
+    const source = surface === 'picker' || settingsReturnToPicker ? capturePickerSource : null;
+    return source?.Width && source?.Height ? { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true } : captureBounds();
+  }
+
+  function fillQualityControls(surface) {
+    const [resolution, fps, content] = qualityControls(surface);
+    if (!resolution || !fps || !content) return;
+    const bounds = qualityBounds(surface);
+    const original = bounds?.exact ? `Original · ${bounds.width}×${bounds.height}` : 'Original';
+    const heights = [360, 480, 720, 1080, 1440, 2160, 4320].filter(value => !bounds?.exact || value <= Math.max(bounds.width, bounds.height));
+    const rates = [15, 24, 30, 60, 90, 120, 144].filter(value => !androidCapture || value <= 60);
+    replaceOptions(resolution, [[original, 'native'], ...heights.map(value => [`${value}p`, String(value)])], screenShareConfig.resolution, 'native');
+    replaceOptions(fps, rates.map(value => [`${value} FPS`, String(value)]), screenShareConfig.fps, '30');
+    content.value = screenShareConfig.content;
+
+    function replaceOptions(select, options, value, fallback) {
+      if (options.length !== select.options.length || options.some(([label, key], i) => select.options[i].value !== key || select.options[i].text !== label))
+        select.replaceChildren(...options.map(([label, key]) => new Option(label, key)));
+      select.value = options.some(([, key]) => key === String(value)) ? String(value) : fallback;
+    }
+  }
+
+  function selectQuality(surface, manual = false) {
+    const [resolution, fps, content] = qualityControls(surface);
+    if (!resolution?.value || !fps?.value) return;
+    if (manual && content.value === 'auto') content.value = 'detail';
+    Object.assign(screenShareConfig, { resolution: resolution.value, fps: Number(fps.value), content: content.value });
+    fillQualityControls(surface === 'picker' ? 'settings' : 'picker');
+    renderScreenQuality();
+  }
+
+  function currentReception(peer) {
+    const current = screenReception.get(peer);
+    if (!current) return null;
+    return current.status.recent !== false && performance.now() - current.at > 7000
+      ? { ...current.status, recent: false } : current.status;
+  }
+
+  function refreshMediaEvidence() {
+    if (mediaEvidencePromise) return mediaEvidencePromise;
+    const requested = performance.now();
+    mediaEvidencePromise = QuicNetNativeVideo.refresh().then(snapshot => {
+      mediaEvidence = snapshot;
+      for (const peer of snapshot.peers || []) {
+        const id = normalizePeerId(peer.peerId);
+        if ((screenReception.get(id)?.at || 0) > requested) continue;
+        if (peer.reception) screenReception.set(id, { status: peer.reception, at: performance.now() });
+        else screenReception.delete(id);
+      }
+    }).catch(() => {}).finally(() => { mediaEvidencePromise = null; renderScreenQuality(); });
+    return mediaEvidencePromise;
+  }
+
+  function formatOutput(profile) {
+    if (!profile) return '';
+    const width = profile.Width ?? profile.width, height = profile.Height ?? profile.height, fps = profile.Fps ?? profile.fps;
+    return width && height && fps ? `${width}×${height} · ${fps} FPS` : '';
+  }
+
+  function screenQualityParticipants(target, codec, outputGeneration) {
+    return (voiceState.activeCalls?.length ? voiceState.activeCalls : activeCallsList()).flatMap(call => {
+      const id = normalizePeerId(call.peerId);
+      if ((target && id !== target) || call.screenShareAllowed === false || localScreenAllowed.get(call.peerId) === false) return [];
+      const info = mediaEvidence?.peers?.find(peer => normalizePeerId(peer.peerId) === id);
+      const received = currentReception(id);
+      const reception = received?.sample?.generation === outputGeneration ? received : null;
+      const verified = received?.verifiedProfiles || info?.verifiedProfiles || [];
+      const profiles = [...(info?.capabilities?.profiles || []), ...verified].filter(profile => profile.codecId === codec);
+      const mask = info?.capabilities?.decoderMask ?? remoteScreenCodecCapabilities.get(id)?.decoderCodecMask ?? call.screenDecoderCodecMask;
+      return [{ name: info?.name || call.peerName || resolvePeerName(id), profiles, reception,
+        incompatible: Number(mask) > 0 && !(Number(mask) & codecMaskBit(codec)), advertised: !!(Number(mask) & codecMaskBit(codec)),
+        canReport: info?.capabilities?.receiveReportVersion === 1 }];
+    });
+  }
+
+  function recommendScreenQuality(surface, bounds, participants) {
+    const [resolution, fps, content] = qualityControls(surface);
+    const motion = content.value === 'motion';
+    const views = participants.map(peer => peer.reception?.recent ? peer.reception.sample.view : null);
+    const viewLimit = motion && views.length && views.every(view => view && !view.fullScreen)
+      ? Math.max(720, ...views.map(view => Math.min(view.width, view.height) * 1.25)) : 1080;
+    const maxHeight = Math.min(1080, viewLimit);
+    const maxFps = Math.min(motion ? 60 : 30, bounds?.fps || 144);
+    const candidates = [...resolution.options].flatMap(option => [...fps.options].map(rate => ({
+      ...dimensionsForResolution(bounds, option.value), resolution: option.value, fps: Number(rate.value)
+    }))).filter(profile => Math.min(profile.width, profile.height) <= maxHeight && profile.fps <= maxFps)
+      .sort((a, b) => motion ? b.fps - a.fps || b.width * b.height - a.width * a.height : b.width * b.height - a.width * a.height || b.fps - a.fps);
+    const covers = (peer, candidate) => !peer.incompatible && (peer.profiles.length
+      ? peer.profiles.some(profile => profile.fps >= candidate.fps && Math.min(profile.width, profile.height) >= Math.min(candidate.width, candidate.height) &&
+          Math.max(profile.width, profile.height) >= Math.max(candidate.width, candidate.height))
+      : candidate.fps <= 30 && Math.min(candidate.width, candidate.height) <= 720 && Math.max(candidate.width, candidate.height) <= 1280);
+    const recommended = participants.length ? candidates.find(candidate => participants.every(peer => covers(peer, candidate))) : null;
+    const binding = recommended && candidates[0] ? participants.filter(peer => !covers(peer, candidates[0])) : [];
+    return { recommended, binding };
+  }
+
+  function automaticScreenEncoder(target) {
+    if (screenShareConfig.codecExplicit) return null;
+    const encoders = (nativeCapabilities?.nativeEncoders || []).filter(encoder => encoder.Available);
+    const unsupported = encoder => screenQualityParticipants(target, getCodecId(encoder.Codec)).filter(peer => peer.incompatible).length;
+    return encoders.sort((a, b) => unsupported(a) - unsupported(b) ||
+      Number(b.Codec === 'h264') - Number(a.Codec === 'h264') ||
+      Number(encoderHardware(b)) - Number(encoderHardware(a)))[0] || null;
+  }
+
+  function screenTransmissionConfig(surface, peerId, bounds = qualityBounds(surface)) {
+    const config = { ...screenShareConfig, ...dimensionsForResolution(bounds, screenShareConfig.resolution) };
+    const target = normalizePeerId(peerId);
+    const encoder = automaticScreenEncoder(target);
+    if (encoder) Object.assign(config, {
+      codec: encoder.Codec, encoder: encoder.Id, encoderPreset: config.encoder === encoder.Id ? config.encoderPreset : '',
+      acceleration: encoderHardware(encoder) ? 'gpu' : 'cpu'
+    });
+    if (config.content !== 'auto') return config;
+    const participants = screenQualityParticipants(target, getCodecId(config.codec));
+    const { recommended } = recommendScreenQuality(surface, bounds, participants);
+    const profile = recommended || { ...dimensionsForResolution(bounds, '720'), resolution: '720', fps: Math.min(30, bounds?.fps || 30) };
+    return { ...config, ...profile, bitrate: automaticScreenBitrate(config.bitrate, profile) };
+  }
+
+  function automaticScreenBitrate(ceiling, profile) {
+    return Math.min(ceiling, profile.width * profile.height <= 1280 * 720 ? 4_000_000 : 8_000_000);
+  }
+
+  function renderScreenQuality() {
+    document.getElementById('screenAutomaticCodec')?.setAttribute('aria-pressed', String(!screenShareConfig.codecExplicit));
+    const output = voiceState.isScreenSharing ? voiceState.nativeEncoder || mediaEvidence?.output : null;
+    const outputGeneration = output?.Generation ?? output?.generation;
+    const metricsProfile = mediaEvidence?.output;
+    const measured = outputGeneration && outputGeneration === (metricsProfile?.Generation ?? metricsProfile?.generation)
+      ? mediaEvidence.capture?.submittedFps : null;
+    const live = formatOutput(output);
+    const outputText = live && (Number.isFinite(measured) ? `${live} objetivo · ${Math.round(measured)} FPS enviados` : `${live} objetivo · midiendo el envío…`);
+    for (const host of document.querySelectorAll('[data-screen-quality]')) {
+      if (!host.firstElementChild) host.append(document.getElementById('screenQualitySummary').content.cloneNode(true));
+      const surface = host.dataset.screenQuality;
+      const [resolution, fps, content] = qualityControls(surface);
+      if (!resolution?.value || !fps?.value) continue;
+      const bounds = qualityBounds(surface);
+      const target = normalizePeerId(surface === 'picker' || settingsReturnToPicker ? codecPreviewTarget : activeScreenTargetPeerId);
+      const encoder = automaticScreenEncoder(target);
+      const codec = getCodecId(encoder?.Codec || screenShareConfig.codec);
+      const participants = screenQualityParticipants(target, codec, outputGeneration);
+      const selected = { ...dimensionsForResolution(bounds, resolution.value), fps: Number(fps.value) };
+      const { recommended, binding } = recommendScreenQuality(surface, bounds, participants);
+      const automatic = content.value === 'auto';
+      if (surface === 'picker') {
+        const bitrate = automatic ? automaticScreenBitrate(screenShareConfig.bitrate, recommended || { width: 1280, height: 720 }) : screenShareConfig.bitrate;
+        QP.setText('screenCaptureEncodingSummary', `${getCodecNameFromId(codec)} · Hasta ${bitrate / 1000000} Mb/s`);
+      }
+      const above = !automatic && recommended && (selected.width > recommended.width || selected.height > recommended.height || selected.fps > recommended.fps);
+      const summary = host.firstElementChild;
+      const set = (selector, value) => {
+        const node = summary.querySelector(selector);
+        if (node.textContent !== value) node.textContent = value;
+      };
+      set('[data-quality-selected]', automatic ? 'Automática' : bounds?.exact ? formatOutput(selected) : `${resolution.value === 'native' ? 'Original' : resolution.value + 'p'} · ${selected.fps} FPS`);
+      const loading = participants.length && !mediaEvidence && mediaEvidencePromise;
+      set('[data-quality-recommended]', loading ? 'Cargando capacidades…' : recommended ? formatOutput(recommended) :
+        !participants.length ? 'Disponible al añadir destinatarios' : 'Sin perfil común para este códec');
+      set('[data-quality-message]', loading ? '' : [
+        automatic ? 'Automática usa el perfil recomendado al iniciar la transmisión.' : '',
+        recommended && participants.some(peer => !peer.profiles.length) ? 'Estimación inicial.' : '',
+        binding.length ? `La recomendación tiene en cuenta a ${binding.map(peer => peer.name).join(', ')}.` : '',
+        above ? 'Tu selección supera la recomendación. Puedes compartir con ese perfil.' : ''
+      ].filter(Boolean).join(' '));
+      const outputRow = summary.querySelector('[data-quality-output]');
+      outputRow.hidden = !outputText;
+      set('[data-quality-output] dd', outputText || '');
+      const button = summary.querySelector('[data-quality-apply]');
+      button.hidden = !!loading || !recommended || (resolution.value === recommended.resolution && selected.fps === recommended.fps);
+      button.onclick = recommended ? () => {
+        resolution.value = recommended.resolution;
+        fps.value = String(recommended.fps);
+        selectQuality(surface, true);
+        resolution.focus({ preventScroll: true });
+      } : null;
+      const details = summary.querySelector('[data-quality-people]');
+      details.hidden = !participants.length;
+      const rows = participants.map(peer => {
+        const lines = peer.profiles.map(profile => `${formatOutput(profile)} ${profile.source === 'playback' ? 'comprobado en reproducción' : 'anunciado por MediaCodec'} (${profile.mode === 'hardware' ? 'GPU' : 'CPU'})`);
+        if (!lines.length) lines.push(peer.incompatible ? 'No anuncia compatibilidad con este códec' : peer.advertised ? 'Códec anunciado · resolución y FPS por comprobar' : 'Capacidad pendiente de comprobar');
+        const sample = peer.reception?.sample;
+        if (sample && peer.reception.recent !== false) {
+          const bottleneck = { delivery: 'Pérdidas de entrega', decoding: 'Decodificación por debajo de la recepción', presentation: 'Presentación por debajo de la decodificación' }[peer.reception.bottleneck];
+          const rate = sample.ingressBitrate > 0 ? `${(sample.ingressBitrate / 1e6).toLocaleString('es', { maximumFractionDigits: 2 })} Mb/s recibidos` : null;
+          const sustained = peer.reception.sustainedIngressBitrate;
+          lines.unshift(['Reproduciendo', sample.presentedFps > 0 ? `${Math.round(sample.presentedFps)} FPS presentados` : null, rate, bottleneck].filter(Boolean).join(' · '));
+          if (sustained > 0) lines.push(`${(sustained / 1e6).toLocaleString('es', { maximumFractionDigits: 2 })} Mb/s sostenidos en las últimas muestras`);
+        } else if (sample) lines.unshift('Primer fotograma confirmado · sin mediciones recientes');
+        else if (live) lines.unshift(peer.canReport ? 'Esperando confirmación de reproducción' : 'Sin informe de reproducción disponible');
+        return [peer.name, lines];
+      });
+      const list = details.querySelector('ul');
+      const signature = JSON.stringify(rows);
+      if (list.dataset.rows !== signature) {
+        list.dataset.rows = signature;
+        list.replaceChildren(...rows.map(([name, lines]) => {
+          const item = QP.el('li'); item.append(QP.el('strong', '', name), ...lines.map(line => QP.el('span', '', line))); return item;
+        }));
+      }
+    }
   }
 
   function fitScreenOutput(width, height, bounds = getScreenProbeProfile()) {
@@ -2190,36 +2802,17 @@
       select.append(group);
     }
     select.value = codecSelection();
-    const previous = Array.from(select.options).find(option => option.value === codecSelection());
-    let selectionNotice = '';
-    if (!previous || previous.disabled) {
-      const available = Array.from(select.options).filter(option => !option.disabled);
-      const recommended = available.find(option => option.value === screenShareConfig.codec + ':gpu') ||
-        available.find(option => option.value === screenShareConfig.codec + ':cpu') ||
-        available.find(option => option.value === screenShareConfig.codec + ':browser');
-      if (recommended) {
-        readCodecSelection(recommended.value);
-        select.value = recommended.value;
-        selectionNotice = 'Se ha preseleccionado ' + recommended.label + '. ';
-      }
-    }
     // Keep the actual encoder and its acceleration label in sync with the validated option.
     syncMediaControls();
     renderCodecMatrix();
     renderCodecCompatibility();
-    const count = Array.from(select.options).filter(option => !option.disabled).length;
-    const status = document.getElementById('modalHwAccelStatus');
-    if (status) status.textContent = count + ' opciones disponibles';
     const help = document.getElementById('screenCodecCompatibility');
     if (help) {
       const profile = getScreenProbeProfile();
-      const missing = calls.filter(call => {
-        const mask = remoteScreenCodecCapabilities.get(normalizePeerId(call.peerId))?.decoderCodecMask ?? call.screenDecoderCodecMask;
-        return mask && !(mask & codecMaskBit(getCodecId(screenShareConfig.codec)));
-      });
-      help.textContent = selectionNotice + profile.width + '×' + profile.height + ' · ' + profile.fps + ' FPS. ' +
-        'Las capacidades de recepción están en la tabla; el perfil se valida al recibir vídeo.';
+      help.textContent = profile.width + '×' + profile.height + ' · ' + profile.fps + ' FPS. ' +
+        'El perfil se confirma al reproducir. Abre el resumen de un códec para ver cada receptor.';
     }
+    renderCaptureSetup();
   }
 
   function resolveCompatibleScreenCodec(requestedCodec) {
@@ -2239,14 +2832,6 @@
     }
   }
 
-  function updateEffectiveFpsStatus(requestedFps, effectiveFps) {
-    const el = document.getElementById('modalEffectiveFps');
-    if (!el) return;
-    el.textContent = effectiveFps < requestedFps
-      ? `${effectiveFps} FPS declarados por la captura · objetivo ${requestedFps}`
-      : `${effectiveFps} FPS configurados`;
-  }
-
   function loadScreenShareSettings() {
     try {
       const saved = localStorage.getItem('qp_screen_config');
@@ -2254,6 +2839,8 @@
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
           screenShareConfig = Object.assign(screenShareConfig, parsed);
+          if (!['auto', 'detail', 'motion'].includes(parsed.content)) screenShareConfig.content = 'detail';
+          if (parsed.codecExplicit == null) screenShareConfig.codecExplicit = screenShareConfig.content !== 'auto';
         }
       }
     } catch { }
@@ -2285,6 +2872,7 @@
   }
 
   function selectMediaTab(tab) {
+    if (tab !== 'audio') stopOwnedMicTest();
 
     for (const name of ['Video', 'Audio']) {
       const active = name.toLowerCase() === tab;
@@ -2293,69 +2881,138 @@
       if (button) { button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1; }
     }
     document.getElementById('saveScreenModalBtn')?.parentElement?.classList.toggle('hidden', tab !== 'video');
+    if (tab === 'video' && !pendingScreenStart) void refreshMediaEvidence();
   }
 
-  function openScreenSettingsModal(tab = 'video') {
+  let playbackSettingsOpener = null;
+  function openScreenSettingsModal(tab = 'video', playbackOnly = false) {
     if (!['video','audio'].includes(tab)) tab = 'video';
-    const audioOnly = false;
 
     const videoTab = document.getElementById('mediaVideoTab');
     if (videoTab) { videoTab.disabled = false; videoTab.setAttribute('aria-disabled', 'false'); }
-    if (localVideoKind !== 'camera') loadScreenShareSettings();
+    if (!pendingScreenStart && !settingsReturnToPicker && !nativeSharing && !screenSettingsOriginal) loadScreenShareSettings();
+    screenSettingsOriginal ||= { ...screenShareConfig };
     syncOpusPreference();
-    loadAudioDevices();
+    if (tab === 'audio') { void loadAudioDevices(); void updateOutgoingTone(); }
+    QP.setText('screenQualitySaveStatus', '');
     selectMediaTab(tab);
     syncEncoderTuning();
     // Refresh inventory on every opening; GPU probes remain cached on the server.
-    if (!audioOnly) { nativeCapabilities = null; refreshScreenCodecCapabilities(); }
+    if (!pendingScreenStart) void refreshScreenCodecCapabilities().catch(error => QP.setText('mediaDetectionStatus', error.message));
     const modal = document.getElementById('screenShareSettingsModal');
-    mountVoiceSettings(); setVoiceDrawer(false); renderCodecCompatibility();
+    setVoiceDrawer(false); renderCodecCompatibility();
     if (modal) {
+      modal.toggleAttribute('data-capture-recovery', !!pendingScreenStart);
+      modal.toggleAttribute('data-playback-only', playbackOnly);
+      QP.setText('mediaSettingsTitle', playbackOnly ? 'Ajustes de reproducción' : pendingScreenStart ? 'Compartir pantalla' : 'Ajustes de la llamada');
+      document.getElementById('closeScreenModalBtn')?.setAttribute('aria-label', pendingScreenStart ? 'Cerrar ayuda de captura' : 'Cerrar ajustes');
       if (fullscreenTile && !fullscreenTile.contains(modal)) {
         localSettingsAnchor = document.createComment('Ajustes de transmisión');
         modal.before(localSettingsAnchor);
         fullscreenTile.append(modal);
       }
       modal.classList.remove('hidden');
-      if (localSettingsAnchor) document.getElementById('closeScreenModalBtn')?.focus({ preventScroll: true });
+      if (playbackOnly) {
+        playbackSettingsOpener = document.activeElement;
+        document.getElementById('nativePlaybackSettings')?.scrollIntoView({block:'nearest'});
+        document.getElementById('nativePlaybackPreset')?.focus({ preventScroll: true });
+      } else if (localSettingsAnchor) document.getElementById('closeScreenModalBtn')?.focus({ preventScroll: true });
     }
+    fillQualityControls('settings');
+    renderVoice();
+    renderCaptureSetup();
+    if (pendingScreenStart) requestAnimationFrame(() => document.getElementById('captureSetupTitle')?.focus());
   }
 
   function closeScreenSettingsModal() {
+    stopOwnedMicTest();
     if (document.body.dataset.page === 'voice') setVoiceDrawer(false);
     const modal = document.getElementById('screenShareSettingsModal');
-    if (modal) modal.classList.add('hidden');
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.removeAttribute('data-capture-recovery');
+      modal.removeAttribute('data-playback-only');
+    }
+    pendingScreenStart = null;
+    captureSetupMessage = '';
+    if (screenSettingsOriginal) {
+      screenShareConfig = screenSettingsOriginal;
+      screenSettingsOriginal = null;
+      syncMediaControls();
+    }
     if (localSettingsAnchor) {
       localSettingsAnchor.replaceWith(modal);
       localSettingsAnchor = null;
       fullscreenTile?.querySelector('.screen-transmission-btn')?.focus({ preventScroll: true });
     }
+    playbackSettingsOpener?.focus({ preventScroll: true });
+    playbackSettingsOpener = null;
     if (settingsReturnToPicker) {
       settingsReturnToPicker = false;
       updateCaptureEncodingSummary();
       document.getElementById('screenNativeCaptureModal')?.classList.remove('hidden');
+      fillQualityControls('picker');
       requestAnimationFrame(() => document.getElementById('screenCaptureEncodingBtn')?.focus());
     }
   }
 
-  async function saveScreenSettingsModal() {
+  async function saveScreenSettingsModal(applyNow) {
     // Settings opened from the source picker remain editable before capture starts.
     if (videoSettingsPending || videoStopPending || (videoStartPending && !cancelNativeSourcePicker)) return;
     videoSettingsPending = true;
     renderVoice();
-    try { await applyScreenSettingsModal(); }
-    catch (error) { QP.toast('No se pudieron guardar los ajustes: ' + error.message, 'error'); }
-    finally { videoSettingsPending = false; renderVoice(); }
-  }
+    selectQuality('settings');
+    readNativeControls();
+    const choice = document.getElementById('screenCodecSelect').value;
+    if (choice) readCodecSelection(choice);
+    if (!applyNow) {
+      try {
+        localStorage.setItem('qp_screen_config', JSON.stringify(screenShareConfig));
+        screenSettingsOriginal = null;
+        if (!nativeSharing || settingsReturnToPicker) {
+          closeScreenSettingsModal();
+          QP.toast('Preferencia guardada.', 'success');
+        } else QP.setText('screenQualitySaveStatus', 'Preferencia guardada para la próxima vez.');
+      } catch (error) { QP.setText('screenQualitySaveStatus', 'No se pudo guardar la preferencia: ' + error.message); }
+      finally { videoSettingsPending = false; renderVoice(); }
+      return;
+    }
 
-  async function applyScreenSettingsModal(){
-  const wasSharing=nativeSharing;const kind=localVideoKind;const target=activeScreenTargetPeerId;
-  screenShareConfig.resolution=document.getElementById('screenResolutionSelect').value;screenShareConfig.fps=Number(document.getElementById('screenFpsSelect').value);screenShareConfig.bitrate=Number(document.getElementById('screenBitrateSelect').value);
-  readCodecSelection(document.getElementById('screenCodecSelect').value);readNativeControls();screenShareConfig.backend='ffmpeg';
-  try{localStorage.setItem('qp_screen_config',JSON.stringify(screenShareConfig));}catch{}
-  if (wasSharing && !androidCapture && kind === 'screen') await startNativeScreenShare(target, true);
-  else if(wasSharing){await stopScreenShare();if(kind==='camera')await startCamera();else await startScreenShare(target,false,true,true);}
-  closeScreenSettingsModal();updateScreenSettingsSubtitle();
+    QP.setText('screenQualitySaveStatus', 'Aplicando los ajustes a la transmisión…');
+    const previous = voiceState.nativeEncoder;
+    try {
+      if (!nativeSharing || !previous) throw new Error('La transmisión ya ha terminado.');
+      const active = voiceState.nativeSettings;
+      const source = active?.Source ?? active?.source ?? screenShareConfig.source;
+      if (!source) throw new Error('La fuente activa no está disponible.');
+      const config = source.startsWith('camera:') ? {
+        ...screenShareConfig, ...dimensionsForResolution(captureBounds(source), screenShareConfig.resolution)
+      } : screenTransmissionConfig('settings', activeScreenTargetPeerId, captureBounds(source));
+      const result = await QP.api('/api/voice/screen-share/' + (androidCapture ? 'platform-start' : 'native-start'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...config, source, targetPeerId: activeScreenTargetPeerId,
+          expectedGeneration: previous.Generation ?? previous.generation,
+          ...(androidCapture ? { encoder: 'auto', encoderPreset: null, shareAudio: !!(active?.ShareAudio ?? active?.shareAudio) } : {}) })
+      });
+      const profile = result.profile;
+      voiceState.nativeEncoder = profile;
+      const name = source.startsWith('camera:') ? 'Cámara' : 'Pantalla';
+      createOrUpdateScreenTile('local', 'Tú · ' + name, profile.Width ?? profile.width, profile.Height ?? profile.height,
+        profile.CodecId ?? profile.codecId, profile.Fps ?? profile.fps, true, source.startsWith('camera:') ? 'camera' : 'screen');
+      QP.setText('screenQualitySaveStatus', 'Perfil activo · ' + formatOutput(profile));
+    } catch (error) {
+      await refreshVoice();
+      const profile = voiceState.isNativeScreenSharing ? voiceState.nativeEncoder : null;
+      const current = formatOutput(profile);
+      const restored = current && current === formatOutput(previous) &&
+        (profile.Generation ?? profile.generation) !== (previous.Generation ?? previous.generation);
+      const outcome = current ? `${restored ? 'Perfil anterior restaurado' : 'Perfil activo'} · ${current}` : 'La transmisión se ha detenido.';
+      QP.setText('screenQualitySaveStatus', `${error.message} ${outcome}`);
+    } finally {
+      videoSettingsPending = false;
+      renderVoice();
+      void refreshMediaEvidence();
+    }
 }
 
   function getCodecId(codecName) {
@@ -2394,18 +3051,71 @@
     }
   }
 
-  async function startScreenShare(targetPeerId=null,forControl=false,reuseNativeSource=false,settingsRestart=false){
-  if(nativeStartPending||videoStartPending||videoStopPending||(videoSettingsPending&&!settingsRestart))return;
-  if(!activeCallsList().length){QP.toast('Inicia una llamada antes de compartir.','warning');return;}
-  videoStartPending=true;const operation=++videoOperation;const cancelled=()=>operation!==videoOperation||!activeCallsList().length;
-  try{localVideoKind='screen';screenShareConfig.backend='ffmpeg';const inventory=loadNativeCapabilities();
-    if (!nativeCapabilities && /Android/i.test(navigator.userAgent)) await inventory;
-    if(cancelled())return;
-    if(androidCapture){const p=getScreenProbeProfile();const source=forControl||document.getElementById('androidRemoteScreenCapture')?.checked?'remote-desktop':'desktop';const result=await QP.api('/api/voice/screen-share/platform-start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...screenShareConfig,encoder:'auto',encoderPreset:null,source,width:p.width,height:p.height,fps:Math.min(60,p.fps),targetPeerId})});
-      if(cancelled()){await stopScreenShare();return;}const value=result.profile;nativeSharing=true;voiceState.isScreenSharing=true;activeScreenTargetPeerId=targetPeerId;createOrUpdateScreenTile('local','Tú · Pantalla',value.Width||value.width,value.Height||value.height,value.CodecId||value.codecId,value.Fps||value.fps,true);
-    }else await startNativeScreenShare(targetPeerId,reuseNativeSource,cancelled,inventory);
-  }catch(error){QP.toast('No se pudo iniciar la captura nativa: '+error.message,'error');}finally{videoStartPending=false;renderVoice();}
-}
+  function askAndroidScreenAudio() {
+    const dialog = document.getElementById('androidScreenSharePicker');
+    const checkbox = document.getElementById('androidShareScreenAudio');
+    checkbox.checked = false;
+    dialog.returnValue = 'cancel';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'share' ? checkbox.checked : null), { once: true });
+      dialog.showModal();
+    });
+  }
+
+  async function startScreenShare(targetPeerId = null, forControl = false) {
+    if (nativeStartPending || videoStartPending || videoStopPending || videoSettingsPending) return;
+    if (!activeCallsList().length) { QP.toast('Inicia una llamada antes de compartir.', 'warning'); return; }
+    if (targetPeerId && !activeCallsList().some(call => normalizePeerId(call.peerId) === normalizePeerId(targetPeerId))) {
+      QP.toast('La llamada con ese contacto ya ha terminado.', 'warning');
+      return;
+    }
+    videoStartPending = true;
+    const operation = ++videoOperation;
+    const cancelled = () => operation !== videoOperation || !activeCallsList().length;
+    try {
+      localVideoKind = 'screen';
+      screenShareConfig.backend = 'ffmpeg';
+      renderVoice();
+      const inventory = await loadNativeCapabilities();
+      if (cancelled()) return;
+      if (captureIssue(inventory)) { showSetup(); return; }
+      void refreshMediaEvidence();
+      if (!androidCapture) {
+        const portal = inventory.ffmpeg?.captureBackend === 'wayland';
+        if (portal && forControl) { QP.toast('En Wayland puedes compartir pantalla. El control remoto requiere X11.', 'warning'); return; }
+        await startNativeScreenShare(targetPeerId, cancelled, portal);
+        return;
+      }
+      const shareAudio = await askAndroidScreenAudio();
+      if (shareAudio === null || cancelled()) return;
+      const profile = screenTransmissionConfig('settings', targetPeerId);
+      const source = forControl || document.getElementById('androidRemoteScreenCapture')?.checked ? 'remote-desktop' : 'desktop';
+      const result = await QP.api('/api/voice/screen-share/platform-start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...profile, encoder: 'auto', encoderPreset: null, source,
+          fps: Math.min(60, profile.fps), targetPeerId, shareAudio })
+      });
+      if (cancelled()) { await stopScreenShare(); return; }
+      const video = result.profile;
+      nativeSharing = true;
+      voiceState.isScreenSharing = true;
+      voiceState.nativeEncoder = video;
+      activeScreenTargetPeerId = targetPeerId;
+      createOrUpdateScreenTile('local', 'Tú · Pantalla', video.Width ?? video.width, video.Height ?? video.height,
+        video.CodecId ?? video.codecId, video.Fps ?? video.fps, true);
+    } catch (error) {
+      if (!cancelled()) showSetup(error.message);
+    } finally {
+      videoStartPending = false;
+      renderVoice();
+    }
+
+    function showSetup(failure = '') {
+      pendingScreenStart = { targetPeerId, forControl, failure };
+      captureSetupMessage = '';
+      openScreenSettingsModal('video');
+    }
+  }
 
   async function toggleCamera(){if(localVideoKind==='camera'&&nativeSharing)await stopScreenShare();else await chooseCamera();}
 
@@ -2440,7 +3150,7 @@
   try{localVideoKind='camera';const p=getScreenProbeProfile();const settings={...screenShareConfig,source,width:p.width,height:p.height,fps:Math.min(60,p.fps),targetPeerId:null};if(androidCapture)Object.assign(settings,{encoder:'auto',encoderPreset:null});
     const result=await QP.api('/api/voice/screen-share/'+(androidCapture?'platform-start':'native-start'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
     if(operation!==videoOperation||!activeCallsList().length){await stopScreenShare();return;}
-    const value=result.profile;nativeSharing=true;voiceState.isScreenSharing=true;cameraDeviceId=source;
+    const value=result.profile;nativeSharing=true;voiceState.isScreenSharing=true;voiceState.nativeEncoder=value;cameraDeviceId=source;
     createOrUpdateScreenTile('local','Tú · Cámara',value.Width||value.width,value.Height||value.height,value.CodecId||value.codecId,value.Fps||value.fps,true);
     await refreshCameraChoices('voiceCameraSelect',source);
   }catch(error){QP.toast('No se pudo activar la cámara: '+error.message,'error');}finally{videoStartPending=false;cameraSwitchPending=false;renderVoice();}
@@ -2465,6 +3175,7 @@
   function stopScreenShare() {
     ++videoOperation;
     cancelNativeSourcePicker?.();
+    if (document.getElementById('androidScreenSharePicker')?.open) document.getElementById('androidScreenSharePicker').close();
     if (videoStopPending) return videoStopPending;
     const stopping = stopScreenShareCore();
     videoStopPending = stopping; renderVoice();
@@ -2643,11 +3354,13 @@
     if (!section || !grid) return;
 
     const host = document.getElementById('activeCalls');
+    const pending = document.getElementById('voicePendingCalls');
+    const inCall = roomCallsList().length > 0;
     // Reuse participant nodes and menus so volume/focus and media survive updates.
     for (const [id, participant] of participantCards) {
       const stream = activeScreenStreams.get(normalizePeerId(id));
       participant.card.classList.toggle('hidden', !!stream);
-      const parent = activeScreenStreams.size && !stream ? grid : host;
+      const parent = inCall && participant.card.classList.contains('is-outgoing') ? pending : activeScreenStreams.size && !stream ? grid : host;
       if (parent && participant.card.parentElement !== parent) parent.append(participant.card);
       const menuParent = stream?.cardEl.querySelector('.screen-tile-actions') || participant.card;
       if (participant.menu.parentElement !== menuParent) menuParent.append(participant.menu);
@@ -2661,7 +3374,8 @@
       if (parent && self.parentElement !== parent) parent.append(self);
       local?.cardEl.classList.toggle('is-speaking', localSpeaking);
     }
-    host?.classList.toggle('hidden', !!activeScreenStreams.size || (!activeCallsList().length && !callOperations.size));
+    host?.classList.toggle('hidden', !!activeScreenStreams.size || (!inCall && !callOperations.size));
+    if (pending) pending.hidden = pending.childElementCount === 0;
     const count = grid.querySelectorAll(':scope > :not(.hidden)').length;
     document.querySelector('.voice-stage')?.classList.toggle('has-video', count > 0);
     if (count === 0) {
@@ -2696,7 +3410,7 @@
       card.setAttribute('role', 'group'); card.setAttribute('aria-label', resolvedName);
       if (isLocal) card.classList.add('is-local-stream');
 
-      // 1. Header (User Info + Badges + Controls)
+      // Keep the stream identity with its controls.
       const header = QP.el('div', 'screen-tile-header');
       const userBox = QP.el('div', 'screen-tile-user');
 
@@ -2709,8 +3423,8 @@
       userBox.append(avatar, metaBox);
 
       const actions = QP.el('div', 'screen-tile-actions');
-      const liveBadge = QP.el('span', 'badge green screen-tile-live-badge', isLocal ? 'Tu vídeo' : 'En directo');
-      const infoButton = QP.el('button', 'btn ghost sm screen-info-btn', 'ⓘ');
+      const infoButton = QP.el('button', 'btn ghost sm screen-info-btn');
+      infoButton.append(voiceIcon('info'));
       infoButton.type = 'button'; infoButton.title = 'Información del vídeo';
       infoButton.setAttribute('aria-label', infoButton.title);
       codecBadge.id = `stream-info-${normId}`; infoButton.setAttribute('aria-controls', codecBadge.id);
@@ -2721,11 +3435,11 @@
       const transmissionBtn = document.createElement('button');
       transmissionBtn.className = 'btn ghost sm icon-only-btn screen-transmission-btn';
       transmissionBtn.type = 'button';
-      transmissionBtn.title = isLocal ? 'Ajustes de mi transmisión' : 'Ajustes de su transmisión';
+      transmissionBtn.title = isLocal ? 'Ajustes de mi transmisión' : 'Ajustes de reproducción';
       transmissionBtn.setAttribute('aria-label', transmissionBtn.title);
       transmissionBtn.setAttribute('aria-haspopup', 'dialog');
       transmissionBtn.append(voiceIcon('settings'));
-      transmissionBtn.addEventListener('click', () => isLocal ? openScreenSettingsModal('video') : openRemoteScreenSettings(normId));
+      transmissionBtn.addEventListener('click', () => openScreenSettingsModal('video', !isLocal));
       actions.append(transmissionBtn);
 
       let muteBtn = null;
@@ -2778,9 +3492,9 @@
       fullscreenBtn.addEventListener('click', () => toggleTileFullscreen(card));
 
       if (volGroup) {
-        actions.append(liveBadge, volGroup, theaterBtn, fullscreenBtn);
+        actions.append(volGroup, theaterBtn, fullscreenBtn);
       } else {
-        actions.append(liveBadge, theaterBtn, fullscreenBtn);
+        actions.append(theaterBtn, fullscreenBtn);
       }
 
       if (isLocal) {
@@ -2804,6 +3518,7 @@
       const canvasCtx = null;
 
       const loadingEl = QP.el('div', 'screen-tile-loading', 'Conectando vídeo…');
+      loadingEl.setAttribute('role', 'status');
 
       // Encoded pixel dimensions must never determine the viewer's layout size.
       const media = QP.el('div', 'screen-tile-media');
@@ -3083,7 +3798,7 @@
     toast: (...args) => QP.toast(...args), getCapabilities: () => nativeCapabilities
   });
   const {start: startScreenAudioCapture, stop: stopScreenAudioCapture} = screenAudioCapture;
-  const {play: playScreenAudioChunk, reset: resetScreenAudioPlayback, updateGain: updateScreenAudioGain} =
+  const {play: playScreenAudioChunk, reset: resetScreenAudioPlayback, updateGain: updateScreenAudioGain, configure: configureScreenAudioPlayback} =
     QuicNetMedia.createScreenAudioPlayback({getStreams: () => activeScreenStreams, normalizePeerId, toast: (...args) => QP.toast(...args)});
   function recordScreenFrameRendered(entry) {
     if (activeScreenStreams.get(entry.peerId) !== entry) return;

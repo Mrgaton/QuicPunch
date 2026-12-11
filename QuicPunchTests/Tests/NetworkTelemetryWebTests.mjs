@@ -6,6 +6,25 @@ new Script(readFileSync(new URL('../../QuicNet.Shared/wwwroot/network-telemetry.
 const {History,unique}=context.window.NetworkTelemetry;
 const session=(tx,rx,sent=100,lost=0,extra={})=>({peerId:'a',protocolId:'chat',transportType:'Wan',telemetry:{sendTotalBytes:tx,recvTotalBytes:rx,sendTotalPackets:sent,sendSuspectedLostPackets:lost,rttMs:12,sendCongestionWindow:8192,nativeLocalEndpoint:'192.0.2.1:5000',nativeRemoteEndpoint:'192.0.2.2:5000',...extra}});
 const history=new History();
+const quic = new History();
+const file = (packets, suspected, stats) => ({...session(5*packets, 10*packets, packets, suspected, stats), peerId: 'other', protocolId: 'file'});
+const fileBaseline = {correlationId:'42',maxRttMs:300,sendCongestionCount:80,sendPersistentCongestionCount:4,
+  sendEcnCongestionCount:5,sendSpuriousLostPackets:8,recvReorderedPackets:10,recvDroppedPackets:10};
+let snapshot = quic.sample([session(100,200),file(100,10,fileBaseline)],1000);
+assert.equal(snapshot.congestion,null,'The lifetime counter was presented as an interval burst');
+assert.equal(snapshot.rttPeak,12,'A lifetime maximum appeared when monitoring began');
+snapshot = quic.sample([session(200,400,200),file(300,18,{...fileBaseline,maxRttMs:340,sendCongestionCount:83,
+  sendPersistentCongestionCount:5,sendEcnCongestionCount:6,sendSpuriousLostPackets:10,recvReorderedPackets:14,recvDroppedPackets:13})],3500);
+const [steady, burst] = [...snapshot.links.values()];
+assert.equal(snapshot.rtt,12);assert.equal(snapshot.rttPeak,340);assert.equal(snapshot.rttTail,340);
+assert.equal(steady.rttTail,12,'The healthy connection inherited the other connection’s peak');
+assert.equal(burst.rttPeak,340);assert.equal(burst.rttTail,340);assert.equal(burst.tx,400);
+assert.equal(burst.congestion,3);assert.equal(burst.persistent,1);assert.equal(burst.ecn,1);
+assert.equal(burst.reordered,4);assert.equal(burst.recvDropped,3);assert.equal(burst.lost,6);assert.equal(burst.loss,3);assert.equal(snapshot.loss,2);
+const afterReset = quic.sample([file(3,0,{...fileBaseline,sendCongestionCount:2,sendSpuriousLostPackets:0})],6000);
+assert.equal(afterReset.congestion,null);assert.equal(afterReset.tx,null);
+assert.equal([...afterReset.links.values()][0].rttTail,12,'A counter reset retained the previous connection’s RTT history');
+assert.equal(quic.sample([session(900,1100,300)],128000).rttTail,12,'P99 retained samples beyond two minutes');
 let point=history.sample([session(100000,200000)],1000);
 assert.equal(point.tx,null,'First sample treated lifetime bytes as speed');
 point=history.sample([session(102500,205000,200,2)],3500);
@@ -13,6 +32,7 @@ assert.equal(point.tx,1000);assert.equal(point.rx,2000);assert.equal(point.loss,
 const duplicate={...session(102500,205000),protocolId:'voice'};
 assert.equal(unique([session(102500,205000),duplicate]).length,1,'Shared transport counted per protocol');
 assert.equal(unique([session(1,2),session(3,4,100,0,{nativeRemoteEndpoint:'192.0.2.3:5000'})]).length,2,'Distinct physical connections were merged');
+assert.equal(unique([session(1,2,100,0,{correlationId:'24'}),session(3,4,100,0,{correlationId:'25'})]).length,2,'Distinct native connections with the same endpoints were merged');
 assert.equal(history.sample([session(999999,999999)],3800),null,'Burst status event was sampled too soon');
 point=history.sample([session(105000,210000,300,3)],6000);
 assert.equal(point.tx,1000,'Burst status changed the counter baseline');

@@ -65,7 +65,13 @@ internal static class NativeVideoTests
             bool rejected=false;try{NativeVideoRuntime.Parse(malformed);}catch(Exception ex) when(ex is InvalidDataException or KeyNotFoundException){rejected=true;}
             Check(rejected,"Malformed packet accepted");
         }
-        bool invalid=false;try{runtime.Configure(new(251,4,"auto"));}catch(ArgumentException){invalid=true;}Check(invalid,"Unbounded playback delay accepted");
+        runtime.Configure(new(350, 64, "auto"));
+        Check(runtime.Playback.bufferMs == 350 && runtime.Playback.maxQueueFrames == 64, "The continuity profile was rejected");
+        bool invalid = false;
+        try { runtime.Configure(new(NativePlaybackOptions.MaxBufferMs + 1, 64, "auto")); }
+        catch (ArgumentException) { invalid = true; }
+        Check(invalid, "Unbounded playback delay accepted");
+        runtime.Configure(new());
         Console.WriteLine("PASS native FFmpeg codecs, hardware evidence, buffered timestamps, forced software, hidden/stop lifecycle and malformed input.");
     }
     private static void Check(bool value,string message){if(!value)throw new Exception(message);}
