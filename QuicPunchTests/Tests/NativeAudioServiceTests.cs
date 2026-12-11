@@ -51,9 +51,17 @@ public static class NativeAudioServiceTests
         service.SetInputDevice("retry");
         if (!service.IsCaptureRunning || service.CaptureError != null)
             throw new Exception("Retry did not clear the microphone error.");
+        backend.RejectedInput = "unplugged";
+        if (service.SetInputDevice("unplugged") == null || !service.IsCaptureRunning ||
+            service.CaptureError != null || service.CurrentInputDeviceId != "retry" || backend.InputId != "retry")
+            throw new Exception("A failed device switch did not restore the previous working microphone.");
         service.Stop();
         if (service.IsCaptureRunning || service.IsPlaybackRunning)
             throw new Exception("Stop left audio devices reported as active.");
+        int starts = backend.InputStarts;
+        service.SetInputDevice("preferred", open: false);
+        if (service.CurrentInputDeviceId != "preferred" || backend.InputStarts != starts)
+            throw new Exception("Saving an input preference opened the microphone without a call or test.");
         Console.WriteLine("PASSED microphone failure reporting and retry");
     }
 
@@ -310,21 +318,24 @@ public static class NativeAudioServiceTests
             throw new Exception("Invalid output device must surface a playback error.");
         if (!backend.StartPlayback() || backend.PlaybackError != null)
             throw new Exception("Selecting a working output must clear the playback error.");
-        using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-        using (var clock = WindowsAudioClock.TryCreate(stop.Token))
+        foreach (var output in backend.GetOutputDevices())
         {
-            if (clock != null)
+            if (!backend.StartPlayback(output.Id)) throw new Exception($"{output.Name}: {backend.PlaybackError}");
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            using (var clock = WindowsAudioClock.TryCreate(stop.Token) ?? throw new Exception("WinMM continuous test requires the Windows audio clock."))
             {
                 var silence = new short[OpusVoiceCodec.DefaultFrameSize];
-                for (int tick = 0; tick < 150; tick++)
+                for (int tick = 0; tick < 300; tick++)
                 {
                     if (!clock.WaitForNextTick()) throw new Exception("Continuous playback timed out.");
                     backend.PlaySamples(silence);
                 }
-                if (backend.DroppedPlaybackFrames != 0 || backend.PlaybackError != null)
-                    throw new Exception("Continuous 10ms WinMM playback dropped audio.");
-                Console.WriteLine($"WinMM continuous 10ms: dropped={backend.DroppedPlaybackFrames}, refills after drain={backend.PlaybackRefills}");
+                Console.WriteLine($"WinMM 10ms [{output.Name}]: dropped={backend.DroppedPlaybackFrames}, write errors={backend.FailedPlaybackWrites}, peak buffers={backend.PeakPlaybackBuffers}, longest delivery interval={backend.LongestPlaybackIntervalMs:F1}ms, missed deadlines={clock.MissedDeadlines}, refills={backend.PlaybackRefills}");
+                if (backend.DroppedPlaybackFrames != 0 || backend.FailedPlaybackWrites != 0 || backend.PlaybackError != null)
+                    throw new Exception($"Continuous WinMM playback failed on {output.Name}: {backend.PlaybackError ?? "see ring statistics"}.");
             }
+            using var drain = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (backend.CompletedPlaybackFrames < backend.SubmittedPlaybackFrames) await Task.Delay(10, drain.Token);
         }
         Console.WriteLine("PASSED real WinMM initial buffers, completion, reuse, restart and device failure/retry");
     }
@@ -375,7 +386,7 @@ public static class NativeAudioServiceTests
             using var handler = new VoiceCallHandler(node, backend);
             using var cancellation = new CancellationTokenSource();
             await using var hub = new WebUiWebSocketHub(cancellation);
-            var module = new VoiceApiModule(handler, hub);
+            using var module = new VoiceApiModule(handler, hub);
             using var referenceCodec = new OpusVoiceCodec();
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             using var listener = new HttpListener();
@@ -418,7 +429,7 @@ public static class NativeAudioServiceTests
                 }
             }
 
-            async Task AssertVoiceStateAsync(int requested, int effective)
+            async Task<JsonDocument> ReadVoiceStateAsync()
             {
                 Task<HttpListenerContext> accepting = listener.GetContextAsync();
                 Task<HttpResponseMessage> sending = client.GetAsync($"http://127.0.0.1:{port}/api/voice/state");
@@ -427,7 +438,12 @@ public static class NativeAudioServiceTests
                 finally { context.Response.Close(); }
                 using HttpResponseMessage response = await sending;
                 response.EnsureSuccessStatusCode();
-                using JsonDocument body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+
+            async Task AssertVoiceStateAsync(int requested, int effective)
+            {
+                using var body = await ReadVoiceStateAsync();
                 if (body.RootElement.GetProperty("requestedOpusBitrate").GetInt32() != requested ||
                     body.RootElement.GetProperty("opusBitrate").GetInt32() != effective)
                     throw new Exception("Voice state conflated the requested bitrate with its adaptive limit.");
@@ -490,6 +506,21 @@ public static class NativeAudioServiceTests
 
                 using var firstPeer = new PeerInfo();
                 using var secondPeer = new PeerInfo();
+                Guid logicalId = Guid.NewGuid();
+                node.RaiseSessionState(new(firstPeer.Id, handler.ProtocolId, logicalId, SessionState.Connected));
+                using var callState = await ReadVoiceStateAsync();
+                long started = callState.RootElement.GetProperty("logicalCalls")[0].GetProperty("startedAtUnixMs").GetInt64();
+                node.RaiseSessionState(new(firstPeer.Id, handler.ProtocolId, logicalId, SessionState.Reconnecting));
+                node.RaiseSessionState(new(firstPeer.Id, handler.ProtocolId, Guid.NewGuid(), SessionState.Closed));
+                using var reconnecting = await ReadVoiceStateAsync();
+                var logical = reconnecting.RootElement.GetProperty("logicalCalls")[0];
+                if (!logical.GetProperty("reconnecting").GetBoolean() || logical.GetProperty("sessionId").GetGuid() != logicalId ||
+                    logical.GetProperty("startedAtUnixMs").GetInt64() != started)
+                    throw new Exception("Recovery did not preserve the logical call and its start time in the WebUI snapshot.");
+                node.RaiseSessionState(new(firstPeer.Id, handler.ProtocolId, logicalId, SessionState.Closed));
+                using var closed = await ReadVoiceStateAsync();
+                if (closed.RootElement.GetProperty("logicalCalls").GetArrayLength() != 0)
+                    throw new Exception("A closed call was kept in the WebUI recovery snapshot.");
                 using var firstSession = new VoiceCallHandler.VoiceCallSession(handler, firstPeer, new MemoryStream(),
                     QuicPunch.QuicConnection.CreateDummy(new MemoryStream(), QuicConnectionRole.Client));
                 using var secondSession = new VoiceCallHandler.VoiceCallSession(handler, secondPeer, new MemoryStream(),
@@ -562,11 +593,12 @@ public static class NativeAudioServiceTests
         public readonly System.Collections.Concurrent.ConcurrentQueue<short[]> Played = new();
         public string Name => "Test microphone";
         public bool FailCapture { get; set; }
-        public string? CaptureError => FailCapture ? "Permission denied" : null;
+        public string? RejectedInput { get; set; }
+        public string? CaptureError => FailCapture || (RejectedInput != null && InputId == RejectedInput) ? "Permission denied" : null;
         public bool IsSupported => true;
         public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => [];
         public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => [];
-        public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null) { InputStarts++; InputId = deviceId; _onSamples = FailCapture ? null : onPcmSamples; return !FailCapture; }
+        public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null) { InputStarts++; InputId = deviceId; _onSamples = CaptureError == null ? onPcmSamples : null; return _onSamples != null; }
         public void Capture(short[] samples) => _onSamples?.Invoke(samples);
         public void StopCapture() => _onSamples = null;
         public bool StartPlayback(string? deviceId = null) { OutputStarts++; OutputId = deviceId; return true; }

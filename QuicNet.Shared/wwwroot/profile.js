@@ -1,4 +1,4 @@
-/* Persist the public display name; private Tor identities remain separate. */
+/* Edit the display name for the selected network. */
 (() => {
   document.addEventListener('DOMContentLoaded', () => {
     const $ = id => document.getElementById(id);
@@ -6,6 +6,9 @@
     if (!form) return;
     const input = $('profileDisplayName');
     const message = $('profileSaveStatus');
+    const network = $('profileNetwork');
+    const isTor = () => network?.value === 'tor';
+    const url = () => '/api/profile' + (isTor() ? '?network=tor' : '');
     let busy = false;
     let loaded = false;
     function controls() {
@@ -14,6 +17,7 @@
       $('profileSave').disabled = busy || !loaded;
       $('profileReset').disabled = busy || !loaded;
       $('profileRetry')?.toggleAttribute('disabled', busy);
+      if (network) network.disabled = busy;
       form.setAttribute('aria-busy', String(busy));
       $('profileSave').textContent = busy && loaded ? 'Guardando…' : 'Guardar nombre';
     }
@@ -28,7 +32,7 @@
       controls();
       message.textContent = 'Consultando perfil…';
       try {
-        render(await QP.api('/api/profile'));
+        render(await QP.api(url()));
         loaded = true;
         message.textContent = '';
         $('profileRetry')?.toggleAttribute('hidden', true);
@@ -39,7 +43,7 @@
       if (busy || !loaded) return;
       busy = true; controls(); message.textContent = 'Guardando…';
       try {
-        const profile = await QP.api('/api/profile', { method: 'POST', body: JSON.stringify({ displayName }) });
+        const profile = await QP.api(url(), { method: 'POST', body: JSON.stringify({ displayName }) });
         render(profile);
         message.textContent = `Nombre guardado: ${profile.displayName}`;
         // The profile is already persisted. A separate status refresh must not
@@ -51,6 +55,17 @@
     form.addEventListener('submit', event => { event.preventDefault(); save(input.value); });
     $('profileReset').addEventListener('click', () => save(''));
     $('profileRetry')?.addEventListener('click', load);
+    network?.addEventListener('change', () => {
+      const tor = isTor();
+      $('profileNetworkHelp').textContent = tor ? 'El nombre personalizado y la foto se comparten con tus contactos Tor de confianza.' : 'El nombre y la foto que usas en WAN.';
+      $('profileNameHelp').textContent = tor ? 'El descubrimiento público muestra tu seudónimo.' : 'Por defecto usamos el nombre de tu equipo.';
+      $('profileDefaultNameLabel').textContent = tor ? 'Seudónimo de Tor' : 'Nombre del equipo';
+      $('profileReset').textContent = tor ? 'Usar seudónimo' : 'Usar nombre del equipo';
+      input.value = input.placeholder = '';
+      $('profileDeviceName').textContent = '—';
+      loaded = false;
+      load();
+    });
     QP.on('settings_section_changed', ({ section }) => { if (section === 'profile') load(); });
     QP.on('view_changed', () => { if (QP.currentPage === 'settings') load(); });
     load();

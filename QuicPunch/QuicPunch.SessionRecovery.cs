@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.NetworkInformation;
 using QuicPunch.Helpers;
 
@@ -7,9 +8,25 @@ namespace QuicPunch;
 
 public partial class QuicPunch
 {
+    private sealed record WanNat64Network(IPNetwork Prefix);
+    private WanNat64Network? _wanNat64Network;
+
+    /// <summary>Sets the NAT64 prefix supplied by an IPv6-only default network.</summary>
+    public void SetWanNat64Prefix(string? prefix) =>
+        Volatile.Write(ref _wanNat64Network, IPNetwork.TryParse(prefix, out var parsed) && Nat64Prefix.IsSupported(parsed)
+            ? new WanNat64Network(parsed) : null);
+
+    internal IPEndPoint TranslateWanTarget(IPEndPoint target) =>
+        Volatile.Read(ref _wanNat64Network) is { } network &&
+        target.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+        !SimpleStunClient.IsBogonOrLocalhost(target.Address)
+            ? new IPEndPoint(Nat64Prefix.Embed(network.Prefix, target.Address), target.Port)
+            : target;
+
     private readonly SessionRecoveryRegistry _sessionRecovery = new();
     private readonly ConcurrentDictionary<(Guid Peer, Guid Protocol), SessionIntent> _sessionIntents = new();
     private readonly SemaphoreSlim _networkRefreshGate = new(1, 1);
+    private readonly object _networkPathGate = new();
     private long _networkGeneration;
     private TaskCompletionSource _networkChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public event Action<SessionStateChange>? OnSessionStateChanged;
@@ -25,7 +42,7 @@ public partial class QuicPunch
     private bool HasRecoveringSession(Guid peerId) => _sessionIntents.Any(x => x.Key.Peer == peerId && x.Value.Recovering);
 
     internal async Task<bool> AuthorizeRecoverableSessionAsync(PeerInfo peer, Guid protocol, Guid session,
-        Guid owner, bool resume, CancellationToken ct)
+        Guid owner, bool resume, CancellationToken ct, Func<Task>? confirmPending)
     {
         if (!IsStarted || !IsTrustedPeer(peer) || !ProtocolHandlers.TryGetValue(protocol, out var handler) ||
             !handler.SupportsSessionRecovery || !handler.CanStartSession || handler.IncomingSessionPolicy(peer) == false) return false;
@@ -40,11 +57,26 @@ public partial class QuicPunch
             try { await _sessionRecovery.WaitForCleanup(peer.Id, protocol, session).WaitAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
         }
-        if (!resume && !await _sessionRecovery.GetDecisionAsync(peer.Id, protocol, session,
-                PeerTransport.SessionRecoveryWindow, DecideAsync).WaitAsync(ct).ConfigureAwait(false))
+        if (!resume)
         {
-            _sessionRecovery.RememberDenied(peer.Id, protocol, session);
-            return false;
+            var consent = _sessionRecovery.GetDecision(peer.Id, protocol, session, PeerTransport.SessionRecoveryWindow, DecideAsync);
+            if (consent == null) return false;
+            var result = consent.Result.Value;
+            if (confirmPending != null && await Task.WhenAny(result, consent.Pending.Task).WaitAsync(ct).ConfigureAwait(false) == consent.Pending.Task && !result.IsCompleted)
+                await confirmPending().ConfigureAwait(false);
+            try
+            {
+                if (!await result.WaitAsync(ct).ConfigureAwait(false))
+                {
+                    _sessionRecovery.RememberDenied(peer.Id, protocol, session);
+                    return false;
+                }
+            }
+            catch (SessionConsentExpiredException)
+            {
+                _sessionRecovery.RememberDenied(peer.Id, protocol, session);
+                throw;
+            }
         }
         ct.ThrowIfCancellationRequested();
         if (_sessionRecovery.WasDenied(peer.Id, protocol, session, PeerTransport.SessionRecoveryWindow)) return false;
@@ -63,18 +95,30 @@ public partial class QuicPunch
         }
         return false;
 
-        async Task<bool> DecideAsync()
+        async Task<bool> DecideAsync(CancellationToken cancelled, Action pending)
         {
             // Consent belongs to the logical request. Losing its transport must not
             // open a second prompt, or forget an answer that arrives during reconnection.
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken, cancelled);
             deadline.CancelAfter(PeerTransport.SessionRecoveryWindow);
-            try { return await AuthorizeIncomingSessionAsync(peer, protocol, peer.ActiveTransport, deadline.Token)
-                .WaitAsync(deadline.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return false; }
+            try
+            {
+                bool accepted = await AuthorizeIncomingSessionAsync(peer, protocol, peer.ActiveTransport, deadline.Token, pending)
+                    .WaitAsync(deadline.Token).ConfigureAwait(false);
+                if (!accepted) deadline.Token.ThrowIfCancellationRequested();
+                return accepted;
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                if (cancelled.IsCancellationRequested || LifecycleToken.IsCancellationRequested) return false;
+                throw new SessionConsentExpiredException();
+            }
             catch (Exception ex) { QuicPunchLog.Info($"[SESSION] Consent failed: {ex.Message}"); return false; }
         }
     }
+
+    internal void CancelRecoverableConsent(PeerInfo peer, Guid protocol, Guid session) =>
+        _sessionRecovery.CancelDecision(peer.Id, protocol, session);
 
     internal void FinishRecoverableSession(PeerInfo peer, Guid protocol, Guid session, Guid owner, bool lost)
     {
@@ -129,7 +173,7 @@ public partial class QuicPunch
     }
 
     private async Task RunProtocolSessionAsync(IProtocolHandler handler, PeerInfo peer, ushort port,
-        TaskCompletionSource<object?> connected, CancellationToken callerToken)
+        TaskCompletionSource<object?> connected, CancellationToken callerToken, Action<bool>? pendingChanged, Action? established)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken, callerToken);
         var intent = new SessionIntent(Guid.NewGuid(), lifetime);
@@ -143,7 +187,8 @@ public partial class QuicPunch
             while (true)
             {
                 lifetime.Token.ThrowIfCancellationRequested();
-                if (!IsTrustedPeer(peer) || handler.IncomingSessionPolicy(peer) == false)
+                if (!CanAccessApplicationProtocol(peer, handler.ProtocolId, peer.ActiveTransport) ||
+                    (recovering && !IsTrustedPeer(peer)) || handler.IncomingSessionPolicy(peer) == false)
                     throw new UnauthorizedAccessException("Session authority was revoked.");
                 QuicConnection? connection = null;
                 Multiplexer.QuicPeerMultiplexer? openingMux = null;
@@ -156,7 +201,8 @@ public partial class QuicPunch
                     if (recovering) attempt.CancelAfter(PeerTransport.AttemptTimeout);
                     var mux = openingMux = await EnsureResponsiveSessionTransportAsync(peer, port, attempt.Token).ConfigureAwait(false);
                     peer = mux.Peer;
-                    connection = await mux.OpenVirtualSessionAsync(handler.ProtocolId, intent.Id, recovering, attempt.Token).ConfigureAwait(false);
+                    connection = await mux.OpenVirtualSessionAsync(handler.ProtocolId, intent.Id, recovering, attempt.Token,
+                        connected.Task.IsCompleted ? null : pendingChanged).ConfigureAwait(false);
                     await using var stream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, attempt.Token).ConfigureAwait(false);
                     try { stream.Transport.Priority16 = handler.StreamPriority; } catch { }
                     if (!await RegisterProtocolSessionAsync(peer.Id, handler.ProtocolId, connection, stream, LifecycleGeneration).ConfigureAwait(false))
@@ -165,7 +211,7 @@ public partial class QuicPunch
                     recoveryDeadline?.Dispose();
                     recoveryDeadline = null;
                     failures = 0;
-                    connected.TrySetResult(null);
+                    if (connected.TrySetResult(null)) established?.Invoke();
                     RaiseSessionState(new(peer.Id, handler.ProtocolId, intent.Id, recovering ? SessionState.Recovered : SessionState.Connected));
                     recovering = false;
                     intent.Recovering = false;
@@ -223,40 +269,64 @@ public partial class QuicPunch
     /// <summary>Host/mobile network adapters can report a route change without restarting the node or identity.</summary>
     public async Task NotifyNetworkChangedAsync(CancellationToken cancellationToken = default)
     {
-        if (!IsStarted) return;
+        if (!IsStarted || cancellationToken.IsCancellationRequested) return;
         CancellationToken wanToken = _wanLoopCts?.Token ?? LifecycleToken;
-        Interlocked.Increment(ref _networkGeneration);
-        Interlocked.Exchange(ref _networkChanged, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-        foreach (var interrogation in ActiveInterrogations.Keys) CancelInterrogation(interrogation);
-        foreach (var flight in _activeOutboundNegotiations.Values) try { flight.Cts.Cancel(); } catch (ObjectDisposedException) { }
-        foreach (var mux in _peerMultiplexers.Values) mux.TrySendTransportPing();
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken, cancellationToken);
-        if (!await _networkRefreshGate.WaitAsync(0, lifetime.Token).ConfigureAwait(false)) return;
-        try
+        long generation;
+        lock (_networkPathGate)
         {
-            if (!IsWanStarted) return;
-            // Advertise immediately on the new LAN, before refreshing WAN mappings and relays.
-            await Discovery.SendLocalLanDiscoveryAsync().ConfigureAwait(false);
-            // Never aggregate mappings from different interfaces into one NAT range.
-            long observed;
-            do
+            generation = Interlocked.Increment(ref _networkGeneration);
+            if (IsWanStarted)
             {
-                observed = Volatile.Read(ref _networkGeneration);
                 _advertisedMapping = null;
                 IsUpnpMapped = false;
                 ActivePortMappingProtocol = null;
-                await Task.WhenAll(NatCoordinator.RefreshForNetworkChangeAsync(lifetime.Token),
-                    RefreshPortMappingsForNetworkChangeAsync(lifetime.Token)).ConfigureAwait(false);
-            } while (observed != Volatile.Read(ref _networkGeneration) && !lifetime.IsCancellationRequested);
-            lifetime.Token.ThrowIfCancellationRequested();
-            // Recreate stale relay TCP sockets rather than waiting for TCP's old
-            // interface to time out. Discovery retains its node/WAN lifetime.
-            await Discovery.RestartWanNostrDiscoveryAsync(wanToken).ConfigureAwait(false);
-            await Discovery.PublishNostrDiscoveryAsync(lifetime.Token).ConfigureAwait(false);
+                NatCoordinator.InvalidateNetworkPath();
+                OnNatMappingChanged(this, NatCoordinator.CurrentMapping);
+            }
+        }
+        Interlocked.Exchange(ref _networkChanged, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+        foreach (var interrogation in ActiveInterrogations.Keys) CancelInterrogation(interrogation);
+        foreach (var flight in _activeOutboundNegotiations.Values)
+            if (flight.WanControlEndPoint != null)
+            {
+                flight.ControlRouteChanged = true;
+                try { flight.Cts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        foreach (var mux in _peerMultiplexers.Values)
+            if (mux.Peer.ActiveTransport == TransportType.Wan) mux.TrySendTransportPing();
+        WakeAutomaticContacts();
+        if (!IsWanStarted) return;
+
+        QuicPunchLog.Info($"[WAN RECOVERY] Local network generation {generation} started.");
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(wanToken, cancellationToken);
+        await _networkRefreshGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        try
+        {
+            if (generation != Volatile.Read(ref _networkGeneration) || !IsWanStarted) return;
+            // Start all paths before waiting: failed router discovery must never
+            // hold up refreshing STUN or replacing relay WebSockets.
+            await Task.WhenAll(
+                Discovery.RefreshLanDiscoveryAsync(wanToken, lifetime.Token),
+                Discovery.RestartWanNostrDiscoveryAsync(lifetime.Token, wanToken),
+                NatCoordinator.ExecuteBurstAsync(lifetime.Token)).ConfigureAwait(false);
+            if (generation == Volatile.Read(ref _networkGeneration))
+            {
+                Discovery.QueueWanAnnouncement();
+                _ = ObserveNetworkPortMappingAsync(generation, wanToken);
+            }
         }
         finally { _networkRefreshGate.Release(); }
+    }
+
+    private async Task ObserveNetworkPortMappingAsync(long generation, CancellationToken lifetime)
+    {
+        if (generation != Volatile.Read(ref _networkGeneration)) return;
+        try { await RefreshPortMappingsForNetworkChangeAsync(lifetime).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) { QuicPunchLog.Info($"[WAN RECOVERY] Router mapping refresh deferred: {ex.Message}"); }
     }
 }
 
 public sealed class SessionRejectedException(string message) : InvalidOperationException(message);
+internal sealed class SessionConsentExpiredException() : TimeoutException("The remote invitation expired.");
 

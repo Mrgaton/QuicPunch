@@ -197,23 +197,45 @@ public sealed class NativeAudioService : IDisposable
         }
     }
 
-    public void SetInputDevice(string deviceId)
+    public string? SetInputDevice(string deviceId, bool open = true)
     {
         lock (_stateLock)
         {
+            string? previous = _currentInputDeviceId;
             _currentInputDeviceId = deviceId;
+            if (!open) return null;
+            bool wasRunning = IsCaptureRunning && CaptureError == null;
             StartInput(deviceId);
+            string? error = CaptureError;
+            if (error != null && wasRunning && previous != deviceId)
+            {
+                _currentInputDeviceId = previous;
+                StartInput(previous);
+                if (CaptureError == null) error += " Se ha restaurado el micrófono anterior.";
+            }
             OnDeviceStateChanged?.Invoke();
+            return error;
         }
     }
 
-    public void SetOutputDevice(string deviceId)
+    public string? SetOutputDevice(string deviceId, bool open = true)
     {
         lock (_stateLock)
         {
+            string? previous = _currentOutputDeviceId;
             _currentOutputDeviceId = deviceId;
+            if (!open) return null;
+            bool wasRunning = IsPlaybackRunning && PlaybackError == null;
             StartOutput(deviceId);
+            string? error = PlaybackError;
+            if (error != null && wasRunning && previous != deviceId)
+            {
+                _currentOutputDeviceId = previous;
+                StartOutput(previous);
+                if (PlaybackError == null) error += " Se ha restaurado el dispositivo de salida anterior.";
+            }
             OnDeviceStateChanged?.Invoke();
+            return error;
         }
     }
 

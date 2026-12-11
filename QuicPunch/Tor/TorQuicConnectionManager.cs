@@ -100,7 +100,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
         {
             route = hub.RegisterOutgoing(connectionId, token, remoteOnion, remoteVirtualPort);
 
-            message = await tor.ConnectOnionAsync(
+            message = await ConnectMessageLaneAsync(tor,
                     remoteOnion,
                     remoteVirtualPort,
                     IsolationKey(connectionId),
@@ -140,6 +140,29 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
         finally
         {
             CryptographicOperations.ZeroMemory(token);
+        }
+    }
+
+    private static async ValueTask<TorTcpConnection> ConnectMessageLaneAsync(TorManager tor, string onion, int port,
+        string isolationKey, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        try
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return await tor.ConnectOnionAsync(onion, port, isolationKey, deadline.Token).ConfigureAwait(false); }
+                catch (TorSocksException ex) when (attempt < 2 && ex.ReplyCode is 0xF0 or 0xF2 or 0xF3 or 0xF6)
+                {
+                    // A peer can share its code while Tor is still publishing its descriptor.
+                    await Task.Delay(TimeSpan.FromSeconds(3 * (attempt + 1)), deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Tor no pudo alcanzar el servicio onion del contacto. Revisa que siga conectado y vuelve a intentarlo.");
         }
     }
 

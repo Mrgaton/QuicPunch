@@ -22,6 +22,8 @@ public sealed partial class SpeedTestHandler : QuicPunch.QuicPunch.IProtocolHand
     private const int DefaultSampleIntervalMs = 150;
     private const int TorSampleIntervalMs = 250;
     private const int MaxFrameBytes = 256 * 1024;
+    private static readonly TimeSpan FrameWriteTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SummaryTimeout = TimeSpan.FromSeconds(30);
 
     public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000006");
     public string ProtocolName => "SpeedTest";
@@ -122,7 +124,7 @@ public sealed partial class SpeedTestHandler : QuicPunch.QuicPunch.IProtocolHand
             try
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-                deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                deadline.CancelAfter(FrameWriteTimeout);
                 // A run/probe cancellation may cancel waiting for the lock, but must
                 // not interrupt a frame after its header has been written. Cancelling
                 // QuicStream.WriteAsync aborts the entire stream, including later phases.
@@ -659,7 +661,9 @@ public sealed partial class SpeedTestHandler : QuicPunch.QuicPunch.IProtocolHand
                 // turn ordered after every download data frame.
                 byte[] completeBytes = JsonSerializer.SerializeToUtf8Bytes(new CompletePayload(run.RunId), QuicNet.Serialization.SharedJson.Options);
                 await session.SendFrameAsync(FrameType.Complete, completeBytes, token).ConfigureAwait(false);
-                SummaryPayload remote = await run.RemoteSummary.Task.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+                // The summary is ordered after the peer's final bulk data. A congested
+                // path can take additional time to drain those already submitted bytes.
+                SummaryPayload remote = await run.RemoteSummary.Task.WaitAsync(SummaryTimeout, token).ConfigureAwait(false);
 
                 long uploaded = run.RequestedMode is TestMode.Upload or TestMode.Both ? remote.BytesUploaded : 0;
                 long downloaded = run.RequestedMode is TestMode.Download or TestMode.Both

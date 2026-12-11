@@ -77,9 +77,12 @@ internal static class TorIdentityPrivacyTests
         {
             pseudonym = manager.PeerName;
             var sanitized = manager.PeerCertificate;
-            Check(pseudonym.StartsWith("tor-") && pseudonym.Length == 20, "Tor has a stable pseudonym unrelated to the device name");
+            string[] words = pseudonym.Split(' ');
+            Check(words.Length == 3 && words[0].All(char.IsAsciiLetter) && words[1].All(char.IsAsciiLetter) &&
+                words[2].Length == 3 && words[2].All(char.IsAsciiDigit), "Tor displays two words and a number instead of the certificate subject");
             Check(sanitized.GetNameInfo(X509NameType.UpnName, false) == "", "Tor certificate has no user principal name");
-            Check(sanitized.GetNameInfo(X509NameType.SimpleName, false) == pseudonym, "Tor certificate subject is pseudonymous");
+            Check(sanitized.GetNameInfo(X509NameType.SimpleName, false) == CertManager.TorPseudonym(sanitized),
+                "Tor certificate retains the subject format recognized by older clients");
             string encoded = Encoding.UTF8.GetString(sanitized.RawData);
             Check(!encoded.Contains("PRIVATE-DESKTOP") && !encoded.Contains("private_username"), "Legacy user and host are removed from public certificate bytes");
             Check(manager.CertPublicHash.SequenceEqual(pin) && manager.NostrPrivateKey.SequenceEqual(nostr) &&
@@ -108,16 +111,30 @@ internal static class TorIdentityPrivacyTests
         node.TorCurrentPeer.OnionAddress = new string('a', 56) + ".onion";
         node.TorCurrentPeer.PortArray = [443];
         node.TorCurrentPeer.ConnectionFlags.IsTor = true;
-        byte[] hello = node.GenerateHelloPayload(QuicPunch.QuicPunchStructures.MessageType.Interrogation, true, transport: QP.TransportType.Tor);
-        Check(!Encoding.UTF8.GetString(hello).Contains(realName) && hello.AsSpan().IndexOf(node.CertManager.PeerCertificate.GetPublicKey()) < 0,
-            "Tor handshake contains no WAN display name or signing public key");
+        const string privateTorName = "private Tor profile name";
+        node.TorCurrentPeer.Name = privateTorName;
+        node.TorCurrentPeer.Addresses = [System.Net.IPAddress.Parse("192.0.2.25")];
+        foreach (var type in new[] { QuicPunchStructures.MessageType.Interrogation, QuicPunchStructures.MessageType.Hello })
+        {
+            byte[] hello = node.GenerateHelloPayload(type, true, challengeNonce: new byte[24], transport: QP.TransportType.Tor);
+            using var reader = new BinaryReader(new MemoryStream(hello));
+            reader.BaseStream.Position = QP.MagicHeader.Length + 1 + node.TorCurrentPeer.CertHash.Length;
+            var flags = new ConnectionFlags(reader.ReadByte());
+            Check(EndpointAddressCodec.ReadList(reader).Length == 0, $"Tor {type} does not transmit IP addresses");
+            _ = PortAdvertisementCodec.ReadDiscovery(reader, flags, "test");
+            _ = PortAdvertisementCodec.ReadHostPort(reader, flags);
+            Check(reader.ReadByte() == 0 && hello.AsSpan().IndexOf(node.CertManager.PeerCertificate.GetPublicKey()) < 0,
+                $"Tor {type} contains no profile name or WAN signing key");
+        }
         var payloadMethod = typeof(QuicPunch.Discovery.PeerDiscoveryManager).GetMethod("GetTorNostrDiscoveryPayload", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         string announcement = (string)payloadMethod.Invoke(node.Discovery, null)!;
         using (var payload = JsonDocument.Parse(announcement))
         {
-            Check(payload.RootElement.GetProperty("name").GetString() == node.TorCurrentPeer.Name && !announcement.Contains(realName), "Tor discovery announces only its Tor pseudonym");
+            Check(payload.RootElement.GetProperty("name").GetString() == node.TorCertManager.PeerName &&
+                !announcement.Contains(realName) && !announcement.Contains(privateTorName), "Tor discovery announces only the certificate pseudonym");
             Check(!payload.RootElement.TryGetProperty("wan", out _), "Tor discovery does not attach a WAN invitation");
         }
+        node.TorCurrentPeer.Name = node.TorCertManager.PeerName;
         var chat = new ChatHandler { NostrMessagingEnabled = true };
         node.RegisterProtocol(chat);
         using var torPeer = new PeerInfo { NetworkType = QP.NetworkType.Tor, ActiveTransport = QP.TransportType.Tor, NostrPubKey = new string('b', 64) };
