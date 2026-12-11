@@ -5,3 +5,23 @@
 - Guardar la clave privada de publicación fuera del repositorio y del CDN. La ubicación predeterminada se obtiene con `Get-DefaultReleaseSigningKeyPath` en `scripts/ReleaseSecrets.psm1`: `%LOCALAPPDATA%/QuicNet/signing/release-private.pem` en Windows y la carpeta de datos local del usuario en Linux.
 - Una clave de publicación perdida no se reemplaza generando otra: recuperar la identidad original y mantener una copia de seguridad privada. No mostrar el contenido de claves en registros ni respuestas.
 - Usar las carpetas estándar `bin/` y `obj/` para compilar y probar. Las compilaciones de publicación separadas usan `bin/updates/`. No crear carpetas `.codex-*` por proyecto para cada prueba o tarea; las antiguas solo contienen resultados de compilación y el script de limpieza las retira cuando reconoce ese contenido. Conservar `.codex/` si contiene configuración o instrucciones.
+
+## Desarrollo y pruebas
+
+- Para localizar el código y las suites relacionadas, consulta el [mapa de flujos y pruebas](doc/architecture/development-map.md) cuando haga falta y busca primero en los proyectos activos con `rg`. Lee solo la documentación y los archivos pertinentes al cambio.
+- Elige las comprobaciones según el alcance y el riesgo. Empieza por las suites que cubren el comportamiento afectado; amplía a consumidores, plataformas o integración cuando cambien contratos, código compartido o exista una incertidumbre concreta. Una edición exclusivamente documental puede requerir solo revisar el diff y los enlaces.
+- Desde la raíz: C# `./scripts/test.ps1 -Tests <suite>`; JavaScript `node scripts/test-web.mjs --web --filter=<nombre>`; navegador `node scripts/test-web.mjs --browser --filter=<nombre>`. Usa `--list` con `--web` o `--browser` para encontrar nombres. `npm run test:web` ejecuta todas las suites web cuando se necesite cobertura amplia.
+- Agrupa las suites C# necesarias en una sola llamada para compilar una vez. Usa `-NoBuild` o `--no-build` solo si los binarios existentes corresponden al código y configuración actuales. No repitas comprobaciones que ya pasaron salvo que haya cambios posteriores, un fallo o dudas nuevas; revisa primero el log indicado por el runner.
+- Comunica qué comprobaciones se ejecutaron y cualquier fallo, omisión o limitación relevante. Respeta las pruebas solicitadas expresamente; si se pide no ejecutarlas, indícalo en el resultado.
+
+## Cambios de comportamiento
+
+- Conserva los cambios existentes del usuario. Sigue los patrones cercanos y limita las modificaciones a la tarea; si cambian contratos de API, JSON o protocolo, revisa sus consumidores y compatibilidad.
+- En cambios de red, identidad, permisos, actualización o datos persistentes, conserva las garantías existentes y comprueba el comportamiento afectado, incluidos los errores pertinentes. No sustituyas ni regeneres identidades de firma para resolver fallos de publicación.
+- Las compilaciones de desarrollo no deben crear ni modificar accesos del escritorio o menú Inicio, inicio automático ni asociaciones de protocolo de la instalación normal; mantén esa protección al cambiar el arranque o los scripts.
+
+## Publicación beta rápida
+
+- Si se solicita publicar una beta rápida para Android, Linux y Windows sin pruebas, ejecuta desde la raíz `pwsh -NoProfile -File ./scripts/release-beta.ps1`. El script detecta el CDN y las identidades existentes, calcula la siguiente versión, compila y publica los tres paquetes. No es necesario inspeccionar el flujo de publicación antes de ejecutarlo, salvo que falle o se pidan cambios específicos.
+- La transferencia al CDN puede tardar varios minutos. Espera a que termine el proceso y comunica si se publicó o si falló; no vuelvas a lanzar el script sin comprobar primero el manifiesto beta, ya que el intento anterior podría haberlo publicado.
+- La publicación crea paquetes, no sustituye la aplicación que ya está abierta ni cambia su inicio automático. Para diagnosticar un aviso AOT, comprueba el ejecutable del proceso y el inicio de sesión: las compilaciones `bin/Debug` usan JIT y no se actualizan como la distribución Native AOT. No atribuyas el aviso al CDN sin comprobar la identidad del proceso y del paquete firmado. La beta debe incluir Android, Windows y Linux y preservar las verificaciones de identidad AOT, firma y hashes incluso con `-SkipTests`.

@@ -77,3 +77,16 @@ dialog:not(.chat-lightbox) h2, .modal-head h2 {
 @media (max-width: 480px) {
   .dialog-actions > button { flex: 1 1 auto; }
 }
+
+dialog.contact-review {
+  --dialog-width:660px;
+  background:color-mix(in srgb,var(--surface) 65%,var(--bg));
+}
+dialog.contact-review::backdrop { backdrop-filter:none; }
+dialog.contact-review h2 { margin:0 0 16px;font-size:clamp(22px,4vw,28px); }
+.contact-review .identity-preview { margin:0 0 12px; }
+.contact-review .identity-explanation { margin:12px 0; }
+.contact-review .identity-fingerprint-label { margin-top:14px; }
+.contact-review .identity-fingerprint { border-color:var(--line-strong); }
+.contact-review :is(.contact-review-permissions,.muted) { margin:12px 0 0;font-size:13px;line-height:1.55; }
+.contact-review .dialog-actions { padding-top:14px;border-top:1px solid var(--line); }

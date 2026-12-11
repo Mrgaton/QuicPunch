@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Distribution,
     [string]$CdnRoot,
     [ValidateSet('stable','beta')][string]$Channel='stable',
-    [string]$PublicKeyPath=(Join-Path (Split-Path $PSScriptRoot -Parent) 'QuicNet.Shared/Updates/release-public.pem')
+    [string]$PublicKeyPath=(Join-Path (Split-Path $PSScriptRoot -Parent) 'QuicNet.Shared/Updates/release-public.pem'),
+    [switch]$RequireAllPlatforms
 )
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
@@ -32,9 +33,21 @@ try {
     $releaseDir=Join-Path $Distribution $releaseRelative
     $entries=@($manifest.artifacts.PSObject.Properties)
     if(!$entries.Count){throw 'No hay artefactos.'}
+    if ($RequireAllPlatforms) {
+        foreach ($required in @('win-x64','linux-x64','android-arm64','ffmpeg-linux-x64')) {
+            if ($required -cnotin $entries.Name) { throw "Falta la plataforma obligatoria: $required." }
+        }
+    }
     foreach($entry in $entries) {
-        $file=switch -CaseSensitive ($entry.Name){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}default{throw 'Plataforma desconocida.'}}
+        $file=switch -CaseSensitive ($entry.Name){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}'ffmpeg-linux-x64'{'QuicNet-ffmpeg-linux-x64.bin'}default{throw 'Plataforma desconocida.'}}
         $artifact=$entry.Value
+        if ($entry.Name -ceq 'ffmpeg-linux-x64') {
+            if ($artifact.url -cne "$releaseRelative/$file" -or $artifact.size -gt 64MB -or
+                $artifact.source.url -cne "$releaseRelative/ffmpeg-linux-source.tar.gz") { throw 'Ruta o tamaño del paquete FFmpeg inválido.' }
+            Assert-File (Join-Path $Distribution $artifact.url) $artifact
+            Assert-File (Join-Path $Distribution $artifact.source.url) $artifact.source
+            continue
+        }
         if($artifact.url -cne "$releaseRelative/$file" -or $artifact.compressed.url -cne "$releaseRelative/$file.zst" -or
             $artifact.compressed.algorithm -cne 'zstd' -or $artifact.compressed.windowLog -lt 10 -or $artifact.compressed.windowLog -gt 27){throw 'Ruta o compresión de artefacto inválida.'}
         Assert-File (Join-Path $Distribution $artifact.url) $artifact
@@ -67,7 +80,8 @@ try {
     }
     foreach($entry in $entries) {
         Assert-File (Join-Path $cdn $entry.Value.url) $entry.Value
-        Assert-File (Join-Path $cdn $entry.Value.compressed.url) $entry.Value.compressed
+        $companion=if ($entry.Name -ceq 'ffmpeg-linux-x64') {$entry.Value.source} else {$entry.Value.compressed}
+        Assert-File (Join-Path $cdn $companion.url) $companion
     }
     # Same-directory rename publishes the exact signed envelope only after every verified copy.
     Copy-Verified $manifestPath (Join-Path $cdn $feed)
