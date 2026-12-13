@@ -25,11 +25,11 @@ namespace QuicPunch
         }
 
         //TODO: also implement stun to retrieve external port?
-        public static async Task<(bool Success, UdpClient? client, IPEndPoint? remoteEndpoint)> OpenPortCore(
+        public static async Task<(bool Success, UdpClient? client, IPEndPoint? remoteEndpoint, IPEndPoint? alternate)> OpenPortCore(
             PeerInfo ownPeer, UdpClient nudp, PeerInfo remotePeer, IReadOnlyList<CandidateEndpoint>? remoteCandidates,
             ushort peerPort, Guid connectionGuid, CancellationToken mainCt, ECDsa? ownPrivateKey = null, byte[]? passwordHash = null,
             Func<IPEndPoint, IPEndPoint>? translate = null, Func<IPEndPoint, long?>? lanTimestamp = null,
-            Func<IPAddress, bool>? isOnLocalLink = null)
+            Func<IPAddress, bool>? isOnLocalLink = null, IPAddress? alternateLanAddress = null)
         {
             try
             {
@@ -38,6 +38,12 @@ namespace QuicPunch
                 var localTargets = isOnLocalLink == null ? [] : BuildProbeTargets(remotePeer, remoteCandidates, peerPort,
                     exactDataFirst: true, isOnLocalLink: isOnLocalLink)
                     .Where(target => isOnLocalLink(target.Address)).Take(8).ToArray();
+                if (alternateLanAddress != null && peerPort != 0 && isOnLocalLink?.Invoke(alternateLanAddress) == true &&
+                    remoteCandidates is not { Count: > 0 } && !localTargets.Any(ep => ep.Address.Equals(alternateLanAddress)))
+                    localTargets = [.. localTargets, new IPEndPoint(alternateLanAddress, peerPort)];
+                bool dualStack = localTargets.Any(ep => ep.AddressFamily == AddressFamily.InterNetwork) &&
+                    localTargets.Any(ep => ep.AddressFamily == AddressFamily.InterNetworkV6);
+                IPEndPoint? alternate = null;
                 Task sender = SendLoopAsync(nudp, remotePeer, remoteCandidates, peerPort,
                     connectionGuid, ownPeer, ownPrivateKey, passwordHash, punchCts.Token, translate, lanTimestamp, localTargets);
                 Task<(UdpClient? Socket, IPEndPoint? Endpoint)> primary = ReceivePrimary();
@@ -73,7 +79,8 @@ namespace QuicPunch
                 var remoteEndpoint = nominated.Endpoint;
                 async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> ReceivePrimary() =>
                     (nudp, await ReceiveHoleLoopAsync(nudp, connectionGuid, ownPeer, remotePeer, ownPrivateKey, passwordHash,
-                        punchCts.Token, lanTimestamp, localTargets.Length > 0 ? isOnLocalLink : null).ConfigureAwait(false));
+                        punchCts.Token, lanTimestamp, localTargets.Length > 0 ? isOnLocalLink : null,
+                        dualStack ? ep => alternate = ep : null).ConfigureAwait(false));
                 async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> TryBirthdayFallbackAsync(IPEndPoint target, ECDsa key)
                 {
                     try
@@ -88,22 +95,26 @@ namespace QuicPunch
                 if (remoteEndpoint == null)
                 {
                     QuicPunchLog.Info($"[HOLE PUNCH] Failed to hole-punch with {remotePeer.Name ?? "Peer"}: no candidate response received within timeout.");
-                    return (false, null, null);
+                    return default;
                 }
 
                 QuicPunchLog.Info($"[HOLE PUNCH] Succeeded! Nominated peer-reflexive endpoint: {remoteEndpoint}");
-                if (!ReferenceEquals(nominated.Socket, nudp)) nudp.Dispose();
-                return (true, nominated.Socket, remoteEndpoint);
+                if (!ReferenceEquals(nominated.Socket, nudp))
+                {
+                    nudp.Dispose();
+                    alternate = null; // Only valid for the socket that verified the challenge.
+                }
+                return (true, nominated.Socket, remoteEndpoint, alternate);
             }
             catch (OperationCanceledException)
             {
                 QuicPunchLog.Info($"[HOLE PUNCH] Canceled for peer {remotePeer.Name ?? "Peer"}.");
-                return (false, null, null);
+                return default;
             }
             catch (Exception ex)
             {
                 QuicPunchLog.Error($"Error in OpenPortCore: {ex.Message}", ex);
-                return (false, null, null);
+                return default;
             }
         }
 
@@ -120,7 +131,8 @@ namespace QuicPunch
             Func<IPEndPoint, IPEndPoint>? translate = qc == null ? null : qc.TranslateWanTarget;
             Func<IPEndPoint, long?>? lanTimestamp = qc == null ? null : endpoint => qc.GetLanProbeTimestamp(remotePeer, endpoint);
             var udpResult = await OpenPortCore(ownPeer, nudp, remotePeer, remoteCandidates, peerPort, connectionGuid, openPortLinkedCts.Token,
-                qc?.CertManager?.Curve, qc?.PasswordHash, translate, lanTimestamp, qc == null ? null : qc.Discovery.IsOnLocalLink)
+                qc?.CertManager?.Curve, qc?.PasswordHash, translate, lanTimestamp, qc == null ? null : qc.Discovery.IsOnLocalLink,
+                qc?.GetAlternateLanAddress(remotePeer))
                 .WaitAsync(openPortLinkedCts.Token);
 
             if (!udpResult.Success || udpResult.remoteEndpoint == null)
@@ -178,14 +190,18 @@ namespace QuicPunch
                         }
                     }
 
-                    (connection, stream) = await TryRunClient(udpResult.remoteEndpoint, ownCertificate, remotePeer.CertHash, localPort, nudp, linkedCts.Token).ConfigureAwait(false);
+                    (connection, stream) = await ConnectVerifiedPathsAsync(udpResult.remoteEndpoint, udpResult.alternate,
+                        target => TryRunClient(target, ownCertificate, remotePeer.CertHash, localPort, nudp, linkedCts.Token),
+                        linkedCts.Token).ConfigureAwait(false);
                 }
 
                 if (connection != null && stream != null)
                 {
-                    QuicPunchLog.Info($"[SUCCESS] QUIC connection established with {remotePeer.Name ?? "Peer"} ({udpResult.remoteEndpoint})! Path MTU: {connection.PathMtu} bytes");
+                    var connectedEndpoint = connection.RemoteEndPoint is IPEndPoint actual
+                        ? EndpointAddressCodec.Normalize(actual) : udpResult.remoteEndpoint;
+                    QuicPunchLog.Info($"[SUCCESS] QUIC connection established with {remotePeer.Name ?? "Peer"} ({connectedEndpoint})! Path MTU: {connection.PathMtu} bytes");
 
-                    UpdateQuicEndPoint(remotePeer, udpResult.remoteEndpoint);
+                    UpdateQuicEndPoint(remotePeer, connectedEndpoint);
                     // The QUIC socket has a different port from the control socket.
                     if (connection.DatagramChannel != null)
                     {
@@ -241,13 +257,14 @@ namespace QuicPunch
         public static async Task<IPEndPoint?> ReceiveHoleLoopAsync(
             UdpClient udp, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
             ECDsa? ownPrivateKey, byte[]? passwordHash, CancellationToken token, Func<IPEndPoint, long?>? lanTimestamp = null,
-            Func<IPAddress, bool>? isOnLocalLink = null)
+            Func<IPAddress, bool>? isOnLocalLink = null, Action<IPEndPoint>? verifiedAlternate = null)
         {
             if (ownPrivateKey == null) return null;
             var challenges = new Dictionary<IPEndPoint, Guid>();
             using var receiveWindow = CancellationTokenSource.CreateLinkedTokenSource(token);
             CancellationToken receiveToken = receiveWindow.Token;
             IPEndPoint? fallback = null;
+            IPEndPoint? firstLocal = null;
 
             byte[] receiveBuffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
             try
@@ -281,15 +298,34 @@ namespace QuicPunch
                             challenges.Add(senderEp, expectedEcho);
                         }
                         bool verifiedReturnPath = echo == expectedEcho;
+                        // We already sent the final burst for this endpoint. While waiting
+                        // for the other family, don't echo the peer's final burst back.
+                        if (verifiedReturnPath && (senderEp.Equals(firstLocal) || senderEp.Equals(fallback))) continue;
                         byte[] reply = ConnectivityProbe.Create(connectionGuid, expectedEcho, challenge,
                             ownPeer, remotePeer, ownPrivateKey, passwordHash, lanTimestamp?.Invoke(senderEp));
                         for (int attempt = 0; attempt < (verifiedReturnPath ? 4 : 1); attempt++)
                             await udp.SendAsync(reply, senderEp, receiveToken).ConfigureAwait(false);
                         if (!verifiedReturnPath) continue;
-                        if (isOnLocalLink == null || isOnLocalLink(senderEp.Address)) return senderEp;
+                        if (isOnLocalLink == null) return senderEp;
+                        if (isOnLocalLink(senderEp.Address))
+                        {
+                            if (verifiedAlternate == null) return senderEp;
+                            if (firstLocal == null)
+                            {
+                                // Allow one more fast probe round. Duplicates must not extend it.
+                                firstLocal = senderEp;
+                                receiveWindow.CancelAfter(TimeSpan.FromMilliseconds(40));
+                            }
+                            else if (senderEp.AddressFamily != firstLocal.AddressFamily)
+                            {
+                                verifiedAlternate(senderEp);
+                                return firstLocal;
+                            }
+                            continue;
+                        }
                         // A hairpin can answer before the direct link. Keep that verified
                         // result as a fallback while the local probes finish.
-                        if (fallback == null)
+                        if (firstLocal == null && fallback == null)
                         {
                             fallback = senderEp;
                             receiveWindow.CancelAfter(TimeSpan.FromMilliseconds(350));
@@ -329,7 +365,7 @@ namespace QuicPunch
                 System.Buffers.ArrayPool<byte>.Shared.Return(receiveBuffer);
             }
 
-            return token.IsCancellationRequested ? null : fallback;
+            return token.IsCancellationRequested ? null : firstLocal ?? fallback;
         }
 
         public static async Task SendLoopAsync(
@@ -680,6 +716,19 @@ namespace QuicPunch
             finally { holePunchUdp?.Dispose(); }
         }
 
+        internal static async Task<T> ConnectVerifiedPathsAsync<T>(IPEndPoint primary, IPEndPoint? alternate,
+            Func<IPEndPoint, Task<T>> connect, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return await connect(primary).ConfigureAwait(false); }
+            catch (MsQuicBridgeTransport.AddressUnavailableException) when (alternate != null)
+            {
+                token.ThrowIfCancellationRequested();
+                QuicPunchLog.Info($"[QUIC] Address unavailable for {primary}. Trying verified LAN path {alternate}.");
+                return await connect(alternate).ConfigureAwait(false);
+            }
+        }
+
         private static async Task<(QuicConnection?, QuicStream?)> TryRunBridgeClient(
             IPEndPoint targetPeer, X509Certificate2 ownCertificate, byte[] peerCertHash,
             int localPort, UdpClient? holePunchUdp, CancellationToken token, string targetHost = DefaultDisguiseHost)
@@ -708,6 +757,7 @@ namespace QuicPunch
                 catch (Exception ex)
                 {
                     if (native != null) await native.DisposeAsync().ConfigureAwait(false);
+                    if (ex is MsQuicBridgeTransport.AddressUnavailableException) throw;
                     QuicPunchLog.Info($"[QUIC] Connect to {targetPeer}: {ex.Message}; retrying in {delayMs}ms.");
                     await Task.Delay(delayMs, token).ConfigureAwait(false);
                     delayMs = Math.Min(delayMs * 2, 400);

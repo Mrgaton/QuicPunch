@@ -22,7 +22,7 @@ namespace QuicPunch
         private static long _sequence;
 
         internal static string FormatEntry(string text) =>
-            $"[{DateTime.Now:HH:mm:ss.fff}] [#{Session}-{System.Threading.Interlocked.Increment(ref _sequence):D5}] {text}";
+            FormattableString.Invariant($"[{DateTime.Now:HH:mm:ss.fff}] [#{Session}-{System.Threading.Interlocked.Increment(ref _sequence):D5}] {text}");
 
         public static RotatingFileLogger FileLogger
         {

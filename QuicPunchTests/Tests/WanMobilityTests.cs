@@ -213,7 +213,10 @@ internal static class WanMobilityTests
                 receives.Remove(received);
                 await received;
             }
-            Check((await burst).AggregatedHits.GetValueOrDefault(initialMap) == 40 && receives.All(task => !task.IsCompleted),
+            // The burst snapshot only covers the initial collection window.
+            // Count all 40 processed replies, including those scheduled after it closed.
+            await burst;
+            Check(coordinator.CurrentMapping.AggregatedHits.GetValueOrDefault(initialMap) == 40 && receives.All(task => !task.IsCompleted),
                 "the bootstrap sends exactly 40 requests when the catalog is larger");
             await seedDeadline.CancelAsync();
             try { await Task.WhenAll(receives); }

@@ -58,6 +58,14 @@ internal static class ConnectivitySecurityTests
             peerB = await Discover(a, b, epB);
             bool LoggedHello(IPEndPoint source) => messages.Any(line => line.Contains("[HELLO HANDLER]") && line.Contains(source.ToString()));
             Check(!LoggedHello(local) && LoggedHello(epB), "Discovery logs remote peers but skips our own broadcast");
+            var beacon = b.GenerateHelloPayload(MessageType.Interrogation, true);
+            await a.ProcessIncomingPacketAsync(beacon, epB, QP.TransportType.Wan);
+            var beforeDuplicate = peerB.LastActivityTimestampMonotonic;
+            messages.Clear();
+            await a.ProcessIncomingPacketAsync(beacon, attackerEp, QP.TransportType.Wan);
+            Check(epB.Equals(peerB.ActiveEndPoint) && beforeDuplicate == peerB.LastActivityTimestampMonotonic &&
+                !LoggedHello(attackerEp) && !messages.Any(line => line.Contains("Replay rejected")),
+                "duplicate signed beacons are silently discarded without refreshing or moving the peer");
         }
         finally
         {

@@ -12,8 +12,18 @@ namespace QuicPunchTests;
 
 public static class HandshakeCancellationLifecycleTests
 {
+        // All five scenarios inject signed HELLOs on loopback. A physical LAN
+        // beacon must not select a different endpoint before the test request.
+        private static QuicPunch.QuicPunch CreateNode(string path) => new(appDataPath: path)
+        {
+            EnableUpnp = false,
+            Discovery = { LanDiscoveryPort = 0 },
+            PeerTransport = new() { AutoConnectDiscoveredPeers = false }
+        };
+
         public static async Task RunAsync()
         {
+            Fixtures.LoopbackOnlyNetwork.Configure();
             Console.WriteLine("==================================================");
             Console.WriteLine("   HANDSHAKE CANCELLATION & LIFECYCLE TESTS (P0-2)");
             Console.WriteLine("==================================================");
@@ -60,8 +70,8 @@ public static class HandshakeCancellationLifecycleTests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: dirA, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                var qpB = new QuicPunch.QuicPunch(appDataPath: dirB, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                using var qpA = CreateNode(dirA);
+                using var qpB = CreateNode(dirB);
 
                 await qpA.StartAsync();
                 await qpB.StartAsync();
@@ -123,8 +133,8 @@ public static class HandshakeCancellationLifecycleTests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: dirA, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                var qpB = new QuicPunch.QuicPunch(appDataPath: dirB, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                using var qpA = CreateNode(dirA);
+                using var qpB = CreateNode(dirB);
 
                 // Point STUN servers to a blackhole IP so candidate gathering takes time (~800ms)
                 qpB.StunServerEndpoints = new[] { new IPEndPoint(IPAddress.Parse("192.0.2.1"), 3478) };
@@ -186,8 +196,8 @@ public static class HandshakeCancellationLifecycleTests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: dirA, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                var qpB = new QuicPunch.QuicPunch(appDataPath: dirB, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                using var qpA = CreateNode(dirA);
+                using var qpB = CreateNode(dirB);
 
                 // No STUN servers so candidate gathering is immediate
                 qpB.StunServerEndpoints = Array.Empty<IPEndPoint>();
@@ -252,8 +262,8 @@ public static class HandshakeCancellationLifecycleTests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: dirA, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                var qpB = new QuicPunch.QuicPunch(appDataPath: dirB, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                using var qpA = CreateNode(dirA);
+                using var qpB = CreateNode(dirB);
 
                 qpB.StunServerEndpoints = Array.Empty<IPEndPoint>();
                 qpA.StunServerEndpoints = Array.Empty<IPEndPoint>();
@@ -340,8 +350,8 @@ public static class HandshakeCancellationLifecycleTests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: dirA, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                var qpB = new QuicPunch.QuicPunch(appDataPath: dirB, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                using var qpA = CreateNode(dirA);
+                using var qpB = CreateNode(dirB);
 
                 await qpA.StartAsync();
                 await qpB.StartAsync();

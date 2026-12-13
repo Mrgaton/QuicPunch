@@ -17,6 +17,61 @@ public partial class QuicPunch
     private readonly IpRateLimiter _lanReceiveLimiter = new(12, 256);
 
     internal sealed record LanClock(IPEndPoint Endpoint, UdpClient Socket, long Lifecycle, long Network, long RemoteTicks, long ReceivedAt);
+    internal sealed record LanRoutes(IPEndPoint Active, long Seen, long Network, IPAddress? Alternate = null, long AlternateSeen = 0);
+
+    // Only fresh, authenticated HELLOs reach this point. Alternate addresses
+    // may receive a new challenge, never a handshake decision or QUIC_READY.
+    internal IPEndPoint SelectControlRoute(PeerInfo peer, IPEndPoint observed, bool reset)
+    {
+        long network = Volatile.Read(ref _networkGeneration);
+        var routes = Volatile.Read(ref peer.LocalRoutes);
+        if (reset || routes?.Network != network || !Equals(routes.Active, peer.ActiveEndPoint) ||
+            !Discovery.IsOnLocalLink(routes.Active.Address))
+            routes = null;
+        bool local = Discovery.IsOnLocalLink(observed.Address);
+        bool busy = local && routes != null && observed.AddressFamily != routes.Active.AddressFamily &&
+            HasActiveLanTransport(peer.Id);
+        var next = SelectLanRoutes(routes, observed, local, busy, network, Stopwatch.GetTimestamp());
+        Volatile.Write(ref peer.LocalRoutes, next);
+        return next?.Active ?? observed;
+    }
+
+    private bool HasActiveLanTransport(Guid peerId)
+    {
+        // Give the initial handshake burst a chance, then let both sides converge
+        // on IPv4 if they started on different families and neither answered.
+        if (TryGetActiveOutboundNegotiation(peerId, Guid.Empty, out var flight) && flight != null)
+            return Stopwatch.GetElapsedTime(flight.StartedAt) < TimeSpan.FromMilliseconds(1500);
+        // The outbound decision is removed before the UDP checks and QUIC_READY.
+        // Keep the accepted route pinned through that handoff and while connected.
+        if (IsPeerMultiplexerActiveOrConnecting(peerId)) return true;
+        return IncomingHandshakeSessions.Values.Any(s => s.PeerId == peerId && HasActiveIncomingWorker(s.ConnectionGuid));
+    }
+
+    internal static LanRoutes? SelectLanRoutes(LanRoutes? routes, IPEndPoint observed, bool local,
+        bool busy, long network, long now)
+    {
+        if (routes == null || routes.Network != network || routes.Active.Port != observed.Port ||
+            Stopwatch.GetElapsedTime(routes.Seen, now) >= LanChallengeLifetime)
+            return local ? new(observed, now, network) : null;
+        if (routes.Active.Equals(observed)) return routes with { Seen = now };
+        // A public echo must not displace a live local route. A different
+        // address within the same family, or a new port, can be a real rebind.
+        if (!local) return IPAddress.IsLoopback(observed.Address) ? null : routes;
+        if (routes.Active.AddressFamily == observed.AddressFamily) return new(observed, now, network);
+        if (busy || routes.Active.AddressFamily == AddressFamily.InterNetwork)
+            return routes with { Alternate = observed.Address, AlternateSeen = now };
+        return new(observed, now, network, routes.Active.Address, routes.Seen);
+    }
+
+    internal IPAddress? GetAlternateLanAddress(PeerInfo peer)
+    {
+        var routes = Volatile.Read(ref peer.LocalRoutes);
+        return routes?.Alternate != null && routes.Network == Volatile.Read(ref _networkGeneration) &&
+            routes.Active.Equals(peer.ActiveEndPoint) && Stopwatch.GetElapsedTime(routes.AlternateSeen) < LanChallengeLifetime &&
+            Discovery.IsOnLocalLink(routes.Active.Address) && Discovery.IsOnLocalLink(routes.Alternate) ? routes.Alternate : null;
+    }
+
     internal sealed record LanChallenge(IPEndPoint Endpoint, UdpClient Socket, byte[] CertificateHash, byte[] Nonce, long Lifecycle, long Network, long CreatedAt);
 
     internal bool AllowLanControlPacket(IPEndPoint endpoint) =>

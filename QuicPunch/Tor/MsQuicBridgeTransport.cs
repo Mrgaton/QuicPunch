@@ -105,12 +105,17 @@ internal sealed class MsQuicBridgeTransport : IQuicConnectionTransport
         }
     }
 
+    internal sealed class AddressUnavailableException(string message) : IOException(message);
+
     internal static IOException ConnectionFailure(string stage, int status)
     {
         const int windowsUnreachable = unchecked((int)0x800704D0);
         const int posixUnreachable = 113;
         string detail = status is windowsUnreachable or posixUnreachable ? "UDP destination unreachable, " : "";
-        return new IOException($"MsQuic connection {stage} failed ({detail}status 0x{status:X8}).");
+        string message = $"MsQuic connection {stage} failed ({detail}status 0x{status:X8}).";
+        // HRESULT_FROM_WIN32(WSAEADDRNOTAVAIL) or EADDRNOTAVAIL on Linux/Android.
+        return status is unchecked((int)0x80072741) or 99
+            ? new AddressUnavailableException(message) : new IOException(message);
     }
 
     public EndPoint? LocalEndPoint

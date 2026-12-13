@@ -121,10 +121,14 @@ namespace QuicPunch.PacketHandler
 
                         long transportGeneration = qc.LifecycleGeneration;
                         bool transportReserved = connectionType == Guid.Empty;
-                        if (transportReserved && (qc.IncomingHandshakeSessions.Values.Any(other =>
+                        bool alreadyPreparing = transportReserved && qc.IncomingHandshakeSessions.Values.Any(other =>
                             other.ConnectionGuid != guid && other.PeerId == peerId && other.ProtocolId == Guid.Empty &&
-                            qc.HasActiveIncomingWorker(other.ConnectionGuid)) || !qc.TryReservePeerTransport(peerId, transportGeneration)))
+                            qc.HasActiveIncomingWorker(other.ConnectionGuid));
+                        if (transportReserved && (alreadyPreparing || !qc.TryReservePeerTransport(peerId, transportGeneration)))
                         {
+                            QuicPunchLog.Info(alreadyPreparing
+                                ? "[Handshake] Declined duplicate tunnel while an incoming negotiation is active."
+                                : "[Handshake] Declined tunnel because transport capacity is unavailable.");
                             session.MarkRejected();
                             var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport, qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
                             session.ResponsePayloadTcs.TrySetResult(decline);
@@ -431,7 +435,7 @@ namespace QuicPunch.PacketHandler
                     return;
 
                 case HandShakeType.Decline or HandShakeType.Unsupported:
-                    QuicPunchLog.Info($"Handshake canceled from {remoteEndPoint}");
+                    QuicPunchLog.Info($"Handshake {handShakeType} from {remoteEndPoint}");
                     qc._manager.CompleteRemote(guid, peerId, handshakePeer.CertHash, connectionType,
                         transport, remoteEndPoint, new HandshakeDecision(false, null, null));
                     return;

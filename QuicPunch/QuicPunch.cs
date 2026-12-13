@@ -1600,6 +1600,7 @@ namespace QuicPunch
             public CancellationTokenSource Cts { get; }
             public volatile bool IsYielded;
             internal IPEndPoint? WanControlEndPoint { get; init; }
+            internal long StartedAt { get; } = Stopwatch.GetTimestamp();
             internal volatile bool ControlRouteChanged;
             public TaskCompletionSource<(HandshakeDecision decision, Guid connectionGuid)> DecisionTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
