@@ -56,6 +56,15 @@
 .audio-volume-scale span:last-child { justify-self:end; }
 .audio-device-feedback { display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:16px; }
 .audio-device-feedback .inline-help { margin-bottom:0; }
+#virtualDeviceOpen:not([hidden]) {
+  display:flex; align-items:center; gap:12px; width:100%; margin-top:16px; padding:16px 0 0;
+  border:0; border-top:1px solid var(--line); background:transparent; color:var(--text);
+  font:inherit; font-size:14px; font-weight:600; text-align:left; cursor:pointer;
+}
+#virtualDeviceOpen span { flex:1; }
+#virtualDeviceOpen small { display:block; margin-top:4px; color:var(--muted); font-size:12px; font-weight:400; line-height:1.5; }
+#virtualDeviceOpen svg { flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:var(--icon-stroke); stroke-linecap:round; stroke-linejoin:round; }
+#virtualDeviceOpen:is(:hover,:focus-visible) { color:var(--accent); }
 .outgoing-tone-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-top:12px; }
 .outgoing-tone-controls label { display:flex; align-items:center; gap:8px; min-height:44px; }
 .outgoing-tone-controls input { accent-color:var(--accent); }

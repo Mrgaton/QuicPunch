@@ -111,8 +111,10 @@ internal static class VirtualDeviceTests
         string directory = Directory.CreateTempSubdirectory("qp-device-").FullName;
         try
         {
+            CheckInstallers(directory);
             using var node = new QuicPunch.QuicPunch(appDataPath: directory, listeningPort: 0);
             await CheckLocalApiAsync(node, directory);
+            await CheckLocalApiAsync(node, directory, temporary:true);
             using var store = new PeerStore(Path.Combine(directory, "devices.db"), watch:false);
             typeof(QuicPunch.QuicPunch).GetProperty(nameof(node.PeerStore))!.SetValue(node, store);
             using var peer = new PeerInfo().SetCertificateHash(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
@@ -194,7 +196,26 @@ internal static class VirtualDeviceTests
             throw new Exception("Testing DirectShow requires Windows and FFmpeg.");
     }
 
-    private static async Task CheckLocalApiAsync(QuicPunch.QuicPunch node, string directory)
+    private static void CheckInstallers(string directory)
+    {
+        var obs = WindowsVirtualDeviceInstaller.ObsStartInfo("winget-fixture.exe");
+        Check(!obs.UseShellExecute && obs.ArgumentList.SequenceEqual(new[] { "install", "--id", "OBSProject.OBSStudio",
+            "--exact", "--source", "winget", "--silent", "--disable-interactivity", "--no-upgrade" }), "Unexpected OBS command.");
+        var target = Path.Combine(directory, "cable");
+        try { WindowsVirtualDeviceInstaller.PrepareCable([0,1,2], target); throw new Exception("Untrusted package accepted."); }
+        catch (InvalidDataException) { }
+        Check(!Directory.Exists(target), "Unverified package extracted.");
+        // Optional offline check of the actual vendor ZIP. Never launch the installer.
+        if (Environment.GetEnvironmentVariable("QUICNET_TEST_VBCABLE_ZIP") is { Length: > 0 } path)
+        {
+            var start = WindowsVirtualDeviceInstaller.PrepareCable(File.ReadAllBytes(path), target);
+            Check(start.UseShellExecute && start.Verb == "runas" && start.WorkingDirectory == target &&
+                start.FileName == Path.Combine(target, "VBCABLE_Setup_x64.exe") && File.Exists(start.FileName) &&
+                File.Exists(Path.Combine(target, "vbMmeCable64_win10.inf")), "Incomplete VB-CABLE setup.");
+        }
+    }
+
+    private static async Task CheckLocalApiAsync(QuicPunch.QuicPunch node, string directory, bool temporary = false)
     {
         using var voice = new VoiceCallHandler(node, new Audio());
         using var speed = new SpeedTestHandler();
@@ -204,7 +225,7 @@ internal static class VirtualDeviceTests
         int number = ((IPEndPoint)port.LocalEndpoint).Port;
         port.Stop();
         var server = new WebUiServer(node, new ChatHandler(), null, voice, speed,
-            new AppPreferencesStore(Path.Combine(directory, "preferences.json")), cts, port:number);
+            new AppPreferencesStore(Path.Combine(directory, "preferences.json")), cts, port:number, temporary:temporary);
         server.Start();
         try
         {
@@ -214,7 +235,25 @@ internal static class VirtualDeviceTests
             Check(support.RootElement.GetProperty("receiver").GetBoolean() == OperatingSystem.IsWindows(), "Wrong receiver platform.");
             using var denied = await client.PostAsync(api, new StringContent("{}"));
             Check(denied.StatusCode == HttpStatusCode.Forbidden, "CSRF token not enforced.");
+            using var installDenied = await client.PostAsync(api + "/install", new StringContent("{}"));
+            Check(installDenied.StatusCode == HttpStatusCode.Forbidden, "Installation without CSRF token allowed.");
             client.DefaultRequestHeaders.Add("X-QuicPunch-CSRF", server.CsrfToken);
+            if (temporary)
+            {
+                var state = support.RootElement;
+                Check(state.GetProperty("cameraInstall").ValueKind == JsonValueKind.Null &&
+                    state.GetProperty("microphoneInstall").ValueKind == JsonValueKind.Null, "Temporary session offered installation.");
+                using var blocked = await client.PostAsync(api + "/install", new StringContent("{}"));
+                Check(blocked.StatusCode == HttpStatusCode.Forbidden, "Temporary session allowed installation.");
+                return;
+            }
+            foreach (string invalid in new[] { "{}", "[]", """{"component":"obs"}""",
+                """{"component":"vbcable","confirmed":false}""", """{"component":"ffmpeg","confirmed":"true"}""",
+                """{"component":"arbitrary.exe","confirmed":true}""" })
+            {
+                using var result = await client.PostAsync(api + "/install", new StringContent(invalid, System.Text.Encoding.UTF8, "application/json"));
+                Check(result.StatusCode == HttpStatusCode.BadRequest, "Invalid installation request accepted.");
+            }
             foreach (string invalid in new[] { "{}", "[]", """{"action":"accept","id":"00000000-0000-0000-0000-000000000001"}""",
                 """{"action":"request","peerId":"00000000-0000-0000-0000-000000000001","camera":false,"microphone":false}""" })
             {

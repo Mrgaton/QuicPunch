@@ -6,6 +6,8 @@ namespace QuicPunch.AndroidProbe;
 
 internal static class AndroidScreenAudioCapture
 {
+    private static readonly System.Diagnostics.Metrics.Meter AudioMeter = new("QuicPunch.ScreenAudio");
+    private static readonly System.Diagnostics.Metrics.Counter<long> QueueDrops = AudioMeter.CreateCounter<long>("quicpunch.screen_audio.queue_drops");
     // Screen audio on the wire is mono PCM16, 48 kHz, in 20 ms packets.
     private const int SampleRate = 48_000;
     private const int FrameSamples = SampleRate / 50;
@@ -39,7 +41,7 @@ internal static class AndroidScreenAudioCapture
             var packets = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(4)
             {
                 SingleWriter = true, SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest
-            });
+            }, static _ => QueueDrops.Add(1));
             var sender = SendAsync(packets.Reader, send, senderStop.Token);
             var frame = new short[FrameSamples];
             int filled = 0;
