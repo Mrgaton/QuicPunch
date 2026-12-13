@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using QuicNet.VirtualDisk;
 using QuicNet.WebUi;
+using QuicNet.WebUi.Modules;
 using QuicNet.Settings;
 using QuicNet.Protocols;
 using QuicPunch;
@@ -22,10 +23,13 @@ public static class VirtualDiskTests
         Directory.CreateDirectory(directory);
         try
         {
+            await RemovalTests();
             Console.WriteLine("Testing disk host permissions and transactions...");
             await ServiceTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
+            await RevokeDuringVerification(directory);
             VolumeBindingTests(directory);
             VirtualDiskDocumentsTests.Run(directory);
+            await StreamingReadTests(directory);
             await HostModeTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
             Console.WriteLine("Testing duplex disk protocol...");
             await WireTests(directory).WaitAsync(TimeSpan.FromSeconds(15));
@@ -34,6 +38,65 @@ public static class VirtualDiskTests
             Console.WriteLine("PASS virtual disk: host ACLs, administrator scope, concurrent snapshots/writes, integrity, revocation, traversal, wire and HTTP/WebDAV");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class DelayedFlush(string path, TaskCompletionSource started, ManualResetEventSlim resume)
+        : FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)
+    {
+        public override void Flush(bool flushToDisk)
+        {
+            if (flushToDisk)
+            {
+                started.TrySetResult();
+                if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Upload verification stalled.");
+            }
+            base.Flush(flushToDisk);
+        }
+    }
+
+    private static async Task RevokeDuringVerification(string directory)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(directory, "slow-storage")).FullName;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        using var disk = new VirtualDiskService(Path.Combine(directory, "slow-acl"), _ => true, _ => false)
+        {
+            CreateUploadStream = path => new DelayedFlush(path, started, resume)
+        };
+        var share = Ok(disk.Execute(null, new("grant", Path: root, Recipient: "a", Writable: true))).Shares![0].Id;
+        var other = Ok(disk.Execute(null, new("grant", Path: root, Recipient: "b"))).Shares![0].Id;
+        var id = Ok(disk.Execute("a", new("begin-write", ShareId: share, Path: "pending", Length: 1))).TransferId;
+        Ok(disk.Execute("a", new("write", TransferId: id, Data: [42])));
+        var commit = Task.Run(() => disk.Execute("a", new("commit", TransferId: id)));
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() =>
+            {
+                Ok(disk.Execute("b", new("list", ShareId: other)));
+                Check(disk.Execute("a", new("commit", TransferId: id)).Code == "Locked", "Second commit acquired a reserved writer");
+                Check(disk.Execute("a", new("write", TransferId: id, Data: [])).Code == "Locked", "Write raced with verification");
+                Ok(disk.Execute(null, new("revoke", ShareId: share)));
+            }).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            resume.Set();
+            await commit.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Check((await commit).Code == "Denied", "Revoked upload passed final authorization");
+        Check(!Directory.EnumerateFileSystemEntries(root).Any(), "Revocation left a published or partial file");
+    }
+
+    private static async Task RemovalTests()
+    {
+        string? drive = "X:";
+        (bool, string?) Probe() => (true, drive);
+        Check(!await VirtualDiskWebDav.RemoveWindowsAsync(Probe, _ => Task.FromResult(false)), "Rejected removal reported success");
+        Check(!await VirtualDiskWebDav.RemoveWindowsAsync(Probe, _ => Task.FromResult(true)), "Busy drive reported absent");
+        Check(!await VirtualDiskWebDav.RemoveWindowsAsync(() => (false, null), _ => throw new Exception()), "Unknown state reported absent");
+        Check(await VirtualDiskWebDav.RemoveWindowsAsync(Probe, _ => { drive = null; return Task.FromResult(true); }), "Retry failed");
+        Check(await VirtualDiskWebDav.RemoveWindowsAsync(Probe, _ => throw new Exception()), "Repeated removal was not idempotent");
     }
 
     private static async Task HostModeTests(string directory)
@@ -121,6 +184,8 @@ public static class VirtualDiskTests
         Check(!disk.Execute("friend", new("open-read", ShareId: fileShare, Path: "private.txt")).Success, "Single-file grant allowed a sibling read");
         Check(!disk.Execute(null, new("update-grant", ShareId: fileShare, Writable: true)).Success, "Single-file grant became writable");
         var singleRead = Ok(disk.Execute("friend", new("open-read", ShareId: fileShare, Path: "first.txt")));
+        var partialRead = Ok(disk.Execute("friend", new("read", TransferId: singleRead.TransferId, Offset: 2, Length: 3)));
+        Check(Encoding.UTF8.GetString(partialRead.Data!) == "igi", "A partial read sent additional bytes");
         Ok(disk.Execute("friend", new("close", TransferId: singleRead.TransferId)));
         Check(!disk.Execute("admin", new("update-grant", ShareId: readShare, Writable: true)).Success, "Remote administrator changed another person's grant");
         Ok(disk.Execute(null, new("update-grant", ShareId: readShare, Writable: true, AllowDelete: true)));
@@ -212,6 +277,49 @@ public static class VirtualDiskTests
             Check(!File.Exists(crashed) && File.Exists(preserve), "Crash cleanup deleted an unrelated file or retained a partial upload");
     }
 
+    private static async Task StreamingReadTests(string directory)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(directory, "stream-source")).FullName;
+        using var disk = new VirtualDiskService(Path.Combine(directory, "stream-profile"), _ => true, _ => false);
+        Guid share = Ok(disk.Execute(null, new("grant", Recipient: "reader", Path: root))).Shares!.Single().Id;
+        byte[] contents = RandomNumberGenerator.GetBytes(2 * VirtualDiskService.ChunkBytes + 151);
+        File.WriteAllBytes(Path.Combine(root, "data.bin"), contents);
+        foreach (bool modern in new[] { true, false })
+        {
+            foreach (var (start, end) in new[] { (0, contents.Length), (4097, 148123), (77, 77) })
+            {
+                var open = Ok(disk.Execute("reader", new("open-read", ShareId: share, Path: "data.bin", StreamHash: modern)));
+                Check(modern ? open.Version == null : open.Version == Convert.ToHexString(SHA256.HashData(contents)), "Unexpected open version");
+                using var output = new MemoryStream();
+                await using var reader = new DiskRead(open, request =>
+                {
+                    if (!modern && request.Operation == "read") request = request with { Length = 0 };
+                    var reply = Ok(disk.Execute("reader", request));
+                    if (modern && request.Operation == "close")
+                        Check(reply.Length == end - start && reply.Xxh128 == Convert.ToHexString(System.IO.Hashing.XxHash128.Hash(contents[start..end])),
+                            "Streaming checksum missed or duplicated a block");
+                    return Task.FromResult(reply);
+                });
+                await reader.CopyAsync(output, start, end, CancellationToken.None);
+                Check(output.ToArray().SequenceEqual(contents[start..end]), "Receiver changed the byte range");
+            }
+        }
+        foreach (var fault in new[] { "corrupt", "missing", "length" })
+        {
+            var open = Ok(disk.Execute("reader", new("open-read", ShareId: share, Path: "data.bin", StreamHash: true)));
+            using var output = new MemoryStream();
+            await using var reader = new DiskRead(open, request =>
+            {
+                var reply = Ok(disk.Execute("reader", request));
+                if (request.Operation == "close")
+                    reply = fault == "length" ? reply with { Length = 99 } : reply with { Xxh128 = fault == "missing" ? null : "BAD" };
+                return Task.FromResult(reply);
+            });
+            try { await reader.CopyAsync(output, 0, contents.Length, CancellationToken.None); throw new Exception("Invalid final checksum accepted"); }
+            catch (IOException) { Check(output.Length < contents.Length, "Unverified download was completed"); }
+        }
+    }
+
     private static async Task WireTests(string directory)
     {
         using var first = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
@@ -233,6 +341,15 @@ public static class VirtualDiskTests
         Console.WriteLine("Simultaneous disk replies received.");
         Check(Ok(replies[1]).CanExplore, "Authenticated wire identity lost administrator authority");
         Check(!Ok(replies[0]).CanExplore, "Wire request invented administrator authority");
+        var fixture = RandomNumberGenerator.GetBytes(9000);
+        File.WriteAllBytes(Path.Combine(directory, "wire.bin"), fixture);
+        Guid share = Ok(serviceB.Execute(null, new("grant", Path: directory, Recipient: a))).Shares!.Single().Id;
+        var open = Ok(await handlerA.RequestAsync(second.Id, new("open-read", ShareId: share, Path: "wire.bin", StreamHash: true)));
+        Check(open.StreamHash && open.Version == null, "Wire did not negotiate streaming checksums");
+        var chunk = Ok(await handlerA.RequestAsync(second.Id, new("read", TransferId: open.TransferId, Offset: 317, Length: 4096)));
+        var closed = Ok(await handlerA.RequestAsync(second.Id, new("close", TransferId: open.TransferId)));
+        Check(chunk.Data!.SequenceEqual(fixture[317..4413]) && closed.Length == 4096 &&
+            closed.Xxh128 == Convert.ToHexString(System.IO.Hashing.XxHash128.Hash(chunk.Data!)), "Wire lost the range checksum");
         var denied = await handlerA.RequestAsync(second.Id, new("grant", Path: directory, Recipient: a));
         Check(!denied.Success, "Remote payload overrode transport ACLs");
         Console.WriteLine("Closing duplex disk session.");
@@ -269,9 +386,56 @@ public static class VirtualDiskTests
                 request.Headers.Add("Depth", "1"); using var listing = await http.SendAsync(request);
                 Check((int)listing.StatusCode == 207 && (await listing.Content.ReadAsStringAsync()).Contains("MixedCase.txt"), "Native directory listing lost case or files");
             }
+            // Metadata is available even when another process has the content open exclusively.
+            using (var locked = File.Open(Path.Combine(root, "MixedCase.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                using var head = new HttpRequestMessage(HttpMethod.Head, dav + "MixedCase.txt");
+                using var headers = await http.SendAsync(head);
+                Check(headers.StatusCode == HttpStatusCode.OK && headers.Content.Headers.ContentLength == 5,
+                    "HEAD did not return the known length without opening content");
+                using var prop = new HttpRequestMessage(new HttpMethod("PROPFIND"), dav + "MixedCase.txt");
+                prop.Headers.Add("Depth", "0");
+                using var details = await http.SendAsync(prop);
+                Check((int)details.StatusCode == 207 && System.Xml.Linq.XDocument.Parse(await details.Content.ReadAsStringAsync())
+                    .Descendants(System.Xml.Linq.XName.Get("getcontentlength", "DAV:")).Single().Value == "5",
+                    "PROPFIND failed to report the known length without opening content");
+            }
             using var read = await http.GetAsync(dav + "MixedCase.txt");
             Check(await read.Content.ReadAsStringAsync() == "hello", "WebDAV did not read shared file");
             string version = read.Headers.ETag!.Tag;
+            using (var request = new HttpRequestMessage(HttpMethod.Get, dav + "MixedCase.txt"))
+            {
+                request.Headers.Add("Range", "bytes=1-3");
+                request.Headers.Add("If-Range", version);
+                using var response = await http.SendAsync(request);
+                Check(response.StatusCode == HttpStatusCode.PartialContent && await response.Content.ReadAsStringAsync() == "ell", "Matching If-Range did not resume");
+            }
+            foreach (var (range, expected, code) in new[] {
+                ("1-3", "ell", 206), ("-2", "lo", 206), ("2-", "llo", 206), ("3-999", "lo", 206),
+                ("5-", "", 416), ("-0", "", 416), ("0-1,3-4", "hello", 200) })
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, dav + "MixedCase.txt");
+                request.Headers.Add("Range", "bytes=" + range);
+                using var response = await http.SendAsync(request);
+                Check((int)response.StatusCode == code && await response.Content.ReadAsStringAsync() == expected, "Invalid DAV range " + range);
+                if (code != 200) Check(response.Content.Headers.ContentRange?.Length == 5, "Missing range length");
+            }
+            using (var request = new HttpRequestMessage(HttpMethod.Get, dav + "MixedCase.txt"))
+            {
+                request.Headers.Add("Range", "bytes=1-3");
+                request.Headers.Add("If-Range", "\"previous\"");
+                using var response = await http.SendAsync(request);
+                Check(response.StatusCode == HttpStatusCode.OK && await response.Content.ReadAsStringAsync() == "hello", "Stale range mixed versions");
+            }
+            Check(!(await Post("automount", new { shareId = share, enabled = true })).Success, "Local grant became an automatic remote mount");
+            Check(!(await Post("automount", new { peerId = peer.Id, shareId = share, enabled = true })).Success, "An offline peer authorized a new mount");
+            Check(!(await Post("open-mount", new { shareId = Guid.NewGuid(), path = root })).Success, "Arbitrary folder opened without an active mount");
+            using (var inventory = await http.PostAsJsonAsync("api/virtual-disk/mounts", new { }))
+            {
+                string json = await inventory.Content.ReadAsStringAsync();
+                var list = JsonSerializer.Deserialize(json, DiskJsonContext.Default.DiskMountList)!;
+                Check(list.Mounts.Single().ShareId == share && !json.Contains(dav), "Mount inventory lost a share or leaked its capability");
+            }
             if (Environment.GetEnvironmentVariable("QUICNET_TEST_NATIVE_DRIVE") == "1")
             {
                 var native = Ok(await Post("mount", new { shareId = share, native = true }));
@@ -308,7 +472,8 @@ public static class VirtualDiskTests
             { foreign.Headers.Add("Origin", "https://example.invalid"); using var result = await http.SendAsync(foreign); Check(result.StatusCode == HttpStatusCode.Forbidden, "Native bridge bypassed origin check"); }
             var documents = new VirtualDiskDocumentsTests.Documents();
             ui.DiskDocuments = documents;
-            Check(Ok(await Post("pick-folder", new { })).NativePath == VirtualDiskDocumentsTests.Documents.Root, "Native picker result lost");
+            var picked = Ok(await Post("pick-folder", new { }));
+            Check(picked.NativePath == VirtualDiskDocumentsTests.Documents.Root && picked.Entries!.Single().Name == "Phone documents", "Native picker result lost");
             Ok(await Post("save", new { shareId = share, path = "MixedCase.txt" }));
             Check(SpinWait.SpinUntil(() => documents.LastDownload?.Disposed == true, 1000), "Successful save did not dispose its destination");
             Check(documents.LastDownload is { Completed: true, Disposed: true } && Encoding.UTF8.GetString(documents.LastDownload.Buffer.ToArray()) == "updated", "Native save did not verify and finish download");
@@ -319,7 +484,83 @@ public static class VirtualDiskTests
             Ok(await Post("operation", new { request = new DiskRequest("revoke", ShareId: share) }));
             using var revoked = await http.GetAsync(dav + "MixedCase.txt"); Check(revoked.StatusCode == HttpStatusCode.Forbidden, "Mounted share retained revoked access");
             Check((await http.GetStringAsync("virtual-disk.html")).Contains("id=\"view-virtual-disk\""), "Virtual disk route was not served");
+            await RemoteMountTests(qcc, peer, root, storage, http, Post);
         }
         finally { ui.Stop(); cts.Cancel(); }
+    }
+
+    private static async Task RemoteMountTests(QuicPunch.QuicPunch node, PeerInfo peer, string root, string storage,
+        HttpClient api, Func<string, object, Task<DiskReply>> post)
+    {
+        using var self = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
+        string actor = Convert.ToBase64String(self.CertHash);
+        using var host = new VirtualDiskService(Path.Combine(storage, "remote"), h => h == actor, _ => false);
+        var folder = Ok(host.Execute(null, new("grant", Path: root, Recipient: actor))).Shares!.Single();
+        var inbox = Ok(host.Execute(null, new("deposit-inbox", Recipient: actor))).Shares!.Single();
+        var local = (VirtualDiskHandler)node.ProtocolHandlers[VirtualDiskHandler.Id];
+        using var remote = new VirtualDiskHandler(host);
+        string pipe = "quicnet-mount-" + Guid.NewGuid().ToString("N");
+        using var server = new NamedPipeServerStream(pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        await Task.WhenAll(server.WaitForConnectionAsync(stop.Token), client.ConnectAsync(stop.Token));
+        var first = local.HandleAsync(null!, client, peer, stop.Token);
+        var second = remote.HandleAsync(null!, server, self, stop.Token);
+        try
+        {
+            Check(!(await post("automount", new { peerId = peer.Id, shareId = inbox.Id, enabled = true })).Success, "An upload-only inbox was automatically mounted");
+            var mounted = Ok(await post("mount", new { peerId = peer.Id, shareId = folder.Id }));
+            using var http = new HttpClient();
+            using (var denied = await http.PutAsync(mounted.MountUrl + "forbidden.txt", new StringContent("denied")))
+                Check(denied.StatusCode == HttpStatusCode.Forbidden, "Read-only remote mapping accepted a write");
+            Ok(await post("automount", new { peerId = peer.Id, shareId = folder.Id, enabled = true }));
+            var filename = Path.Combine(storage, "virtual-disk-mounts.json");
+            Check(!File.ReadAllText(filename).Contains(mounted.MountUrl!), "A bearer URL was persisted");
+            using var otherNode = new QuicPunch.QuicPunch(appDataPath: Path.Combine(storage, "reload"));
+            Directory.CreateDirectory(otherNode.NodeAppDataPath);
+            File.Copy(filename, Path.Combine(otherNode.NodeAppDataPath, "virtual-disk-mounts.json"));
+            using var restored = new QuicNet.WebUi.Modules.VirtualDiskApiModule(otherNode, stop.Token);
+            Check(restored.MountList().Mounts.Single() is { Automatic: true, Active: false } saved &&
+                saved.PeerId == peer.Id && saved.ShareId == folder.Id, "Automatic mount did not survive restart");
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("QUICNET_TEST_NATIVE_DRIVE") == "1")
+            {
+                string? drive = null;
+                for (int attempt = 0; attempt < 105; attempt++)
+                {
+                    using var response = await api.PostAsJsonAsync("api/virtual-disk/mounts", new { });
+                    var state = JsonSerializer.Deserialize(await response.Content.ReadAsStringAsync(), DiskJsonContext.Default.DiskMountList)!;
+                    var item = state.Mounts.Single(m => m.PeerId == peer.Id && m.ShareId == folder.Id);
+                    drive = item.Drive;
+                    if (drive != null || item.Problem != null) break;
+                    await Task.Delay(250);
+                }
+                Check(drive != null, "Windows did not automatically mount the remote folder");
+                string driveRoot = drive + Path.DirectorySeparatorChar;
+                Check(File.ReadAllText(Path.Combine(driveRoot, "MixedCase.txt")) == "updated", "Remote mounted content differs");
+                // Only use a local system fixture in this isolated named-pipe test.
+                string program = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+                File.Copy(program, Path.Combine(root, "hostname.exe"));
+                string mountedProgram = Path.Combine(driveRoot, "hostname.exe");
+                Check(File.ReadAllBytes(program).SequenceEqual(File.ReadAllBytes(mountedProgram)), "Mounted program content differs");
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(mountedProgram)
+                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+                await process.WaitForExitAsync(stop.Token);
+                Check(process.ExitCode == 0, "Failed to launch the test program from the automatic drive");
+                Console.WriteLine("PASS Windows automatic remote drive, file read and direct program launch.");
+            }
+            Ok(await post("unmount", new { peerId = peer.Id, shareId = folder.Id }));
+            Check(File.ReadAllText(filename) == "[]", "Unmount left an automatic mapping behind");
+            using var removed = await http.GetAsync(mounted.MountUrl);
+            Check(removed.StatusCode == HttpStatusCode.NotFound, "Unmount left the capability active");
+            string corrupted = Path.Combine(storage, "corrupt-profile");
+            Directory.CreateDirectory(corrupted);
+            string invalid = Path.Combine(corrupted, "virtual-disk-mounts.json");
+            File.WriteAllText(invalid, "[null]");
+            using var corruptNode = new QuicPunch.QuicPunch(appDataPath: corrupted);
+            using var disabled = new QuicNet.WebUi.Modules.VirtualDiskApiModule(corruptNode, stop.Token);
+            Check(disabled.MountList() is { AutoSupported: false, Warning: not null, Mounts.Length: 0 }
+                && File.ReadAllText(invalid) == "[null]", "Invalid mount configuration was accepted or overwritten");
+        }
+        finally { stop.Cancel(); await Task.WhenAll(first, second); }
     }
 }

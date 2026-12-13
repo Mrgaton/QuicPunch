@@ -11,6 +11,9 @@ try {
  page.on('pageerror',e=>errors.push(e.message));
  let administrator=true, granted=false, revoked=false, slowWrite=false, failWrite=false;
  let automaticPermission;
+ const connectedPeers = [], mounts = [];
+ let delayedRefresh;
+ let removalBusy = true;
  await page.route('**/api/peer/automatic-permission',async route=>{
    automaticPermission=route.request().postDataJSON();
    await route.fulfill({json:{success:true}});
@@ -19,7 +22,29 @@ try {
  await page.route('**/api/virtual-disk/**',async route=>{
    const req=route.request(), body=req.postDataJSON() || {}, operation=body.request?.operation; operations.push(body);
    let result={success:true};
-   if(operation==='shares')result={success:true,canExplore:administrator,shares:granted&&!revoked?[share]:[]};
+   const endpoint = new URL(req.url()).pathname.split('/').pop();
+   if(endpoint==='mounts')result={autoSupported:true,connectedPeers,mounts};
+   else if(endpoint==='connect'){connectedPeers.push(body.peerId);result.code='Connected';}
+   else if(endpoint==='mount'){
+     mounts.push({peerId:body.peerId,shareId:body.shareId,name:'Proyectos',drive:mounts.length?'Y:':'Z:',active:true});
+     result.code='Mounted';
+   }
+   else if(endpoint==='automount')mounts.find(m=>m.peerId===body.peerId && m.shareId===body.shareId).automatic=body.enabled;
+   else if(endpoint==='unmount'){
+     const index=mounts.findIndex(m=>m.peerId===body.peerId && m.shareId===body.shareId);
+     if(removalBusy){
+       removalBusy=false;
+       result={success:false,code:'RemovalPending',error:'Acceso revocado. Desmontaje pendiente.'};
+       Object.assign(mounts[index],{active:false,automatic:false,drive:null,removalPending:true,problem:result.error});
+     } else if(index>=0) mounts.splice(index,1);
+   }
+   else if(operation==='shares' && body.peerId){
+     const writable = body.peerId===connectedPeers[1];
+     const delay = delayedRefresh;
+     if (delay && writable) await delay.promise;
+     result={success:true,shares:[{id:share.id,name:delay && !writable?'Proyecto nuevo':'Proyectos',writable}]};
+   }
+   else if(operation==='shares')result={success:true,canExplore:administrator,shares:granted&&!revoked?[share]:[]};
    else if(operation==='explore') result={success:true,canExplore:true,entries:body.request.path?[{name:'Proyecto',path:'C:\\Documentos\\Proyecto',directory:true},{name:'Nota local.txt',path:'C:\\Nota local.txt',directory:false}]:[{name:'C:\\',path:'C:\\',directory:true}]};
    else if(operation==='grant'){granted=true;share.recipient=body.request.recipient;result={success:true,shares:[share]};}
    else if(operation==='update-grant'){Object.assign(share, {writable:body.request.writable,allowDelete:body.request.allowDelete,expiresUtc:body.request.expiresUtc});}
@@ -156,6 +181,57 @@ try {
  await page.getByRole('button',{name:'Revocar acceso',exact:true}).click();
  await page.waitForFunction(()=>document.getElementById('diskFiles').textContent.includes('revocado'));
  assert.equal(await page.locator('#diskUploadLabel').isVisible(),false);
+ await page.evaluate(()=>{window.__qp_is_android=false;});
+ await page.setViewportSize({width:1280,height:900});
+ await page.locator('#diskIncoming').click();
+ for(const index of [1,2]){
+   await page.locator('#diskDevice').selectOption({index});
+   await page.locator('#diskConnect').click();
+   await page.locator('#diskShares .disk-name').nth(index-1).click();
+   const download=new URL(await page.getByRole('link',{name:'Descargar'}).getAttribute('href'),url);
+   assert.equal(download.searchParams.get('peerId'),connectedPeers[index-1]);
+   assert.equal(await page.locator('#diskUploadLabel').isVisible(),index===2);
+   await page.getByRole('button',{name:'Montar unidad',exact:true}).click();
+   await page.locator('#diskActions .disk-mounted').waitFor();
+   await page.locator('#diskAutoMount').check();
+   await page.waitForFunction(()=>document.querySelector('#diskAutoMount').checked && !document.querySelector('#diskAutoMount').disabled);
+ }
+ assert.deepEqual(mounts.map(m=>m.peerId),connectedPeers);
+ assert.ok(mounts.every(m=>m.automatic));
+ await page.locator('#diskUnits summary').click();
+ await page.screenshot({path:'.artifacts/virtual-disk/incoming.png',fullPage:true});
+ await page.locator('.disk-unit').first().getByRole('button',{name:'Desmontar y olvidar'}).click();
+ await page.waitForFunction(()=>document.querySelector('#diskStatus').textContent.includes('Desmontaje pendiente'));
+ assert.equal(await page.locator('.disk-unit').first().getByRole('button',{name:'Abrir unidad'}).count(),0);
+ await page.locator('.disk-unit').first().getByRole('button',{name:'Reintentar desmontaje'}).click();
+ await page.waitForFunction(()=>document.querySelectorAll('.disk-unit').length===1);
+ assert.equal(mounts[0].peerId,connectedPeers[1]);
+ await page.evaluate(()=>{window.__qp_is_android=true;});
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#diskRefresh').click();
+ await page.getByRole('button',{name:'Guardar en el móvil',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('#diskStatus').textContent.includes('guardado y verificado'));
+ assert.ok(operations.some(o=>o.peerId===connectedPeers[1] && o.shareId===share.id && o.path==='nota.txt'));
+ assert.ok(await page.locator('#diskUnits').isHidden());
+ // The selected peer stalls. The other contact must remain usable with the same share ID.
+ delayedRefresh = Promise.withResolvers();
+ const stalled = page.waitForRequest(req => req.url().endsWith('/virtual-disk/operation') &&
+   req.postDataJSON()?.peerId === connectedPeers[1] && req.postDataJSON()?.request?.operation === 'shares', {timeout:5000});
+ try {
+   await page.locator('#diskRefresh').click();
+   await stalled;
+   await page.locator('#diskShares .disk-name').filter({hasText:'Proyecto nuevo'}).click({timeout:4000});
+   await page.waitForFunction(()=>document.querySelector('#diskFilesTitle').textContent==='Proyecto nuevo' &&
+     !document.querySelector('#diskPath').disabled, null, {timeout:4000});
+   assert.ok(await page.locator('#diskUploadLabel').isHidden());
+ } finally {
+   delayedRefresh.resolve();
+   delayedRefresh = undefined;
+ }
+ await page.locator('#diskRefresh').click();
+ await page.waitForFunction(()=>document.querySelector('#diskFilesTitle').textContent==='Proyectos');
+ assert.ok(await page.locator('#diskUploadLabel').isHidden(), 'A late response restored the previous writable contact');
+ await page.locator('#diskOutgoing').click();
  await page.evaluate(() => {
    const current = QP.state.status;
    const snapshot = {...current, savedPeers:[], peers:[{...current.peers[0], isTrusted:false}]};

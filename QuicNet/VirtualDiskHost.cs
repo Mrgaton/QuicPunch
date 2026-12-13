@@ -1,5 +1,6 @@
 using QuicNet.Settings;
 using QuicNet.VirtualDisk;
+using QuicNet.WebUi.Modules;
 using QuicPunch;
 
 namespace QuicNet;
@@ -30,9 +31,7 @@ internal static class VirtualDiskHost
         node.Discovery.TorNostrDiscoveryEnabled = preferences.TorNostrDiscoveryEnabled;
         LocalUserProfile.Apply(node, preferences);
 
-        using var disk = VirtualDiskService.ForNode(node);
-        using var handler = new VirtualDiskHandler(disk);
-        node.RegisterProtocol(handler);
+        using var disk = new VirtualDiskApiModule(node, cancellationToken);
         await node.StartAsync(cancellationToken);
         if (preferences.TorEnabled)
         {
@@ -40,6 +39,7 @@ internal static class VirtualDiskHost
             await node.StartTorAsync(preferences.TorVirtualPort, null, null, cancellationToken, cancellationToken, transport);
             await node.StartMailboxRelaysAsync(cancellationToken);
         }
+        using var bridge = disk.StartHeadlessMounts();
         started();
         await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
     }

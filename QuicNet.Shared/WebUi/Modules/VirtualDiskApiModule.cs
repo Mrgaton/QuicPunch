@@ -5,7 +5,7 @@ using QuicNet.VirtualDisk;
 
 namespace QuicNet.WebUi.Modules;
 
-internal sealed class VirtualDiskApiModule : IDisposable
+internal sealed partial class VirtualDiskApiModule : IDisposable
 {
     private readonly QuicPunch.QuicPunch _qcc;
     internal readonly VirtualDiskService Service;
@@ -16,11 +16,15 @@ internal sealed class VirtualDiskApiModule : IDisposable
 
     internal VirtualDiskApiModule(QuicPunch.QuicPunch qcc, CancellationToken lifetime)
     {
-        _qcc = qcc; _lifetime = lifetime;
+        _qcc = qcc;
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        _lifetime = _stop.Token;
         Service = VirtualDiskService.ForNode(qcc);
         Handler = new(Service);
         qcc.RegisterProtocol(Handler);
-        _dav = new(this);
+        _dav = new(this, qcc.NodeAppDataPath);
+        _preferencesPath = Path.Combine(qcc.NodeAppDataPath, "virtual-disk-mounts.json");
+        LoadMounts();
     }
 
     public async Task<bool> HandleAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
@@ -34,23 +38,17 @@ internal sealed class VirtualDiskApiModule : IDisposable
         if (path == "/api/virtual-disk/download" && req.HttpMethod == "GET")
         {
             if (!Guid.TryParse(req.QueryString["peerId"], out var peer) || !Guid.TryParse(req.QueryString["shareId"], out var share)) throw new InvalidDataException("Disco inválido.");
-            var open = await ExecuteAsync(peer, new("open-read", ShareId: share, Path: req.QueryString["path"] ?? ""));
+            var open = await ExecuteAsync(peer, new("open-read", ShareId: share, Path: req.QueryString["path"] ?? "", StreamHash: true));
             if (!open.Success) { await WriteAsync(resp, open, 403); return true; }
+            await using var reader = new DiskRead(open, request => ExecuteAsync(peer, request));
             try
             {
                 resp.ContentType = "application/octet-stream";
                 resp.Headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + Uri.EscapeDataString(System.IO.Path.GetFileName(req.QueryString["path"] ?? "archivo"));
                 resp.ContentLength64 = open.Length;
-                for (long offset = 0; offset < open.Length;)
-                {
-                    var chunk = await ExecuteAsync(peer, new("read", TransferId: open.TransferId, Offset: offset));
-                    if (!chunk.Success || chunk.Data is not { Length: > 0 }) throw new IOException("Lectura interrumpida o permiso revocado.");
-                    await resp.OutputStream.WriteAsync(chunk.Data, _lifetime).ConfigureAwait(false);
-                    offset += chunk.Data.Length;
-                }
+                await reader.CopyAsync(resp.OutputStream, 0, open.Length, _lifetime);
             }
             catch { resp.Abort(); }
-            finally { try { await ExecuteAsync(peer, new("close", TransferId: open.TransferId)); } catch { } }
             return true;
         }
         if (req.HttpMethod != "POST") { resp.StatusCode = 405; return true; }
@@ -60,7 +58,8 @@ internal sealed class VirtualDiskApiModule : IDisposable
         {
             if (Service.Documents == null) { await WriteAsync(resp, new(false, "Selector de Android no disponible.")); return true; }
             string? folder = await Service.Documents.PickFolderAsync(_lifetime);
-            await WriteAsync(resp, new(folder != null, folder == null ? "Selección cancelada." : null, NativePath: folder));
+            await WriteAsync(resp, new(folder != null, folder == null ? "Selección cancelada." : null, NativePath: folder,
+                Entries: folder == null ? null : [new(Service.Documents.GetName(folder), folder, true)]));
             return true;
         }
         Guid target = Guid.Empty;
@@ -71,46 +70,21 @@ internal sealed class VirtualDiskApiModule : IDisposable
             if (Service.Documents == null) { await WriteAsync(resp, new(false, "Selector de Android no disponible.")); return true; }
             Guid share = WebUiContext.ParseGuid(root, "shareId");
             string filePath = root.GetProperty("path").GetString() ?? "";
-            // Ask for the destination before opening a remote transfer (the picker can stay open indefinitely).
-            using var download = await Service.Documents.CreateDownloadAsync(System.IO.Path.GetFileName(filePath), _lifetime);
-            if (download == null) { await WriteAsync(resp, new(false, "Guardado cancelado.", "Cancelled")); return true; }
-            var output = download.Stream;
-            var opened = await ExecuteAsync(target, new("open-read", ShareId: share, Path: filePath));
-            if (!opened.Success) { await WriteAsync(resp, opened); return true; }
-            try
-            {
-                using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-                for (long offset = 0; offset < opened.Length;)
-                {
-                    var chunk = await ExecuteAsync(target, new("read", TransferId: opened.TransferId, Offset: offset));
-                    if (!chunk.Success || chunk.Data is not { Length: > 0 } || chunk.Data.Length > opened.Length - offset) throw new IOException("Descarga interrumpida.");
-                    await output.WriteAsync(chunk.Data, _lifetime);
-                    hash.AppendData(chunk.Data); offset += chunk.Data.Length;
-                }
-                if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(opened.Version, StringComparison.OrdinalIgnoreCase)) throw new IOException("La comprobación de integridad ha fallado.");
-                await output.FlushAsync(_lifetime);
-                download.Complete();
-                await WriteAsync(resp, new(true));
-            }
-            finally { try { await ExecuteAsync(target, new("close", TransferId: opened.TransferId)); } catch { } }
+            await WriteAsync(resp, await SaveDocumentAsync(Service.Documents, target, share, filePath));
             return true;
         }
-        if (path == "/api/virtual-disk/mount")
+        if (path == "/api/virtual-disk/mounts")
         {
-            Guid share = WebUiContext.ParseGuid(root, "shareId");
-            var result = await _dav.CreateAsync(target, share, req.Url!.Port);
-            if (result.Success && root.TryGetProperty("native", out var native) && native.GetBoolean())
-            {
-                bool mounted = _dav.IsMapped(result.MountUrl!) || await VirtualDiskWebDav.MapWindowsDriveAsync(result.NativePath!);
-                if (mounted) _dav.MarkMapped(result.MountUrl!, result.NativePath!);
-                result = result with { Code = mounted ? "Mounted" : "ManualMount" };
-            }
-            await WriteAsync(resp, result); return true;
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(MountList(), DiskJsonContext.Default.DiskMountList);
+            resp.ContentType = "application/json; charset=utf-8";
+            resp.ContentLength64 = bytes.Length;
+            await resp.OutputStream.WriteAsync(bytes);
+            return true;
         }
-        if (path == "/api/virtual-disk/unmount")
+        if (path is "/api/virtual-disk/mount" or "/api/virtual-disk/unmount" or "/api/virtual-disk/automount" or "/api/virtual-disk/open-mount")
         {
-            await _dav.RemoveAsync(root.GetProperty("url").GetString() ?? "");
-            await WriteAsync(resp, new(true)); return true;
+            await WriteAsync(resp, await ChangeMountAsync(path, target, root, req.Url!.Port));
+            return true;
         }
         if (path == "/api/virtual-disk/connect")
         {
@@ -128,8 +102,23 @@ internal sealed class VirtualDiskApiModule : IDisposable
         return true;
     }
 
+    private async Task<DiskReply> SaveDocumentAsync(IVirtualDiskDocuments documents, Guid target, Guid share, string filePath)
+    {
+        // Ask for the destination before opening a remote transfer (the picker can stay open indefinitely).
+        using var download = await documents.CreateDownloadAsync(System.IO.Path.GetFileName(filePath), _lifetime);
+        if (download == null) return new(false, "Guardado cancelado.", "Cancelled");
+        var output = download.Stream;
+        var opened = await ExecuteAsync(target, new("open-read", ShareId: share, Path: filePath, StreamHash: true));
+        if (!opened.Success) return opened;
+        await using var reader = new DiskRead(opened, request => ExecuteAsync(target, request));
+        await reader.CopyAsync(output, 0, opened.Length, _lifetime);
+        await output.FlushAsync(_lifetime);
+        download.Complete();
+        return new(true);
+    }
+
     internal Task<DiskReply> ExecuteAsync(Guid peer, DiskRequest request) => peer == Guid.Empty
-        ? Task.Run(() => Service.Execute(null, request), _lifetime)
+        ? Task.Run(() => Service.Execute(null, request, _lifetime), _lifetime)
         : Handler.RequestAsync(peer, request, _lifetime);
 
     private async Task ConnectAsync(QuicPunch.PeerInfo peer)
@@ -145,5 +134,13 @@ internal sealed class VirtualDiskApiModule : IDisposable
         resp.StatusCode = status; resp.ContentType = "application/json; charset=utf-8"; resp.ContentLength64 = bytes.Length;
         await resp.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
     }
-    public void Dispose() { _dav.Clear(); Handler.Dispose(); Service.Dispose(); }
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _stop.Cancel();
+        _dav.Clear();
+        Handler.Dispose();
+        Service.Dispose();
+        _stop.Dispose();
+    }
 }

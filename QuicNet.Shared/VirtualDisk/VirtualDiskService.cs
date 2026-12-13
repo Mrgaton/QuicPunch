@@ -1,3 +1,4 @@
+using System.IO.Hashing;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -14,6 +15,8 @@ public sealed class VirtualDiskService : IDisposable
     private readonly string _store;
     private readonly string _journal;
     public IVirtualDiskDocuments? Documents { get; set; }
+    internal Func<string, FileStream> CreateUploadStream { get; init; } =
+        static path => new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
     public string InboxPath { get; }
     public event Action<DiskReceipt>? FileReceived;
     private readonly HashSet<string> _pendingCleanup = new(StringComparer.Ordinal);
@@ -39,7 +42,11 @@ public sealed class VirtualDiskService : IDisposable
         public readonly Guid LeaseId = leaseId;
         public readonly string? Destination = destination;
         public DateTime Touched = DateTime.UtcNow;
-        public readonly IncrementalHash ReceivedHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        public readonly IncrementalHash? ReceivedHash = writing ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        public readonly XxHash128? SentHash = !writing && version == null ? new() : null;
+        public long SentBytes;
+        public bool Verifying;
+        public bool Cancelled;
     }
     private sealed record Lease(string? Actor, Guid Share, string Path, DateTime ExpiresUtc, string? Version);
 
@@ -67,33 +74,80 @@ public sealed class VirtualDiskService : IDisposable
         _cleanup = new(_ => { lock (_gate) { if (!_disposed) { ExpireTransfers(); CleanupAbandoned(); } } }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
-    public DiskReply Execute(string? actor, DiskRequest request)
+    public DiskReply Execute(string? actor, DiskRequest request) => Execute(actor, request, CancellationToken.None);
+
+    internal DiskReply Execute(string? actor, DiskRequest request, CancellationToken token)
     {
-        lock (_gate)
+        Transfer? reserved = null;
+        try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            ExpireTransfers();
-            try
+            DiskRequest auditRequest;
+            lock (_gate)
             {
+                token.ThrowIfCancellationRequested();
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                ExpireTransfers();
                 if (request.Path == null || request.Operation == null || request.Recipient == null) throw new ArgumentException("Solicitud inválida.");
                 if (actor != null && !_trusted(actor)) throw new UnauthorizedAccessException("Contacto sin autorización.");
-                var auditRequest = RequestForAudit(request);
-                var reply = ExecuteCore(actor, request);
-                if (request.Operation is not ("read" or "write" or "list" or "shares" or "audit")) Audit(actor, auditRequest, true);
+                auditRequest = RequestForAudit(request);
+                if (request.Operation != "commit")
+                {
+                    var reply = ExecuteCore(actor, request, token: token);
+                    if (request.Operation is not ("read" or "write" or "list" or "shares" or "audit")) Audit(actor, auditRequest, reply.Success);
+                    return reply;
+                }
+                reserved = GetTransfer(actor, request.TransferId, true);
+                reserved.Verifying = true;
+            }
+
+            // Only the reservation owner can touch this stream. Revocation can still mark
+            // it cancelled, and its temporary file remains journalled and counts against quota.
+            string hash = VerifyUpload(reserved, request.Sha256);
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_disposed || reserved.Cancelled || (actor != null && !_trusted(actor)) ||
+                    !_transfers.TryGetValue(request.TransferId, out var current) || current != reserved)
+                    throw new UnauthorizedAccessException();
+                reserved.Verifying = false;
+                reserved = null; // ExecuteCore now owns close, including failed authorization.
+                var reply = ExecuteCore(actor, request, hash);
+                Audit(actor, auditRequest, reply.Success);
                 return reply;
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException or CryptographicException)
-            {
-                Audit(actor, request, false);
-                // Do not leak absolute paths or OS diagnostics to a remote caller.
-                string code = ex is UnauthorizedAccessException ? "Denied" : ex is DiskConflictException ? "Conflict" : ex is DiskLockedException ? "Locked" : ex is VolumeUnavailableException ? "VolumeUnavailable" : "Failed";
-                return new(false, actor == null || ex is DiskConflictException or DiskLockedException or VolumeUnavailableException ? ex.Message : code == "Denied"
-                    ? "Acceso no autorizado o permiso revocado." : "Operación no disponible; revisa la ruta, los permisos o si el archivo está en uso.", code);
-            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException or CryptographicException)
+        {
+            lock (_gate) Audit(actor, request, false);
+            // Do not leak absolute paths or OS diagnostics to a remote caller.
+            string code = ex is UnauthorizedAccessException ? "Denied" : ex is DiskConflictException ? "Conflict" : ex is DiskLockedException ? "Locked" : ex is VolumeUnavailableException ? "VolumeUnavailable" : "Failed";
+            return new(false, actor == null || ex is DiskConflictException or DiskLockedException or VolumeUnavailableException ? ex.Message : code == "Denied"
+                ? "Acceso no autorizado o permiso revocado." : "Operación no disponible; revisa la ruta, los permisos o si el archivo está en uso.", code);
+        }
+        finally
+        {
+            if (reserved != null)
+                lock (_gate)
+                {
+                    reserved.Verifying = false;
+                    Close(request.TransferId);
+                }
         }
     }
 
-    private DiskReply ExecuteCore(string? actor, DiskRequest r)
+    private static string VerifyUpload(Transfer transfer, string? expected)
+    {
+        if (transfer.Stream.Length != transfer.Length) throw new IOException("Transferencia incompleta.");
+        if (transfer.Stream is FileStream file) file.Flush(true); else transfer.Stream.Flush();
+        transfer.Stream.Position = 0;
+        string hash = Convert.ToHexString(SHA256.HashData(transfer.Stream));
+        string received = Convert.ToHexString(transfer.ReceivedHash!.GetHashAndReset());
+        if (hash != received || (expected != null && !hash.Equals(expected, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("La comprobación de integridad ha fallado.");
+        return hash;
+    }
+
+    private DiskReply ExecuteCore(string? actor, DiskRequest r, string? verifiedHash = null, CancellationToken token = default)
     {
         bool admin = actor == null || _administrator(actor);
         switch (r.Operation)
@@ -221,30 +275,52 @@ public sealed class VirtualDiskService : IDisposable
                 string resolved = Resolve(share, r.Path);
                 return IsDocumentRoot(share.Root) ? DocumentStore.List(share.Root, r.Path, r.Skip) : List(resolved, false, r.Skip, r.Path);
             }
+            case "file-metadata":
+            {
+                var share = Authorize(actor, r.ShareId);
+                if (actor != null && share.UploadOnly) throw new UnauthorizedAccessException();
+                string path = Resolve(share, r.Path, allowMissingLeaf: IsDocumentRoot(share.Root));
+                if (!IsDocumentRoot(path)) return new(true, Length: new FileInfo(path).Length);
+                var document = DocumentPath(path);
+                var entry = DocumentStore.Stat(document.Root, document.Path);
+                if (entry == null || entry.Directory) throw new FileNotFoundException();
+                if (entry.Length > MaxFileBytes) throw new IOException("Archivo demasiado grande.");
+                return entry.Length < 0 ? new(false, "Tamaño desconocido.", "UnknownLength") : new(true, Length: entry.Length);
+            }
             case "open-read":
             {
                 EnsureTransferCapacity(actor);
                 var share = Authorize(actor, r.ShareId);
                 if (actor != null && share.UploadOnly) throw new UnauthorizedAccessException();
                 string path = Resolve(share, r.Path);
-                var stream = OpenRead(path);
+                var stream = OpenRead(path, token);
                 try
                 {
-                    string version = Convert.ToHexString(SHA256.HashData(stream)); stream.Position = 0;
-                    if (r.Version != null && r.Version != version) throw new DiskConflictException();
+                    token.ThrowIfCancellationRequested();
+                    // Legacy peers and explicit version lookups require the full content version up front.
+                    string? version = null;
+                    if (!r.StreamHash || r.Version != null)
+                    {
+                        version = Convert.ToHexString(SHA256.HashData(stream));
+                        stream.Position = 0;
+                        if (r.Version != null && r.Version != version) throw new DiskConflictException();
+                    }
                     var id = Guid.NewGuid();
                     _transfers.Add(id, new(actor, r.ShareId, r.Path, stream, false, version, stream.Length));
-                    return new(true, TransferId: id, Version: version, Length: stream.Length);
+                    return new(true, TransferId: id, Version: version, Length: stream.Length, StreamHash: version == null);
                 }
                 catch { stream.Dispose(); throw; }
             }
             case "read":
             {
                 var transfer = GetTransfer(actor, r.TransferId, false);
-                if (r.Offset < 0 || r.Offset > transfer.Length) throw new ArgumentException("Offset inválido.");
+                if (r.Offset < 0 || r.Offset > transfer.Length || r.Length < 0) throw new ArgumentException("Rango inválido.");
                 transfer.Stream.Position = r.Offset;
-                byte[] buffer = new byte[(int)Math.Min(ChunkBytes, transfer.Length - r.Offset)];
+                long requested = r.Length > 0 ? Math.Min(ChunkBytes, r.Length) : ChunkBytes;
+                byte[] buffer = new byte[(int)Math.Min(requested, transfer.Length - r.Offset)];
                 transfer.Stream.ReadExactly(buffer);
+                transfer.SentHash?.Append(buffer);
+                transfer.SentBytes += buffer.Length;
                 return new(true, Data: buffer, Version: transfer.Version, Length: transfer.Length);
             }
             case "begin-write":
@@ -265,7 +341,7 @@ public sealed class VirtualDiskService : IDisposable
                 if (IsDocumentRoot(path) && expected != null) throw new IOException("Android no permite reemplazos seguros aquí. Envía el archivo con otro nombre.");
                 // A unique sibling permits atomic publication without exposing partially uploaded files.
                 string temp = System.IO.Path.Combine(IsDocumentRoot(path) ? System.IO.Path.GetDirectoryName(_store)! : System.IO.Path.GetDirectoryName(path)!, ".quicnet-upload-" + Guid.NewGuid().ToString("N"));
-                var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                var stream = CreateUploadStream(temp);
                 var id = Guid.NewGuid();
                 _transfers.Add(id, new(actor, r.ShareId, r.Path, stream, true, expected, r.Length, temp, r.LeaseId, path));
                 try { SaveJournal(); }
@@ -278,7 +354,7 @@ public sealed class VirtualDiskService : IDisposable
                 if (r.Data == null || r.Data.Length > ChunkBytes || r.Offset != transfer.Stream.Length || r.Data.Length > transfer.Length - r.Offset)
                     throw new ArgumentException("Bloque de escritura inválido.");
                 transfer.Stream.Write(r.Data);
-                transfer.ReceivedHash.AppendData(r.Data);
+                transfer.ReceivedHash!.AppendData(r.Data);
                 return new(true, Length: transfer.Stream.Length);
             }
             case "commit":
@@ -286,13 +362,7 @@ public sealed class VirtualDiskService : IDisposable
                 var transfer = GetTransfer(actor, r.TransferId, true);
                 try
                 {
-                    if (transfer.Stream.Length != transfer.Length) throw new IOException("Transferencia incompleta.");
-                    if (transfer.Stream is FileStream file) file.Flush(true); else transfer.Stream.Flush();
-                    transfer.Stream.Position = 0;
-                    string hash = Convert.ToHexString(SHA256.HashData(transfer.Stream));
-                    string received = Convert.ToHexString(transfer.ReceivedHash.GetHashAndReset());
-                    if (hash != received || (r.Sha256 != null && !hash.Equals(r.Sha256, StringComparison.OrdinalIgnoreCase)))
-                        throw new IOException("La comprobación de integridad ha fallado.");
+                    string hash = verifiedHash ?? throw new IOException("Falta la verificación de la transferencia.");
                     var share = Authorize(actor, transfer.Share, write: true);
                     string target = Resolve(share, transfer.Path, allowMissingLeaf: true);
                     CheckLease(actor, target, transfer.LeaseId);
@@ -316,6 +386,11 @@ public sealed class VirtualDiskService : IDisposable
             }
             case "close":
                 if (_transfers.TryGetValue(r.TransferId, out var closing) && closing.Actor != actor) throw new UnauthorizedAccessException();
+                if (closing?.SentHash is { } sent)
+                {
+                    try { return new(true, Length: closing.SentBytes, Xxh128: Convert.ToHexString(sent.GetCurrentHash())); }
+                    finally { Close(r.TransferId); }
+                }
                 Close(r.TransferId); return new(true);
             case "mkdir":
             {
@@ -391,6 +466,7 @@ public sealed class VirtualDiskService : IDisposable
     private Transfer GetTransfer(string? actor, Guid id, bool writing)
     {
         if (!_transfers.TryGetValue(id, out var transfer) || transfer.Actor != actor || transfer.Writing != writing) throw new UnauthorizedAccessException();
+        if (transfer.Verifying) throw new DiskLockedException();
         try
         {
             var share = Authorize(actor, transfer.Share, write: writing);
@@ -502,11 +578,11 @@ public sealed class VirtualDiskService : IDisposable
         int fragment = key.IndexOf('#');
         return fragment < 0 ? (key, "") : (key[..fragment], Uri.UnescapeDataString(key[(fragment + 1)..]));
     }
-    private Stream OpenRead(string path)
+    private Stream OpenRead(string path, CancellationToken token = default)
     {
         if (!IsDocumentRoot(path)) return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var (root, relative) = DocumentPath(path);
-        return DocumentStore.OpenRead(root, relative);
+        return DocumentStore.OpenRead(root, relative, token);
     }
     private bool FileExists(string path)
     {
@@ -535,9 +611,14 @@ public sealed class VirtualDiskService : IDisposable
     }
     private void Close(Guid id)
     {
+        if (_transfers.TryGetValue(id, out var active) && active.Verifying)
+        {
+            active.Cancelled = true;
+            return;
+        }
         if (!_transfers.Remove(id, out var transfer)) return;
         transfer.Stream.Dispose();
-        transfer.ReceivedHash.Dispose();
+        transfer.ReceivedHash?.Dispose();
         if (transfer.Temporary != null)
         {
             _pendingCleanup.Add(transfer.Temporary);
@@ -589,7 +670,9 @@ public sealed class VirtualDiskService : IDisposable
             : System.IO.Path.GetDirectoryName(s.Root) == InboxPath ? "Bandeja de recepción"
             : System.IO.Path.GetFileName(s.Root) is { Length: > 0 } leaf ? leaf : s.Root;
         return new(s.Id, name, s.Recipient, s.Writable || s.UploadOnly, s.AllowDelete, s.ExpiresUtc, owner ? root ?? s.Root : null,
-            s.AdministratorGrant, s.SingleFile, s.UploadOnly, root == null);
+            s.AdministratorGrant, s.SingleFile, s.UploadOnly, root == null,
+            CanReplace: (owner || s.Writable) && !s.SingleFile && !s.UploadOnly && root != null && !IsDocumentRoot(s.Root),
+            FileMetadata: true);
     }
     private void Save()
     {

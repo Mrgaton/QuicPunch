@@ -1,130 +1,113 @@
-.disk-layout{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,3fr);gap:18px;margin-top:18px}.disk-controls{display:flex;flex-wrap:wrap;align-items:end;gap:12px}.disk-controls>p{flex-basis:100%;margin:0}.disk-grow{flex:1;min-width:180px}.disk-files{margin-top:16px;min-height:100px}.disk-file,.disk-share{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line, #354047)}.disk-file .disk-name,.disk-share .disk-name{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left}.disk-file button.disk-name,.disk-share button.disk-name{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;padding:6px}.disk-share button.disk-name{display:block;line-height:1.5}.disk-share small{display:block;color:var(--muted,#abb8c1);margin-top:5px}.disk-files a{color:inherit}.disk-workspace progress{width:100%;margin-top:8px}.disk-share[data-selected=true]{background:var(--surface-2,#202b32)}#diskPath{width:100%}#diskAudit p{overflow-wrap:anywhere}#diskStatus[data-error=true]{color:#f2a1a1}.disk-workspace [hidden]{display:none!important}@media(max-width:700px){.disk-layout{grid-template-columns:minmax(0,1fr)}.disk-file,.disk-share{flex-wrap:wrap}.disk-share>.disk-name{flex-basis:100%;width:100%}.disk-controls>.field{width:100%}}
-.disk-quick{margin-bottom:18px}.disk-quick .section-body>p{max-width:75ch;line-height:1.6}.disk-queue{padding:0;list-style:none;max-height:280px;overflow:auto}.disk-queue li{padding:10px 12px;margin:6px 0;border:1px solid var(--line,#354047);border-radius:8px;overflow-wrap:anywhere}.disk-queue [data-state=done]{border-color:#67c9a1}.disk-queue [data-state=error]{border-color:#f2a1a1}.disk-queue [data-state=active]{border-color:#78baff}.disk-dragging{outline:2px dashed #78baff;outline-offset:6px}.disk-workspace select{max-width:100%}.disk-workspace .disk-quick .btn{min-height:44px}
-.disk-layout > .section { min-width: 0; }
-.disk-share { flex-wrap: wrap; }
-.disk-share > .disk-name { flex: 1 0 100%; width: 100%; }
-.disk-share .disk-name > strong { color: var(--text-strong); }
-.disk-quick #diskRecipientHelp:empty { display:none; }
-.disk-sharing-help { margin-top:8px; border-top:1px solid var(--line); }
-.disk-sharing-help > summary { min-height:44px; padding:10px 0; cursor:pointer; }
-.disk-sharing-help > p { margin:0 0 8px; max-width:75ch; line-height:1.6; }
-.disk-folder-actions:has(> button:not([hidden])) + #diskPathForm { margin-top:10px; }
-.disk-folder-actions + #diskPathForm { margin-top:0; }
-.disk-layout { grid-template-columns: minmax(270px, 1fr) minmax(0, 2.25fr); align-items: start; }
-.disk-heading h1 { letter-spacing: -.025em; }
-.disk-quick-controls .field { min-width: 0; }
-.disk-quick-controls #diskRecipientField { flex: 0 1 16rem; }
-.disk-quick-controls .select { text-overflow: ellipsis; }
-.disk-source #diskStatus { color: var(--muted); line-height: 1.5; }
-#diskFilesLocation { margin-top: 6px; overflow-wrap: anywhere; }
-.disk-grant { margin-top: 16px; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.disk-grant p { margin: 6px 0 12px; overflow-wrap: anywhere; line-height: 1.5; }
-.disk-grant .check-line { flex-basis: 100%; }
-.disk-file-size { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.disk-library .section-body { padding-block-start: 10px; }
-.disk-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  margin-bottom: 12px;
-}
-.disk-switch .btn { min-height: 36px; border-color: transparent; background: transparent; }
-.disk-switch .btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text-strong); }
-.disk-person-heading { font-size: .9rem; margin: 16px 0 2px; overflow-wrap: anywhere; }
-.disk-empty { padding-block: 12px; }
-.disk-share[data-selected="true"] { border-radius: 8px; }
-.disk-share > .disk-name { font-weight: 650; }
-.disk-share .disk-name small { font-weight: 400; }
-.disk-share .disk-name .disk-offline { color: var(--warn, #f8cb86); }
-.disk-automatic { margin-block: 10px 14px; }
-.disk-automatic p { margin: 4px 0 0; font-size: .85rem; }
-.disk-share > .btn { margin-bottom: 2px; }
-.disk-file button.disk-folder-name { display: flex; align-items: center; gap: 9px; }
-.disk-folder-name::before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  background: var(--accent);
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-#diskAccessDialog form { display: grid; gap: 14px; }
-#diskAccessTarget { margin: 0; overflow-wrap: anywhere; }
-@media(max-width:700px) {
-  .disk-layout { grid-template-columns: minmax(0, 1fr); }
-  .disk-quick-controls { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
-  .disk-quick-controls .btn { align-self: stretch; }
-  #diskPickFolder { grid-column: 1 / -1; justify-self: start; }
-  .disk-workspace .page-head { margin-bottom:16px; }
-  /* Keep long names readable above the actions, including Android's save button. */
-  .disk-file > .disk-name { flex-basis: 100%; width: 100%; }
-  .disk-file button.disk-name, .disk-share button.disk-name { min-height: 44px; }
-  .disk-file > .btn, .disk-share > .btn { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .disk-controls > .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .disk-workspace .disk-grow { min-width: 0; flex-basis: 100%; }
-  #diskStatus, #diskTransfer, #diskQueue { overflow-wrap: anywhere; }
-}
-
 body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:100dvh; }
-.disk-workspace .disk-heading {
-  display:flex;
-  flex-wrap:wrap;
-  align-items:center;
-  justify-content:space-between;
-  gap:14px 20px;
-  margin-bottom:22px;
+.disk-workspace { overflow-wrap:anywhere; caret-color:var(--accent); }
+.disk-workspace [hidden], .disk-workspace :is(#diskStatus,#diskTransfer,.disk-queue,#diskActions,#diskRecipientHelp):empty { display:none!important; }
+.disk-workspace :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.disk-workspace .section { border-color:var(--line); box-shadow:none; border-radius:14px; }
+.disk-workspace .section-head h2 { font-size:1.12rem; }
+.disk-workspace .section-head, .disk-workspace .section-body { padding-inline:22px; }
+.disk-workspace .section-head { padding-block:20px 14px; }
+.disk-workspace :is(.field,.select,.input,.btn) { min-width:0; max-width:100%; }
+.disk-workspace .btn { white-space:normal; }
+.disk-workspace .select { text-overflow:ellipsis; }
+.disk-workspace .disk-heading, .disk-controls, .disk-source, .disk-tabs, .disk-unit, .disk-file {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px;
 }
-.disk-heading h1 { font-size:clamp(1.7rem, 3vw, 2.25rem); }
-.disk-heading p { max-width:52ch; color:var(--muted); line-height:1.55; }
-#diskShareToggle[aria-expanded="true"] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent-border); }
-.disk-workspace .section { border-color:var(--line); border-radius:13px; box-shadow:none; }
-.disk-workspace .section-head h2 { font-size:1.05rem; }
-.disk-workspace .section-head, .disk-workspace .section-body { padding-inline:20px; }
-.disk-workspace .disk-source { margin-bottom:0; background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; }
-.disk-source .section-body { padding:0 0 14px; }
-.disk-source .field { display:flex; flex:0 1 19rem; flex-direction:row; align-items:center; gap:10px; }
-.disk-source .field label { flex:none; margin:0; }
-.disk-source .select { flex:1 1 0; min-width:0; }
-.disk-source .btn.icon-btn { min-width:44px; min-height:44px; padding:0; }
-#diskStatus:empty { display:none; }
-.disk-source #diskStatus[data-error="true"] { color:var(--danger); }
-.disk-layout { grid-template-columns:minmax(250px, 1fr) minmax(0, 2.25fr); align-items:stretch; }
-.disk-layout > .section { display:flex; flex-direction:column; margin-bottom:0; }
-.disk-switch { background:var(--bg); border:0; padding:3px; }
-.disk-switch .btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); }
-.disk-layout .disk-browser .section-body { display:flex; flex:1; flex-direction:column; }
-.disk-folder-actions:not(:has(> button:not([hidden]))) { display:none; }
-.disk-file-area { display:flex; flex-direction:column; min-width:0; }
-.disk-file-area:has(.disk-files:empty) { flex:1; justify-content:center; min-height:15rem; }
-.disk-files { min-height:0; }
-.disk-files:empty { display:none; }
-.disk-file-empty { display:flex; flex-direction:column; align-items:center; gap:14px; }
-.disk-files:not(:empty) + .disk-file-empty { order:-1; align-items:flex-start; margin-block-start:8px; }
-.disk-files:not(:empty) + .disk-file-empty > .disk-empty-state { display:none; }
-.disk-files:not(:empty) + .disk-file-empty:has(#diskExplore[hidden]) { display:none; }
-.disk-empty-state {
-  display:grid;
-  justify-items:center;
-  gap:6px;
-  margin:0;
-  color:var(--muted);
-  text-align:center;
-  line-height:1.45;
+.disk-workspace .disk-heading { justify-content:space-between; margin-bottom:18px; }
+.disk-heading h1 { font-size:clamp(1.7rem,3vw,2.25rem); letter-spacing:-.025em; }
+.disk-heading .btn, .disk-quick .btn { min-height:44px; }
+.disk-controls { align-items:end; }
+.disk-grow { flex:1; }
+.disk-quick { margin-block:14px; }
+.disk-quick-controls .field { flex:1 1 11rem; }
+.disk-quick-controls #diskRecipientField { flex-grow:2; }
+.disk-sharing-help { margin-top:12px; }
+.disk-sharing-help summary, .disk-units summary { cursor:pointer; padding-block:12px; }
+.disk-sharing-help p { max-width:70ch; line-height:1.6; }
+.disk-source { justify-content:space-between; border-bottom:1px solid var(--line); flex-wrap:nowrap; }
+.disk-source .icon-btn { width:42px; min-height:42px; background:transparent; border-color:transparent; }
+.disk-tabs { gap:22px; flex-wrap:nowrap; }
+.disk-tabs button {
+  display:flex; gap:8px; align-items:center; min-height:52px; border:0; border-bottom:2px solid transparent;
+  cursor:pointer; background:none; padding:0 3px; color:var(--muted); font:inherit; font-weight:600;
 }
-#diskShares > .disk-empty-state { padding:32px 4px; }
-.disk-empty-state > strong { color:var(--text-strong); font-size:1rem; }
-.disk-empty-folder::before {
-  content:"";
-  width:36px;
-  height:36px;
-  margin-bottom:4px;
-  background:var(--accent);
-  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+.disk-tabs button:hover { color:var(--text-strong); }
+.disk-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+#diskStatus, #diskDropHint, #diskTransfer, #diskRecipientHelp { color:var(--muted); margin:12px 0 0; line-height:1.5; }
+#diskStatus[data-error=true], .disk-queue [data-state=error] { color:var(--danger); }
+.disk-units { border-bottom:1px solid var(--line); }
+.disk-units summary { color:var(--accent); font-weight:600; }
+.disk-units summary svg { vertical-align:middle; margin:0 8px; }
+.disk-unit { padding:12px 0; border-top:1px solid var(--line); justify-content:space-between; }
+.disk-unit div { min-width:0; flex:1 1 12rem; }
+.disk-layout {
+  display:grid; grid-template-columns:minmax(265px,30%) minmax(0,1fr); margin-top:18px;
+  min-height:clamp(400px,55vh,680px); background:var(--surface); border-radius:14px; border:1px solid var(--line);
 }
-.disk-share[data-selected="true"] { padding-inline:8px; background:var(--accent-soft); }
+.disk-workspace .disk-layout > .section { min-width:0; border:0; background:none; margin:0; display:flex; flex-direction:column; }
+.disk-workspace .disk-layout > .disk-library {
+  border-radius:14px 0 0 14px; border-right:1px solid var(--line); background:color-mix(in srgb,var(--surface) 52%,var(--bg));
+}
+.disk-library .section-body, .disk-library .section-head { padding-inline:16px; }
+.disk-switch { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:3px; background:var(--bg); border-radius:10px; }
+.disk-switch .btn { background:none; border-color:transparent; min-height:36px; }
+.disk-switch .btn[aria-pressed=true] { background:var(--surface-3); color:var(--text-strong); }
+#diskPeerPanel { display:grid; gap:10px; }
+#diskPersonFilterField, .disk-automatic, #diskShares { margin-top:14px; }
+.disk-automatic p, #diskAutoHelp, #diskMountPanel p { margin:6px 0; font-size:.9rem; line-height:1.5; }
+#diskShares { max-height:65vh; overflow:auto; padding:4px; margin-inline:-4px; scrollbar-color:var(--line-strong) transparent; }
+.disk-person-heading { font-size:1rem; margin:14px 0 6px; color:var(--text-strong); }
+.disk-share + .disk-share { margin-top:4px; }
+.disk-share button.disk-name, .disk-file .disk-name {
+  display:flex; gap:12px; align-items:center; min-width:0; font:inherit; color:inherit; text-align:left;
+  white-space:normal; overflow-wrap:anywhere; line-height:1.45; padding:6px 0; border:none; background:none;
+}
+.disk-name .icon { width:20px; height:20px; flex:none; color:var(--muted); }
+.disk-share button.disk-name { width:100%; align-items:start; justify-content:start; padding:12px; border-radius:9px; }
+.disk-share .disk-name span { min-width:0; }
+.disk-share .disk-name .icon, .disk-folder-name .icon { color:var(--accent); }
+.disk-share strong { font-weight:650; }
+.disk-share small, .disk-unit small { display:block; font-size:.87rem; margin-top:4px; color:var(--muted); font-weight:400; }
+.disk-share .disk-root { color:var(--muted-2); font-size:.81rem; }
+.disk-share .disk-offline { color:var(--warn); }
+.disk-workspace .disk-mounted { color:var(--accent); }
+.disk-workspace button.disk-name { cursor:pointer; }
+.disk-share button.disk-name:hover, .disk-file:hover { background:var(--surface-2); }
+.disk-share[data-selected=true] button.disk-name { background:var(--accent-soft); }
+.disk-browser .section-body { display:flex; flex:1; flex-direction:column; }
+#diskBackToList { display:none; }
+#diskFilesLocation { margin:6px 0 0; color:var(--muted); line-height:1.5; }
+#diskActions { align-items:center; margin-bottom:12px; }
+#diskMountOptions, #diskMountPanel { margin-bottom:10px; }
+#diskPath, #diskMountPath, .disk-workspace progress { width:100%; }
+.disk-folder-actions { align-self:start; }
+.disk-grant { margin-top:16px; padding:18px; background:var(--surface-2); border-radius:10px; }
+.disk-grant h3 { font-size:1.04rem; }
+.disk-grant p { margin:6px 0 14px; line-height:1.5; }
+.disk-grant .field { flex:1 1 10rem; }
+.disk-grant .check-line { flex-basis:100%; margin-block:4px; }
+.disk-file-area { min-width:0; display:flex; flex-direction:column; }
+.disk-file-area:has(.disk-files:empty) { flex:1; justify-content:center; min-height:17rem; }
+.disk-file-empty { display:grid; justify-items:center; gap:16px; }
+.disk-file-empty svg { width:54px; height:54px; color:var(--accent); stroke-width:1.3; }
+.disk-files:not(:empty) + .disk-file-empty { display:none; }
+.disk-empty-state { display:grid; justify-items:center; gap:6px; color:var(--muted); margin:0; text-align:center; line-height:1.5; }
+.disk-empty-state strong { color:var(--text-strong); font-size:1.16rem; }
+.disk-empty-state span { max-width:42ch; }
+#diskShares .disk-empty-state { padding:24px 8px; text-align:left; justify-items:start; }
+#diskShares .disk-empty-state strong { font-size:1rem; }
+.disk-files:not(:empty) { margin-top:16px; }
+.disk-file { border-top:1px solid var(--line); padding-block:10px; }
+.disk-file:last-child { border-bottom:1px solid var(--line); }
+.disk-file .disk-name { flex:1; }
+.disk-file button.disk-name:hover { color:var(--accent); }
+.disk-file-size { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.disk-files a { color:var(--text); text-decoration:none; }
+.disk-dragging { outline:2px dashed var(--accent); outline-offset:4px; }
+.disk-queue { max-height:15rem; overflow:auto; margin:12px 0; list-style:none; padding:0; }
+.disk-queue li { padding:8px 0; border-top:1px solid var(--line); }
+.disk-queue [data-state=active] { color:var(--accent); }
+#diskAccessDialog form { display:grid; gap:14px; }
+#diskAccessTarget { margin:0; overflow-wrap:anywhere; }
 .disk-activity { margin-top:20px; }
 .disk-activity > summary { display:flex; align-items:center; gap:10px; min-height:54px; cursor:pointer; list-style:none; }
 .disk-activity > summary::-webkit-details-marker { display:none; }
@@ -133,12 +116,34 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
 .disk-activity[open] .disk-activity-chevron { rotate:90deg; }
 .disk-workspace :is(#diskTransfer, .disk-queue):empty { display:none; }
 .disk-workspace ::selection { background:var(--accent-soft); color:var(--text-strong); }
-@media(max-width:700px) {
-  .disk-layout { grid-template-columns:minmax(0,1fr); gap:12px; margin-top:14px; }
-  .disk-source .field { flex:1 1 13rem; }
-  .disk-quick-controls { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); }
+@media(prefers-reduced-motion:no-preference) {
+  .disk-tabs button, .disk-share button.disk-name { transition:background-color .16s ease-out,color .16s ease-out,border-color .16s ease-out; }
+  .disk-grant { animation:disk-reveal .2s ease-out; }
+  @keyframes disk-reveal { from { opacity:.65; transform:translateY(-4px); } }
+}
+@media(max-width:760px) {
+  .disk-layout { grid-template-columns:minmax(0,1fr); margin-top:14px; }
+  .disk-workspace .disk-layout > .disk-library { border-radius:14px 14px 0 0; border-right:0; border-bottom:1px solid var(--line); }
+  .disk-layout:has(#diskBackToList:not([hidden])) > .disk-browser { order:-1; }
+  .disk-layout:has(#diskBackToList:not([hidden])) > .disk-library { border-radius:0 0 14px 14px; border-bottom:0; border-top:1px solid var(--line); }
+  #diskBackToList { display:inline-flex; align-self:start; margin:8px 14px 0; padding-inline:0; color:var(--accent); background:none; border-color:transparent; scroll-margin-top:12px; }
+  #diskBackToList:not([hidden]) + .section-head { padding-top:4px; }
   .disk-workspace .section-head, .disk-workspace .section-body { padding-inline:14px; }
-  .disk-source .section-body { padding-inline:0; }
-  .disk-file-area:has(.disk-files:empty) { min-height:12rem; }
-  #diskShares > .disk-empty-state { padding:18px 4px; }
+  .disk-heading .disk-controls { width:100%; }
+  .disk-heading .btn { flex:1; padding-inline:8px; }
+  .disk-tabs { gap:10px; }
+  .disk-tabs button { font-size:.92rem; }
+  .disk-tabs .icon { display:none; }
+  .disk-workspace .btn, .disk-workspace button.disk-name { min-height:44px; }
+  #diskShares { max-height:36vh; }
+  .disk-file .disk-name, .disk-workspace .disk-grow { flex:1 0 100%; width:100%; }
+  #diskPathForm { position:relative; margin-top:8px; }
+  #diskPath { padding-right:52px; }
+  #diskGo { position:absolute; bottom:0; right:0; width:46px; }
+  .disk-quick-controls .field { flex:1 1 40%; }
+  .disk-quick-controls .btn { flex:1; align-self:stretch; }
+  .disk-grant { padding:12px; }
+  .disk-grant .field { flex-basis:100%; }
+  .disk-file-area:has(.disk-files:empty) { min-height:14rem; }
+  #diskShares .disk-empty-state { padding:6px; }
 }
