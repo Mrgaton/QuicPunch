@@ -20,6 +20,24 @@ internal static class Program
     [STAThread]
     private static async Task Main(string[] args)
     {
+        if (args.FirstOrDefault() == ElevatedStartup.Configure)
+        {
+            Environment.ExitCode = ElevatedStartup.ConfigureSystem(args);
+            return;
+        }
+        bool managed = args is [ElevatedStartup.Launch];
+        if (managed)
+        {
+            if (DesktopIntegration.IsDevelopmentBuild) return;
+            if (OperatingSystem.IsLinux() ? !ElevatedStartup.RestoreLinuxSession() :
+                !OperatingSystem.IsWindows() || !WebUi.Modules.LanApiModule.IsRunningAsAdmin()) return;
+            args = ["--startup"];
+        }
+        if (args is ["--startup"] && OperatingSystem.IsLinux() && !managed && !DesktopIntegration.IsDevelopmentBuild)
+        {
+            var saved = new AppPreferencesStore(Path.Combine(QuicPunch.QuicPunch.AppDataPath, AppPreferencesStore.FileName)).Snapshot();
+            if (saved.ElevatedStartup && await ElevatedStartup.RequestLinuxLoginAsync()) return;
+        }
         if (args is ["--version", TemporaryDesktopSession.LaunchArgument])
         {
             Console.WriteLine("quicnet-temporary-v1");
@@ -88,7 +106,13 @@ internal static class Program
         if (updateHealth != null) args = args[2..];
         bool browserMode = args.Contains("--browser", StringComparer.Ordinal);
         if (browserMode) args = args.Where(arg => arg != "--browser").ToArray();
+#if DEBUG
         Console.OutputEncoding = Encoding.UTF8;
+#else
+        // Keep CLI and service output above, but never run the desktop console in a distribution.
+        Console.SetOut(TextWriter.Null);
+        Console.SetError(TextWriter.Null);
+#endif
         bool startup = args.FirstOrDefault() == "--startup";
         if (startup) args = [];
 
@@ -101,8 +125,6 @@ internal static class Program
             ps.AddOrUpdate(args[0]);
             return;
         }
-
-        if (!temporary) TryRegisterProtocolHandler();
 
         Directory.CreateDirectory(QuicPunch.QuicPunch.AppDataPath);
         FileStream instance;
@@ -126,11 +148,13 @@ internal static class Program
         Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
         if (startup && (!preferences.OnboardingCompleted || !preferences.StartWithSystem)) return;
+        if (managed && !preferences.ElevatedStartup) return;
+        if (!temporary) TryRegisterProtocolHandler();
 
         using var cts = new CancellationTokenSource();
         ConsoleCancelEventHandler cancelSession = (_, e) => { e.Cancel = true; cts.Cancel(); };
         if (temporary) Console.CancelKeyPress += cancelSession;
-        using var terminationRegistration = temporary && OperatingSystem.IsLinux()
+        using var terminationRegistration = (temporary || managed) && OperatingSystem.IsLinux()
             ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; cts.Cancel(); })
             : null;
         var qcc = new QuicPunch.QuicPunch(cts.Token, updateIpReputationOnlyWithWan: true)
@@ -202,7 +226,11 @@ internal static class Program
         webUi.Start();
         using var appPlatform = temporary ? null : new DesktopAppPlatform(qcc.NodeAppDataPath, cts);
         webUi.AppPlatform = appPlatform;
-        try { if (preferences.OnboardingCompleted && appPlatform?.StartupSupported == true) appPlatform.SetStartWithSystem(preferences.StartWithSystem); }
+        try
+        {
+            if (preferences.OnboardingCompleted && appPlatform?.StartupSupported == true)
+                DesktopAppPlatform.SynchronizeStartup(preferences.StartWithSystem, preferences.ElevatedStartup);
+        }
         catch (Exception ex) { WebUiServer.LogEvent("No se pudo aplicar el inicio automático: " + ex.Message); }
         File.WriteAllText(instanceUrl, webUi.Url);
         updater?.Start(cts.Token);
@@ -215,7 +243,7 @@ internal static class Program
         {
             appPlatform?.SetWindowOpener(route => DesktopWindowManager.OpenBrowser(
                 route == null ? webUi.Url : new Uri(new Uri(webUi.Url), route).AbsoluteUri));
-            DesktopWindowManager.OpenBrowser(webUi.Url);
+            if (!startup || !preferences.RunInBackground) DesktopWindowManager.OpenBrowser(webUi.Url);
         }
         else
             DesktopWindowManager.ShowWindow(webUi.Url, qcc.NodeAppDataPath, cts, watchWeb,
@@ -225,6 +253,7 @@ internal static class Program
 
         if (preferences.OnboardingCompleted) _ = webUi.RestoreTorAsync();
 
+#if DEBUG
         if (preferences.OnboardingCompleted)
         {
             string myToken = qcc.GetToken();
@@ -246,7 +275,7 @@ internal static class Program
         {
             try
             {
-                if (!qcc.IsStarted)
+                if (!qcc.IsStarted || Console.IsInputRedirected)
                 {
                     await Task.Delay(1000, cts.Token).ConfigureAwait(false);
                     continue;
@@ -259,12 +288,6 @@ internal static class Program
                 if (qcc.AvailablePeers.Count > trustedPeers.Length)
                     Console.WriteLine($"{qcc.AvailablePeers.Count - trustedPeers.Length} untrusted peer(s) await review in the dashboard.");
                 Console.WriteLine("R: Refresh");
-
-                if (Console.IsInputRedirected)
-                {
-                    await Task.Delay(1000, cts.Token).ConfigureAwait(false);
-                    continue;
-                }
 
                 while (!cts.Token.IsCancellationRequested && !Console.KeyAvailable)
                 {
@@ -313,6 +336,10 @@ internal static class Program
             }
         }
 
+#else
+        try { await Task.Delay(Timeout.Infinite, cts.Token); }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+#endif
         try { webUi.Stop(); } catch { }
         try { if (vpnController != null) await vpnController.DisposeAsync(); } catch { }
         try { await qcc.DisposeAsync(); } catch { }

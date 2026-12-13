@@ -46,7 +46,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
     }
     public bool StartupSupported => true;
     public bool SupportsBatteryUsageSettings => true;
-    public string Description => "Inicio después de reiniciar y desbloquear. Segundo plano mantiene una notificación de servicio. Android puede limitar la batería; el micrófono requiere abrir la app. Los canales del sistema también pueden silenciarse en Ajustes de Android.";
+    public string Description => "Para recibir llamadas tras reiniciar, activa ambas opciones y permite las notificaciones. QuicNet se conecta tras desbloquear el móvil. Abre la app para usar el micrófono. Si los avisos se retrasan, revisa las restricciones de batería.";
     internal static AppPreferences Preferences(Context context) => new AppPreferencesStore(Path.Combine(context.FilesDir!.AbsolutePath, "ui-settings.json")).Snapshot();
     public void SetStartWithSystem(bool enabled) { /* The boot receiver reads the saved preference before starting. */ }
     private NotificationManager Manager => (NotificationManager)context.GetSystemService(Context.NotificationService)!;

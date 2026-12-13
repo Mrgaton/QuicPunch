@@ -41,6 +41,7 @@
 <section class="behavior-card"><div class="behavior-card-head"><h3>Siempre disponible</h3><p>Cómo se inicia y se cierra QuicNet.</p></div>
 <div class="settings-options">
 <label class="check-line"><input id="startWithSystem" type="checkbox" role="switch"><span><strong>Iniciar con el sistema</strong><small>Listo cuando enciendas tu equipo.</small></span></label>
+<div id="elevatedStartupOption" hidden><label class="check-line"><input id="elevatedStartup" type="checkbox" role="switch" aria-describedby="elevatedStartupHelp"><span><strong>Iniciar con permisos adicionales</strong><small id="elevatedStartupHelp"></small></span></label></div>
 <label class="check-line"><input id="runInBackground" type="checkbox" role="switch"><span><strong>Continuar en segundo plano</strong><small>Mantén tus conexiones al cerrar la ventana.</small></span></label>
 </div><p id="appPlatformHelp" class="inline-help behavior-platform-help"></p><div class="behavior-card-foot">
 <button class="btn ghost sm" type="button" id="openBatterySettings" hidden>Batería en Android</button>
@@ -458,19 +459,22 @@
   </div>
 </details>
 </div>
-<div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><details class="section settings-disclosure" id="networkDiagnostics"><summary><span><strong>Diagnóstico de red</strong><small>Rendimiento, direcciones públicas y registro de eventos</small></span></summary><div class="disclosure-body">      <!-- ADVANCED TELEMETRY & DIAGNOSTICS SECTION (Progressive Disclosure) -->
+<div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><details class="section settings-disclosure" id="networkDiagnostics"><summary><span><strong>Diagnóstico de red</strong></span></summary><div class="disclosure-body">
       <section class="section network-diagnostics-panel">
-        <div class="subtabs-bar diagnostics-tabs">
-          <button class="subtab-btn active" data-group="diagtabs" data-subtab="quicTelemetrySection">Rendimiento QUIC</button>
-          <button class="subtab-btn" data-group="diagtabs" data-subtab="tab-stun-mapping">Mapeos STUN / NAT</button>
-          <button class="subtab-btn" data-group="diagtabs" data-subtab="tab-activity-logs">Registro de eventos</button>
+        <div class="subtabs-bar diagnostics-tabs" role="group" aria-label="Vistas de diagnóstico">
+          <button type="button" class="subtab-btn active" data-group="diagtabs" data-subtab="quicTelemetrySection" aria-controls="quicTelemetrySection" aria-pressed="true" aria-label="Rendimiento QUIC">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Rendimiento<span class="diag-long"> QUIC</span></span></button>
+          <button type="button" class="subtab-btn" data-group="diagtabs" data-subtab="tab-stun-mapping" aria-controls="tab-stun-mapping" aria-pressed="false" aria-label="Mapeos STUN / NAT">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span><span class="diag-long">Mapeos </span>STUN<span class="diag-long"> / NAT</span></span></button>
+          <button type="button" class="subtab-btn" data-group="diagtabs" data-subtab="tab-activity-logs" aria-controls="tab-activity-logs" aria-pressed="false" aria-label="Registro de eventos">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></svg><span>Registro<span class="diag-long"> de eventos</span></span></button>
         </div>
 
         <!-- Tab 1: QUIC Telemetry -->
         <div id="quicTelemetrySection" data-group-target="diagtabs">
           <section class="diagnostics-sessions" aria-labelledby="quicSessionsTitle">
             <header class="diagnostics-heading">
-              <h2 id="quicSessionsTitle">Conexiones QUIC por contacto</h2>
+              <h2 id="quicSessionsTitle">Conexiones por contacto</h2>
               <span class="badge" id="quicTelemetryStatusBadge"><span class="status-dot"></span>0 conexiones activas</span>
             </header>
             <p class="diagnostics-empty" id="quicSessionsEmpty">Las métricas aparecerán cuando haya una conexión QUIC activa.</p>
@@ -518,7 +522,7 @@
             </template>
           </section>
           <div class="telemetry-chart-toolbar">
-            <div><h2>Rendimiento en el tiempo</h2><small>Historial de esta pestaña · se reinicia al recargar</small></div>
+            <div><h2>Rendimiento en el tiempo</h2><small>Las gráficas se reinician al recargar.</small></div>
             <div class="telemetry-chart-filters">
               <label class="field" for="telemetryConnection">Conexión<select id="telemetryConnection" class="select"><option value="">Todas las conexiones</option></select></label>
               <label class="field" for="telemetryRange">Periodo<select id="telemetryRange" class="select"><option value="1">Último minuto</option><option value="5" selected>Últimos 5 minutos</option><option value="10">Últimos 10 minutos</option></select></label>
@@ -527,7 +531,7 @@
               <span id="telemetryReadingTime">Última muestra</span>
               <button class="btn sm" id="telemetryLive" type="button" disabled>Volver al directo</button>
             </div>
-            <p class="net-chart-note">Toca una gráfica para comparar las señales en la misma muestra. Se actualizan aproximadamente cada 2,5 s.</p>
+            <p class="net-chart-note">Selecciona un punto o usa las flechas para comparar las seis gráficas.</p>
           </div>
           <div class="section-body">
             <div class="telemetry-kpi-grid">
@@ -578,7 +582,7 @@
         <div id="tab-stun-mapping" data-group-target="diagtabs" class="hidden">
           <div class="diagnostics-stun">
             <div class="diagnostics-heading">
-              <h2 id="stunMappingsTitle">Mapeos STUN exactos</h2>
+              <div><h2 id="stunMappingsTitle">Mapeos STUN</h2><p id="stunOverview" class="diag-caption">Esperando respuestas…</p></div>
               <button type="button" class="btn sm" id="openStunModalBtn" aria-haspopup="dialog" aria-controls="stunModal" disabled>Ver respuestas STUN</button>
             </div>
             <ul id="stunMappings" class="stun-values stun-endpoints" aria-labelledby="stunMappingsTitle" role="list">
@@ -590,7 +594,7 @@
             </dl>
             <div class="stun-addresses">
               <section aria-labelledby="stunPublicTitle">
-                <h3 id="stunPublicTitle">Direcciones IP públicas</h3>
+                <h3 id="stunPublicTitle">Direcciones del nodo</h3>
                 <ul id="stunAddresses" class="stun-values" role="list"><li class="diagnostics-empty">Descubriendo…</li></ul>
               </section>
               <section aria-labelledby="stunLocalTitle">
@@ -604,11 +608,42 @@
         <!-- Tab 3: Recent Activity Logs -->
         <div id="tab-activity-logs" data-group-target="diagtabs" class="hidden">
           <div class="diagnostics-logs">
-            <div class="diagnostics-heading">
-              <h2>Registro de eventos</h2>
-              <button class="btn sm ghost" id="clearLogsBtn">Limpiar vista de registros</button>
+            <div class="log-toolbar">
+              <div class="log-source" role="group" aria-label="Origen de los eventos">
+                <button type="button" id="logLive" aria-pressed="true">En directo</button>
+                <button type="button" id="logHistory" aria-pressed="false">Historial</button>
+              </div>
+              <label class="log-search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                <input class="input" type="search" id="logSearch" aria-label="Buscar por mensaje, ID, hora o dirección" placeholder="Buscar por mensaje, ID, hora o IP" maxlength="160" spellcheck="false" autocomplete="off">
+              </label>
+              <select id="logCategory" aria-label="Categoría de eventos" class="select">
+                <option value="">Todas las categorías</option><option value="discovery">Descubrimiento</option>
+                <option value="network">Conexiones</option><option value="stun">STUN / NAT</option><option value="tor">Tor</option>
+                <option value="apps">Aplicaciones</option><option value="web">Interfaz web</option><option value="system">Sistema y otros</option>
+              </select>
             </div>
-            <div class="log-list" id="logs"></div>
+            <div id="logArchive" hidden>
+              <select id="logFile" class="select" aria-label="Fecha y parte del registro"></select>
+              <button type="button" id="logRefresh" class="btn sm">Actualizar</button>
+              <span class="diag-caption">Archivos locales de transporte. Algunos avisos solo aparecen en directo.</span>
+            </div>
+            <div class="log-controls">
+              <div class="log-levels" role="group" aria-label="Nivel de los eventos">
+                <button type="button" data-level="" aria-pressed="true">Todos</button>
+                <button type="button" data-level="error" aria-pressed="false">Errores</button>
+                <button type="button" data-level="warn" aria-pressed="false">Avisos</button>
+                <button type="button" data-level="info" aria-pressed="false">Información</button>
+              </div>
+              <button type="button" class="btn sm ghost" id="logReset" hidden>Quitar filtros</button>
+              <div class="log-actions">
+                <button type="button" class="btn sm" id="logPause">Pausar</button>
+                <button type="button" class="btn sm ghost" id="clearLogsBtn">Limpiar vista</button>
+              </div>
+            </div>
+            <div class="log-meta"><span id="logCount" role="status"></span><button type="button" class="btn sm ghost" id="logRestore" hidden>Restaurar vista</button></div>
+            <div class="log-list" id="logs" tabindex="0" role="region" aria-label="Registro de eventos"></div>
+            <div class="log-pages" hidden><button type="button" class="btn sm" id="logOlder">Anteriores</button><button type="button" class="btn sm" id="logNewer">Más recientes</button></div>
           </div>
         </div>
       </section>

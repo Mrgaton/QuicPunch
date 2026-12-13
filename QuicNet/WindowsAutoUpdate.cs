@@ -185,6 +185,12 @@ internal static class WindowsAutoUpdate
         }
     }
 
+    internal static string EscapeDesktopExecutable(string executable)
+    {
+        if (executable.Any(char.IsControl)) throw new InvalidDataException("La ruta del ejecutable contiene caracteres de control.");
+        return executable.Replace("\\", "\\\\\\\\").Replace("\"", "\\\\\"").Replace("`", "\\\\`").Replace("$", "\\\\$").Replace("%", "%%");
+    }
+
     private static void WriteUserLauncher(string executable, bool browser)
     {
         string directory = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(executable)))!, "applications");
@@ -193,7 +199,7 @@ internal static class WindowsAutoUpdate
         string temporary = desktop + "." + Guid.NewGuid().ToString("N");
         try
         {
-            string escaped = executable.Replace("\\", "\\\\\\\\").Replace("\"", "\\\\\"").Replace("`", "\\\\`").Replace("$", "\\\\$").Replace("%", "%%");
+            string escaped = EscapeDesktopExecutable(executable);
             File.WriteAllText(temporary, $"[Desktop Entry]\nType=Application\nName=QuicNet\nExec=\"{escaped}\"{(browser ? " --browser" : "")}\nTerminal=false\nCategories=Network;\n");
             File.Move(temporary, desktop, overwrite: true);
         }

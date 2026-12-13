@@ -18,6 +18,7 @@
   <script defer src="/presence.js"></script>
   <script defer src="/identity.js"></script>
   <script defer src="/network-telemetry.js"></script>
+  <script defer src="/diagnostic-events.js"></script>
   <script defer src="/dashboard.js"></script>
   <script defer src="/tor-discovery-warning.js"></script>
   <script defer src="/chat-markdown.js"></script>
@@ -359,6 +360,11 @@
             <div class="audio-device-feedback">
               <p class="inline-help" id="voiceAudioStatus" role="status">El micrófono se abrirá al llamar o al iniciar una prueba.</p>
             </div>
+            <button id="virtualDeviceOpen" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-camera"></use></svg>
+              <span>Cámara y micrófono virtuales<small>Usa los de otro dispositivo en este PC sin iniciar una llamada.</small></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
         </section>
         <section class="studio-section outgoing-tone" aria-labelledby="outgoingToneHeading">
           <h3 id="outgoingToneHeading">Tono de llamada saliente</h3>

@@ -23,6 +23,13 @@ public interface IAppPlatform
     bool StartupSupported { get; }
     string Description { get; }
     void SetStartWithSystem(bool enabled);
+    string? ElevatedStartupHelp => null;
+    Task ChangeStartupAsync(bool enabled, bool elevated, bool wasElevated)
+    {
+        if (elevated || wasElevated) throw new InvalidDataException("Este sistema no admite el inicio con permisos adicionales.");
+        SetStartWithSystem(enabled);
+        return Task.CompletedTask;
+    }
     Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct);
     Task PlayRingtoneAsync(int volume, CancellationToken ct);
     Task PlayOutgoingCallToneAsync(CancellationToken ct) => Task.CompletedTask;
