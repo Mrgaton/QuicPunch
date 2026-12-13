@@ -1,14 +1,22 @@
 <div id="view-virtual-disk" class="spa-view hidden">
   <main class="workspace disk-workspace">
     <header class="page-head compact-head disk-heading">
-      <div><h1>Disco virtual</h1><p>Comparte archivos con tus contactos y accede a sus carpetas.</p></div>
-      <button class="btn primary" id="diskShareToggle" type="button" aria-expanded="false" aria-controls="diskQuickPanel">
+      <h1>Disco virtual</h1>
+      <div class="disk-controls">
+        <button class="btn primary" id="diskExplore" type="button" hidden><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-folder"/></svg><span>Compartir carpeta</span></button>
+        <button class="btn primary" id="diskPickFolder" type="button" hidden>Compartir carpeta</button>
+      <button class="btn" id="diskShareToggle" type="button" aria-expanded="false" aria-controls="diskQuickPanel">
         <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#disk-icon-share"/></svg>
-        <span id="diskShareToggleLabel">Compartir archivos</span>
+        <span id="diskShareToggleLabel">Enviar o recibir</span>
       </button>
+      </div>
     </header>
     <svg class="hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
       <symbol id="disk-icon-share" viewBox="0 0 24 24"><path d="M12 16V3m-4 4 4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></symbol>
+      <symbol id="disk-icon-folder" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/></symbol>
+      <symbol id="disk-icon-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6M8 13h8m-8 4h5"/></symbol>
+      <symbol id="disk-icon-drive" viewBox="0 0 24 24"><path d="M2 14l3-9h14l3 9M4 13h16a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM16 16.5h2"/></symbol>
+      <symbol id="disk-icon-down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
     </svg>
     <section class="section disk-quick" id="diskQuickPanel" aria-labelledby="diskQuickTitle" hidden><div class="section-head"><h2 id="diskQuickTitle">Compartir con un contacto</h2></div><div class="section-body">
       <div class="disk-controls disk-quick-controls">
@@ -16,7 +24,7 @@
         <div class="field"><label for="diskExchangeExpiry">Duración</label><select class="select" id="diskExchangeExpiry"><option value="1">1 hora</option><option value="24" selected>24 horas</option><option value="168">7 días</option><option value="0">Hasta revocar</option></select></div>
         <button class="btn accent" id="diskSend" type="button">Compartir archivos</button>
         <button class="btn" id="diskReceive" type="button">Activar recepción</button>
-        <button class="btn" id="diskPickFolder" type="button" hidden>Compartir carpeta de Android</button>
+
         <input type="file" id="diskSendFiles" multiple hidden>
       </div>
       <p id="diskRecipientHelp" class="muted space-top" role="status"></p>
@@ -26,20 +34,30 @@
       </div>
       <details class="disk-sharing-help"><summary>Cómo funciona el envío y la recepción</summary><p class="muted">Los archivos que envías van a una carpeta de solo lectura para el contacto. En tu bandeja, el contacto puede depositar archivos nuevos. Solo tú puedes consultar su contenido desde este acceso. Puedes cambiar la duración o revocar el acceso después.</p></details>
     </div></section>
-    <section class="section disk-source"><div class="section-body disk-controls">
-      <div class="field"><label for="diskDevice">Equipo</label><select class="select" id="diskDevice"><option value="">Este dispositivo</option></select></div>
-      <button class="btn" id="diskConnect" type="button" hidden>Conectar</button>
+    <div class="disk-source">
+      <div class="disk-tabs" role="group" aria-label="Origen de las carpetas">
+        <button type="button" id="diskOutgoing" aria-pressed="true"><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-share"/></svg>Comparto</button>
+        <button type="button" id="diskIncoming" aria-pressed="false"><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-down"/></svg>Compartido conmigo</button>
+      </div>
       <button class="btn icon-btn" id="diskRefresh" type="button" aria-label="Actualizar recursos" title="Actualizar recursos"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-retry"/></svg></button>
-      <p id="diskStatus" role="status" aria-live="polite">Selecciona un equipo para ver sus carpetas compartidas.</p>
-    </div></section>
+    </div>
+    <p id="diskStatus" role="status" aria-live="polite"></p>
+    <details class="disk-units" id="diskUnits" hidden>
+      <summary><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-drive"/></svg><span id="diskUnitsTitle">Mis unidades</span></summary>
+      <div id="diskUnitList"></div>
+    </details>
     <div class="disk-layout">
       <section class="section disk-library" aria-labelledby="diskSharesTitle">
-        <div class="section-head"><h2 id="diskSharesTitle">Recursos compartidos</h2></div>
+        <div class="section-head"><h2 id="diskSharesTitle">Mis accesos</h2></div>
         <div class="section-body">
+          <div id="diskPeerPanel" hidden>
+            <div class="field"><label for="diskDevice">Añadir conexión</label><select class="select" id="diskDevice"><option value="">Elige un contacto</option></select></div>
+            <button class="btn" id="diskConnect" type="button" hidden>Conectar</button>
+          </div>
           <div id="diskOrganize">
             <div class="disk-switch" role="group" aria-label="Organizar accesos">
-              <button class="btn sm" id="diskByResource" type="button" aria-pressed="true">Recursos</button>
-              <button class="btn sm" id="diskByPerson" type="button" aria-pressed="false">Personas</button>
+              <button class="btn sm" id="diskByResource" type="button" aria-pressed="true">Por carpeta</button>
+              <button class="btn sm" id="diskByPerson" type="button" aria-pressed="false">Por contacto</button>
             </div>
             <div class="field" id="diskPersonFilterField" hidden><label for="diskPersonFilter">Ver accesos de</label><select class="select" id="diskPersonFilter"></select></div>
             <div class="disk-automatic" id="diskAutomaticPanel" hidden>
@@ -50,20 +68,26 @@
           <div id="diskShares"></div>
         </div>
       </section>
-      <section class="section disk-browser" aria-labelledby="diskFilesTitle"><div class="section-head"><div><h2 id="diskFilesTitle" tabindex="-1">Archivos</h2><p id="diskFilesLocation" hidden></p></div></div><div class="section-body">
+      <section class="section disk-browser" aria-labelledby="diskFilesTitle">
+        <button class="btn sm" type="button" id="diskBackToList" hidden>
+          <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+          Todas las carpetas
+        </button>
+        <div class="section-head"><div><h2 id="diskFilesTitle" tabindex="-1">Archivos</h2><p id="diskFilesLocation" hidden></p></div></div><div class="section-body">
+        <div id="diskActions" class="disk-controls"></div>
+        <div id="diskMountOptions" hidden>
+          <label class="check-line" id="diskAutoLabel"><input type="checkbox" id="diskAutoMount" aria-describedby="diskAutoHelp"><span>Montar al iniciar QuicNet</span></label>
+          <p class="muted" id="diskAutoHelp"></p>
+        </div>
+        <section id="diskMountPanel" hidden>
+          <p id="diskMountStatus" role="status"></p>
+          <label for="diskMountPath">Dirección privada de WebDAV</label><input class="input mono" id="diskMountPath" readonly>
+          <p class="muted">Solo funciona en este equipo mientras QuicNet está abierto. No compartas esta dirección.</p>
+        </section>
         <div class="disk-controls disk-folder-actions">
           <button class="btn" id="diskUp" type="button" hidden>Subir un nivel</button>
-          <button class="btn" id="diskGrantJump" type="button" aria-controls="diskGrantPanel" hidden>Compartir esta ubicación</button>
         </div>
         <form id="diskPathForm" class="disk-controls space-top" hidden><div class="field disk-grow"><label for="diskPath">Ubicación</label><input class="input mono" id="diskPath" autocomplete="off" placeholder="Raíz de la carpeta" disabled></div><button class="btn" id="diskGo" type="submit" disabled>Ir</button></form>
-        <div class="disk-file-area">
-          <div id="diskFiles" class="disk-files" role="region" aria-label="Archivos y carpetas"></div>
-          <div class="disk-file-empty">
-            <p class="disk-empty-state disk-empty-folder"><strong>Selecciona una carpeta</strong><span>Elige un recurso compartido para ver sus archivos.</span></p>
-            <button class="btn" id="diskExplore" type="button" hidden>Explorar equipo</button>
-          </div>
-        </div>
-        <button class="btn" id="diskMore" type="button" hidden>Ver más</button>
         <section class="disk-grant" id="diskGrantPanel" hidden aria-labelledby="diskGrantTitle">
           <h3 id="diskGrantTitle" tabindex="-1">Compartir esta ubicación</h3>
           <p class="muted" id="diskGrantScope"></p>
@@ -76,6 +100,16 @@
           </form>
           <p class="muted" id="diskGrantRemoteHelp" hidden>El acceso se concede a tu identidad. El propietario puede revocarlo.</p>
         </section>
+        <div class="disk-file-area">
+          <div id="diskFiles" class="disk-files" role="region" aria-label="Archivos y carpetas"></div>
+          <div class="disk-file-empty">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#disk-icon-folder"/></svg>
+            <p class="disk-empty-state"><strong id="diskEmptyTitle">Comparte una carpeta</strong><span id="diskEmptyHint">Elige una ubicación y decide quién puede abrir o modificar sus archivos.</span></p>
+            <button class="btn" id="diskStart" type="button">Elegir carpeta</button>
+          </div>
+        </div>
+        <button class="btn" id="diskMore" type="button" hidden>Ver más</button>
+
         <div class="disk-controls space-top"><button type="button" class="btn accent" id="diskUploadLabel" hidden>Enviar archivos</button><input type="file" id="diskUpload" multiple hidden><button type="button" class="btn" id="diskFolderUploadLabel" hidden>Enviar carpeta</button><input type="file" id="diskFolderUpload" webkitdirectory multiple hidden><button class="btn" id="diskMkdir" type="button" hidden>Nueva carpeta</button></div>
         <p class="muted" id="diskDropHint">También puedes arrastrar archivos a esta vista.</p>
         <p id="diskTransfer" role="status" aria-live="polite"></p><progress id="diskProgress" max="1" value="0" hidden aria-label="Progreso de transferencia"></progress>
@@ -84,12 +118,7 @@
       </div></section>
     </div>
     <details class="section disk-activity"><summary class="section-head"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Actividad de este dispositivo<svg class="icon ui-icon disk-activity-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-chevron"/></svg></summary><div class="section-body"><button class="btn" id="diskAuditRefresh" type="button">Ver actividad reciente</button><div id="diskAudit"></div></div></details>
-    <section class="section space-top" id="diskMountPanel" hidden><div class="section-head"><h2>Unidad de red local</h2></div><div class="section-body">
-      <p id="diskMountStatus" role="status"></p>
-      <label for="diskMountPath">Dirección de la unidad</label><input class="input mono" id="diskMountPath" readonly>
-      <p class="muted">Esta dirección privada solo funciona en este dispositivo mientras QuicNet esté abierto. En Windows se necesita el servicio WebClient. Si una aplicación no puede guardar en la unidad, puedes subir el archivo desde esta vista.</p>
-      <button class="btn" id="diskUnmount" type="button">Desconectar acceso local</button>
-    </div></section>
+
   </main>
   <dialog id="diskAccessDialog" aria-labelledby="diskAccessTitle">
     <form id="diskAccessForm">

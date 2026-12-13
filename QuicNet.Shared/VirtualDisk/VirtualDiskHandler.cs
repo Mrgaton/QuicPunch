@@ -14,6 +14,9 @@ public sealed class VirtualDiskHandler(VirtualDiskService service) : QuicPunch.Q
     public IReadOnlyCollection<Guid> ConnectedPeers => _sessions.Keys.ToArray();
     private const int MaxFrameBytes = 512 * 1024;
     private readonly ConcurrentDictionary<Guid, Session> _sessions = new();
+    internal string? ConnectedCertificate(Guid peer) =>
+        _sessions.TryGetValue(peer, out var session) && session.Peer.TryGetCertificateHash(out var hash)
+            ? Convert.ToBase64String(hash) : null;
     private sealed class Session(PeerInfo peer, Stream stream)
     {
         public readonly PeerInfo Peer = peer;
@@ -72,7 +75,7 @@ public sealed class VirtualDiskHandler(VirtualDiskService service) : QuicPunch.Q
         {
             // The actor comes exclusively from the authenticated transport, never the message.
             DiskReply reply = session.Peer.TryGetCertificateHash(out var hash)
-                ? await Task.Run(() => service.Execute(Convert.ToBase64String(hash), message.Request!), ct).ConfigureAwait(false)
+                ? await Task.Run(() => service.Execute(Convert.ToBase64String(hash), message.Request!, ct), ct).ConfigureAwait(false)
                 : new(false, "Identidad no autenticada.", "Denied");
             await SendAsync(session, new(message.Id, true, Reply: reply), ct).ConfigureAwait(false);
         }

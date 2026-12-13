@@ -10,10 +10,16 @@ public interface IVirtualDiskDocuments
     string ValidateRoot(string root, bool writable);
     string GetName(string root);
     DiskEntry[] GetRoots();
+    // Stat returns a negative length when the provider cannot distinguish unknown from empty.
     DiskEntry? Stat(string root, string path);
     DiskReply List(string root, string path, int skip);
     // Return a stable, seekable snapshot; dispose removes any private staging file.
     Stream OpenRead(string root, string path);
+    Stream OpenRead(string root, string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return OpenRead(root, path);
+    }
     void CreateDirectory(string root, string path);
     void Delete(string root, string path);
     // Publish a verified local staging file. Never silently overwrite an existing document.

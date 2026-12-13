@@ -84,7 +84,7 @@ internal sealed class AndroidDiskDocuments(Context context) : IVirtualDiskDocume
         return cursor?.MoveToFirst() == true ? FromCursor(cursor, uri) : null;
     });
     private static Document FromCursor(Android.Database.ICursor c, AUri uri) => new(uri,
-        c.GetString(1) ?? "archivo", c.GetString(2) == DirectoryMime, c.IsNull(3) ? 0 : c.GetLong(3),
+        c.GetString(1) ?? "archivo", c.GetString(2) == DirectoryMime, c.IsNull(3) ? -1 : c.GetLong(3),
         c.IsNull(4) ? null : DateTimeOffset.FromUnixTimeMilliseconds(c.GetLong(4)).UtcDateTime);
     private IEnumerable<Document> Children(string root, Document parent)
     {
@@ -133,26 +133,68 @@ internal sealed class AndroidDiskDocuments(Context context) : IVirtualDiskDocume
             int cost = 200 + 6 * (item.Name.Length + relative.Length);
             if (entries.Count > 0 && (entries.Count == 200 || budget + cost > 240 * 1024)) return new(true, Entries: entries.ToArray(), More: true);
             budget += cost;
-            entries.Add(new(item.Name, relative, item.Directory, item.Length, item.Modified));
+            entries.Add(new(item.Name, relative, item.Directory, Math.Max(0, item.Length), item.Modified));
         }
         return new(true, Entries: entries.ToArray());
     }
-    public Stream OpenRead(string root, string path) => Guard<Stream>(() =>
+    private sealed class Snapshot(string path) : FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite,
+        FileShare.None, 131072, FileOptions.DeleteOnClose)
     {
+        // All open SAF snapshots together may use at most the single-file limit.
+        private static long _total;
+        private long _reserved;
+        internal void Reserve(long length)
+        {
+            long delta = length - _reserved;
+            if (delta <= 0) return;
+            if (Interlocked.Add(ref _total, delta) > VirtualDiskService.MaxFileBytes)
+            {
+                Interlocked.Add(ref _total, -delta);
+                throw new IOException("No hay cuota para otra copia temporal. Cierra otros archivos e inténtalo de nuevo.");
+            }
+            _reserved = length;
+        }
+
+        private void Release() => Interlocked.Add(ref _total, -Interlocked.Exchange(ref _reserved, 0));
+        protected override void Dispose(bool disposing)
+        {
+            try { base.Dispose(disposing); }
+            finally { Release(); }
+        }
+        public override async ValueTask DisposeAsync()
+        {
+            try { await base.DisposeAsync().ConfigureAwait(false); }
+            finally { Release(); }
+        }
+    }
+
+    public Stream OpenRead(string root, string path) => OpenRead(root, path, CancellationToken.None);
+
+    public Stream OpenRead(string root, string path, CancellationToken token) => Guard<Stream>(() =>
+    {
+        token.ThrowIfCancellationRequested();
         var item = Resolve(root, path) ?? throw new FileNotFoundException();
         if (item.Directory) throw new IOException("Selecciona un archivo.");
         if (item.Length > VirtualDiskService.MaxFileBytes) throw new IOException("Archivo demasiado grande.");
-        using var input = Resolver.OpenInputStream(item.Uri) ?? throw new IOException("No se puede leer el archivo.");
-        string temp = Path.Combine(context.CacheDir!.AbsolutePath, "disk-read-" + Guid.NewGuid().ToString("N"));
-        var snapshot = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 131072, FileOptions.DeleteOnClose);
+        string cache = context.CacheDir!.AbsolutePath;
+        using var space = new Android.OS.StatFs(cache);
+        if (item.Length > space.AvailableBytes) throw new IOException("No hay espacio para preparar el archivo.");
+        var snapshot = new Snapshot(Path.Combine(cache, "disk-read-" + Guid.NewGuid().ToString("N")));
         try
         {
-            byte[] buffer = new byte[131072]; int read;
-            while ((read = input.Read(buffer)) != 0)
+            snapshot.Reserve(item.Length);
+            using var input = Resolver.OpenInputStream(item.Uri) ?? throw new IOException("No se puede leer el archivo.");
+            byte[] buffer = new byte[131072];
+            while (true)
             {
-                if (snapshot.Length + read > VirtualDiskService.MaxFileBytes) throw new IOException("Archivo demasiado grande.");
+                token.ThrowIfCancellationRequested();
+                int read = input.Read(buffer);
+                if (read == 0) break;
+                snapshot.Reserve(snapshot.Length + read);
                 snapshot.Write(buffer, 0, read);
             }
+            if (item.Length >= 0 && snapshot.Length != item.Length)
+                throw new IOException("El tamaño del documento ha cambiado durante la lectura.");
             snapshot.Position = 0; return snapshot;
         }
         catch { snapshot.Dispose(); throw; }
