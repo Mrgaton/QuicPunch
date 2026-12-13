@@ -1267,7 +1267,7 @@ function renderQuicTelemetry(s) {
 function updateQuicSession(row, item) {
   const t = item.telemetry || {};
   const measured = (value, unit) => value == null ? '—' : `${diagnosticNumber.format(value)}${unit}`;
-  const bytes = value => value == null ? '—' : QP.fmtBytes(value);
+  const bytes = value => value == null ? '—' : QP.fmtBytes(value).replace('.', ',');
   const transport = /^wan$/i.test(item.transportType) ? 'WAN' : item.transportType || '—';
   const ecn = t.ecnCapable ? 'Activo' : t.ecnEnabled ? 'Configurado' : 'Inactivo';
   const ecnEvents = t.sendEcnCongestionCount;
