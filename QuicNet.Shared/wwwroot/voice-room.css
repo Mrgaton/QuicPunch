@@ -14,7 +14,7 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
   --voice-inset:6px;
   --voice-edge:color-mix(in oklch, var(--text) 18%, transparent);
   position:relative; display:grid; flex:1 1 0; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:minmax(0,1fr) auto auto;
-  min-width:0; min-height:0; background:var(--surface);
+  min-width:0; min-height:0; background-color:var(--surface);
 }
 #view-voice .voice-room-media { grid-column:1; grid-row:1; display:flex; flex-direction:column; flex:1 1 0; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 #view-voice .voice-room-status { grid-area:status; display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; font-size:13px; font-weight:600; }
@@ -30,14 +30,20 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
 #view-voice .voice-call-action { grid-column:1; grid-row:2; display:flex; flex-wrap:wrap; justify-content:center; padding:12px 16px max(24px,env(safe-area-inset-bottom)); }
 #view-voice .has-session-controls .voice-call-action,#view-voice .voice-dock-invite:empty { display:none; }
 #view-voice .voice-start-call-btn { min-height:48px; padding:12px 22px; font-size:14px; }
-#voiceIdleCallAction { gap:10px; align-content:start; }
-#virtualDeviceOpen { min-height:48px; white-space:normal; }
+#voiceIdleCallAction { align-content:start; }
 #virtualDevicePicker, #virtualDeviceConsent { --dialog-width:460px; }
 #virtualDeviceForm { margin-top:18px; }
 #virtualDevicePeer { display:block; width:100%; margin:8px 0 16px; }
-.virtual-device-choice { display:flex; align-items:center; gap:14px; padding:14px 0; border-top:1px solid var(--line); font-weight:600; cursor:pointer; }
-.virtual-device-choice input { width:20px; height:20px; flex:none; accent-color:var(--accent); }
-.virtual-device-choice:has(:disabled) { cursor:default; color:var(--muted); }
+.virtual-device-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:12px 0; border-top:1px solid var(--line); }
+.virtual-device-choice { display:flex; flex:1 1 190px; min-width:0; align-items:center; gap:12px; min-height:44px; font-weight:600; cursor:pointer; }
+.virtual-device-choice input { width:20px; height:20px; margin:0; flex:none; accent-color:var(--accent); }
+.virtual-device-choice:has(:disabled) { cursor:default; }
+.virtual-device-row .virtual-install, #virtualDeviceRecheck { min-height:40px; padding:8px 12px; font-size:13px; color:var(--accent); }
+.virtual-device-row .virtual-install { margin-left:auto; }
+#virtualDevicePicker .virtual-install .voice-icon { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:var(--icon-stroke); stroke-linecap:round; stroke-linejoin:round; }
+.virtual-device-row .virtual-install[aria-busy=true] .voice-icon { display:none; }
+#virtualDeviceHelp[data-error=true] { color:var(--danger); }
+@media(max-width:380px) { .virtual-device-row .virtual-install { margin-left:32px; } }
 .virtual-device-choice small, #virtualDeviceHelp, #virtualDeviceDetail { display:block; margin-top:4px; color:var(--muted); font-size:13px; font-weight:400; line-height:1.45; }
 #virtualDeviceHelp:empty { display:none; }
 #virtualDeviceBar:not([hidden]) {
@@ -49,7 +55,7 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
 #virtualDeviceStop { min-height:44px; }
 #virtualDeviceState::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; background:var(--accent); }
 #virtualDeviceBar[data-sharing=true] #virtualDeviceState::before { background:var(--danger); }
-#view-voice .voice-dock-invite { grid-area:invite; justify-self:end; }
+#view-voice .voice-dock-invite { grid-area:invite; justify-self:end; align-self:start; }
 #view-voice .voice-dock-invite .voice-start-call-btn { min-height:44px; padding:8px 12px; }
 #view-voice .has-outgoing-calls:not(.in-call) .voice-call-action { padding:0; }
 
@@ -106,7 +112,7 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
 #view-voice .voice-person-menu > summary { display:grid; place-items:center; width:36px; height:36px; padding:0; list-style:none; cursor:pointer; color:var(--muted); border-radius:10px; }
 #view-voice .voice-person-menu > summary::-webkit-details-marker { display:none; }
 #view-voice .voice-person-menu > summary:hover,#view-voice .voice-person-menu[open] > summary { background:var(--surface-3); color:var(--text-strong); }
-#view-voice .voice-person-popover { position:absolute; top:42px; right:0; width:280px; max-width:calc(100vw - 24px); padding:8px; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; box-shadow:var(--shadow-lg); }
+#view-voice .voice-person-popover { position:absolute; top:42px; right:0; width:280px; max-width:calc(100vw - 24px); overflow:auto; overscroll-behavior:contain; padding:8px; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; box-shadow:var(--shadow-lg); }
 #view-voice .voice-person-heading { display:block; padding:10px 10px 4px; color:var(--text-strong); font-size:12px; overflow-wrap:anywhere; }
 #view-voice .voice-person-volume { display:block; padding:12px 10px 14px; }
 #view-voice .voice-volume-heading { display:flex; justify-content:space-between; gap:12px; margin-bottom:10px; font-size:12px; }

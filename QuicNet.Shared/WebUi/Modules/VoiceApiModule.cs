@@ -387,17 +387,35 @@ internal sealed class VoiceApiModule : IDisposable
     {
         var audio = _voiceHandler.AudioService;
 
-        if (path is "/api/voice/virtual-devices" or "/api/voice/virtual-devices/support")
+        if (path is "/api/voice/virtual-devices" or "/api/voice/virtual-devices/support" or "/api/voice/virtual-devices/install")
         {
             if (!req.IsLocal)
             {
                 await WebUiContext.WriteJsonAsync(resp, new VoiceApiModuleMessage21("Gestiona los dispositivos desde la aplicación local."), 403);
                 return true;
             }
+            if (path.EndsWith("/install", StringComparison.Ordinal))
+            {
+                if (req.HttpMethod != "POST") return false;
+                using var doc = await WebUiContext.ReadJsonAsync(req, path);
+                var json = doc.RootElement;
+                if (json.ValueKind != JsonValueKind.Object ||
+                    !json.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True ||
+                    !json.TryGetProperty("component", out var component) || component.ValueKind != JsonValueKind.String ||
+                    component.GetString() is not ("obs" or "ffmpeg" or "vbcable"))
+                    throw new InvalidDataException("Confirma el componente que quieres instalar.");
+                var result = await WindowsVirtualDeviceInstaller.InstallAsync(component.GetString()!,
+                    WebUiServer.Instance?.Lifetime ?? CancellationToken.None).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, result);
+                return true;
+            }
             if (path.EndsWith("/support", StringComparison.Ordinal))
             {
                 if (req.HttpMethod != "GET") return false;
-                await WebUiContext.WriteJsonAsync(resp, WindowsVirtualDevices.Support());
+                var support = WindowsVirtualDevices.Support();
+                if (WebUiServer.Instance?.IsTemporary == true)
+                    support = support with { cameraInstall = null, microphoneInstall = null };
+                await WebUiContext.WriteJsonAsync(resp, support);
                 return true;
             }
             var devices = _voiceHandler.VirtualDevices;

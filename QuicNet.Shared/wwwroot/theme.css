@@ -59,8 +59,8 @@ button[data-connection-mode=tor] {
   --connection-surface-image: linear-gradient(160deg, var(--wan-surface), var(--tor-surface));
 }
 
-/* Neutral work surfaces let messages and files lead. Connection accents remain inherited. */
-:where(.chat-workspace, body[data-page="virtual-disk"] #spaContainer, #chatNewDialog, .chat-dialog) {
+/* The disk workspace keeps neutral file surfaces and inherits connection accents. */
+:where(body[data-page="virtual-disk"] #spaContainer) {
   --bg: #14171c;
   --surface: #1b1f26;
   --surface-2: #252b34;

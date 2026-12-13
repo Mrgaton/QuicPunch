@@ -116,7 +116,7 @@ dialog.privacy-overlay { --dialog-width: 680px; --dialog-padding: 0px; }
 .router-ports-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .router-ports-actions :is(.btn, select) { min-height: 44px; white-space: normal; }
 .router-ports-actions select { width: auto; min-width: min(100%, 10rem); }
-.router-ports :is(select, button, h3):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.router-ports :is(button, h3):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .router-ports-note { color: var(--muted); font-size: 12px; line-height: 1.65; max-width: 70ch; }
 .router-ports-note:empty { display: none; }
 .router-ports-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 20px 28px; padding-top: 18px; margin-top: 18px; border-top: 1px solid var(--line); }

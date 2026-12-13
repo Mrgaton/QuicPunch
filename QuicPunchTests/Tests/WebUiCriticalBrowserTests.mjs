@@ -184,10 +184,14 @@ try {
  }
  if(run('menus')) {
   const page=await chatPage();
-  const result=await page.evaluate(()=>{
+  const result=await page.evaluate(async ()=>{
    const original={peerId:testPeers.a,msgId:'stable-menu',sender:'Tú',message:'Mensaje con menú',isMe:true,isConfirmed:false,time:'10:00',timestampMs:Date.now()};
    onRealtimeMessage(original);
-   const row=document.querySelector('[data-message-id="stable-menu"]'),menu=row.querySelector('.message-menu');menu.open=true;
+   const row=document.querySelector('[data-message-id="stable-menu"]'),menu=row.querySelector('.message-menu');
+   if(menu.querySelector('button')) throw new Error('Closed menus should not build actions before first use');
+   const opened=new Promise(resolve=>menu.addEventListener('toggle',resolve,{once:true}));
+   menu.open=true;
+   await opened;
    const copy=[...menu.querySelectorAll('button')].find(button=>button.textContent==='Copiar contenido');copy.focus();
    onRealtimeMessage({peerId:testPeers.a,msgId:'another-message',sender:'Ana',message:'Nuevo mensaje',isMe:false,isConfirmed:true,time:'10:01',timestampMs:Date.now()+1});
    const unchanged=row===document.querySelector('[data-message-id="stable-menu"]')&&menu.open&&document.activeElement===copy;

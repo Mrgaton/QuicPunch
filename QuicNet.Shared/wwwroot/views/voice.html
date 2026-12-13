@@ -18,17 +18,23 @@
         </div>
         <div class="voice-call-action" id="voiceIdleCallAction">
           <button id="voiceStartCallBtn" class="btn primary voice-start-call-btn" type="button" aria-expanded="false" aria-controls="voiceDrawer"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-phone"></use><path d="M18 2v6m-3-3h6"></path></svg><span>Llamar a alguien</span></button>
-          <button id="virtualDeviceOpen" class="btn" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-camera"></use></svg>Usar cámara o micrófono remoto</button>
         </div>
         <dialog class="confirmation-dialog" id="virtualDevicePicker" aria-labelledby="virtualDeviceTitle">
-          <h2 id="virtualDeviceTitle">Dispositivos virtuales</h2>
-          <p>Usa la cámara o el micrófono de otro dispositivo en las aplicaciones de este PC, sin iniciar una llamada.</p>
+          <h2 id="virtualDeviceTitle">Cámara y micrófono virtuales</h2>
+          <p>Elige qué quieres usar en las aplicaciones de este PC. Puedes pedir la cámara, el micrófono o ambos sin iniciar una llamada.</p>
           <form id="virtualDeviceForm">
             <label class="field" for="virtualDevicePeer">Dispositivo de origen</label>
             <select class="select" id="virtualDevicePeer" required></select>
-            <label class="virtual-device-choice"><input type="checkbox" id="virtualCamera" aria-describedby="virtualCameraDetail"><span>Cámara<small id="virtualCameraDetail"></small></span></label>
-            <label class="virtual-device-choice"><input type="checkbox" id="virtualMicrophone" aria-describedby="virtualMicrophoneDetail"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span></label>
+            <div class="virtual-device-row">
+              <label class="virtual-device-choice"><input type="checkbox" id="virtualCamera" aria-describedby="virtualCameraDetail"><span>Cámara<small id="virtualCameraDetail"></small></span></label>
+              <button type="button" class="btn virtual-install" id="virtualCameraInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
+            </div>
+            <div class="virtual-device-row">
+              <label class="virtual-device-choice"><input type="checkbox" id="virtualMicrophone" aria-describedby="virtualMicrophoneDetail"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span></label>
+              <button type="button" class="btn virtual-install" id="virtualMicrophoneInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
+            </div>
             <p id="virtualDeviceHelp" role="status"></p>
+            <button type="button" class="btn" id="virtualDeviceRecheck" hidden>Volver a detectar</button>
             <div class="dialog-actions">
               <button type="button" class="btn" id="virtualDeviceCancel">Cancelar</button>
               <button type="submit" class="btn primary" id="virtualDeviceRequest" disabled>Solicitar acceso</button>

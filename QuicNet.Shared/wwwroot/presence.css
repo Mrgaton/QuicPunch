@@ -102,7 +102,7 @@
 .user-presence-dialog #presenceSaveStatus { min-height:18px; font-size:10px; color:var(--muted); }
 .user-presence-dialog #presenceSaveStatus[data-state=saved] { color:#56caa0; }
 .user-presence-dialog #presenceSaveStatus[data-state=error] { color:#ed8293; font-size:12px; }
-.user-presence-dialog :is(button,select,summary):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.user-presence-dialog :is(button,summary):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .user-presence-dialog .presence-choice:focus-visible { outline-color:var(--choice-color); }
 @media(max-width:440px) { .presence-close { width:44px; height:44px; margin-top:-6px; margin-right:-6px; } .presence-select-wrap select { min-height:44px; font-size:16px; } .presence-select-wrap { max-width:none; } .presence-idle-title { flex-basis:165px; } .presence-state-guide > summary { min-height:44px; } }
 @media(max-width:350px) { .presence-choice-icon { flex-basis:30px; width:30px; height:30px; } .user-presence-dialog .presence-choice { gap:10px; padding:12px; } .user-presence-legend { grid-template-columns:1fr; } }

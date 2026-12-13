@@ -27,6 +27,13 @@ async function checkPalette(page, mode) {
   const samples = await sampleCssColors(page, [...Object.values(palette), ...selected, ...activeNav, body, sidebar]);
   const rgb = Object.fromEntries(Object.entries(palette).map(([name, color]) => [name, samples[color].channels]));
   assert.equal(themeColor, palette.bg);
+  for (const selector of ['.chat-workspace', '#chatNewDialog', '.chat-dialog']) {
+    const chat = await page.locator(selector).first().evaluate(node => {
+      const style = getComputedStyle(node);
+      return ['bg','surface','surface-2','text','accent-soft'].map(key => style.getPropertyValue('--'+key).trim());
+    });
+    assert.deepEqual(chat, [palette.bg,palette.surface,palette['surface-2'],palette.text,palette['accent-soft']], `${selector} follows ${mode}`);
+  }
   assert.deepEqual(samples[body].channels, rgb.bg);
   assertContrast(rgb['muted'], samples[sidebar].channels, `${mode} navigation`);
   for (const surface of ['bg', 'surface', 'surface-2', 'surface-3', 'accent-soft']) {
