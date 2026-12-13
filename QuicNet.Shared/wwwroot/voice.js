@@ -258,13 +258,33 @@
     }, 3000);
   }
 
+  function positionPeerMenu(menu) {
+    const panel = menu.querySelector('.voice-person-popover');
+    panel.style.transform = '';
+    panel.style.maxHeight = '';
+    if (getComputedStyle(panel).position === 'fixed') return;
+    // Keep the entire peer menu inside the media area, above the call controls.
+    const room = menu.closest('.is-tile-fullscreen, .voice-room-media')?.getBoundingClientRect();
+    if (!room?.height) return;
+    panel.style.maxHeight = Math.max(0, room.height - 16) + 'px';
+    const bounds = panel.getBoundingClientRect();
+    const dy = Math.min(0, room.bottom - 8 - bounds.bottom);
+    const left = dy < 0 ? menu.getBoundingClientRect().left - bounds.width - 6 : bounds.left;
+    const dx = Math.max(room.left + 8, Math.min(left, room.right - bounds.width - 8)) - bounds.left;
+    panel.style.transform = `translate(${dx}px,${dy}px)`;
+  }
+
   function initVoiceDrawer() {
     const toggle = document.getElementById('voiceStartCallBtn');
     const drawer = document.getElementById('voiceDrawer');
     const navigation = document.querySelector('.nav-wrap');
     const sizeNavigation = () => document.documentElement.style.setProperty('--voice-nav-height', window.matchMedia('(max-width:680px)').matches ? `${navigation?.getBoundingClientRect().height || 0}px` : '0px');
     if (navigation) new ResizeObserver(sizeNavigation).observe(navigation);
-    window.addEventListener('resize', sizeNavigation); sizeNavigation();
+    window.addEventListener('resize', () => {
+      sizeNavigation();
+      document.querySelectorAll('.voice-person-menu[open]').forEach(positionPeerMenu);
+    });
+    sizeNavigation();
     window.matchMedia('(max-width:760px)').addEventListener('change', syncVoiceDrawerOcclusion);
     toggle.addEventListener('click', () => setVoiceDrawer(drawer.hidden));
     document.getElementById('voiceDrawerClose').addEventListener('click', () => setVoiceDrawer(false));
@@ -1122,7 +1142,7 @@
       });
     }
     document.addEventListener('keydown', event => {
-      if (!fullscreenTile) return;
+      if (!fullscreenTile || document.querySelector('dialog[open]')) return;
       const remote = activeScreenStreams.get(fullscreenTile.dataset.streamPeerId)?.remoteInput;
       if (remote?.capturesKeyboard(event)) return;
       if (event.key === 'Escape') {
@@ -1854,6 +1874,8 @@
     const start = document.getElementById('voiceStartCallBtn');
     if (start) {
       const buttonLabel = calls.length ? 'Añadir persona' : 'Llamar a alguien';
+      start.setAttribute('aria-label', buttonLabel);
+      start.title = buttonLabel;
       const caption = start.querySelector('span');
       if (caption.textContent !== buttonLabel) caption.textContent = buttonLabel;
       if (!calls.length && callOperations.size && start.getAttribute('aria-expanded') === 'true') setVoiceDrawer(false);
@@ -1953,6 +1975,13 @@
         const outbound = action('mic', 'Silenciar mi voz para ella', toggleOutboundMute, true);
         const screen = action('screen', 'Permitir que vea mi vídeo', togglePeerScreenShare, true);
         const divider = QP.el('div', 'voice-menu-divider'); panel.append(divider);
+        const devices = action('camera', 'Usar su cámara o micrófono', peerId => {
+          summary.focus({preventScroll:true});
+          QP.openVirtualDevices(peerId);
+        });
+        devices.setAttribute('aria-haspopup', 'dialog');
+        devices.setAttribute('aria-controls', 'virtualDevicePicker');
+        devices.hidden = true;
         action('screen', 'Pedir que comparta pantalla', requestPeerScreenShare);
         action('screen', 'Solicitar control remoto', peerId => globalThis.QuicNetRemoteInput?.requestWithCapture(peerId));
         action('settings', 'Reproducción de vídeo', () => { summary.focus(); openScreenSettingsModal('video', true); });
@@ -1961,11 +1990,9 @@
         menu.append(summary, panel);
         menu.addEventListener('toggle', () => {
           if (!menu.open) return;
+          devices.hidden = document.getElementById('virtualDeviceOpen')?.hidden !== false;
           document.querySelectorAll('.voice-person-menu[open]').forEach(other => { if (other !== menu) other.open = false; });
-          panel.style.transform = '';
-          const bounds = panel.getBoundingClientRect();
-          const shift = Math.max(8 - bounds.left, 0) - Math.max(bounds.right - window.innerWidth + 8, 0);
-          if (shift) panel.style.transform = `translateX(${shift}px)`;
+          positionPeerMenu(menu);
         });
         const callActions = QP.el('div', 'voice-outgoing-actions');
         const retry = QP.el('button', 'btn primary', 'Volver a llamar'); retry.type = 'button';

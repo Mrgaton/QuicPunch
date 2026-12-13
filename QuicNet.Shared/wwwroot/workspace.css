@@ -29,6 +29,10 @@ h2 { font-weight: 600; letter-spacing: -.025em; }
 .speed-detail-metrics dd, .speed-history td, #notificationHistoryList time { font-variant-numeric: tabular-nums; }
 .ui-icon { fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+:is(select, [role="combobox"], [role="listbox"], [role="option"], .input, .textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .nav-wrap { background: color-mix(in srgb, var(--bg) 62%, var(--surface)); padding: 16px 10px 12px; border-color: var(--line); }
 .nav-wrap > .brand { min-height: 46px; padding: 0 8px; gap: 9px; font-size: 17px; line-height: 1.1; }
 .brand-mark { width: 30px; height: 30px; }
@@ -159,6 +163,7 @@ body[data-page=watch] .watch-workspace { max-width: none; }
 .chat-jump-latest { right: 64px; }
 body, .workspace-top > .topbar, .conversation-pane { background-image: var(--connection-bg-image, none); }
 .dm-pane, #view-voice .voice-stage { background-image: var(--connection-surface-image, none); }
+.dm-pane .dm-head, .chat-workspace .direct-messages { background-color: transparent; }
 body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
 @media(min-width:681px) {
   body:is(.nav-collapsed,.nav-peek) { --sidebar-width: 64px; }

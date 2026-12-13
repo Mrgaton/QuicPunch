@@ -54,7 +54,13 @@ try {
  assert.equal(await card.locator('.chat-audio-time').textContent(),'0:00 / 0:02');
  assert.equal(await card.locator('audio').evaluate(audio=>audio.duration===Infinity),true,'Test must exercise the custom finite range over an infinite native duration');
  await card.getByRole('button',{name:'Reproducir nota de voz',exact:true}).click();
- await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').currentTime>.15);
+ // The media clock advances between timeupdate events. Wait for the first
+ // progress update during playback before comparing the waveform.
+ await page.waitForFunction(()=>{
+   const card=document.querySelector('[data-message-id="legacy-webm"]');
+   const audio=card.querySelector('audio');
+   return audio.currentTime>.15 && !audio.ended && Number(card.querySelector('.chat-audio-progress').value)>0;
+ },null,{timeout:3000});
  assert.notEqual(await clip(),initialClip,'Playback must reveal the played portion');
  assert.equal(Number(await card.locator('.chat-audio-progress').getAttribute('max')),total,'The progress endpoint grew during playback');
  await card.getByRole('button',{name:'Pausar nota de voz',exact:true}).click();
