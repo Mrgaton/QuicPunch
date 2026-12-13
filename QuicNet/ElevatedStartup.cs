@@ -1,0 +1,153 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Principal;
+using System.Text;
+using QuicNet.WebUi.Modules;
+
+namespace QuicNet;
+
+internal static partial class ElevatedStartup
+{
+    internal const string Configure = "--configure-startup";
+    internal const string Launch = "--managed-startup";
+    private const string Polkit = "/usr/bin/pkexec";
+    private const string Systemctl = "/usr/bin/systemctl";
+
+    [DllImport("libc")]
+    private static extern uint getuid();
+
+    private static string Account()
+    {
+        if (OperatingSystem.IsLinux()) return getuid().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var id = WindowsIdentity.GetCurrent();
+        return id.User?.Value ?? throw new InvalidOperationException("No se pudo identificar la cuenta de Windows.");
+    }
+
+    internal static string? Help => DesktopIntegration.IsDevelopmentBuild ? null
+        : OperatingSystem.IsWindows()
+        ? "Autoriza una tarea para iniciar todo QuicNet como administrador al entrar en tu cuenta. Requiere una cuenta administradora e instala una copia en Archivos de programa."
+        : OperatingSystem.IsLinux() && getuid() != 0 && File.Exists(Polkit) && File.Exists(Systemctl) && Directory.Exists("/run/systemd/system")
+        ? "Autoriza a systemd a iniciar QuicNet con tu cuenta y permisos de administración de red. Los discos conservan los permisos de tu sesión."
+        : null;
+
+    // The local API may only toggle this installation for the current account.
+    // No executable, account, task XML or unit definition comes from the web client.
+    internal static async Task RegisterAsync(bool enabled)
+    {
+        if (Help == null) throw new InvalidDataException("No se puede configurar el inicio con permisos adicionales en este equipo.");
+        string exe = Environment.ProcessPath!;
+        var start = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" }
+            : new ProcessStartInfo(Polkit) { UseShellExecute = false, ArgumentList = { "--disable-internal-agent", exe } };
+        start.ArgumentList.Add(Configure);
+        start.ArgumentList.Add(enabled ? "enable" : "disable");
+        start.ArgumentList.Add(Account());
+        try
+        {
+            using var child = Process.Start(start) ?? throw new IOException("No se pudo abrir la autorización del sistema.");
+            await child.WaitForExitAsync();
+            if (child.ExitCode == 3) throw new InvalidDataException("Autoriza el inicio con la misma cuenta administradora que usas en Windows.");
+            if (child.ExitCode is 126 or 127) throw new InvalidDataException("Linux no autorizó el cambio. Comprueba el agente de polkit.");
+            if (child.ExitCode != 0) throw new InvalidDataException("No se pudo actualizar el inicio. Comprueba los permisos y el servicio de inicio del sistema.");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            throw new InvalidDataException("Has cancelado la autorización. Se conserva el inicio anterior.");
+        }
+    }
+
+    // Run before native extraction, profile access or any normal desktop initialization.
+    internal static int ConfigureSystem(string[] args)
+    {
+        if (DesktopIntegration.IsDevelopmentBuild || args is not [Configure, "enable" or "disable", var account]
+            || !LanApiModule.IsRunningAsAdmin()) return 2;
+        try
+        {
+            bool enable = args[1] == "enable";
+            if (OperatingSystem.IsWindows())
+            {
+                if (Account() != account) return 3;
+                ConfigureWindows(account, enable);
+            }
+            else if (OperatingSystem.IsLinux() && getuid() == 0 && account == Environment.GetEnvironmentVariable("PKEXEC_UID")
+                && uint.TryParse(account, out uint uid) && uid != 0 && account == uid.ToString())
+                ConfigureLinux(uid, enable);
+            else return 2;
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+    }
+
+    private static void Run(string program, params string[] args)
+    {
+        var start = new ProcessStartInfo(program) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new IOException(program);
+        process.WaitForExit();
+        if (process.ExitCode != 0) throw new IOException($"{program} devolvió {process.ExitCode}.");
+    }
+
+    internal static string TaskXml(string sid, string exe) => $"""
+        <?xml version="1.0" encoding="UTF-16"?>
+        <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+          <Triggers><LogonTrigger><UserId>{sid}</UserId></LogonTrigger></Triggers>
+          <Principals><Principal id="User"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+          <Settings>
+            <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+            <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+            <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+            <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+          </Settings>
+          <Actions Context="User"><Exec><Command>{SecurityElement.Escape(exe)}</Command><Arguments>{Launch}</Arguments>
+            <WorkingDirectory>{SecurityElement.Escape(Path.GetDirectoryName(exe))}</WorkingDirectory></Exec></Actions>
+        </Task>
+        """;
+
+    private static string TaskDirectory(string sid) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "QuicNet-" + sid);
+
+    internal static string NormalWindowsExecutable(string current, string folder)
+    {
+        if (!string.Equals(current, Path.Combine(folder, "QuicNet.exe"), StringComparison.OrdinalIgnoreCase)) return current;
+        // The copy in Program Files cannot update itself once elevation is disabled.
+        string record = Path.Combine(folder, "original-path.txt");
+        if (!File.Exists(record)) return current;
+        string original = File.ReadAllText(record);
+        return Path.IsPathFullyQualified(original) && !original.Contains('"') &&
+            original.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(original) ? original : current;
+    }
+
+    internal static string NormalWindowsExecutable(string current) => NormalWindowsExecutable(current, TaskDirectory(Account()));
+
+    private static void ConfigureWindows(string sid, bool enable)
+    {
+        string scheduler = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
+        string name = "QuicNet-" + sid;
+        if (!enable)
+        {
+            Run(scheduler, "/Delete", "/TN", name, "/F");
+            return;
+        }
+        // Never point a highest-privilege task at an executable in Downloads or AppData.
+        string directory = TaskDirectory(sid);
+        var folder = Directory.CreateDirectory(directory);
+        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException(directory);
+        string target = Path.Combine(directory, "QuicNet.exe");
+        string xml = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".xml");
+        string staging = xml + ".new";
+        try
+        {
+            if (!string.Equals(Environment.ProcessPath, target, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(Environment.ProcessPath!, staging);
+                File.Move(staging, target, overwrite: true);
+                File.WriteAllText(Path.Combine(directory, "original-path.txt"), Environment.ProcessPath);
+            }
+            File.WriteAllText(xml, TaskXml(sid, target), Encoding.Unicode);
+            Run(scheduler, "/Create", "/TN", name, "/XML", xml, "/F");
+        }
+        finally { File.Delete(xml); File.Delete(staging); }
+    }
+}

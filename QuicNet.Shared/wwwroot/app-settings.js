@@ -28,6 +28,8 @@
     if (opener?.isConnected && !opener.disabled) opener.focus({preventScroll:true});
   }
   function updatePanels() {
+    $('elevatedStartup').disabled = !$('startWithSystem').checked;
+    if ($('elevatedStartup').disabled) $('elevatedStartup').checked = false;
     $('noticeDndOptions').hidden = !$('noticeDnd').checked;
     $('noticeQuietOptions').hidden = !$('noticeQuietHours').checked;
     $('notificationBackgroundHelp').hidden = $('runInBackground').checked;
@@ -180,6 +182,9 @@
         settings.notifications.doNotDisturbUntil = latestPresence.doNotDisturbUntil || null;
       }
       $('startWithSystem').checked = settings.startWithSystem; $('runInBackground').checked = settings.runInBackground;
+      $('elevatedStartupOption').hidden = !response.startupSupported || !response.elevatedStartupHelp;
+      $('elevatedStartupHelp').textContent = response.elevatedStartupHelp || '';
+      $('elevatedStartup').checked = !!settings.elevatedStartup;
       $('appPlatformHelp').textContent = response.platformHelp;
       $('openBatterySettings').hidden = !response.batteryUsageSupported;
       renderSystemStatus(response.notificationStatus);
@@ -204,6 +209,7 @@
       if (active && !$(id).checkValidity()) { status('Completa la fecha o la hora para aplicar el cambio.', 'error'); return false; }
     }
     settings.startWithSystem = $('startWithSystem').checked; settings.runInBackground = $('runInBackground').checked;
+    if (!$('elevatedStartupOption').hidden) settings.elevatedStartup = $('elevatedStartup').checked;
     for (const [suffix, key] of Object.entries(flags)) settings.notifications[key] = $('notice' + suffix).checked;
     const n = settings.notifications;
     n.volume = Number($('noticeVolume').value); n.tone = $('noticeTone').value;

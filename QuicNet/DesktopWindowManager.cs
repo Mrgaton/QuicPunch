@@ -173,9 +173,9 @@ public static class DesktopWindowManager
                     cts.Cancel();
                     return;
                 }
-                Console.WriteLine($"[WebUI] Native window unavailable ({ex.Message}). Opening browser.");
+                WebUi.WebUiServer.LogEvent($"[WebUI] Ventana nativa no disponible. Se usará el navegador. {ex.Message}");
                 registerOpen?.Invoke(route => OpenBrowser(route == null ? url : new Uri(new Uri(url), route).AbsoluteUri));
-                OpenBrowser(url);
+                if (!startMinimized) OpenBrowser(url);
             }
         });
 

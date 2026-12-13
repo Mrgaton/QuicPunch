@@ -118,6 +118,7 @@ internal sealed class AppPreferencesStore
         OnboardingCompleted = value.OnboardingCompleted,
         PrivacyNoticeVersionSeen = value.PrivacyNoticeVersionSeen,
         StartWithSystem = value.StartWithSystem,
+        ElevatedStartup = value.ElevatedStartup,
         RunInBackground = value.RunInBackground,
         Notifications = value.Notifications.Clone(),
         OutgoingCallTone = value.OutgoingCallTone,
@@ -148,6 +149,7 @@ internal sealed class AppPreferencesStore
 
     private static void Normalize(AppPreferences value)
     {
+        if (!value.StartWithSystem || !value.OnboardingCompleted) value.ElevatedStartup = false;
         if (!Enum.IsDefined(value.RouterPortMappingMode)) value.RouterPortMappingMode = RouterPortMappingMode.Automatic;
         if (value.SendErrorReports == true &&
             (value.ErrorReportingNoticeVersion != ErrorReportingNoticeVersion || string.IsNullOrEmpty(value.ErrorReportingEndpoint)))
@@ -189,7 +191,9 @@ internal sealed class AppPreferences
     public bool OnboardingCompleted { get; set; } = true;
     public int PrivacyNoticeVersionSeen { get; set; }
     public bool StartWithSystem { get; set; } = true;
+    public bool ElevatedStartup { get; set; }
     public bool RunInBackground { get; set; } = true;
+    internal bool CanResumeInBackground => OnboardingCompleted && RunInBackground;
     public NotificationPreferences Notifications { get; set; } = new();
     public bool OutgoingCallTone { get; set; } = true;
     public string[] ReviewedUntrustedPeers { get; set; } = [];

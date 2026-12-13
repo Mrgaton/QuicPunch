@@ -80,10 +80,34 @@ public class MainActivity : Activity
     }
 
     private static MainActivity? _foreground;
+    private static readonly object ForegroundGate = new();
+    private static TaskCompletionSource _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static MainActivity? Foreground
     {
         get => Volatile.Read(ref _foreground);
-        private set => Volatile.Write(ref _foreground, value);
+        private set
+        {
+            lock (ForegroundGate)
+            {
+                Volatile.Write(ref _foreground, value);
+                if (value != null) _resumed.TrySetResult();
+                else if (_resumed.Task.IsCompleted) _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+    }
+    internal static async Task<MainActivity> WaitForForegroundAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Task resumed;
+            lock (ForegroundGate)
+            {
+                if (_foreground != null) return _foreground;
+                resumed = _resumed.Task;
+            }
+            await resumed.WaitAsync(token).ConfigureAwait(false);
+        }
     }
     private TaskCompletionSource<Android.Content.Intent>? _projectionPermission;
     private const int ProjectionRequest = 74;
@@ -422,7 +446,7 @@ public class MainActivity : Activity
     protected override void OnPause()
     {
         AndroidConnectionService.WebUiChanged -= OnWebUiChanged;
-        Foreground = null;
+        if (Foreground == this) Foreground = null;
         QuicNet.WebUi.WebUiServer.Instance?.Notifications?.ClearChatPresence();
         AndroidAutoUpdate.ForegroundActivity = null;
         base.OnPause();

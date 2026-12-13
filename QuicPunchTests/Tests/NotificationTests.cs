@@ -23,6 +23,15 @@ internal static class NotificationTests
         public bool StartupSupported => true;
         public string Description => "Test host";
         public bool Startup;
+        public bool Elevated;
+        public string? ElevatedStartupHelp { get; set; }
+        public Task ChangeStartupAsync(bool enabled, bool elevated, bool wasElevated)
+        {
+            Check(wasElevated == Elevated, "Incorrect previous startup mode");
+            SetStartWithSystem(enabled);
+            Elevated = elevated;
+            return Task.CompletedTask;
+        }
         public bool Reject;
         public NotificationPlatformStatus? NotificationStatus;
         public int SettingsOpened;
@@ -69,6 +78,27 @@ internal static class NotificationTests
         Check(QuicNet.DesktopIntegration.IsDevelopment(true, "Release"), "JIT builds must not register desktop integration");
         Check(QuicNet.DesktopIntegration.IsDevelopment(false, "Debug"), "AOT Debug builds must not register desktop integration");
         Check(!QuicNet.DesktopIntegration.IsDevelopment(false, "Release"), "AOT Release must retain desktop integration");
+        Check(QuicNet.ElevatedStartup.Help == null && QuicNet.ElevatedStartup.ConfigureSystem(
+            [QuicNet.ElevatedStartup.Configure, "enable", "test"]) == 2, "Development builds must reject startup installation");
+        var xml = System.Xml.Linq.XDocument.Parse(QuicNet.ElevatedStartup.TaskXml("S-1-5-21-1", @"C:\A & B\QuicNet.exe"));
+        var ns = xml.Root!.Name.Namespace;
+        Check(xml.Descendants(ns + "UserId").Select(e => e.Value).SequenceEqual(["S-1-5-21-1", "S-1-5-21-1"])
+            && xml.Descendants(ns + "LogonType").Single().Value == "InteractiveToken"
+            && xml.Descendants(ns + "RunLevel").Single().Value == "HighestAvailable"
+            && xml.Descendants(ns + "Command").Single().Value == @"C:\A & B\QuicNet.exe"
+            && xml.Descendants(ns + "Arguments").Single().Value == QuicNet.ElevatedStartup.Launch,
+            "Task must be an interactive login for the selected user and a fixed action");
+        string unit = QuicNet.ElevatedStartup.ServiceUnit(1001, "/home/qp/100% QuicNet");
+        Check(unit.Contains("User=1001") && unit.Contains("AmbientCapabilities=CAP_NET_ADMIN")
+            && unit.Contains("100%% QuicNet") && unit.Contains(QuicNet.ElevatedStartup.Launch)
+            && QuicNet.ElevatedStartup.PathUnit(1001).Contains("PathChanged=/run/user/1001/quicnet-login"),
+            "Linux startup must preserve the desktop UID and escape specifiers");
+        try { QuicNet.ElevatedStartup.ServiceUnit(1001, "/app\nUser=0"); throw new Exception("Invalid unit path accepted"); }
+        catch (InvalidDataException) { }
+        Check(!new AppPreferences { OnboardingCompleted = false }.CanResumeInBackground
+            && !new AppPreferences { RunInBackground = false }.CanResumeInBackground
+            && new AppPreferences { StartWithSystem = false }.CanResumeInBackground,
+            "Background service recovery must respect onboarding and be independent of boot registration");
         if (OperatingSystem.IsWindows())
         {
             using var startupBeforeKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -170,6 +200,17 @@ internal static class NotificationTests
                     "A Windows notification click must pass the in-app route to the window opener");
             }
             var store = new AppPreferencesStore(Path.Combine(directory, "ui-settings.json"));
+            string original = Path.Combine(directory, "original.exe"), managed = Path.Combine(directory, "QuicNet.exe");
+            string record = Path.Combine(directory, "original-path.txt");
+            File.WriteAllText(original, "");
+            File.WriteAllText(record, original);
+            Check(QuicNet.ElevatedStartup.NormalWindowsExecutable(managed, directory) == original,
+                "Switching off administrative startup did not restore the original location");
+            File.WriteAllText(record, original + "\" --managed-startup");
+            Check(QuicNet.ElevatedStartup.NormalWindowsExecutable(managed, directory) == managed,
+                "Only a single existing executable path is allowed");
+            Check(QuicNet.WindowsAutoUpdate.EscapeDesktopExecutable("/home/user/100% QP").EndsWith("100%% QP"),
+                "XDG autostart must escape desktop field codes");
             Check(store.Snapshot().StartWithSystem && store.Snapshot().RunInBackground, "Startup and background defaults must be enabled");
             Check(!store.Snapshot().TorEnabled && !store.Snapshot().TorNostrDiscoveryEnabled, "Tor and its discovery must be off on a fresh installation");
             string legacyPath = Path.Combine(directory, "legacy-settings.json");
@@ -263,6 +304,28 @@ internal static class NotificationTests
                 platform.Idle = null;
                 using var saved = await http.PostAsync("api/app/preferences", new StringContent(json, Encoding.UTF8, "application/json"));
                 Check(saved.IsSuccessStatusCode && platform.Startup && store.Snapshot().StartWithSystem, "Startup integration did not persist");
+                Check(!store.Snapshot().ElevatedStartup, "Privilege must be opt-in");
+                var elevatedJson = JsonSerializer.Serialize(config with { ElevatedStartup = true },
+                    QuicNet.Serialization.SharedJson.WithOptions(new(JsonSerializerDefaults.Web)));
+                using (var unsupported = await http.PostAsync("api/app/preferences", new StringContent(elevatedJson, Encoding.UTF8, "application/json")))
+                    Check(unsupported.StatusCode == HttpStatusCode.BadRequest && !platform.Elevated, "Unsupported elevation accepted");
+                platform.ElevatedStartupHelp = "Test";
+                platform.Reject = true;
+                using (var cancelled = await http.PostAsync("api/app/preferences", new StringContent(elevatedJson, Encoding.UTF8, "application/json")))
+                    Check(!cancelled.IsSuccessStatusCode && !store.Snapshot().ElevatedStartup, "Cancelled elevation was persisted");
+                platform.Reject = false;
+                using (var elevate = await http.PostAsync("api/app/preferences", new StringContent(elevatedJson, Encoding.UTF8, "application/json")))
+                    Check(elevate.IsSuccessStatusCode && platform.Elevated &&
+                        new AppPreferencesStore(Path.Combine(directory, "ui-settings.json")).Snapshot().ElevatedStartup,
+                        "Changing just the startup mode did not persist");
+                using (var legacy = await http.PostAsync("api/app/preferences", new StringContent(json, Encoding.UTF8, "application/json")))
+                    Check(legacy.IsSuccessStatusCode && platform.Elevated, "Legacy save reset startup mode");
+                using (var off = await http.PostAsync("api/app/preferences", new StringContent(
+                    elevatedJson.Replace("\"startWithSystem\":true", "\"startWithSystem\":false"), Encoding.UTF8, "application/json")))
+                    Check(off.IsSuccessStatusCode && !platform.Elevated && !platform.Startup && !store.Snapshot().ElevatedStartup,
+                        "Disabling startup left privileged login enabled");
+                using (var normal = await http.PostAsync("api/app/preferences", new StringContent(json, Encoding.UTF8, "application/json")))
+                    Check(normal.IsSuccessStatusCode && platform.Startup && !platform.Elevated, "Unexpected elevation on re-enable");
                 var contactConfig = new QuicNet.WebUi.Modules.AppBehaviorSettings(true, true, new()
                 {
                     ContactDefaults = new() { Enabled = false, Sound = false },

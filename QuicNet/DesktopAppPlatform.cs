@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using QuicNet.Notifications;
@@ -34,6 +33,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     public Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
         WindowsFirewallDiagnostics.ReadAsync(token);
     public bool StartupSupported => !DesktopIntegration.IsDevelopmentBuild && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux());
+    public string? ElevatedStartupHelp => ElevatedStartup.Help;
     public string Description => DesktopIntegration.IsDevelopmentBuild
         ? "El inicio automático no está disponible en compilaciones de desarrollo."
         : OperatingSystem.IsWindows()
@@ -60,12 +60,28 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     internal static string StartupCommand()
     {
         string executable = Environment.ProcessPath ?? throw new InvalidOperationException("No se encuentra el ejecutable.");
-        string command = "\"" + executable + "\"";
-        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            command += " \"" + Assembly.GetEntryAssembly()!.Location + "\"";
-        return command + " --startup";
+        if (OperatingSystem.IsWindows()) executable = ElevatedStartup.NormalWindowsExecutable(executable);
+        if (OperatingSystem.IsLinux()) executable = WindowsAutoUpdate.EscapeDesktopExecutable(executable);
+        return "\"" + executable + "\" --startup";
     }
     public void SetStartWithSystem(bool enabled) => ApplyStartWithSystem(enabled);
+
+    public async Task ChangeStartupAsync(bool enabled, bool elevated, bool wasElevated)
+    {
+        if (!StartupSupported) throw new InvalidDataException("Inicio automático no disponible.");
+        if (elevated != wasElevated) await ElevatedStartup.RegisterAsync(elevated);
+        try { SynchronizeStartup(enabled, elevated); }
+        catch
+        {
+            if (elevated != wasElevated) await ElevatedStartup.RegisterAsync(wasElevated);
+            throw;
+        }
+    }
+
+    // Login synchronization never requests authorization or creates a privileged task.
+    // Windows uses exactly one logon trigger. Linux uses XDG to pass the desktop session to systemd.
+    internal static void SynchronizeStartup(bool enabled, bool elevated) =>
+        ApplyStartWithSystem(enabled && !(OperatingSystem.IsWindows() && elevated));
 
     internal static void ApplyStartWithSystem(bool enabled)
     {
@@ -83,7 +99,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
             string path = Path.Combine(config, "autostart", "quicnet.desktop");
             if (!enabled) { if (File.Exists(path)) File.Delete(path); return; }
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, "[Desktop Entry]\nType=Application\nName=QuicNet\nExec=" + StartupCommand().Replace("%", "%%") + "\nTerminal=false\n");
+            File.WriteAllText(path, "[Desktop Entry]\nType=Application\nName=QuicNet\nExec=" + StartupCommand() + "\nTerminal=false\n");
         }
         else throw new PlatformNotSupportedException();
     }

@@ -5,9 +5,10 @@ using QuicNet.Settings;
 
 namespace QuicNet.WebUi.Modules;
 
-internal sealed record AppBehaviorSettings(bool StartWithSystem, bool RunInBackground, NotificationPreferences Notifications);
+internal sealed record AppBehaviorSettings(bool StartWithSystem, bool RunInBackground, NotificationPreferences Notifications,
+    bool? ElevatedStartup = null);
 internal sealed record AppSettingsResponse(bool success, AppBehaviorSettings settings, bool startupSupported, string platformHelp,
-    NotificationPlatformStatus? notificationStatus = null, bool batteryUsageSupported = false);
+    NotificationPlatformStatus? notificationStatus = null, bool batteryUsageSupported = false, string? elevatedStartupHelp = null);
 internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppNotificationService notifications, QuicNet.Presence.UserPresenceService presence)
 {
     private readonly SemaphoreSlim _edits = new(1, 1);
@@ -141,23 +142,42 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
             try
             {
                 var old = preferences.Snapshot();
-                bool startupChanged = old.StartWithSystem != next.StartWithSystem;
+                // Older clients omit the optional field when changing notification preferences.
+                bool elevated = next.StartWithSystem && (next.ElevatedStartup ?? old.ElevatedStartup);
+                bool startupChanged = old.StartWithSystem != next.StartWithSystem || old.ElevatedStartup != elevated;
+                var platform = notifications.Platform;
                 if (startupChanged)
                 {
-                    if (notifications.Platform is not { StartupSupported: true } platform) throw new InvalidDataException("El inicio automático no está disponible en este sistema.");
-                    platform.SetStartWithSystem(next.StartWithSystem);
+                    if (platform?.StartupSupported != true) throw new InvalidDataException("El inicio automático no está disponible en este sistema.");
+                    if (elevated && (!old.OnboardingCompleted || platform.ElevatedStartupHelp == null))
+                        throw new InvalidDataException("El inicio con permisos adicionales no está disponible.");
+                    await platform.ChangeStartupAsync(next.StartWithSystem, elevated, old.ElevatedStartup);
                 }
-                try { preferences.Update(p => { p.StartWithSystem = next.StartWithSystem; p.RunInBackground = next.RunInBackground; p.Notifications = next.Notifications.Clone(); }); }
-                catch { if (startupChanged) notifications.Platform?.SetStartWithSystem(old.StartWithSystem); throw; }
+                try
+                {
+                    preferences.Update(p =>
+                    {
+                        p.StartWithSystem = next.StartWithSystem;
+                        p.ElevatedStartup = elevated;
+                        p.RunInBackground = next.RunInBackground;
+                        p.Notifications = next.Notifications.Clone();
+                    });
+                }
+                catch
+                {
+                    if (startupChanged) await platform!.ChangeStartupAsync(old.StartWithSystem, old.ElevatedStartup, elevated);
+                    throw;
+                }
             }
             finally { _edits.Release(); }
             WebUiServer.BroadcastStatusUpdate();
         }
         else if (request.HttpMethod != "GET") { response.StatusCode = 405; response.Headers["Allow"] = "GET, POST"; return true; }
         var current = preferences.Snapshot();
-        var result = new AppSettingsResponse(true, new(current.StartWithSystem, current.RunInBackground, current.Notifications),
+        var result = new AppSettingsResponse(true, new(current.StartWithSystem, current.RunInBackground, current.Notifications, current.ElevatedStartup),
             notifications.Platform?.StartupSupported == true, notifications.Platform?.Description ?? "El host no ha configurado las notificaciones del sistema.",
-            notifications.Platform?.GetNotificationStatus(), notifications.Platform?.SupportsBatteryUsageSettings == true);
+            notifications.Platform?.GetNotificationStatus(), notifications.Platform?.SupportsBatteryUsageSettings == true,
+            notifications.Platform?.ElevatedStartupHelp);
         await WebUiContext.WriteJsonAsync(response, JsonSerializer.SerializeToElement(result, WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web))));
         return true;
     }

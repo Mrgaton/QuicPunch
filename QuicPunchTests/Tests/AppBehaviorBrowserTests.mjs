@@ -21,7 +21,7 @@ try {
       if (reject) { reject = false; await route.fulfill({status:500,json:{error:'Fallo simulado'}}); return; }
       settings = next;
     }
-    await route.fulfill({ json: {success:true,settings,startupSupported:true,platformHelp:'Host de prueba'} });
+    await route.fulfill({ json: {success:true,settings,startupSupported:true,platformHelp:'Host de prueba',elevatedStartupHelp:'Permisos de prueba'} });
   });
   let notificationTests=0,ringtoneRequests=[];
   await page.route('**/api/notifications/test',route=>{
@@ -36,7 +36,19 @@ try {
   await page.waitForFunction(()=>!document.getElementById('appBehaviorFields').disabled);
   assert.equal(await page.locator('#saveAppBehavior').count(),0,'Manual save button remains');
   const applied=()=>page.locator('#appBehaviorStatus').filter({hasText:'Todos los cambios aplicados'}).waitFor();
+  const elevated=page.locator('#elevatedStartup');
+  assert.ok(await elevated.isDisabled());
+  await page.locator('#startWithSystem').check();
+  await elevated.focus(); await page.keyboard.press('Space'); await applied();
+  assert.equal(settings.elevatedStartup,true);
+  await page.setViewportSize({width:320,height:780});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Startup overflow');
+  await page.setViewportSize({width:1280,height:900});
+  await page.locator('#startWithSystem').uncheck(); await applied();
+  assert.equal(settings.elevatedStartup,false);
+  assert.ok(await elevated.isDisabled());
   await page.locator('#startWithSystem').check(); await page.locator('#runInBackground').check();
+  assert.equal(await elevated.isChecked(),false);
   await page.locator('#settings-tab-notifications').click();
   await page.getByLabel('Sonido: Mensajes', {exact:true}).uncheck();
   await page.locator('#noticeContactRules summary').filter({hasText:'Ana · Portátil'}).click();
