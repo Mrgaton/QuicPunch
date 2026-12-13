@@ -1,0 +1,41 @@
+name: Verify production candidate evidence
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Build run containing the production-candidate artifact
+        required: true
+        type: string
+      version:
+        description: Expected release version
+        required: true
+        type: string
+      build:
+        description: Expected build number
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: node --test scripts/check-candidate.test.mjs
+      - uses: actions/download-artifact@v5
+        with:
+          name: production-candidate
+          path: .artifacts/candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+      - name: Compare reports with the original packages
+        env:
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+        run: node scripts/check-candidate.mjs .artifacts/candidate "$GITHUB_SHA" "$VERSION" "$BUILD"

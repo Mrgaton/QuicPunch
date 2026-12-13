@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../QuicNet.Shared/wwwroot/', import.meta.url
 const watchRoot = fileURLToPath(new URL('../QuicNet.Shared/Watch/wwwroot/', import.meta.url));
 const port = Number(process.argv.find(a => a.startsWith('--port='))?.split('=')[1] ?? 5099);
 const interactive = process.argv.includes('--interactive');
-const caps = { platform: 'desktop', capabilities: Object.fromEntries(['peers','chat','voice','vpn','speedtest','watch'].map(k => [k,{available:true}])) };
+const caps = { platform: 'desktop', capabilities: Object.fromEntries(['peers','chat','voice','vpn','speedtest','watch','virtualDevices'].map(k => [k,{available:true}])) };
 const people = ['Ana · Portátil', 'Mi ordenador', 'Dispositivo nuevo'].map((name,i) => ({id:`00000000-0000-0000-0000-00000000000${i+1}`,name,certHash:Buffer.alloc(32,i+1).toString('base64'),canonicalId:`aabbccdd0000000${i}`,isTrusted:i<2,isSaved:i<2,isQuicConnected:i===0,connectionState:i===0?'connected':'available',networkType:'Wan',addresses:['192.0.2.'+(i+1)],ports:[5000],endpoint:'192.0.2.1:5000',lastSeenSecondsAgo:1,unresponsiveSeconds:1,ping:i===0?24:null,hasCipher:true,automaticPermissions:[]}));
 let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil · Vista de prueba',certHash:'A7'.repeat(32),torCertHash:'B8'.repeat(32),torName:'Mi perfil Tor',wanToken:'PREVIEW-INVITATION-NOT-A-REAL-TOKEN',torToken:'',listenerPort:5000,networkType:'Cone'},wan:{isStarted:true,running:true,enabled:true,desiredEnabled:true},tor:{running:false,enabled:false},discovery:{running:true,enabled:true,desiredEnabled:true,connectedRelays:2,relayCount:2},preferences:{WanEnabled:true},lan:{enabled:false,isActive:false,localIp:'10.203.24.8',subnetMask:'255.255.255.0',mtu:1420,autoAssign:true,peers:[],canStartWithoutElevation:true},peers:process.argv.includes('--empty')?[]:people,savedPeers:process.argv.includes('--empty')?[]:people.slice(0,2),discoveredPeers:[],activeInterrogations:[],pendingPetitions:[],activeChats:[],activeVoiceCalls:[],notifications:[],logs:[],quicTelemetry:[],chatMessages:[],disappearingMessages:{},apps:{chat:{active:0},voice:{active:0},lan:{active:0}},stun:{publicAddresses:[],localAddresses:[],ports:[],exactMappings:[],serverCount:0}};
 let failFirstTorMode = process.argv.includes('--mode-fail-first-tor');
@@ -159,6 +159,7 @@ const server=http.createServer(async(req,res)=>{
     return json(state.presence);
   }
   if(interactive&&path==='/api/notifications/test')return json({sent:false,message:'Vista de demostración: no se envían notificaciones al sistema.',reason:'preview'});
+  if(path==='/api/virtual-disk/mounts')return json({autoSupported:true,connectedPeers:[],mounts:[]});
   if(interactive&&path==='/api/virtual-disk/operation'){
     const request=body.request||{};
     if(request.operation==='shares')return json({success:true,canExplore:false,shares:[{id:'preview-documents',name:'Documentos de ejemplo',root:'Carpeta de demostración',recipient:people[0].certHash,writable:true,allowDelete:false}]});

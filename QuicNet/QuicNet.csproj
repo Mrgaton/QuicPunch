@@ -3,6 +3,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <OutputType Condition="'$(Configuration)' != 'Debug' and ($([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-')) or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows'))))">WinExe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**</DefaultItemExcludes>
     <ImplicitUsings>enable</ImplicitUsings>
