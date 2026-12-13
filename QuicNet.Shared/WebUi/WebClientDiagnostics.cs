@@ -31,18 +31,18 @@ internal sealed class WebClientDiagnostics(Action<string>? forward = null)
 
     internal static string Clean(string text)
     {
-            text = Regex.Replace(text, """[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]""", "");
-            text = Regex.Replace(text, """((?:(?:https?|wss?)://|/)[^\s?#)"'<>]*)[?#][^\s)"'<>]*?(?=:\d+:\d+(?:[\s)]|$)|[\s)"'<>]|$)""",
-                "$1", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, @"\b((?:authorization|proxy-authorization|cookie|set-cookie)[ \t]*:)[^\r\n]*",
-                "$1 [redacted]", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, """(\b[\w-]*(?:csrf|token|password|authorization|secret|api[-_]?key|cookie)[\w-]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:bearer|basic)[ \t]+[^\s,;&]+|[^\s,;&]+)""",
-                "$1[redacted]", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, @"(\b(?:https?|wss?)://)[^\s/@?#]+@", "$1[redacted]@", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, @"\bBearer[ \t]+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)", "[redacted]");
-            text = Regex.Replace(text, @"\b[A-Z0-9._%+!-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[redacted]", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, """([/\\](?:Users|home)[/\\])[^/\\\r\n"'<>]+(?=[/\\])""", "$1[redacted]", RegexOptions.IgnoreCase);
-            return text;
+        text = Regex.Replace(text, """[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]""", "");
+        text = Regex.Replace(text, """((?:(?:https?|wss?)://|/)[^\s?#)"'<>]*)[?#][^\s)"'<>]*?(?=:\d+:\d+(?:[\s)]|$)|[\s)"'<>]|$)""",
+            "$1", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"\b((?:authorization|proxy-authorization|cookie|set-cookie)[ \t]*:)[^\r\n]*",
+            "$1 [redacted]", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, """(\b[\w-]*(?:csrf|token|password|authorization|secret|api[-_]?key|cookie)[\w-]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:bearer|basic)[ \t]+[^\s,;&]+|[^\s,;&]+)""",
+            "$1[redacted]", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"(\b(?:https?|wss?)://)[^\s/@?#]+@", "$1[redacted]@", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"\bBearer[ \t]+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)", "[redacted]");
+        text = Regex.Replace(text, @"\b[A-Z0-9._%+!-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[redacted]", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, """([/\\](?:Users|home)[/\\])[^/\\\r\n"'<>]+(?=[/\\])""", "$1[redacted]", RegexOptions.IgnoreCase);
+        return text;
     }
 }

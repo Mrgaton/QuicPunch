@@ -23,6 +23,7 @@ internal static class WebUiStatusTests
         fixture.SetContacts(0);
         using var client = new HttpClient { BaseAddress = new Uri(fixture.Server.Url) };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await CheckDiagnosticHistoryAsync(client, fixture.Server.CsrfToken, deadline.Token);
 
         using (JsonDocument empty = await GetAsync(client, "api/status", deadline.Token))
         {
@@ -188,6 +189,50 @@ internal static class WebUiStatusTests
             .Any(e => e.GetString()?.Contains(marker, StringComparison.Ordinal) == true),
             "A reading window must receive new status while another client is paused.");
         Console.WriteLine(FormattableString.Invariant($"LIVE_STATUS full_bytes={Encoding.UTF8.GetByteCount(complete.RootElement.GetRawText())} compact_bytes={Encoding.UTF8.GetByteCount(compact.GetRawText())} delta_bytes={Encoding.UTF8.GetByteCount(delta.GetRawText())} two_updates_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}"));
+    }
+
+    private static async Task CheckDiagnosticHistoryAsync(HttpClient client, string csrf, CancellationToken ct)
+    {
+        const string endpoint = "api/diagnostics/history";
+        using (var denied = await client.PostAsync(endpoint, new StringContent("{}"), ct))
+            Check(denied.StatusCode == HttpStatusCode.Forbidden, "History must require the local UI token.");
+
+        async Task<JsonDocument> ReadAsync(string body)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new StringContent(body) };
+            request.Headers.Add("X-QuicPunch-CSRF", csrf);
+            using var response = await client.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            Check(response.Headers.CacheControl?.NoStore == true, "Log history must not be cached.");
+            return JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        }
+
+        var saved = QuicPunchLog.FileLogger;
+        bool enabled = QuicPunchLog.EnableFileLogging;
+        var dir = Directory.CreateTempSubdirectory("diagnostics-test-");
+        try
+        {
+            await using var logger = new RotatingFileLogger(dir.FullName);
+            QuicPunchLog.FileLogger = logger;
+            QuicPunchLog.EnableFileLogging = true;
+            logger.Write(QuicPunchLog.FormatEntry("[ERROR] [LAN DISCOVERY] fixture"));
+            await logger.FlushAsync();
+            using var index = await ReadAsync("{}");
+            string key = index.RootElement.GetProperty("files")[0].GetString()!;
+            using var result = await ReadAsync($$"""{"file":"{{key}}","category":"discovery","level":"error"}""");
+            Check(result.RootElement.GetProperty("entries")[0].GetString()!.Contains("fixture"),
+                "The local UI must be able to read a filtered page from the current log.");
+            QuicPunchLog.EnableFileLogging = false;
+            using var unavailable = await ReadAsync("{}");
+            Check(unavailable.RootElement.GetProperty("files").GetArrayLength() == 0,
+                "Disabling file logging must also disable history.");
+        }
+        finally
+        {
+            QuicPunchLog.FileLogger = saved;
+            QuicPunchLog.EnableFileLogging = enabled;
+            dir.Delete(true);
+        }
     }
 
     private static async Task CheckListeningUrlAsync()

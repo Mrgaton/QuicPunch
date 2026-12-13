@@ -27,6 +27,11 @@ try {
   });
   await page.goto(url + 'settings.html?section=diagnostics&tab=tab-activity-logs');
   await page.locator('#logs').waitFor();
+  await page.locator('[data-subtab="tab-activity-logs"]').press('ArrowLeft');
+  await page.locator('#tab-stun-mapping').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('tab'),'tab-stun-mapping');
+  await page.keyboard.press('End');
+  await page.locator('#logs').waitFor();
   await page.evaluate(lines => renderLogs(lines), events);
   const rows = page.locator('.log-row');
   await page.locator('[data-id="abcd1234-00007"]').waitFor();
@@ -34,7 +39,9 @@ try {
   for (const width of [1440, 1024, 844, 390, 320]) {
     await page.setViewportSize({width,height:960});
     await page.evaluate(() => window.scrollTo(0,0));
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    assert.ok(await page.evaluate(() => document.getElementById('logPause').getBoundingClientRect().bottom <=
+      document.getElementById('logs').getBoundingClientRect().top &&
+      document.documentElement.scrollWidth <= innerWidth &&
       ['logs','tab-activity-logs'].every(id => {
         const node = document.getElementById(id);
         return node.scrollWidth <= node.clientWidth;
@@ -67,6 +74,11 @@ try {
   await page.click('#logHistory');
   await page.locator('#logOlder').waitFor();
   assert.equal(await rows.count(),2);
+  for (const width of [320,390,1440]) {
+    await page.setViewportSize({width,height:960});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      document.getElementById('logFile').getBoundingClientRect().width > 100), 'History overflow at ' + width);
+  }
   await page.click('#logOlder');
   await page.locator('#logNewer:enabled').waitFor();
   assert.equal(await rows.count(),1);
