@@ -76,6 +76,7 @@ internal sealed partial class ChatHistoryStore
             columns.CommandText = "CREATE INDEX IF NOT EXISTS ix_messages_outbox ON messages(delivery_state, timestamp_ms) WHERE is_me = 1 AND is_confirmed = 0";
             columns.ExecuteNonQuery();
             InitializeSocial(db);
+            InitializeAttachments(db);
         }
     }
 
@@ -333,7 +334,7 @@ internal sealed partial class ChatHistoryStore
         }
     }
 
-    public IReadOnlyList<WebUiServer.ChatMessage> LoadPending(string? peerId = null)
+    public IReadOnlyList<WebUiServer.ChatMessage> LoadPending(string? peerId = null, int limit = OutboxLimit)
     {
         lock (_sync)
         {
@@ -344,7 +345,7 @@ internal sealed partial class ChatHistoryStore
                 ORDER BY timestamp_ms, message_id LIMIT $limit
                 """;
             command.Parameters.AddWithValue("$peer", (object?)peerId ?? DBNull.Value);
-            command.Parameters.AddWithValue("$limit", OutboxLimit);
+            command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 0, OutboxLimit));
             using var reader = command.ExecuteReader();
             var messages = new List<WebUiServer.ChatMessage>();
             while (reader.Read()) messages.Add(ReadMessage(reader));

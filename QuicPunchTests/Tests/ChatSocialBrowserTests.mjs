@@ -19,7 +19,17 @@ try {
   const openMenu=async row=>{await row.locator('summary').click();};
   await openMenu(original);await page.getByRole('button',{name:'Responder',exact:true}).click();
   assert.equal(await page.locator('#chatReplyBar').isVisible(),true);
+  const interactionPeers=[];
+  const trackInteractions=request=>{
+    const url=new URL(request.url());
+    if(url.pathname==='/api/chat/interactions')interactionPeers.push(url.searchParams.get('peerId'));
+  };
+  page.on('request',trackInteractions);
+  const loaded=page.waitForResponse(response=>response.url().endsWith('/api/chat/interactions?peerId='+bob));
   await page.locator('#chatPeers .dm-peer').filter({hasText:'Mi ordenador'}).click();
+  await loaded;
+  page.off('request',trackInteractions);
+  assert.deepEqual(interactionPeers,[bob],'Switching should only refresh the new conversation');
   assert.equal(await page.locator('#chatReplyBar').isVisible(),false,'Reply target leaked to another conversation');
   await page.locator('#chatPeers .dm-peer').filter({hasText:'Ana · Portátil'}).click();
   assert.equal(await page.locator('#chatReplyBar').isVisible(),true);

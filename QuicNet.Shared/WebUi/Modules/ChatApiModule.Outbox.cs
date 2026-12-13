@@ -73,9 +73,9 @@ internal sealed partial class ChatApiModule
                 }
                 else
                 {
-                    var removed = _history.DeleteMessage(peerId, messageId);
+                    _history.DeleteMessage(peerId, messageId);
                     RemoveStoredMessage(peerId, messageId);
-                    if (removed != null) ForgetAttachment(removed);
+                    DrainAttachmentCleanup();
                     _hub.Broadcast("chat_message_deleted", new ChatMessageDeleted(peerId, messageId));
                     WebUiServer.BroadcastStatusUpdate();
                     result = new ChatApiModuleMessage25(true);
@@ -172,7 +172,7 @@ internal sealed partial class ChatApiModule
     private async Task<bool> DeliverOutboxAsync(Guid peerId, string conversation)
     {
         const int batchSize = 16;
-        var batch = _history.LoadPending(conversation).Take(batchSize).ToArray();
+        var batch = _history.LoadPending(conversation, batchSize).ToArray();
         foreach (var pending in batch)
         {
             var key = (conversation, pending.MsgId);
