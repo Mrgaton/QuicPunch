@@ -168,7 +168,7 @@ foreach($platform in $Platforms) {
         if(($platform -eq 'win-x64') -eq $IsWindows){
             if((& $source --version|Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
             if (!$SkipTests) {
-                & $source --release-smoke-test
+                & $source --release-smoke-test | Out-Host
                 if($LASTEXITCODE -ne 0){throw 'Falló la prueba funcional Native AOT.'}
             }
         }

@@ -46,15 +46,26 @@ if ($nativeQuic.rid -cne $Platform) { throw 'La plataforma del manifiesto nativo
 Run-DotNet (@('publish',$project,'-r',$Platform,'-c','Release','-p:PublishAot=true',"-p:NativeBundleDirectory=$native",
     '-o',$OutputDirectory,'-v','minimal')+$common)
 $binary=Join-Path $OutputDirectory $(if($Platform -eq 'win-x64'){'QuicNet.exe'}else{'QuicNet'})
+if ($Platform -eq 'win-x64') {
+    $stream=[IO.File]::OpenRead($binary)
+    try {
+        $pe=[System.Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            if ($pe.PEHeaders.PEHeader.Subsystem -ne [System.Reflection.PortableExecutable.Subsystem]::WindowsGui) {
+                throw 'El ejecutable de distribución no debe abrir una consola.'
+            }
+        } finally { $pe.Dispose() }
+    } finally { $stream.Dispose() }
+}
 if((& $binary --version |Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
 if((& $binary --version --channel |Select-Object -Last 1) -cne $Channel){throw 'Canal del binario incorrecto.'}
-if((& $binary --version --temporary) -cne 'quicnet-temporary-v1'){throw 'El binario no reconoce el modo de sesión temporal.'}
+if((& $binary --version --temporary | Out-String).TrimEnd() -cne 'quicnet-temporary-v1'){throw 'El binario no reconoce el modo de sesión temporal.'}
 if (!$SkipTests) {
 $smoke=Join-Path $work "single-file-test-$Platform"
 New-Item -ItemType Directory -Force $smoke |Out-Null
 $test=Join-Path $smoke ([IO.Path]::GetFileName($binary))
 Copy-Item -LiteralPath $binary -Destination $test -Force
-& $test --release-smoke-test
+& $test --release-smoke-test | Out-Host
 if($LASTEXITCODE -ne 0){throw 'La distribución Native AOT no superó la prueba aislada.'}
 }
 $identity=@{platform=$Platform;version=$Version;build=$Build;channel=$Channel;sha256=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant();nativeQuic=$nativeQuic}

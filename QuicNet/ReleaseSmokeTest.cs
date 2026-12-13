@@ -108,11 +108,27 @@ internal static class ReleaseSmokeTest
             try
             {
                 using var http = new HttpClient();
+                using (var startup = JsonDocument.Parse(await http.GetStringAsync(server.Url + "api/app/preferences", cts.Token)))
+                {
+                    if (startup.RootElement.GetProperty("settings").GetProperty("elevatedStartup").GetBoolean())
+                        throw new InvalidDataException("El inicio con permisos adicionales debe ser opcional.");
+                }
                 foreach (string route in new[] { "", "api/status", "api/capabilities", "api/updates", "api/profile", "api/voice/state", "api/voice/devices", "api/speedtest/status", "updates-help.html", "api/onboarding", "onboarding.html?privacy=embedded", "privacy.html" })
                 {
                     string body = await http.GetStringAsync(server.Url + route, cts.Token);
                     if (route.StartsWith("api/")) { if (body.Length == 0) throw new InvalidDataException(route + " returned no JSON: " + string.Join(" | ", WebUiServer.EventLogs)); using var document = JsonDocument.Parse(body); }
                     else if (!body.Contains("<!doctype html>", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("HTML incompleto: " + route + " => " + body[..Math.Min(body.Length, 1500)] + " LOG: " + string.Join(" | ", WebUiServer.EventLogs));
+                }
+                if (OperatingSystem.IsWindows())
+                {
+                    string room = await http.GetStringAsync(server.Url + "call.html", cts.Token);
+                    using var support = JsonDocument.Parse(await http.GetStringAsync(server.Url + "api/voice/virtual-devices/support", cts.Token));
+                    if (!room.Contains("id=\"virtualDeviceOpen\"") || !room.Contains("/virtual-devices.js") ||
+                        !room.Contains("id=\"virtualCameraInstall\"") || !room.Contains("id=\"virtualMicrophoneInstall\"") ||
+                        !room.Contains("\"virtualDevices\":{\"available\":true") || !support.RootElement.GetProperty("receiver").GetBoolean() ||
+                        !(await http.GetStringAsync(server.Url + "virtual-devices.js", cts.Token)).Contains("virtualDevicePicker"))
+                        throw new InvalidDataException("La sala de llamadas no ofrece los dispositivos virtuales en Windows.");
+                    Console.WriteLine("Verified embedded Windows virtual device controls and support API.");
                 }
                 using (var media = JsonDocument.Parse(await http.GetStringAsync(server.Url + "api/voice/media-capabilities?refresh=1", cts.Token)))
                 {
