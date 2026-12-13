@@ -77,6 +77,7 @@ body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
   color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer;
 }
 .header-tool::-webkit-details-marker { display:none; }
+.header-tool:focus-visible { outline-offset:-2px; }
 .header-tool:hover,.header-dropdown[open] > .header-tool { background:var(--surface-2); }
 .header-tools svg { width:17px;height:17px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:var(--icon-stroke);stroke-linecap:round;stroke-linejoin:round; }
 .header-tools .header-chevron { width:13px;height:13px;transform:rotate(90deg); }
@@ -96,7 +97,11 @@ body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
 .header-network-switch button[aria-disabled=true] { cursor: wait; }
 .header-dropdown-panel :is(button,a):focus-visible { outline-offset:-2px; }
 .header-network-switch [data-pending=true] svg { animation: status-icon-in var(--motion-feedback); }
-.notification-trigger { position:relative; }
+.notification-trigger { position:relative; margin-inline-start:8px; }
+.notification-trigger::before {
+  content:""; position:absolute; inset-inline-start:-5px;
+  width:1px; height:20px; background:var(--line);
+}
 .notification-trigger[data-unread]::after {
   content:"";position:absolute;inset-block-start:10px;inset-inline-end:10px;
   width:7px;height:7px;border-radius:50%;background:var(--accent);
@@ -266,11 +271,21 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
   .app-location > a { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; }
   .app-location-icon { display: block; }
 }
+@media (max-width:450px) {
+  .header-tools { gap:0; position:relative; }
+  .header-tool { padding-inline:6px; gap:4px; white-space:nowrap; }
+  .header-dropdown { position:static; }
+  #connectionMenu .header-dropdown-panel { inset-inline:0 auto; }
+  #contactCodeMenu .header-dropdown-panel { inset-inline-end:44px; }
+  .header-tools .header-chevron { display:none; }
+}
+@media (max-width:374px) {
+  .workspace-top > .topbar { column-gap:4px; }
+  .header-tool { padding-inline:4px; }
+}
 @media (max-width:360px) {
   .app-location-name { display:none; }
-  .header-tools { gap:0; }
-  .header-tool { padding-inline:6px; }
-  #connectionMenu .header-dropdown-panel { inset-inline:0 auto; }
+  .app-location > a { min-width:44px; justify-content:center; }
   body[data-page=chat] .update-notice-mobile { padding-block: 3px; line-height: 1.2; }
 }
 @media (max-width:680px) and (max-height:400px) {
