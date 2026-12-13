@@ -1,5 +1,19 @@
 .network-diagnostics-panel { container: network-diagnostics / inline-size; }
-#view-settings .diagnostics-tabs { padding: 10px 16px; }
+#view-settings #networkDiagnostics > summary strong { font-size: 21px; letter-spacing: -.02em; }
+#view-settings .diagnostics-tabs { display: flex; padding: 0 20px; gap: 18px; }
+#view-settings .diagnostics-tabs .subtab-btn {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px 6px;
+  min-width: 0; min-height: 52px; border: 0; border-bottom: 3px solid transparent;
+  border-radius: 0; font-size: 14px; font-weight: 550; background: transparent;
+}
+#view-settings .diagnostics-tabs .subtab-btn:hover { color: var(--text-strong); }
+#view-settings .diagnostics-tabs .subtab-btn.active { color: var(--accent); border-color: currentColor; }
+.diagnostics-tabs svg, .log-search svg {
+  width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+}
+.network-diagnostics-panel :is(button, input, select, summary, #logs, svg):focus-visible { outline-offset: -3px; }
+.diag-caption { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .diagnostics-sessions, .diagnostics-stun, .diagnostics-logs { padding: 18px 22px 22px; }
 .diagnostics-heading {
   display: flex;
@@ -9,19 +23,20 @@
   gap: 8px 16px;
   margin-bottom: 12px;
 }
-.diagnostics-heading h2, .telemetry-chart-toolbar h2 { margin: 0; font-size: 15px; }
+.diagnostics-heading h2, .telemetry-chart-toolbar h2 { margin: 0; font-size: 16px; }
 .diagnostics-heading .status-dot.on { background: var(--ok); }
 .diagnostics-heading .btn, .stun-diagnostics-dialog .btn { min-height: 44px; }
 .diagnostics-empty { margin: 0; color: var(--muted); font-size: 13px; }
 .quic-sessions, .stun-values { list-style: none; margin: 0; padding: 0; min-width: 0; }
-.quic-sessions { display: grid; gap: 8px; }
-.quic-session { border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.quic-sessions { display: grid; }
+.quic-sessions > li { min-width: 0; border-top: 1px solid var(--line); }
+.quic-session { background: transparent; }
 .quic-session > summary {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(0, .7fr) minmax(0, 1fr) repeat(2, minmax(0, 1fr)) 18px;
   align-items: start;
   gap: 8px 14px;
-  padding: 12px 14px;
+  padding: 12px 6px;
   cursor: pointer;
   list-style: none;
   border-radius: inherit;
@@ -59,7 +74,37 @@
 }
 .quic-session-details dt, .stun-facts dt { color: var(--muted); }
 .quic-session-details dd, .stun-facts dd { margin: 0; font-variant-numeric: tabular-nums; min-width: 0; }
-.network-diagnostics-panel .telemetry-chart-toolbar { border-top: 1px solid var(--line); }
+.network-diagnostics-panel .diagnostics-sessions { padding-bottom: 8px; }
+.network-diagnostics-panel .telemetry-chart-toolbar {
+  display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(20rem, 1.4fr) auto;
+  align-items: center; gap: 8px 20px; border-top: 1px solid var(--line);
+  padding: 14px 22px; background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+}
+.network-diagnostics-panel .telemetry-chart-toolbar small,
+.network-diagnostics-panel .telemetry-chart-toolbar .net-chart-note { font-size: 12px; }
+.network-diagnostics-panel .telemetry-chart-filters { grid-template-columns: minmax(0, 1fr) minmax(9rem, auto); }
+.network-diagnostics-panel .telemetry-chart-reading { align-self: end; min-height: 44px; gap: 10px; }
+#telemetryLive:disabled { display: none; }
+#telemetryReadingTime { color: var(--text); font-size: 13px; }
+.telemetry-chart-reading:has(:disabled) #telemetryReadingTime::before, #logLive[aria-pressed=true]::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 7px;
+  vertical-align: 1px; border-radius: 50%; background: var(--ok);
+}
+.network-diagnostics-panel .telemetry-chart-toolbar > .net-chart-note { grid-column: 1 / -1; }
+#view-settings #quicTelemetrySection .section-body { padding: 0; }
+#view-settings #quicTelemetrySection .telemetry-kpi-grid {
+  display: grid; gap: 1px; background: var(--line);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#view-settings #quicTelemetrySection .kpi-card {
+  border: none; border-radius: 0; background: var(--surface); padding: 18px 20px;
+  grid-template-rows: 22px 30px 32px 132px auto; gap: 3px; box-shadow: none;
+}
+#view-settings #quicTelemetrySection .kpi-label { font-size: 14px; color: var(--text); font-weight: 600; text-transform: none; letter-spacing: 0; }
+#view-settings #quicTelemetrySection .kpi-value { font-family: inherit; letter-spacing: -.015em; }
+#view-settings #quicTelemetrySection :is(.kpi-sub, .net-chart-note, .net-chart-legend) { font-family: inherit; font-size: 12px; line-height: 1.35; }
+#quicTelemetrySection .net-chart-axis { font-size: 11px; }
+#quicTelemetrySection .net-chart svg { cursor: crosshair; }
 .stun-values > li {
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
@@ -73,17 +118,136 @@
 .stun-facts dt { font-size: 12px; }
 .stun-facts dd { margin-top: 3px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .stun-addresses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 28px; padding-top: 14px; border-top: 1px solid var(--line); }
-.diagnostics-logs .log-list { max-height: 380px; overflow: auto; overflow-wrap: anywhere; }
+.diagnostics-stun .stun-endpoints { background: var(--bg); padding: 4px 14px; border-radius: 8px; }
+.stun-endpoints li:last-child { border-bottom: none; }
+.stun-endpoints code { color: var(--text-strong); font-size: 14px; }
+.stun-facts dt, .stun-response-count { font-size: 13px; }
+.stun-diagnostics-dialog .stun-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#stunModalList { max-height: 42dvh; overflow-y: auto; }
 .stun-diagnostics-dialog { --dialog-width: 660px; }
 .stun-diagnostics-dialog .stun-facts { border-block: 1px solid var(--line); }
 .stun-copy-status { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
 .stun-copy-status:empty { margin: 0; }
+@media (max-width: 620px) {
+  .stun-diagnostics-dialog .stun-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container network-diagnostics (max-width: 1080px) {
+  .network-diagnostics-panel .telemetry-chart-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .network-diagnostics-panel .telemetry-chart-filters { grid-column: 1 / -1; grid-row: 2; }
+  #view-settings #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @container network-diagnostics (max-width: 660px) {
+  #view-settings .diagnostics-tabs { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 2px; padding: 0 6px; }
+  #view-settings .diagnostics-tabs .subtab-btn { padding: 10px 0; font-size: 13px; }
+  .diagnostics-tabs .diag-long { display: none; }
+  #view-settings #quicTelemetrySection .telemetry-kpi-grid { grid-template-columns: minmax(0, 1fr); }
+  #view-settings #quicTelemetrySection .kpi-card { padding: 16px 14px; grid-template-rows: auto 30px 32px 132px auto; }
+  .network-diagnostics-panel .telemetry-chart-toolbar { display: flex; padding: 14px; }
+  .network-diagnostics-panel .telemetry-chart-reading { min-height: 22px; }
   .quic-session > summary { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-right: 36px; position: relative; }
   .quic-session-peer { grid-column: 1 / -1; padding-bottom: 6px; }
   .quic-session-chevron { position: absolute; top: 14px; right: 12px; }
 }
 @container network-diagnostics (max-width: 520px) {
+  .diagnostics-tabs svg { display: none; }
+  .network-diagnostics-panel .telemetry-chart-filters { grid-template-columns: minmax(0, 1fr); }
   .diagnostics-sessions, .diagnostics-stun, .diagnostics-logs { padding: 14px; }
   .stun-addresses { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The event list owns its scroll position, including when a stream is paused. */
+.log-toolbar, .log-controls, .log-levels, .log-actions, .log-meta, .log-pages, #logArchive {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+.diagnostics-logs [hidden] { display: none; }
+.log-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(12rem, auto); }
+.log-source { display: flex; padding: 3px; border-radius: 10px; background: var(--bg); }
+.log-source button, .log-levels button {
+  flex: 1 0 auto; padding: 0 12px; min-height: 40px; font-size: 13px; font-weight: 550;
+  color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 7px;
+}
+.log-source button:hover, .log-levels button:hover { color: var(--text-strong); background: var(--surface-2); }
+.log-source button[aria-pressed=true] { color: var(--text-strong); background: var(--surface-3); }
+.log-search { position: relative; display: flex; align-items: center; margin: 0; min-width: 0; }
+.log-search svg { position: absolute; left: 13px; color: var(--muted); pointer-events: none; }
+.diagnostics-logs :is(.input, .select) { width: 100%; min-width: 0; min-height: 44px; margin: 0; font-size: 14px; }
+.diagnostics-logs .input { padding-left: 40px; }
+.diagnostics-logs .btn { min-height: 40px; font-size: 13px; }
+#logArchive { margin-top: 12px; }
+#logFile { flex: 0 1 14rem; }
+.log-controls { margin-top: 12px; }
+.log-actions { margin-left: auto; gap: 6px; }
+.log-levels { gap: 4px; }
+.log-levels button { color: var(--tone, var(--text)); }
+.log-levels button[aria-pressed=true] {
+  color: var(--tone, var(--accent)); border-color: var(--tone-border, var(--accent-border));
+  background: var(--tone-bg, var(--accent-soft));
+}
+.diagnostics-logs [data-level=error] { --tone: var(--danger); --tone-border: var(--danger-border); --tone-bg: var(--danger-soft); }
+.diagnostics-logs [data-level=warn] { --tone: var(--warn); --tone-border: var(--warn-border); --tone-bg: var(--warn-soft); }
+.diagnostics-logs [data-level=info] { --tone: var(--cyan); --tone-border: var(--cyan-border); --tone-bg: var(--cyan-soft); }
+.log-meta { min-height: 36px; justify-content: space-between; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.log-pages { justify-content: space-between; margin-top: 10px; }
+.diagnostics-logs .log-list {
+  padding: 0; min-height: 154px; max-height: clamp(270px, 100dvh - 460px, 840px);
+  overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  font: inherit; font-size: 13px;
+}
+.log-list .diagnostics-empty { padding: 60px 12px; text-align: center; }
+.log-row + .log-row { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.log-row > summary {
+  display: grid; grid-template-columns: 86px 4.5rem 8rem minmax(0, 1fr) auto 14px;
+  align-items: center; gap: 12px; padding: 8px 14px; min-height: 42px;
+  list-style: none; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.log-row summary::-webkit-details-marker { display: none; }
+.log-row > summary::after {
+  content: ''; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg); justify-self: center; margin-bottom: 4px;
+}
+.log-row[open] > summary::after { transform: rotate(225deg); margin: 4px 0 0; }
+.log-row[data-level=error] { background: color-mix(in srgb, var(--danger) 5%, transparent); }
+.log-row > summary:hover, .log-row[open] { background: var(--surface-2); }
+.log-row time, .log-id { color: var(--muted); font: 12px/1.5 Consolas, monospace; }
+.log-severity { color: var(--tone); font-weight: 650; }
+.log-severity::before { content: ''; display: inline-block; vertical-align: 1px; background: currentColor; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; }
+.log-group { color: var(--muted); }
+.log-message { color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px/1.55 Consolas, monospace; }
+.log-detail { padding: 0 14px 12px; }
+.log-detail pre { margin: 0 0 8px; padding: 12px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 Consolas, monospace; }
+.log-row mark { background: var(--warn); color: var(--warn-soft); }
+@container network-diagnostics (max-width: 950px) {
+  .log-toolbar { grid-template-columns: auto minmax(0, 1fr); }
+  .log-search { grid-column: 1 / -1; grid-row: 2; }
+  .log-row > summary { grid-template-columns: auto auto minmax(0, 1fr) auto 14px; gap: 4px 14px; padding: 10px 12px; }
+  .log-message { grid-column: 1 / -1; grid-row: 2; }
+  .log-row > summary::after { grid-area: 1 / 5; }
+}
+@container network-diagnostics (max-width: 570px) {
+  .diagnostics-logs { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+  .diagnostics-logs > :not(.log-controls, .log-meta), .log-levels { grid-column: 1 / -1; }
+  .log-controls { display: contents; }
+  .log-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .log-levels { width: 100%; gap: 1px; }
+  .log-levels button { padding: 0 5px; font-size: 12px; }
+  .log-actions { grid-column: 2; grid-row: 4; gap: 2px; }
+  .log-meta { grid-row: 4; font-size: 12px; }
+  #logReset { grid-column: 1 / -1; justify-self: start; }
+  .diagnostics-logs:has(#logHistory[aria-pressed=true]) .log-meta { grid-column: 1 / -1; }
+  .log-actions .btn { padding-inline: 8px; font-size: 12px; }
+  .diagnostics-logs :is(.btn, button) { min-height: 44px; }
+  .log-row > summary { grid-template-columns: auto auto minmax(0, 1fr) 12px; gap: 4px 10px; }
+  .log-row > summary::after { grid-area: 1 / 4; }
+  .log-id { grid-area: 3 / 1 / auto / -1; font-size: 11px; }
+  .log-message { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .log-group { font-size: 12px; text-align: right; }
+  .log-row time { font-size: 11px; }
+  .log-severity::before { display: none; }
+}
+@container network-diagnostics (max-width: 313px) {
+  .log-levels { display: grid; grid-template-columns: 1fr 1fr; }
+  .log-row > summary { padding-inline: 6px; column-gap: 5px; }
+  .log-actions { grid-column: 1 / -1; }
+  .log-meta { grid-row: 5; grid-column: 1 / -1; }
 }

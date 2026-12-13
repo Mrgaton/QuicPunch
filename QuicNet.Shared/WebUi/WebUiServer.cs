@@ -23,6 +23,7 @@ public sealed class WebUiServer
     private readonly ChatHandler? _chatHandler;
     private readonly IVirtualLanHandler? _lanHandler;
     private readonly bool _temporary;
+    internal bool IsTemporary => _temporary;
     private readonly VoiceCallHandler? _voiceHandler;
     private readonly SpeedTestHandler? _speedTestHandler;
     private readonly AppPreferencesStore? _preferences;
@@ -142,7 +143,7 @@ public sealed class WebUiServer
 
     public static void LogEvent(string message)
     {
-        string entry = $"[{DateTime.Now:HH:mm:ss}] {message}";
+        string entry = DiagnosticLogs.LiveEntry(message);
         EventLogs.Enqueue(entry);
         while (EventLogs.Count > 150) EventLogs.TryDequeue(out _);
     }
@@ -326,6 +327,7 @@ public sealed class WebUiServer
         // while the listener is completing an accepted request.
         CancellationToken stopToken = _cts.Token;
         _ = Task.Run(() => ListenLoopAsync(stopToken));
+        if (_onboarding?.Required != true) _diskModule?.StartAutoMounts(_port);
     }
 
     public void Stop()
@@ -533,6 +535,20 @@ public sealed class WebUiServer
                 return;
             }
 
+            if (path == "/api/diagnostics/history" && req.HttpMethod == "POST")
+            {
+                resp.Headers["Cache-Control"] = "no-store";
+                if (!req.IsLocal || _temporary || !QuicPunchLog.EnableFileLogging)
+                {
+                    await WebUiContext.WriteJsonAsync(resp, DiagnosticLogs.Unavailable);
+                    return;
+                }
+                using var query = await WebUiContext.ReadJsonAsync(req, path);
+                var result = await DiagnosticLogs.QueryAsync(QuicPunchLog.FileLogger, query.RootElement, _cts.Token);
+                await WebUiContext.WriteJsonAsync(resp, result);
+                return;
+            }
+
             if (path == FeedbackApiModule.Path)
             {
                 bool useTor = _preferences?.Snapshot().TorEnabled == true;
@@ -559,7 +575,8 @@ public sealed class WebUiServer
             if (await TryServeStaticAsync(path, resp).ConfigureAwait(false)) return;
 
             if (_temporary && req.HttpMethod == "POST" &&
-                path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install" or "/api/chat/open-file")
+                path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install"
+                    or "/api/voice/virtual-devices/install" or "/api/chat/open-file")
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(
                     false, "Esta acción no está disponible en una sesión temporal."), 403).ConfigureAwait(false);

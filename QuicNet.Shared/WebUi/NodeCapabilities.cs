@@ -39,13 +39,15 @@ public sealed class NodeCapabilities
 
     public System.Text.Json.JsonElement ToResponseObject() => System.Text.Json.JsonSerializer.SerializeToElement(
         new NodeCapabilitiesResponse(true, Platform,
-            new NodeCapabilityFeatures(Peers, Chat, Voice, Video, SpeedTest, Watch, Vpn)),
+            new NodeCapabilityFeatures(Peers, Chat, Voice, Video, SpeedTest, Watch, Vpn,
+                new CapabilityStatus(Platform == "desktop" && OperatingSystem.IsWindows()))),
         NodeCapabilitiesJsonContext.Default.NodeCapabilitiesResponse);
 }
 
 internal sealed record NodeCapabilitiesResponse(bool Success, string Platform, NodeCapabilityFeatures Capabilities);
 internal sealed record NodeCapabilityFeatures(CapabilityStatus Peers, CapabilityStatus Chat, CapabilityStatus Voice,
-    CapabilityStatus Video, CapabilityStatus Speedtest, CapabilityStatus Watch, CapabilityStatus Vpn);
+    CapabilityStatus Video, CapabilityStatus Speedtest, CapabilityStatus Watch, CapabilityStatus Vpn,
+    CapabilityStatus VirtualDevices);
 
 [System.Text.Json.Serialization.JsonSourceGenerationOptions(PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
 [System.Text.Json.Serialization.JsonSerializable(typeof(NodeCapabilitiesResponse))]
