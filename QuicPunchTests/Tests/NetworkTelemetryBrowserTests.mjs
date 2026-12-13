@@ -50,7 +50,7 @@ try {
     'Live updates must preserve expanded details and keyboard focus');
   await mobileSummary.blur();
   await page.locator('.diagnostics-sessions').screenshot({path:'.artifacts/diagnostico-quic-escritorio.png'});
-  assert.match(await page.locator('#kpiQuicThroughput').textContent(),/9\.6 KB\/s.*38\.4 KB\/s/);
+  assert.match(await page.locator('#kpiQuicThroughput').textContent(),/9,6 KB\/s.*38,4 KB\/s/);
   assert.match(await page.locator('#kpiQuicRttTail').textContent(),/P99.*ms/);
   assert.equal(await page.locator('[data-net-chart=video]').count(),0);
   assert.match(await page.locator('#kpiQuicAlgorithm').textContent(),/CUBIC.*BBR/);
@@ -71,9 +71,9 @@ try {
   const rtt=page.locator('[data-net-chart=rtt]');
   await rtt.focus();await page.keyboard.press('End');await page.keyboard.press('ArrowLeft');
   assert.match(await page.locator('#telemetryReadingTime').textContent(),/Muestra de las/);
-  assert.equal(await page.locator('#kpiQuicRttPeak').textContent(),'Pico 340.0 ms');
+  assert.equal(await page.locator('#kpiQuicRttPeak').textContent(),'Pico 340,0 ms');
   assert.equal(await page.locator('#kpiQuicCongestion').textContent(),'3');
-  assert.equal(await page.locator('#kpiQuicCongestionDetails').textContent(),'1 persistentes · 1 ECN');
+  assert.equal(await page.locator('#kpiQuicCongestionDetails').textContent(),'1 persistente · 1 ECN');
   assert.match(await page.locator('#kpiQuicLossDetails').textContent(),/Rx 2 descartes/);
   assert.equal(await page.locator('#kpiQuicPackets').textContent(),'4 paquetes recibidos fuera de orden');
   assert.equal(await page.locator('.net-chart-cursor:not([visibility=hidden])').count(),6,'Charts did not share the selected sample');

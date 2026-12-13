@@ -93,10 +93,12 @@
       return point;
     }
   }
+  const decimal = digits => new Intl.NumberFormat('es-ES', {minimumFractionDigits:digits, maximumFractionDigits:digits}).format;
+  const tenths = decimal(1), hundredths = decimal(2);
   const definitions = {
     connections:{title:'Conexiones activas',keys:['connections'],format:v => String(Math.round(v))},
-    rtt:{title:'Latencia QUIC',keys:['rtt','rttPeak','rttTail'],labels:['RTT','Pico','P99'],format:v => v.toFixed(1) + ' ms'},
-    loss:{title:'Pérdida estimada en el envío',keys:['loss'],format:v => v.toFixed(2) + ' %'},
+    rtt:{title:'Latencia QUIC',keys:['rtt','rttPeak','rttTail'],labels:['RTT','Pico','P99'],format:v => tenths(v) + ' ms'},
+    loss:{title:'Pérdida estimada en el envío',keys:['loss'],format:v => hundredths(v) + ' %'},
     cwnd:{title:'Ventana de congestión',keys:['cwnd'],format:v => bytes(v)},
     traffic:{title:'Tráfico de red',keys:['tx','rx'],labels:['↑ Enviado','↓ Recibido'],format:v => bytes(v) + '/s'},
     congestion:{title:'Eventos de congestión QUIC',keys:['congestion'],format:v => String(Math.round(v))}
@@ -104,7 +106,7 @@
   function bytes(value) {
     const units = ['B','KB','MB','GB']; let unit = 0;
     while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-    return value.toFixed(unit ? 1 : 0) + ' ' + units[unit];
+    return (unit ? tenths(value) : Math.round(value)) + ' ' + units[unit];
   }
   const history = new History();
   let range = 5 * 60 * 1000, scheduled = false, host, charts = [], points = [];
@@ -152,7 +154,7 @@
     QP.setText('kpiQuicCwnd', display(point?.cwnd, bytes));
     QP.setText('kpiQuicAlgorithm', point?.algorithm || 'Algoritmo sin datos');
     QP.setText('kpiQuicCongestion', display(point?.congestion, count));
-    QP.setText('kpiQuicCongestionDetails', `${display(point?.persistent, count)} persistentes · ${display(point?.ecn, count)} ECN`);
+    QP.setText('kpiQuicCongestionDetails', `${display(point?.persistent, count)} ${point?.persistent === 1 ? 'persistente' : 'persistentes'} · ${display(point?.ecn, count)} ECN`);
     for (const chart of charts) {
       chart.tip.hidden = chart !== inspectedChart || !selected;
       if (!selected) { chart.cursor?.setAttribute('visibility', 'hidden'); continue; }
@@ -186,11 +188,12 @@
       { ...gaps, at: point.at, connections: 0 } : point);
     for (const chart of charts) {
       const {svg,definition} = chart;
-      const width = Math.max(180,svg.clientWidth), height = 132, left = 58, right = width-8, top=12, bottom=104;
+      const width = Math.max(180,svg.clientWidth), height = 132, right = width-8, top=12, bottom=104;
       const values = points.flatMap(point => definition.keys.map(key => point[key])).filter(v => v !== null);
       const peak = Math.max(0,...values);
       const step = ['connections', 'congestion'].includes(definition.keys[0]);
       const max = step ? Math.max(2,Math.ceil(peak / 2) * 2) : Math.max(1,peak*1.1);
+      const left = Math.max(58, definition.format(max).length * 6 + 8);
       const y = value => bottom - value / max * (bottom-top);
       chart.x = time => left + (time-start)/range*(right-left);
       chart.time = (clientX, box) => start + Math.max(0, Math.min(1, ((clientX - box.left) * width / box.width - left) / (right - left))) * range;
@@ -234,6 +237,7 @@
     liveButton = document.getElementById('telemetryLive');
     charts=[...host.querySelectorAll('[data-net-chart]')].map(svg => {
       const chart={svg,definition:definitions[svg.dataset.netChart],tip:svg.parentElement.querySelector('.net-chart-tip')};
+      chart.tip.setAttribute('role','status');
       const inspectPointer = event => {
         if (!points.length) return;
         const time = chart.time(event.clientX, svg.getBoundingClientRect());
