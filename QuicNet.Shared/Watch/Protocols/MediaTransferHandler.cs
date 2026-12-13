@@ -136,8 +136,9 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
     private sealed class PendingRange
     {
         public Session Session { get; }
-        public int ExpectedLength { get; }
-        public MemoryStream Stream { get; }
+        public byte[] Bytes { get; }
+        public int Received { get; set; }
+        public IncrementalHash Hash { get; } = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         public TaskCompletionSource<byte[]> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public object Sync { get; } = new();
         public bool Closed { get; set; }
@@ -145,8 +146,7 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
         public PendingRange(Session session, int expectedLength)
         {
             Session = session;
-            ExpectedLength = expectedLength;
-            Stream = new MemoryStream(expectedLength);
+            Bytes = new byte[expectedLength];
         }
     }
 
@@ -249,12 +249,16 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
                 lock (pending.Sync)
                 {
                     if (pending.Closed) break;
-                    if (relativeOffset != pending.Stream.Length || pending.Stream.Length + span.Length - 20 > pending.ExpectedLength)
+                    var chunk = span[20..];
+                    if (relativeOffset != pending.Received || chunk.IsEmpty || chunk.Length > pending.Bytes.Length - pending.Received)
                     {
+                        pending.Closed = true;
                         pending.Completion.TrySetException(new InvalidDataException("Out-of-order media data."));
                         break;
                     }
-                    pending.Stream.Write(span[20..]);
+                    chunk.CopyTo(pending.Bytes.AsSpan(pending.Received));
+                    pending.Hash.AppendData(chunk);
+                    pending.Received += chunk.Length;
                 }
                 break;
             }
@@ -262,17 +266,17 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
             {
                 Guid requestId = new(span[..16]);
                 if (!_pending.TryGetValue(requestId, out var pending) || !ReferenceEquals(pending.Session, session)) break;
-                byte[] bytes;
                 lock (pending.Sync)
                 {
                     if (pending.Closed) break;
-                    bytes = pending.Stream.ToArray();
+                    // Seal the buffer before handing it to the caller. Late frames cannot mutate it.
+                    pending.Closed = true;
+                    if (pending.Received != pending.Bytes.Length ||
+                        !CryptographicOperations.FixedTimeEquals(pending.Hash.GetHashAndReset(), span[16..]))
+                        pending.Completion.TrySetException(new InvalidDataException("Media range integrity check failed."));
+                    else
+                        pending.Completion.TrySetResult(pending.Bytes);
                 }
-                byte[] actual = SHA256.HashData(bytes);
-                if (bytes.Length != pending.ExpectedLength || !CryptographicOperations.FixedTimeEquals(actual, span[16..]))
-                    pending.Completion.TrySetException(new InvalidDataException("Media range integrity check failed."));
-                else
-                    pending.Completion.TrySetResult(bytes);
                 break;
             }
             case FrameType.Cancel when span.Length == 16:
@@ -301,7 +305,13 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
 
         Guid requestId = Guid.NewGuid();
         var pending = new PendingRange(session, length);
-        if (!_pending.TryAdd(requestId, pending)) throw new InvalidOperationException("Could not allocate media request.");
+        if (!_pending.TryAdd(requestId, pending))
+        {
+            pending.Hash.Dispose();
+            _fetchSlots.Release();
+            session.FetchSlots.Release();
+            throw new InvalidOperationException("Could not allocate media request.");
+        }
 
         byte[] payload = new byte[44];
         mediaId.TryWriteBytes(payload.AsSpan(0, 16));
@@ -320,7 +330,7 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
             lock (pending.Sync)
             {
                 pending.Closed = true;
-                pending.Stream.Dispose();
+                pending.Hash.Dispose();
             }
             _fetchSlots.Release();
             session.FetchSlots.Release();

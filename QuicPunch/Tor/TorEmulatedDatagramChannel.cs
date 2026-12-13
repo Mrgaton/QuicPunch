@@ -19,6 +19,10 @@ namespace QuicPunch;
 internal sealed class TorEmulatedDatagramChannel : IQuicDatagramChannel
 {
     private const int QueueCapacity = 64;
+    private static readonly System.Diagnostics.Metrics.Meter TrafficMeter = new("QuicPunch.Tor");
+    private static readonly System.Diagnostics.Metrics.Counter<long> Drops = TrafficMeter.CreateCounter<long>("quicpunch.tor.local_drops");
+    private static void CountDrop(string reason) =>
+        Drops.Add(1, new System.Collections.Generic.KeyValuePair<string, object?>("reason", reason));
 
     private readonly Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendAsync;
     private readonly Channel<(byte[] Data, long At)> _outgoing;
@@ -45,7 +49,7 @@ internal sealed class TorEmulatedDatagramChannel : IQuicDatagramChannel
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest,
             AllowSynchronousContinuations = false
-        });
+        }, static _ => CountDrop("outgoing_queue_full"));
 
         _incoming = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueueCapacity)
         {
@@ -53,7 +57,7 @@ internal sealed class TorEmulatedDatagramChannel : IQuicDatagramChannel
             SingleWriter = true,
             FullMode = BoundedChannelFullMode.DropOldest,
             AllowSynchronousContinuations = false
-        });
+        }, static _ => CountDrop("incoming_queue_full"));
 
         _sendPump = Task.Run(SendPumpAsync);
     }
@@ -112,7 +116,7 @@ internal sealed class TorEmulatedDatagramChannel : IQuicDatagramChannel
         {
             await foreach (var datagram in _outgoing.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
             {
-                if (Environment.TickCount64 - datagram.At >= 250) continue;
+                if (Environment.TickCount64 - datagram.At >= 250) { CountDrop("expired"); continue; }
                 await _sendAsync(datagram.Data, _shutdown.Token).ConfigureAwait(false);
             }
         }
@@ -122,6 +126,7 @@ internal sealed class TorEmulatedDatagramChannel : IQuicDatagramChannel
         catch (Exception ex)
         {
             Interlocked.Exchange(ref _sendFailed, 1);
+            CountDrop("transport_error");
             _outgoing.Writer.TryComplete(ex);
             QuicPunchLog.Error("[TorDatagram] Datagram send pump failed.", ex);
         }

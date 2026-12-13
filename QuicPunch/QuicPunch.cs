@@ -1162,6 +1162,7 @@ namespace QuicPunch
 
             public Guid ProtocolId { get; }
             public IMailboxStore Store => _quicPunch.MailboxStore;
+            private SqliteMailboxStore Outbox => (SqliteMailboxStore)Store;
 
             public event Action<PeerInfo, ReadOnlyMemory<byte>, DateTimeOffset, string>? OnMessageReceived;
             public event Action<string, string, ReadOnlyMemory<byte>, DateTimeOffset, string>? OnGlobalMessageReceived;
@@ -1295,13 +1296,15 @@ namespace QuicPunch
                     CorrelationId: options.CorrelationId);
 
                 bool added = await Store.TryAddAsync(stored, ct).ConfigureAwait(false);
-                if (!added && !string.IsNullOrWhiteSpace(options.CorrelationId))
+                if (!added)
                 {
-                    var existing = await Store.QueryAsync(new MailboxHistoryQuery(ProtocolId, Direction: MailboxMessageDirection.Outgoing, Limit: 1000), ct).ConfigureAwait(false);
-                    return existing.FirstOrDefault(item => item.CorrelationId == options.CorrelationId)?.MessageId ?? messageId;
+                    if (options.CorrelationId != null &&
+                        await Outbox.FindCorrelationAsync(ProtocolId, options.CorrelationId, ct).ConfigureAwait(false) is { } existing)
+                        return existing;
+                    throw new IOException("Unable to confirm the stored mailbox message.");
                 }
 
-                await TryPublishAsync(stored, ct).ConfigureAwait(false);
+                await TryPublishAsync(stored.MessageId, ct).ConfigureAwait(false);
                 return messageId;
             }
 
@@ -1348,29 +1351,57 @@ namespace QuicPunch
                 return Store.QueryAsync(query, ct);
             }
 
+            private readonly SemaphoreSlim _retryGate = new(1, 1);
+            internal TimeProvider RetryClock { get; set; } = TimeProvider.System;
+
             public async Task<int> RetryPendingAsync(CancellationToken ct = default)
             {
-                var queued = await Store.QueryAsync(new MailboxHistoryQuery(ProtocolId, Direction: MailboxMessageDirection.Outgoing, State: MailboxDeliveryState.Queued, Limit: 1000), ct).ConfigureAwait(false);
-                var failed = await Store.QueryAsync(new MailboxHistoryQuery(ProtocolId, Direction: MailboxMessageDirection.Outgoing, State: MailboxDeliveryState.Failed, Limit: 1000), ct).ConfigureAwait(false);
-                int published = 0;
-                foreach (MailboxStoredMessage message in queued.Concat(failed).OrderBy(item => item.CreatedAt))
+                if (!await _retryGate.WaitAsync(0, ct).ConfigureAwait(false)) return 0;
+                try
                 {
-                    if (message.ExpiresAt <= DateTimeOffset.UtcNow) continue;
-                    int delaySeconds = Math.Min(300, 1 << Math.Min(message.AttemptCount, 8));
-                    if (message.LastAttemptAt.HasValue && DateTimeOffset.UtcNow - message.LastAttemptAt.Value < TimeSpan.FromSeconds(delaySeconds)) continue;
-                    if (await TryPublishAsync(message, ct).ConfigureAwait(false)) published++;
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    budget.CancelAfter(TimeSpan.FromSeconds(5));
+                    var due = await Outbox.DueAsync(ProtocolId, RetryClock.GetUtcNow(), 32,
+                        _quicPunch.IsRevokedSavedNostrContact, budget.Token).ConfigureAwait(false);
+                    int published = 0;
+                    foreach (string id in due)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (budget.IsCancellationRequested) break;
+                        if (await TryPublishAsync(id, budget.Token, ct).ConfigureAwait(false)) published++;
+                    }
+                    return published;
                 }
-                return published;
+                finally { _retryGate.Release(); }
             }
 
-            private async Task<bool> TryPublishAsync(MailboxStoredMessage message, CancellationToken ct)
+            private async Task<bool> TryPublishAsync(string id, CancellationToken ct, CancellationToken? owner = null)
+            {
+                if (!_publishing.TryAdd(id, 0)) return false;
+                try
+                {
+                    var message = await Outbox.ReadDueAsync(ProtocolId, id, RetryClock.GetUtcNow(), ct).ConfigureAwait(false);
+                    if (message == null) return false;
+                    try { return await PublishReservedAsync(message, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (owner is { IsCancellationRequested: false } && ct.IsCancellationRequested)
+                    {
+                        // Back off a slow recipient so the next round starts with other due messages.
+                        await Store.UpdateDeliveryAsync(id, MailboxDeliveryState.Failed, error: "Relay timeout",
+                            cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        return false;
+                    }
+                }
+                finally { _publishing.TryRemove(id, out _); }
+            }
+
+            private async Task<bool> PublishReservedAsync(MailboxStoredMessage message, CancellationToken ct)
             {
                 if (_quicPunch.IsRevokedSavedNostrContact(message.RecipientPubKeyHex)) return false;
-                if (!_publishing.TryAdd(message.MessageId, 0)) return false;
+                string relayEventId;
                 try
                 {
                     EnsureWanMailboxRecipient(message.RecipientPubKeyHex);
-                    string relayEventId = await _quicPunch.Mailbox.SendMessageAsync(
+                    relayEventId = await _quicPunch.Mailbox.SendMessageAsync(
                         message.RecipientPubKeyHex,
                         message.Payload,
                         ProtocolId,
@@ -1379,8 +1410,6 @@ namespace QuicPunch
                         contentType: message.ContentType,
                         expiresAt: message.ExpiresAt,
                         cancellationToken: ct).ConfigureAwait(false);
-                    await Store.UpdateDeliveryAsync(message.MessageId, MailboxDeliveryState.RelayAccepted, relayEventId, cancellationToken: ct).ConfigureAwait(false);
-                    return true;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -1391,10 +1420,9 @@ namespace QuicPunch
                     await Store.UpdateDeliveryAsync(message.MessageId, MailboxDeliveryState.Failed, error: ex.Message, cancellationToken: CancellationToken.None).ConfigureAwait(false);
                     return false;
                 }
-                finally
-                {
-                    _publishing.TryRemove(message.MessageId, out _);
-                }
+                // Once the relay has accepted the message, finish the local commit even at the budget boundary.
+                await Store.UpdateDeliveryAsync(message.MessageId, MailboxDeliveryState.RelayAccepted, relayEventId, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                return true;
             }
 
             internal async Task<bool> RecordIncomingAsync(PeerInfo peer, string senderPubKey, string senderName, ReadOnlyMemory<byte> payload, string contentType, DateTimeOffset timestamp, string msgId, bool isGlobal)

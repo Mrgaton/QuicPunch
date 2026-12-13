@@ -30,7 +30,6 @@ namespace QuicPunch.PacketHandler
                 if (qc.LifecycleState == QuicPunch.QuicPunchLifecycleState.Disposed || qc.LifecycleState == QuicPunch.QuicPunchLifecycleState.Stopped)
                     return;
 
-                QuicPunchLog.Info($"[HELLO HANDLER] Node '{qc.GetCurrentPeer(transport).Name}' received messageType {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                 bool lanRequest = messageType == (byte)MessageType.LanChallenge;
                 bool lanReply = messageType == (byte)MessageType.LanChallengeReply;
                 var certHash = ReadRequiredBytes(r, qc.GetCurrentPeer(transport).CertHash.Length);
@@ -41,6 +40,7 @@ namespace QuicPunch.PacketHandler
                     return;
                 }
 
+                QuicPunchLog.Info($"[HELLO HANDLER] Received {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                 var peerId = new Guid(XxHash128.Hash(certHash));
                 bool isKnownPeer = qc.AvailablePeers.TryGetValue(peerId, out var peer) && peer?.Certificate != null;
 
@@ -114,7 +114,8 @@ namespace QuicPunch.PacketHandler
                     throw new InvalidDataException($"Invalid ephemeral ECDH key size in Hello: {ephemeralKeyLen}.");
                 byte[] remoteEphemeralKey = ReadRequiredBytes(r, ephemeralKeyLen);
 
-                if (lanRequest && !CryptographicOperations.FixedTimeEquals(ReadRequiredBytes(r, qc.CurrentPeer.CertHash.Length), qc.CurrentPeer.CertHash))
+                if (lanRequest && (qc.CurrentPeer.CertHash is not { Length: > 0 } localHash ||
+                    !CryptographicOperations.FixedTimeEquals(ReadRequiredBytes(r, localHash.Length), localHash)))
                     return;
                 if ((lanRequest || lanReply) && r.BaseStream.Length - r.BaseStream.Position != CertManager.SignatureLength)
                     return;

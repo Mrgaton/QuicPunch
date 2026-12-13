@@ -37,6 +37,8 @@ internal static class ResumableFileTests
             await RecoverCheckpoint(root);
             await RejectCorruption(root);
             await RestartModule(root);
+            await MaintenanceFailure(root);
+            await Task.WhenAll(Task.Run(() => QueryBounds(root)), AttachmentRestart(root));
             LongOffsets(root);
         }
         finally
@@ -46,6 +48,187 @@ internal static class ResumableFileTests
             if (!resolved.StartsWith(Path.GetFullPath(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Test cleanup escaped the build directory.");
             Directory.Delete(resolved, recursive: true);
+        }
+    }
+
+    private static async Task AttachmentRestart(string root)
+    {
+        string profile = Path.Combine(root, "cleanup");
+        using var node = new QuicPunch.QuicPunch(appDataPath: profile);
+        using var lifetime = new CancellationTokenSource();
+        await using var hub = new WebUiWebSocketHub(lifetime);
+        var history = new ChatHistoryStore(Path.Combine(profile, "chat-history.db"));
+        var transfers = new ChatTransferStore(Path.Combine(profile, "chat-transfers.db"));
+        var part = Manifest(root, [1]);
+        part = part with { ManagedWorkingFile = true, TempPath = Path.Combine(root, $".{part.PeerId:N}.{part.FileId:N}.{Guid.NewGuid():N}.qp-part") };
+        var final = Manifest(root, [2]) with { PeerId = part.PeerId, Completed = true };
+        var unknown = Manifest(root, [3]) with { PeerId = part.PeerId };
+        var retained = Manifest(root, [4]) with { PeerId = part.PeerId };
+        retained = retained with { ManagedWorkingFile = true, TempPath = Path.Combine(root, $".{retained.PeerId:N}.{retained.FileId:N}.{Guid.NewGuid():N}.qp-part") };
+        string outbox = Directory.CreateDirectory(Path.Combine(root, "outbox")).FullName;
+        ChatTransferRecord StageUpload(bool publish)
+        {
+            var r = Manifest(root, [5]) with { PeerId = part.PeerId, IsUpload = true, ManagedWorkingFile = true, TempPath = "" };
+            r = r with { FinalPath = Path.Combine(outbox, $"{r.FileId:N}_{r.Name}") };
+            File.WriteAllBytes(r.FinalPath, [5]);
+            string message = Guid.NewGuid().ToString();
+            history.ReserveUpload(r.PeerId, message, r.FileId, r.Sha256);
+            transfers.Save(r);
+            if (publish)
+                history.Save(new(r.PeerId.ToString(), message, "Me",
+                    System.Text.Json.JsonSerializer.Serialize(new { type = "file_offer", fileId = r.FileId, sha256 = r.Sha256 }),
+                    DateTime.Now, true, false));
+            return r;
+        }
+        var abandoned = StageUpload(false);
+        var published = StageUpload(true);
+        void Offer(ChatTransferRecord r, string id, bool expired) =>
+            history.Save(new(r.PeerId.ToString(), id, "sender",
+                System.Text.Json.JsonSerializer.Serialize(new { type = "file_offer", fileId = r.FileId, sha256 = r.Sha256 }),
+                DateTime.Now.AddDays(-2), false, true, expired ? DateTime.UtcNow.AddDays(-1) : null));
+        foreach (var r in new[] { part, final, unknown, retained })
+        {
+            transfers.Save(r);
+            File.WriteAllBytes(r.Completed ? r.FinalPath : r.TempPath, [2]);
+            Offer(r, r.FileId.ToString(), true);
+        }
+        Offer(retained, "live", false);
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={profile}/chat-history.db"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1001)
+                INSERT INTO messages(peer_id,message_id,sender,content,timestamp_ms,is_me,is_confirmed)
+                SELECT 'other', i, 'a', 'text', 1900000000000+i, 0, 1 FROM n
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        // Simulate process loss after history commit, before touching the transfer database.
+        history.DeleteExpired(DateTime.UtcNow);
+        using (var module = new ChatApiModule(node, new ChatHandler(), hub, root, Path.Combine(root, "outbox")))
+        {
+            Check(!File.Exists(part.TempPath) && transfers.Find(part.PeerId, part.FileId, true) == null,
+                "evicted expired attachment cleanup survives history commit and restart");
+            Check(File.ReadAllBytes(final.FinalPath).SequenceEqual(new byte[] { 2 }) && transfers.Find(final.PeerId, final.FileId, true) == null,
+                "final user file survives cleanup without its manifest");
+            Check(File.Exists(unknown.TempPath) && File.Exists(retained.TempPath) && transfers.Find(retained.PeerId, retained.FileId) != null,
+                "unknown paths and active references are preserved");
+            Check(!File.Exists(abandoned.FinalPath) && transfers.FindRecord(abandoned.PeerId, abandoned.FileId, true, true) == null,
+                "restart retires the sender copy after interruption before message insertion");
+            Check(File.Exists(published.FinalPath) && transfers.FindRecord(published.PeerId, published.FileId, true, true) != null,
+                "message insertion activates the sender copy");
+        }
+        history.DeletePeer(part.PeerId.ToString());
+        using var again = new ChatApiModule(node, new ChatHandler(), hub, root, Path.Combine(root, "outbox"));
+        Check(!File.Exists(retained.TempPath) && !File.Exists(published.FinalPath) &&
+            transfers.FindRecord(published.PeerId, published.FileId, true, true) == null,
+            "clearing the last reference retires both managed working files");
+        Check(File.Exists(final.FinalPath) && File.Exists(unknown.TempPath), "repeated cleanup never deletes final or unknown files");
+    }
+
+    private static void QueryBounds(string root)
+    {
+        string path = Path.Combine(root, "bounds.db");
+        var store = new ChatTransferStore(path);
+        var r = Manifest(root, [4]);
+        store.Save(r);
+        store.Save(r with { IsUpload = true });
+        var history = new ChatHistoryStore(path);
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+            INSERT INTO chat_transfers SELECT peer, i, 0, manifest FROM chat_transfers, n WHERE upload=1;
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<8193)
+            INSERT INTO messages(peer_id,message_id,sender,content,timestamp_ms,is_me,is_confirmed)
+            SELECT 'peer', i, 'a', 'text', 1, 0, 1 FROM n;
+            INSERT INTO message_actions SELECT peer_id,message_id,0,'reaction','x',1,2 FROM messages WHERE message_id != '1';
+            INSERT INTO message_actions VALUES ('peer','1',0,'pin','',1,1);
+            """;
+        cmd.ExecuteNonQuery();
+        store.Find(r.PeerId, r.FileId);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 5; i++) store.Find(r.PeerId, r.FileId);
+        Console.WriteLine($"Transfer lookup, 10002 rows, allocated bytes / call: {(GC.GetAllocatedBytesForCurrentThread()-start)/5}");
+        Check(history.GetPinnedMessages("peer").SingleOrDefault()?.MsgId == "1", "old pin survives 8192 later reactions");
+        cmd.CommandText = "UPDATE messages SET is_me=1,is_confirmed=0,delivery_state='pending' WHERE CAST(message_id AS INTEGER) BETWEEN 2 AND 513";
+        cmd.ExecuteNonQuery();
+        Check(history.LoadPending("peer", 16).Count == 16 && history.LoadPending("peer").Count == 512,
+            "outbox SQL honors delivery batches and the public history limit");
+        cmd.CommandText = "UPDATE chat_transfers SET manifest='invalid' WHERE file='1'";
+        cmd.ExecuteNonQuery();
+        Check(store.Find(r.PeerId, r.FileId) == r, "unrelated manifests never deserialized");
+        store.UpdateUpload(r.PeerId, r.FileId, item => item with { Completed = true });
+        Check(store.Find(r.PeerId, r.FileId) == r, "upload mutation leaves download intact");
+        store.UpdateUpload(r.PeerId, r.FileId, item =>
+        {
+            new ChatTransferStore(path).Delete(r.PeerId, r.FileId, true);
+            return item;
+        });
+        Check(store.FindRecord(r.PeerId, r.FileId, true, true) == null, "late receipt did not recreate deleted upload");
+    }
+
+    private sealed class FailingFlush(string path) : FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+    {
+        public override void Flush(bool flushToDisk)
+        {
+            if (flushToDisk) throw new IOException("Synthetic disk full");
+            base.Flush(false);
+        }
+    }
+
+    private static async Task MaintenanceFailure(string root)
+    {
+        string profile = Path.Combine(root, "maintenance");
+        using var node = new QuicPunch.QuicPunch(appDataPath: profile);
+        using var lifetime = new CancellationTokenSource();
+        await using var hub = new WebUiWebSocketHub(lifetime);
+        using var module = new ChatApiModule(node, new ChatHandler(), hub, root, Path.Combine(root, "outbox"));
+        var active = (IDictionary)typeof(ChatApiModule).GetField("_activeDownloads", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(module)!;
+        string db = Path.Combine(profile, "chat-transfers.db");
+        var store = new ChatTransferStore(db);
+        byte[] data = [1, 2, 3];
+        var entries = new List<KeyValuePair<(Guid, Guid), ChatFileDownload>>();
+        for (int i = 0; i < 4; i++)
+        {
+            var r = Manifest(root, data) with { Received = 1, PrefixHash = Hash([1]) };
+            store.Save(r);
+            File.WriteAllBytes(r.TempPath, [1]);
+            var download = i == 0 ? new ChatFileDownload(r.PeerId, r.FileId, r.Name, r.Size, r.Sha256,
+                r.TempPath, r.FinalPath, new FailingFlush(r.TempPath), store, r) : Open(store, r);
+            await download.RestoreAsync(default);
+            await download.WriteChunkAsync(r.PeerId, 1, data.AsMemory(1, 1), false, default);
+            active.Add((r.PeerId, r.FileId), download);
+            entries.Add(new((r.PeerId, r.FileId), download));
+        }
+        // The second file flushes successfully but its checkpoint cannot be committed.
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                CREATE TRIGGER reject_checkpoint BEFORE INSERT ON chat_transfers
+                WHEN NEW.file='{entries[1].Key.Item2:D}'
+                BEGIN SELECT RAISE(ABORT, 'Synthetic checkpoint failure'); END;
+                """;
+            command.ExecuteNonQuery();
+            await module.MaintainDownloadsAsync(entries.Take(3));
+            command.CommandText = "DROP TRIGGER reject_checkpoint";
+            command.ExecuteNonQuery();
+        }
+        await module.MaintainDownloadsAsync(entries.Skip(3));
+        Check(active.Count == 0, "maintenance continues after flush and SQLite failures and on the next tick");
+        var reopened = new ChatTransferStore(db);
+        foreach (var (index, item) in entries.Index())
+        {
+            var saved = reopened.Find(item.Key.Item1, item.Key.Item2)!;
+            await using var download = Open(reopened, saved);
+            await download.RestoreAsync(default);
+            Check(saved.Received == (index < 2 ? 1 : 2) &&
+                new FileInfo(saved.TempPath).Length == saved.Received, "only durable prefixes survive restart");
+            await download.PauseAsync();
         }
     }
 

@@ -90,8 +90,9 @@ internal sealed class ChatFileDownload : IAsyncDisposable
         await _stream.FlushAsync().ConfigureAwait(false);
         _stream.Flush(flushToDisk: true);
         // Commit the offset only after the corresponding bytes are durable.
-        _record = _record with { Received = ReceivedBytes, PrefixHash = Convert.ToHexString(_hash.GetCurrentHash()) };
-        _store.Save(_record);
+        var checkpoint = _record with { Received = ReceivedBytes, PrefixHash = Convert.ToHexString(_hash.GetCurrentHash()) };
+        _store.Save(checkpoint);
+        _record = checkpoint;
         _checkpointBytes = ReceivedBytes;
         _lastCheckpoint = Stopwatch.GetTimestamp();
     }
@@ -103,18 +104,13 @@ internal sealed class ChatFileDownload : IAsyncDisposable
         try
         {
             _keepPartial = _store != null;
-            if (!_closed)
-            {
-                try { await CheckpointAsync().ConfigureAwait(false); }
-                finally
-                {
-                    await _stream.DisposeAsync().ConfigureAwait(false);
-                    _closed = true;
-                }
-            }
+            if (!_closed) await CheckpointAsync().ConfigureAwait(false);
         }
-        finally { _gate.Release(); }
-        await DisposeAsync().ConfigureAwait(false);
+        finally
+        {
+            try { await CloseAndDiscardIfNeededAsync().ConfigureAwait(false); }
+            finally { _gate.Release(); }
+        }
     }
 
     public async Task<bool> WriteChunkAsync(Guid peerId, long offset, ReadOnlyMemory<byte> data, bool isEnd, CancellationToken ct)
@@ -166,20 +162,29 @@ internal sealed class ChatFileDownload : IAsyncDisposable
 
     public void Cancel() => _cancellation.Cancel();
 
+    private async ValueTask CloseAndDiscardIfNeededAsync()
+    {
+        try
+        {
+            if (!_closed) await _stream.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _closed = true;
+            _hash.Dispose();
+        }
+        if (!_completed && !_keepPartial)
+        {
+            try { File.Delete(TempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            _store?.Delete(PeerId, FileId);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         Cancel();
         await _gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (!_closed) { await _stream.DisposeAsync().ConfigureAwait(false); _closed = true; }
-            _hash.Dispose();
-            if (!_completed && !_keepPartial)
-            {
-                try { File.Delete(TempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                _store?.Delete(PeerId, FileId);
-            }
-        }
+        try { await CloseAndDiscardIfNeededAsync().ConfigureAwait(false); }
         finally { _gate.Release(); }
     }
 }

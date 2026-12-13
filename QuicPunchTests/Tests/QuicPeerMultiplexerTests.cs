@@ -367,8 +367,15 @@ namespace QuicPunchTests.Tests
 
             try
             {
-                using var qpA = new QuicPunch.QuicPunch(appDataPath: tempDirA, listeningPort: 42311) { Discovery = { LanDiscoveryPort = 0, WanNostrDiscoveryEnabled = false }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-                using var qpB = new QuicPunch.QuicPunch(appDataPath: tempDirB, listeningPort: 42312) { Discovery = { LanDiscoveryPort = 0, WanNostrDiscoveryEnabled = false }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+                static QuicPunch.QuicPunch Node(string path) => new(appDataPath: path)
+                {
+                    Discovery = { LanDiscoveryPort = 0, WanNostrDiscoveryEnabled = false, NostrRelays = ["ws://127.0.0.1:9"] },
+                    EnableUpnp = false,
+                    StunServerEndpoints = [],
+                    PeerTransport = new() { AutoConnectDiscoveredPeers = false }
+                };
+                using var qpA = Node(tempDirA);
+                using var qpB = Node(tempDirB);
 
                 qpB.RegisterProtocol(handlerChatB);
                 qpB.RegisterProtocol(handlerFileB);
@@ -382,24 +389,21 @@ namespace QuicPunchTests.Tests
                 await qpA.StartAsync();
                 await qpB.StartAsync();
 
-                // Exchange peer info
-                var peerB_on_A = new PeerInfo(qpB.CertManager.PeerCertificate!, qpB.CertManager.EcdhPublicKeyRaw)
+                // Exchange the current wire representation, including bound ports and negotiated features.
+                foreach (var node in new[] { qpA, qpB })
                 {
-                    Name = qpB.CurrentPeer.Name,
-                    ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, 42312),
-                    Addresses = new[] { IPAddress.Loopback }
-                };
-                qpA.AvailablePeers[peerB_on_A.Id] = peerB_on_A;
-                qpA.TrustPeer(peerB_on_A.CertHash);
-
-                var peerA_on_B = new PeerInfo(qpA.CertManager.PeerCertificate!, qpA.CertManager.EcdhPublicKeyRaw)
-                {
-                    Name = qpA.CurrentPeer.Name,
-                    ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, 42311),
-                    Addresses = new[] { IPAddress.Loopback }
-                };
-                qpB.AvailablePeers[peerA_on_B.Id] = peerA_on_B;
-                qpB.TrustPeer(peerA_on_B.CertHash);
+                    await node.Mailbox.StopAsync();
+                    node.CurrentPeer.Addresses = [IPAddress.Loopback];
+                    node.CurrentPeer.PortArray = [(ushort)node.LocalBoundPort];
+                }
+                qpA.TrustPeer(qpB.CurrentPeer.CertHash);
+                qpB.TrustPeer(qpA.CurrentPeer.CertHash);
+                await qpA.ProcessIncomingPacketAsync(qpB.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true),
+                    new IPEndPoint(IPAddress.Loopback, qpB.LocalBoundPort), QuicPunch.QuicPunch.TransportType.Wan);
+                await qpB.ProcessIncomingPacketAsync(qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true),
+                    new IPEndPoint(IPAddress.Loopback, qpA.LocalBoundPort), QuicPunch.QuicPunch.TransportType.Wan);
+                var peerB_on_A = qpA.AvailablePeers[qpB.CurrentPeer.Id];
+                var peerA_on_B = qpB.AvailablePeers[qpA.CurrentPeer.Id];
                 // Chat must deliver without any session petition, including on the first connection.
                 int chatPetitions = 0;
                 qpB.Manager.HandshakeRequested += async (request, ct) =>

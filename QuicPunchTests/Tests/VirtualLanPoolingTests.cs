@@ -16,10 +16,66 @@ await TestRefCountingAndDisposalAsync();
 await TestQueueCapacityAndCleanDroppingAsync();
 await TestMultiPeerBroadcastSharingAsync();
 await TestZeroAllocationPumpingAsync();
+await TestReservedSignalAsync();
+await TestWriterFailureAsync();
 
 Console.WriteLine("==================================================");
 Console.WriteLine("   ALL VIRTUAL LAN POOLING TESTS PASSED!          ");
 Console.WriteLine("==================================================");
+}
+
+private static async Task TestReservedSignalAsync()
+{
+    using var queue = new PooledPacketQueue(1);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    long dropped = 0;
+    // Hold the queue lock until the fast reader has tried to steal the signalled reader's packet.
+    var gate = typeof(PooledPacketQueue).GetField("_lock", System.Reflection.BindingFlags.Instance |
+        System.Reflection.BindingFlags.NonPublic)!.GetValue(queue)!;
+    var waiting = queue.DequeueAsync(timeout.Token);
+    ValueTask<PooledPacket?> fast;
+    using var shared = PooledPacket.Create([42]);
+    lock (gate)
+    {
+        shared.AddRef();
+        queue.Enqueue(shared, ref dropped);
+        fast = queue.DequeueAsync(timeout.Token);
+    }
+    using var first = await waiting;
+    if (first != shared || fast.IsCompleted) throw new Exception("Open queue returned EOF or lost a reserved packet");
+    shared.AddRef();
+    queue.Enqueue(shared, ref dropped);
+    using var second = await fast;
+    if (second != shared) throw new Exception("Fast reader received false EOF");
+    var closing = queue.DequeueAsync(timeout.Token);
+    queue.Dispose();
+    if (await closing != null || shared.Length != 1) throw new Exception("Bad shared packet ownership at close");
+}
+
+private sealed class BrokenStream : MemoryStream
+{
+    internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal int Closes;
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        => ValueTask.FromException(new IOException("Injected LAN send failure"));
+    protected override void Dispose(bool disposing)
+    {
+        Interlocked.Increment(ref Closes);
+        base.Dispose(disposing);
+        Closed.TrySetResult();
+    }
+}
+
+private static async Task TestWriterFailureAsync()
+{
+    var stream = new BrokenStream();
+    using var peer = new QuicPunch.PeerInfo().SetCertificateHash(new byte[32]);
+    using var session = new PeerLanSession(0, IPAddress.Loopback, peer, stream, null!);
+    var packet = PooledPacket.Create([1]);
+    session.EnqueuePacket(packet);
+    await stream.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    session.Dispose();
+    if (stream.Closes != 1 || packet.Length != 0 || !session.Lifetime.IsCancellationRequested || session.SendError is not IOException) throw new Exception("Writer failure leaked or closed twice");
 }
 
 private static Task TestRefCountingAndDisposalAsync()
