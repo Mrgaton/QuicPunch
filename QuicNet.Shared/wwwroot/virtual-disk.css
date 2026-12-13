@@ -18,8 +18,25 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
 .disk-controls { align-items:end; }
 .disk-grow { flex:1; }
 .disk-quick { margin-block:14px; }
-.disk-quick-controls .field { flex:1 1 11rem; }
-.disk-quick-controls #diskRecipientField { flex-grow:2; }
+.disk-quick > .section-body { container: disk-share / inline-size; }
+.disk-quick-controls {
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) 12rem auto auto;
+  align-items:end;
+}
+.disk-quick-controls .field { margin:0; }
+.disk-quick-controls .select { width:100%; min-height:44px; }
+.disk-quick-controls .btn { overflow-wrap:normal; padding-inline:12px; }
+@container disk-share (max-width:46rem) {
+  .disk-quick-controls { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .disk-quick-controls .btn { align-self:stretch; padding-inline:8px; }
+}
+@container disk-share (max-width:25rem) {
+  .disk-quick-controls .field { grid-column:1 / -1; }
+}
+@container disk-share (max-width:21rem) {
+  .disk-quick-controls { grid-template-columns:minmax(0, 1fr); }
+}
 .disk-sharing-help { margin-top:12px; }
 .disk-sharing-help summary, .disk-units summary { cursor:pointer; padding-block:12px; }
 .disk-sharing-help p { max-width:70ch; line-height:1.6; }
@@ -140,8 +157,6 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
   #diskPathForm { position:relative; margin-top:8px; }
   #diskPath { padding-right:52px; }
   #diskGo { position:absolute; bottom:0; right:0; width:46px; }
-  .disk-quick-controls .field { flex:1 1 40%; }
-  .disk-quick-controls .btn { flex:1; align-self:stretch; }
   .disk-grant { padding:12px; }
   .disk-grant .field { flex-basis:100%; }
   .disk-file-area:has(.disk-files:empty) { min-height:14rem; }

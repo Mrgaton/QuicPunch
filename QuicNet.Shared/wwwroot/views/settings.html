@@ -17,7 +17,18 @@
 </div><div class="settings-mobile-nav"><label for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="TU CUENTA"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option></optgroup><optgroup label="APLICACIÓN"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="AVANZADO"><option value="connection">Conexión y Tor</option><option value="contacts">Contactos y permisos</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
 <div class="settings-content">
 <div id="settings-profile" data-settings-panel="profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0"><section class="section"><div class="section-head"><div><h2>Tu perfil</h2><p>El nombre con el que te verán tus contactos.</p></div></div>
-<div class="section-body"><div class="field"><label for="profileNetwork">Perfil de red</label><select class="select" id="profileNetwork" aria-describedby="profileNetworkHelp"><option value="wan">WAN</option><option value="tor">Tor</option></select><p class="inline-help" id="profileNetworkHelp">El nombre y la foto que usas en WAN.</p></div></div>
+<div class="section-body">
+  <fieldset id="profileNetwork" aria-describedby="profileNetworkHelp">
+    <legend>Perfil de red</legend>
+    <div class="profile-network-options">
+      <label><input type="radio" name="profileScope" value="wan" checked>
+        <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>WAN</label>
+      <label><input type="radio" name="profileScope" value="tor">
+        <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>Tor</label>
+    </div>
+    <p class="inline-help" id="profileNetworkHelp">El nombre y la foto que usas en WAN.</p>
+  </fieldset>
+</div>
 <div class="section-body profile-photo-row">
 <div id="profilePhotoPreview" class="avatar profile-photo-preview" aria-label="Tu foto de perfil"></div>
 <div class="profile-photo-actions"><div class="toolbar"><button class="btn" id="profileChoosePhoto" type="button">Elegir imagen o vídeo</button><button class="btn ghost" id="profileRemovePhoto" type="button" disabled>Quitar foto</button></div>

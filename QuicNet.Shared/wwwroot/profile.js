@@ -7,7 +7,7 @@
     const input = $('profileDisplayName');
     const message = $('profileSaveStatus');
     const network = $('profileNetwork');
-    const isTor = () => network?.value === 'tor';
+    const isTor = () => network.querySelector('input:checked').value === 'tor';
     const url = () => '/api/profile' + (isTor() ? '?network=tor' : '');
     let busy = false;
     let loaded = false;
@@ -17,7 +17,8 @@
       $('profileSave').disabled = busy || !loaded;
       $('profileReset').disabled = busy || !loaded;
       $('profileRetry')?.toggleAttribute('disabled', busy);
-      if (network) network.disabled = busy;
+      // Keep focus on the active radio while the other profile is unavailable.
+      for (const option of network.elements) option.disabled = busy && !option.checked;
       form.setAttribute('aria-busy', String(busy));
       $('profileSave').textContent = busy && loaded ? 'Guardando…' : 'Guardar nombre';
     }

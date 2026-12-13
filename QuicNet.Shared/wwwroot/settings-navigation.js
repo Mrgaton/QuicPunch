@@ -5,6 +5,24 @@
     const tabs = [...root.querySelectorAll('[data-settings-section]')];
     const picker = document.getElementById('settingsCategory');
     const panels = [...root.querySelectorAll('[data-settings-panel]')];
+    const diagnostics = [...root.querySelectorAll('[data-group="diagtabs"]')];
+    for (const [index, button] of diagnostics.entries()) {
+      button.addEventListener('keydown', event => {
+        const next = {ArrowLeft:(index + diagnostics.length - 1) % diagnostics.length,
+          ArrowRight:(index + 1) % diagnostics.length, Home:0, End:diagnostics.length - 1}[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        diagnostics[next].focus();
+        diagnostics[next].click();
+      });
+      button.addEventListener('click', () => {
+        const url = new URL(location.href);
+        if (url.searchParams.get('section') !== 'diagnostics') return;
+        if (index === 0) url.searchParams.delete('tab');
+        else url.searchParams.set('tab', button.dataset.subtab);
+        if (url.href !== location.href) history.replaceState(history.state, '', url);
+      });
+    }
     function select(section, updateUrl = false) {
       if (!tabs.some(tab => tab.dataset.settingsSection === section)) section = 'profile';
       for (const tab of tabs) {
@@ -19,6 +37,9 @@
       if (section === 'diagnostics') document.getElementById('networkDiagnostics').open = true;
       if (updateUrl) {
         const url = new URL(location.href);
+        url.searchParams.delete('tab');
+        const active = diagnostics.find(button => button.classList.contains('active'));
+        if (section === 'diagnostics' && active && active !== diagnostics[0]) url.searchParams.set('tab', active.dataset.subtab);
         if (section === 'profile') url.searchParams.delete('section');
         else url.searchParams.set('section', section);
         if (url.href !== location.href) history.pushState({ page: 'settings' }, '', url);
@@ -42,9 +63,14 @@
     picker.addEventListener('change', () => select(picker.value, true));
     const fromUrl = () => {
       const query=new URLSearchParams(location.search);select(query.get('section'));
-      if(query.get('section')==='diagnostics'&&query.get('tab')==='tab-activity-logs'){
-        root.querySelector('[data-subtab="tab-activity-logs"]')?.click();
-        const logs=document.getElementById('logs');logs.tabIndex=0;logs.focus();logs.scrollIntoView({block:'nearest'});
+      if (query.get('section') === 'diagnostics') {
+        const chosen = diagnostics.find(button => button.dataset.subtab === query.get('tab')) || diagnostics[0];
+        chosen.click();
+        if (chosen.dataset.subtab === 'tab-activity-logs') {
+          const logs = document.getElementById('logs');
+          logs.focus({preventScroll:true});
+          chosen.scrollIntoView({block:'nearest'});
+        }
       }
     };
     QP.on('view_changed', ({ page }) => { if (page === 'settings') fromUrl(); });

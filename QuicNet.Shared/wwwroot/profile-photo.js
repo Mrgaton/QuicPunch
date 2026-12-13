@@ -5,7 +5,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
   if (!$('profileChoosePhoto')) return;
   const network = $('profileNetwork');
-  const profilePath = (suffix = '', selection = network?.value) => '/api/profile' + suffix + (selection === 'tor' ? '?network=tor' : '');
+  const selectedNetwork = () => network.querySelector('input:checked').value;
+  const profilePath = (suffix = '', selection = selectedNetwork()) => '/api/profile' + suffix + (selection === 'tor' ? '?network=tor' : '');
   const modal = $('avatarCropModal'), canvas = $('avatarCropCanvas'), preview = $('avatarCropPreview');
   const fileInput = $('profilePhotoFile'), zoomInput = $('avatarCropZoom');
   let source = null, sourceNetwork, image = null, rotation = 0, centerX = 0, centerY = 0, zoom = 1, drag = null;
@@ -93,14 +94,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function choose(file) {
     if (!file || reading || encoding) return;
-    const selection = network?.value;
+    const selection = selectedNetwork();
     reading = true; $('profileChoosePhoto').disabled = true; $('profilePhotoStatus').textContent = 'Abriendo contenido…';
     try {
       const media = await openAvatarMedia(file);
-      if (selection !== network?.value) { media.close(); return; }
+      if (selection !== selectedNetwork()) { media.close(); return; }
       stopPreview(); source?.close(); source = media; sourceNetwork = selection; rotation = 0; job++;
       const frame = await source.frameAt(0); try { image = orient(frame.drawable); } finally { frame.release(); }
-      if (selection !== network?.value) { close(); return; }
+      if (selection !== selectedNetwork()) { close(); return; }
       previousFocus = document.activeElement; reset(); clipStart = 0; clipLength = Math.min(3, source.duration || 3);
       $('avatarAnimationControls').classList.toggle('hidden', !source.animated);
       status('El original se queda en tu dispositivo.'); modal.classList.remove('hidden'); canvas.focus();
@@ -181,7 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
         status('Guardando avatar…'); uploading = true; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = true;
         try {
           const profile = await QP.api(profilePath('/avatar', sourceNetwork), { method: 'POST', headers: { 'Content-Type': 'image/avif' }, body: data.buffer });
-          if (sourceNetwork === network?.value) { setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = `Avatar guardado · ${(data.buffer.byteLength / 1024).toFixed(1)} KB`; }
+          if (sourceNetwork === selectedNetwork()) { setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = `Avatar guardado · ${(data.buffer.byteLength / 1024).toFixed(1)} KB`; }
           uploading = false; close(); await QP.getStatus(true);
         } catch (error) { uploading = false; busy(false); status(error.message); }
         finally { uploading = false; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = false; }
@@ -191,14 +192,14 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('profileRemovePhoto').addEventListener('click', async () => {
     if (encoding || reading || !avatarUrl) return;
-    const selection = network?.value;
+    const selection = selectedNetwork();
     $('profileRemovePhoto').disabled = true; $('profileChoosePhoto').disabled = true;
     try {
       const profile = await QP.api(profilePath('/avatar/remove', selection), { method: 'POST', body: '{}' });
-      if (selection === network?.value) { ++loadVersion; setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = 'Avatar eliminado.'; }
+      if (selection === selectedNetwork()) { ++loadVersion; setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = 'Avatar eliminado.'; }
       await QP.getStatus(true);
     }
-    catch (error) { if (selection === network?.value) $('profilePhotoStatus').textContent = error.message; }
+    catch (error) { if (selection === selectedNetwork()) $('profilePhotoStatus').textContent = error.message; }
     finally { $('profileChoosePhoto').disabled = false; $('profileRemovePhoto').disabled = !avatarUrl; }
   });
   network?.addEventListener('change', () => {
