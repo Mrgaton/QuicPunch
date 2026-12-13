@@ -7,10 +7,6 @@ let savedPeerSaving = false;
 let listenerPortDirty = false;
 let listenerPortBusy = false;
 let tokenInputRevision = 0;
-let logsClearMarker = null;
-let logsFollowTail = true;
-let logsRendering = false;
-let lastRenderedLogs = ['\u0000'];
 let currentStunData = { exactMappings: [], ports: [] };
 const diagnosticNumber = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 });
 
@@ -74,17 +70,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   byId('tokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') connectToken(); });
   byId('pasteClipboardBtn')?.addEventListener('click', () => detectClipboardToken(true));
-  byId('clearLogsBtn').addEventListener('click', clearLogsView);
   byId('openUntrustedBtn')?.addEventListener('click', () => {
     document.querySelector('[data-contact-filter="review"]')?.click();
-  });
-  byId('logs')?.addEventListener('scroll', () => {
-    if (logsRendering) return;
-    const box = byId('logs');
-    logsFollowTail = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-  });
-  document.querySelector('[data-group="diagtabs"][data-subtab="tab-activity-logs"]')?.addEventListener('click', () => {
-    if (logsFollowTail) requestAnimationFrame(() => { const box = byId('logs'); box.scrollTop = box.scrollHeight; });
   });
   byId('clearOfflineSavedBtn')?.addEventListener('click', clearOfflineSavedPeers);
   byId('addSavedPeerBtn').addEventListener('click', () => openSavedPeerEditor());
@@ -308,7 +295,11 @@ function renderStun(stun, node) {
 
   QP.setText('stunPorts', stun.portDisplay || formatPeerPorts(currentStunData));
   QP.setText('stunServerCount', String(stun.serverCount ?? 0));
-  renderStunValues('stunAddresses', publicAddresses.map(address => [address]), 'Aún no se ha detectado una dirección pública.');
+  const hits = exact.reduce((total, item) => total + item.hits, 0);
+  QP.setText('stunOverview', exact.length
+    ? `${stunResponseCount(hits)} · ${exact.length} ${exact.length === 1 ? 'extremo observado' : 'extremos observados'}`
+    : 'Sin respuestas de servidores STUN');
+  renderStunValues('stunAddresses', publicAddresses.map(address => [address]), 'Aún no se han detectado direcciones.');
   renderStunValues('localAddresses', (stun.localAddresses || []).filter(Boolean).map(address => [address]), 'No hay direcciones locales disponibles.');
   renderStunValues('stunMappings', exact.map(({endpoint, hits}) => [endpoint, stunResponseCount(hits)]), 'Todavía no hay mapeos STUN.');
   const openButton = byId('openStunModalBtn');
@@ -784,45 +775,7 @@ function renderRequests(items, snapshot) {
 }
 
 function renderLogs(logs) {
-  const box = byId('logs');
-  if (!box) return;
-  const markerIndex = logsClearMarker ? logs.lastIndexOf(logsClearMarker) : -1;
-  const visible = markerIndex >= 0 ? logs.slice(markerIndex + 1) : logs;
-  if (visible.length === lastRenderedLogs.length && visible.every((line, index) => line === lastRenderedLogs[index])) return;
-  const followTail = logsFollowTail;
-  const previousTop = box.scrollTop;
-  let overlap = 0;
-  const maxOverlap = Math.min(lastRenderedLogs.length, visible.length);
-  for (let length = maxOverlap; length > 0; length--) {
-    if (lastRenderedLogs.slice(-length).every((line, index) => line === visible[index])) {
-      overlap = length;
-      break;
-    }
-  }
-  let removedHeight = 0;
-  logsRendering = true;
-  if (overlap > 0 && box.querySelectorAll('.log-line').length === lastRenderedLogs.length) {
-    for (let index = 0; index < lastRenderedLogs.length - overlap; index++) {
-      removedHeight += box.firstElementChild?.getBoundingClientRect().height || 0;
-      box.firstElementChild?.remove();
-    }
-    visible.slice(overlap).forEach(log => box.appendChild(QP.el('div', 'log-line', log)));
-  } else {
-    QP.clear(box);
-    if (!visible.length) box.appendChild(QP.el('div', 'muted', logsClearMarker ? 'La vista está limpia. Los nuevos eventos aparecerán aquí.' : 'Aún no hay eventos.'));
-    else visible.forEach(log => box.appendChild(QP.el('div', 'log-line', log)));
-  }
-  lastRenderedLogs = visible.slice();
-  if (followTail) box.scrollTop = box.scrollHeight;
-  else box.scrollTop = Math.max(0, previousTop - removedHeight);
-  requestAnimationFrame(() => { logsRendering = false; });
-}
-
-function clearLogsView() {
-  logsClearMarker = dashboardStatus?.logs?.at(-1) || null;
-  logsFollowTail = true;
-  lastRenderedLogs = ['\u0000'];
-  renderLogs(dashboardStatus?.logs || []);
+  window.DiagnosticEvents?.update(logs);
 }
 
 function openSavedPeerEditor(item = null) {
@@ -1227,6 +1180,8 @@ function renderStunModalList() {
   const endpoints = currentStunData.exactMappings;
   const listBody = byId('stunModalList');
   const statsBox = byId('stunModalStats');
+  const focusLabel = listBody.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+  const scroll = listBody.scrollTop;
   byId('copyAllStunBtn').disabled = !endpoints.length;
   QP.clear(listBody);
   QP.clear(statsBox);
@@ -1257,6 +1212,11 @@ function renderStunModalList() {
     row.append(QP.el('code', '', item.endpoint), QP.el('span', 'stun-response-count', stunResponseCount(item.hits)), copy);
     listBody.append(row);
   });
+  listBody.scrollTop = scroll;
+  if (focusLabel) {
+    const target = [...listBody.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focusLabel);
+    (target || byId('closeStunModalBtn')).focus({preventScroll: true});
+  }
 }
 
 function copyAllStunMappings() {

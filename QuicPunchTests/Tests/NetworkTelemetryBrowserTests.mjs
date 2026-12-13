@@ -60,6 +60,12 @@ try {
   await page.keyboard.press('ArrowRight');assert.ok((await tip.textContent()).includes('KB/s'));
   await page.keyboard.press('Escape');assert.equal(await tip.isVisible(),false);
   const scope=page.locator('#telemetryConnection');
+  await scope.focus();
+  assert.ok(await scope.evaluate(select=>{
+    const style=getComputedStyle(select);
+    const width=parseFloat(style.outlineWidth);
+    return select.matches(':focus-visible') && width>=2 && width+parseFloat(style.outlineOffset)<=0;
+  }),'The keyboard focus indicator must fit inside the connection select');
   await scope.selectOption({label:'Móvil · WAN · 192.0.2.3:5000'});
   await page.waitForFunction(()=>document.getElementById('kpiQuicConnections').textContent==='1');
   const rtt=page.locator('[data-net-chart=rtt]');

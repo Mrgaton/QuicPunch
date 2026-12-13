@@ -14,6 +14,7 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage17))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.DiscoveredPeerStatus))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.WebUiStatusSnapshot))]
+[JsonSerializable(typeof(global::QuicNet.WebUi.Modules.LogHistoryPage))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.AvailablePeerStatus))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage20))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage21))]
