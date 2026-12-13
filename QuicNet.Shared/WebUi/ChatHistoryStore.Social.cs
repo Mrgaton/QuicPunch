@@ -86,7 +86,31 @@ internal sealed partial class ChatHistoryStore
         }
     }
 
-    public WebUiServer.ChatMessage[] GetPinnedMessages(string peerId) => GetActions(peerId).Where(state => state.kind == "pin")
-        .GroupBy(state => state.msgId).Select(group => group.OrderByDescending(state => state.revision).ThenByDescending(state => state.active).First())
-        .Where(state => state.active).Take(50).Select(state => GetMessage(peerId, state.msgId)).OfType<WebUiServer.ChatMessage>().ToArray();
+    public WebUiServer.ChatMessage[] GetPinnedMessages(string peerId)
+    {
+        lock (_sync)
+        {
+            using var db = Open();
+            using var command = db.CreateCommand();
+            command.CommandText = """
+                WITH pins AS (
+                    SELECT message_id, active, revision,
+                           ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY revision DESC, active DESC) AS priority
+                    FROM message_actions WHERE peer_id=$peer AND kind='pin'
+                )
+                SELECT m.peer_id,m.message_id,m.sender,m.content,m.timestamp_ms,m.is_me,m.is_confirmed,
+                       m.expires_at_ms,m.delivery_state,m.is_read
+                FROM pins p JOIN messages m ON m.peer_id=$peer AND m.message_id=p.message_id
+                WHERE p.priority=1 AND p.active=1 AND m.delivery_state='sent'
+                  AND (m.expires_at_ms IS NULL OR m.expires_at_ms>$now)
+                ORDER BY p.revision DESC, m.message_id LIMIT 50
+                """;
+            command.Parameters.AddWithValue("$peer", peerId);
+            command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            using var reader = command.ExecuteReader();
+            var result = new List<WebUiServer.ChatMessage>();
+            while (reader.Read()) result.Add(ReadMessage(reader));
+            return result.ToArray();
+        }
+    }
 }

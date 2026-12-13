@@ -41,19 +41,22 @@ internal sealed partial class ChatApiModule
             ? await WebUiContext.ReadRequestBytesAsync(req, WebUiContext.MaxChatBodyBytes).ConfigureAwait(false)
             : null;
         if (bytes is { Length: 0 }) throw new InvalidDataException("La foto está vacía.");
-        using var destination = await documents.CreateDownloadAsync(name, mime!, _fileLifetime.Token).ConfigureAwait(false);
+        var destination = await documents.CreateDownloadAsync(name, mime!, _fileLifetime.Token).ConfigureAwait(false);
         if (destination == null)
         {
             resp.StatusCode = 204;
             return;
         }
-        if (filePath != null)
+        using (destination)
         {
-            await using var source = File.OpenRead(filePath);
-            await source.CopyToAsync(destination.Stream, _fileLifetime.Token).ConfigureAwait(false);
+            if (filePath != null)
+            {
+                await using var source = File.OpenRead(filePath);
+                await source.CopyToAsync(destination.Stream, _fileLifetime.Token).ConfigureAwait(false);
+            }
+            else await destination.Stream.WriteAsync(bytes!, _fileLifetime.Token).ConfigureAwait(false);
+            destination.Complete();
         }
-        else await destination.Stream.WriteAsync(bytes!, _fileLifetime.Token).ConfigureAwait(false);
-        destination.Complete();
         await WebUiContext.WriteJsonAsync(resp, new ChatApiModuleMessage25(true)).ConfigureAwait(false);
     }
 
@@ -63,22 +66,6 @@ internal sealed partial class ChatApiModule
             return (downloaded, GetMimeFromExtension(Path.GetExtension(downloaded)));
         if (_sharedFiles.TryGetValue(fileId, out var shared) && File.Exists(shared.FullPath))
             return (shared.FullPath, shared.Mime ?? GetMimeFromExtension(Path.GetExtension(shared.FullPath)));
-        return null;
-    }
-
-    private DateTime? FindAttachmentExpiry(Guid peerId, Guid fileId)
-    {
-        foreach (var message in ChatMessages.Where(m => !m.IsMe && m.PeerId == peerId.ToString()))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(message.Message);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("fileId", out var id) &&
-                    id.ValueKind == JsonValueKind.String && id.GetString() == fileId.ToString())
-                    return message.ExpiresAtUtc;
-            }
-            catch (JsonException) { }
-        }
         return null;
     }
 
@@ -95,22 +82,29 @@ internal sealed partial class ChatApiModule
         return saved.FinalPath;
     }
 
-    internal ChatDownloadStatus[] GetDownloadStatuses(Guid peerId) => _transferStore.Load(peerId)
-        .Where(r => !r.IsUpload)
-        .Select(r =>
-        {
-            bool active = _activeDownloads.TryGetValue((peerId, r.FileId), out var download);
-            long received = active ? download!.ReceivedBytes : r.Received;
-            string status = active ? download!.IsRestoring ? "verifying" : "transferring" : r.Completed && File.Exists(r.FinalPath) ? "completed" : "paused";
-            return new ChatDownloadStatus(peerId.ToString(), r.FileId.ToString(), r.Name, received, r.Size,
-                r.Size > 0 ? (int)(100.0 * received / r.Size) : status == "completed" ? 100 : 0,
-                status, status == "completed" ? r.FinalPath : null);
-        }).ToArray();
+    private IEnumerable<ChatTransferRecord> VisibleTransfers(Guid peerId)
+    {
+        var retired = _history.RetiredAttachments(peerId);
+        return _transferStore.Load(peerId).Where(r => !retired.Contains((peerId, r.FileId, r.IsUpload)));
+    }
+
+    internal ChatDownloadStatus[] GetDownloadStatuses(Guid peerId) =>
+        VisibleTransfers(peerId).Where(r => !r.IsUpload).Select(DownloadStatus).ToArray();
+
+    private ChatDownloadStatus DownloadStatus(ChatTransferRecord r)
+    {
+        bool active = _activeDownloads.TryGetValue((r.PeerId, r.FileId), out var download);
+        long received = active ? download!.ReceivedBytes : r.Received;
+        string status = active ? download!.IsRestoring ? "verifying" : "transferring" : r.Completed && File.Exists(r.FinalPath) ? "completed" : "paused";
+        return new ChatDownloadStatus(r.PeerId.ToString(), r.FileId.ToString(), r.Name, received, r.Size,
+            r.Size > 0 ? (int)(100.0 * received / r.Size) : status == "completed" ? 100 : 0,
+            status, status == "completed" ? r.FinalPath : null);
+    }
 
     private void BroadcastDownloadPaused(Guid peerId, Guid fileId)
     {
-        var status = GetDownloadStatuses(peerId).FirstOrDefault(r => r.fileId == fileId.ToString());
-        if (status != null) BroadcastFileState("chat_file_paused", peerId, fileId, status);
+        if (!_history.IsRetired(peerId, fileId, false) && _transferStore.Find(peerId, fileId) is { } saved)
+            BroadcastFileState("chat_file_paused", peerId, fileId, DownloadStatus(saved));
     }
 
     private void DiscardSavedDownload(Guid peerId, Guid fileId, bool preserveCompleted = false)

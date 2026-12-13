@@ -52,6 +52,14 @@ assert.equal(requests.filter(r=>r.path==='/api/connect-peer').length,1,'Coalesce
 release();await settle();t.maybeConnectSelectedChat();
 assert.equal(requests.filter(r=>r.path==='/api/connect-peer').length,1,'Reuse an established session');
 
+// Switching contacts while both sessions are opening needs only one status poll.
+t.reset();requests.length=0;snapshot={peers:[alice,bob],activeChats:[]};t.status(snapshot);
+implementation=async path=>path==='/api/status'
+  ? {...snapshot,activeChats:[{peerId:'alice'},{peerId:'bob'}]} : {success:true};
+await Promise.all([t.connectChat('alice'),t.connectChat('bob')]);
+assert.equal(requests.filter(r=>r.path==='/api/status').length,1);
+assert.ok(!t.failed('alice')&&!t.failed('bob'));
+
 // An unavailable contact waits before reconnecting and stores explicitly submitted text in the outbox.
 t.reset();requests.length=0;snapshot={peers:[alice],activeChats:[],mailbox:{connectedRelays:3}};t.status(snapshot);input.value='No perder';
 implementation=async path=>path==='/api/status'?snapshot:{success:true};

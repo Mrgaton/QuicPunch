@@ -39,6 +39,8 @@ let lastRenderedPeerId = '';
 let lastRenderedFingerprint = '';
 const renderedMessageKeys = new WeakMap();
 const connectingPeers = new Map();
+let connectionStatusPoll = null;
+let historyRenderFrame = 0;
 const connectionRetryAt = new Map();
 const connectionErrors = new Map();
 const sendingPeers = new Set();
@@ -235,10 +237,15 @@ function updateChatReadingUi() {
   button.classList.toggle('hidden', !selectedPeerId || (chatAtBottom(box) && !count));
   QP.setText('chatJumpLabel', count ? `${count} mensaje${count === 1 ? '' : 's'} nuevo${count === 1 ? '' : 's'} · Ir al último` : 'Ir al último mensaje');
   const label = document.getElementById('chatScrollDate');
+  if (!label || followChatLatest || box.scrollTop < 16) {
+    label?.classList.add('hidden');
+    return;
+  }
   const anchor = captureChatAnchor(box);
   const message = chatStatus?.chatMessages?.find(item => item.peerId === selectedPeerId && item.msgId === anchor?.id);
   const date = messageDate(message);
-  if (label) { label.classList.toggle('hidden', !date || followChatLatest || box.scrollTop < 16); if (date) label.textContent = chatDayLabel(date); }
+  label.classList.toggle('hidden', !date);
+  if (date) label.textContent = chatDayLabel(date);
 }
 
 function observeChatRows(box) {
@@ -274,10 +281,11 @@ function chatDayLabel(date) {
     : date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', ...(date.getFullYear() !== today.getFullYear() ? {year:'numeric'} : {}) });
 }
 
+const chatClock = new Intl.DateTimeFormat('es-ES', {hour:'2-digit', minute:'2-digit'});
 function chatTime(message, inList = false) {
   const date = messageDate(message);
   if (date) return inList && chatDayKey(date) !== chatDayKey(new Date()) ? chatDayLabel(date)
-    : date.toLocaleTimeString('es-ES', {hour:'2-digit',minute:'2-digit'});
+    : chatClock.format(date);
   return String(message?.time || '').replace(/(\d{1,2}:\d{2}):\d{2}/, '$1');
 }
 
@@ -560,13 +568,14 @@ async function setDisappearingDuration(seconds) {
   }
 }
 
-function removeExpiredMessages(ids = null) {
+function removeExpiredMessages(ids = null, peerId = null) {
   if (!Array.isArray(chatStatus?.chatMessages)) return;
-  const idSet = ids ? new Set(ids) : null;
+  // Older servers only sent message IDs. Local expiry times remain unambiguous.
+  const idSet = peerId && Array.isArray(ids) ? new Set(ids) : null;
   const now = Date.now();
   const before = chatStatus.chatMessages.length;
   chatStatus.chatMessages = chatStatus.chatMessages.filter(message =>
-    !(idSet?.has(message.msgId) || (message.expiresAtUnixMs && message.expiresAtUnixMs <= now)));
+    !((message.peerId === peerId && idSet?.has(message.msgId)) || (message.expiresAtUnixMs && message.expiresAtUnixMs <= now)));
   if (chatStatus.chatMessages.length !== before) {
     const remaining = new Set(chatStatus.chatMessages.map(message => `${message.peerId}:${message.msgId}`));
     for (const [peerId, ids] of unreadChatMessages) {
@@ -1050,7 +1059,7 @@ document.addEventListener('DOMContentLoaded', () => {
   QP.on('chat_file_sent', onRealtimeFileSent);
   QP.on('chat_cleared', onRealtimeChatCleared);
   QP.on('chat_message_deleted', onRealtimeMessageDeleted);
-  QP.on('chat_expired', data => removeExpiredMessages(data?.msgIds));
+  QP.on('chat_expired', data => removeExpiredMessages(data?.msgIds, data?.peerId));
   QP.on('chat_sync', () => refreshChat(true));
   QP.on('peer_connected', () => refreshChat());
   QP.on('peer_disconnected', () => refreshChat());
@@ -1060,10 +1069,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data.page !== 'chat') { void chatDrafts.save(selectedPeerId); closeEmojiPopover(); stopTyping(); stopVoiceRecording(true); }
     renderTypingIndicator();
     if (data.page === 'chat') {
-      if (typeof ChatSocial !== 'undefined') ChatSocial.select();
       const p = new URLSearchParams(location.search).get('peer');
       if (p) {
         if (p !== selectedPeerId) selectChatPeer(p);
+        else if (typeof ChatSocial !== 'undefined') ChatSocial.select();
         document.getElementById('chatContainer')?.classList.add('in-conversation');
         connectionRetryAt.delete(p);
         renderChat(true);
@@ -1288,10 +1297,7 @@ async function deleteChatMessage(item, button, edit = false) {
   } catch (error) { button.disabled = false; QP.toast(error.message, 'error'); }
 }
 
-function messageMenu(item) {
-  const menu = QP.el('details', 'message-menu');
-  const summary = QP.el('summary', '', '⋯');
-  summary.setAttribute('aria-label', 'Opciones del mensaje'); summary.title = 'Opciones del mensaje';
+function messageActions(item, menu) {
   const actions = QP.el('div', 'message-menu-actions');
   const copy = QP.button('Copiar contenido', '', async () => { await QP.copy(typeof ChatSocial !== 'undefined' ? ChatSocial.decode(item.message).text : item.message); menu.open = false; });
   copy.prepend(chatSymbol('ui-icon-copy'));
@@ -1305,9 +1311,21 @@ function messageMenu(item) {
   remove.prepend(chatSymbol(item.deliveryState === 'pending' ? 'presence-icon-close' : 'chat-icon-trash'));
   const divider = document.createElement('hr');
   divider.setAttribute('aria-hidden', 'true');
-  actions.append(divider, remove); menu.append(summary, actions);
+  actions.append(divider, remove);
+  menu.append(actions);
+  return actions;
+}
+
+function messageMenu(item, restoreOpen) {
+  const menu = QP.el('details', 'message-menu');
+  const summary = QP.el('summary', '', '⋯');
+  summary.setAttribute('aria-label', 'Opciones del mensaje'); summary.title = 'Opciones del mensaje';
+  menu.append(summary);
+  // Only an open menu needs action buttons, icons and reaction handlers.
+  let actions = restoreOpen ? messageActions(item, menu) : null;
   menu.addEventListener('toggle', () => {
     if (!menu.open) return;
+    actions ??= messageActions(item, menu);
     document.querySelectorAll('.message-menu[open]').forEach(other => { if (other !== menu) other.open = false; });
     const anchor = summary.getBoundingClientRect();
     const timeline = menu.closest('.chat-timeline').getBoundingClientRect();
@@ -1374,7 +1392,12 @@ async function loadConversation(peerId, force = false) {
     mergeHistory(page.messages || []);
     if (!state.loaded) state.nextBefore = page.nextBefore || null;
     state.loaded = true;
-    renderChat();
+    // History arrives separately for each contact. Batch background previews.
+    if (peerId === selectedPeerId) renderChat();
+    else if (!historyRenderFrame) historyRenderFrame = requestAnimationFrame(() => {
+      historyRenderFrame = 0;
+      renderChat();
+    });
   } catch (error) {
     state.loadError = !state.loaded;
     console.warn('Could not load local chat history:', error);
@@ -1410,7 +1433,9 @@ async function refreshChat(forceHistory = false) {
     const status = await QP.api('/api/status');
     applyChatStatus(status);
     const ids = chatTrustedPeers(chatStatus).map(peer => peer.id);
-    if (status.chatTransport?.nostrEnabled || selectedPeerId === 'global') ids.unshift('global');
+    if (status.chatTransport?.nostrEnabled || selectedPeerId === 'global') ids.push('global');
+    const selected = ids.indexOf(selectedPeerId);
+    if (selected > 0) ids.unshift(...ids.splice(selected, 1));
     await Promise.allSettled(ids.map(id => loadConversation(id, forceHistory && id === selectedPeerId)));
   } catch(e) {
     QP.toast(e.message, 'error');
@@ -1446,12 +1471,12 @@ function applyChatStatus(status) {
   renderChat();
 }
 
-function maybeConnectSelectedChat() {
+function maybeConnectSelectedChat(options) {
   if (QP.currentPage !== 'chat' || !selectedPeerId || selectedPeerId === 'global') return;
   if (isChatConnected(selectedPeerId) || connectingPeers.has(selectedPeerId)) return;
   if ((connectionRetryAt.get(selectedPeerId) || 0) > Date.now()) return;
   if (!chatTrustedPeers(chatStatus).some(p => p.id === selectedPeerId)) return;
-  void connectChat(selectedPeerId);
+  void connectChat(selectedPeerId, options);
 }
 
 function tickConnecting() {
@@ -1477,6 +1502,11 @@ function renderChatPresence(host, peer, avatar) {
 }
 
 function renderChat(forceScroll = false) {
+  if (historyRenderFrame) {
+    cancelAnimationFrame(historyRenderFrame);
+    historyRenderFrame = 0;
+  }
+  maybeConnectSelectedChat({renderOnStart: false});
   renderAttachmentUploads();
   const latest = latestConversationMessages();
   const activity = peer => Math.max(Number(chatStatus?.chatActivity?.[peer.id]) || 0, latest.get(peer.id)?.timestampMs || 0);
@@ -1666,7 +1696,6 @@ function renderChat(forceScroll = false) {
   const input = document.getElementById('messageInput');
   if (input) input.placeholder = !peer ? 'Elige una conversación' : 'Escribe un mensaje…';
   renderMessages(peer, forceScroll);
-  maybeConnectSelectedChat();
 }
 
 function renderMessages(peer, forceScroll = false, preserveScroll = false) {
@@ -1697,9 +1726,9 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     });
   }
   const badge = document.getElementById('chatSearchCount');
-  if (badge) badge.textContent = inChatSearchQuery ? `${items.length} coincidencia${items.length === 1 ? '' : 's'}` : '';
-
   const history = messagePages.get(peer.id);
+  const scope = history?.nextBefore || !history?.loaded ? ' en mensajes cargados' : '';
+  if (badge) badge.textContent = inChatSearchQuery ? `${items.length} coincidencia${items.length === 1 ? '' : 's'}${scope}` : '';
   const isLoading = !items.length && !history?.loaded && !history?.loadError;
   box.setAttribute('aria-busy', String(isLoading));
   const historyNotice = isLoading ? 'Cargando mensajes…'
@@ -1788,10 +1817,10 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     bubble.append(content, footer);
     body.append(bubble);
     if (typeof ChatSocial !== 'undefined') ChatSocial.decorate(item,body);
-    wrap.append(body, messageMenu(item));
+    const oldMenu = previous?.querySelector('.message-menu');
+    wrap.append(body, messageMenu(item, oldMenu?.open));
     updateMessageReceipt(wrap, item);
     renderedMessageKeys.set(wrap,key);
-    const oldMenu = previous?.querySelector('.message-menu');
     if (oldMenu?.open) {
       const menu = wrap.querySelector('.message-menu'); menu.open = true;
       if (!oldMenu.querySelector('.message-reaction-picker')?.classList.contains('hidden')) menu.querySelector('.message-reaction-picker')?.classList.remove('hidden');
@@ -2317,14 +2346,24 @@ async function cancelChatFile(fileId) {
   } finally { if (fileActionRequests.get(key) === request) fileActionRequests.delete(key); }
 }
 
-async function connectChat(peerId = selectedPeerId) {
+// A quick series of chat switches can leave several contacts connecting at once.
+// One status snapshot advances all pending attempts, including saved contacts.
+function pollChatConnections() {
+  connectionStatusPoll ??= new Promise(resolve => setTimeout(resolve, 500))
+    .then(() => QP.api('/api/status'))
+    .then(applyChatStatus)
+    .finally(() => { connectionStatusPoll = null; });
+  return connectionStatusPoll;
+}
+
+async function connectChat(peerId = selectedPeerId, {renderOnStart = true} = {}) {
   if (!peerId || peerId === 'global' || isChatConnected(peerId) || connectingPeers.has(peerId)) return;
   const peer = chatTrustedPeers(chatStatus).find(p => p.id === peerId);
   if (!peer) return;
   const attempt = { expireAt: Date.now() + 25000 };
   connectingPeers.set(peerId, attempt);
   connectionErrors.delete(peerId);
-  renderChat();
+  if (renderOnStart) renderChat();
   const post = (path, body) => QP.api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try {
     // Saved contacts may need to be discovered before the existing protocol endpoint can open chat.
@@ -2332,15 +2371,13 @@ async function connectChat(peerId = selectedPeerId) {
       await post('/api/connect-saved-peer', { certHash: peer.certHash });
       while (!(chatStatus?.peers || []).some(p => p.id === peerId)) {
         if (Date.now() >= attempt.expireAt) throw new Error('El contacto no está disponible.');
-        await new Promise(resolve => setTimeout(resolve, 500));
-        applyChatStatus(await QP.api('/api/status'));
+        await pollChatConnections();
       }
     }
     if (!isChatConnected(peerId)) await post('/api/connect-peer', { peerId, protocol: 'chat' });
     while (!isChatConnected(peerId)) {
       if (Date.now() >= attempt.expireAt) throw new Error('El contacto no ha respondido.');
-      await new Promise(resolve => setTimeout(resolve, 500));
-      applyChatStatus(await QP.api('/api/status'));
+      await pollChatConnections();
     }
     connectionRetryAt.delete(peerId);
   } catch (error) {

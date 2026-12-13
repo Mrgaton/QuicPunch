@@ -1,5 +1,4 @@
 /* Conversation overview */
-.chat-workspace .dm-pane { background-image:none; }
 .dm-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; padding:18px 16px 12px; }
 .dm-head h2 { margin:0; font-size:20px; line-height:1.2; letter-spacing:-.4px; color:var(--text-strong); }
 .dm-head .mobile-tools-trigger { display:none; }
@@ -15,13 +14,13 @@
 .dm-search #chatNewBtn { width:44px; min-height:44px; height:auto; padding:0; border-color:transparent; border-radius:10px; background:var(--accent-soft); color:var(--accent); }
 .dm-search #chatNewBtn:hover { background:var(--accent-soft); }
 .dm-search #chatNewBtn:focus-visible { outline-offset:-4px; }
-.dm-search .input:focus { border-color:var(--accent); outline:2px solid var(--accent-border); outline-offset:2px; }
+.dm-search .input:focus { border-color:var(--accent); }
 #chatConversationCount:not([hidden]) { padding:2px 7px; border-radius:999px; background:var(--surface-2); color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 #chatConversationCount[hidden] { display:none; }
 .dm-list { padding:0 10px 16px; scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
 .dm-peer { position:relative; min-height:60px; margin-bottom:2px; padding:8px; border:1px solid transparent; border-radius:10px; }
 .dm-peer:hover { background:var(--surface-2); }
-.dm-peer.selected { background:var(--accent-soft); border-color:transparent; box-shadow:none; }
+.dm-peer.selected { background:var(--accent-soft); border-color:var(--accent-border); box-shadow:none; }
 .dm-peer-title-line { align-items:baseline; gap:8px; }
 /* Keep the certificate accent on the avatar and its full treatment in the conversation header. */
 .dm-peer:has(> .ci) { padding:0; }
@@ -118,7 +117,7 @@
   .chat-new-footer { padding-block:4px; }
 }
 
-.chat-workspace .conversation-pane { background:var(--bg); }
+.chat-workspace .conversation-pane { background-color:var(--bg); }
 .conversation-pane > .conversation-head {
   min-height:60px;
   padding:7px 20px;

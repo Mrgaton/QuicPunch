@@ -47,7 +47,6 @@ internal sealed partial class ChatApiModule : IDisposable
     private int _disposed;
     private const int MaxConcurrentTransfers = 8;
     private readonly ConcurrentDictionary<Guid, SharedFileInfo> _sharedFiles = new();
-    private readonly ConcurrentDictionary<(Guid PeerId, Guid FileId), ChatHandler.FileOffer> _receivedOffers = new();
     private readonly ConcurrentDictionary<(Guid PeerId, Guid FileId), ChatFileDownload> _activeDownloads = new();
     private readonly ConcurrentDictionary<(Guid PeerId, Guid FileId), CancellationTokenSource> _downloadStarts = new();
     private readonly ConcurrentDictionary<(Guid PeerId, Guid FileId), string> _completedDownloads = new();
@@ -77,7 +76,6 @@ internal sealed partial class ChatApiModule : IDisposable
             _chatHistoryBytes += Encoding.UTF8.GetByteCount(message.Message);
         }
         _history.DeleteExpired(DateTime.UtcNow);
-        _expiryTimer = new Timer(_ => PruneExpired(), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
 
         _chatOutboxPath = outboxPath ?? Path.Combine(_qcc.NodeAppDataPath, "ChatOutbox");
         _chatDownloadsPath = downloadsPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "QuicPunch");
@@ -85,14 +83,18 @@ internal sealed partial class ChatApiModule : IDisposable
         try { Directory.CreateDirectory(_chatOutboxPath); } catch { }
         try { Directory.CreateDirectory(_chatDownloadsPath); } catch { }
         _transferStore = new ChatTransferStore(Path.Combine(_qcc.NodeAppDataPath, "chat-transfers.db"));
+        DrainAttachmentCleanup();
+        var retired = _history.RetiredAttachments();
         foreach (var saved in _transferStore.Load())
         {
+            if (retired.Contains((saved.PeerId, saved.FileId, saved.IsUpload))) continue;
             if (saved.IsUpload && File.Exists(saved.FinalPath))
                 _sharedFiles[saved.FileId] = new SharedFileInfo(saved.FileId, saved.Name, saved.FinalPath, saved.Size, saved.Mime, saved.PeerId, saved.Sha256);
             else if (!saved.IsUpload && saved.Completed && File.Exists(saved.FinalPath))
                 _completedDownloads[(saved.PeerId, saved.FileId)] = saved.FinalPath;
         }
         _fileMaintenanceTask = MaintainTransfersAsync();
+        _expiryTimer = new Timer(_ => PruneExpired(), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
 
         if (_chatHandler.NostrMessagingEnabled && _qcc.Mailbox != null)
         {
@@ -233,13 +235,11 @@ internal sealed partial class ChatApiModule : IDisposable
         try
         {
             DateTime now = DateTime.UtcNow;
-            string[] removed;
             WebUiServer.ChatMessage[] expired;
             lock (_chatQueueLock)
             {
                 expired = ChatMessages.Where(m => m.ExpiresAtUtc is { } expiry && expiry <= now).ToArray();
-                removed = expired.Select(m => m.MsgId).ToArray();
-                if (removed.Length > 0)
+                if (expired.Length > 0)
                 {
                     var active = ChatMessages.Where(m => m.ExpiresAtUtc is not { } expiry || expiry > now).ToArray();
                     while (ChatMessages.TryDequeue(out _)) { }
@@ -252,8 +252,9 @@ internal sealed partial class ChatApiModule : IDisposable
                 }
                 _history.DeleteExpired(now);
             }
-            foreach (var message in expired) ForgetAttachment(message);
-            if (removed.Length > 0) _hub.Broadcast("chat_expired", new global::QuicNet.Serialization.ChatApiModuleMessage7(removed));
+            foreach (var group in expired.GroupBy(message => message.PeerId))
+                _hub.Broadcast("chat_expired", new ChatApiModuleMessage7(group.Select(m => m.MsgId).ToArray(), group.Key));
+            DrainAttachmentCleanup();
         }
         catch (Exception ex) { WebUiServer.LogEvent($"[CHAT] Expiry cleanup failed: {ex.Message}"); }
         _ = FlushOutboxAsync();
@@ -263,19 +264,17 @@ internal sealed partial class ChatApiModule : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         string peerId = peer.Id.ToString();
-        if (_history.IsHidden(peerId, msgId)) return;
         Guid fileId = offer.FileId;
         string fileName = offer.Name;
         long fileSize = offer.Size;
         string mime = offer.Mime;
-        lock (_fileGate)
-        {
-            if (_receivedOffers.Count >= 1024 && !_receivedOffers.ContainsKey((peer.Id, fileId))) return;
-            _receivedOffers[(peer.Id, fileId)] = offer;
-        }
-        if (_history.GetMessage(peerId, msgId) != null) return;
         string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage8("file_offer", fileId.ToString(), fileName, fileSize, offer.Sha256, mime),global::QuicNet.WebUi.WebUiContext.JsonOptions);
-        var msg = EnqueueChat(new WebUiServer.ChatMessage(peerId, msgId, sender, offerPayload, DateTime.Now, false, true));
+        WebUiServer.ChatMessage msg;
+        lock (_chatQueueLock)
+        {
+            if (_history.IsHidden(peerId, msgId) || _history.GetMessage(peerId, msgId) != null) return;
+            msg = EnqueueChat(new WebUiServer.ChatMessage(peerId, msgId, sender, offerPayload, DateTime.Now, false, true));
+        }
         WebUiServer.LogEvent($"[CHAT] File offered by {sender}: {fileName} ({fileSize / 1024.0 / 1024.0:F1} MB)");
         _hub.Broadcast("chat_msg", new global::QuicNet.Serialization.ChatApiModuleMessage9(msg.PeerId, msg.MsgId, msg.Sender, msg.Message, msg.Timestamp.ToString("HH:mm:ss"), msg.IsMe, msg.IsConfirmed, ToUnixMs(msg.ExpiresAtUtc)) { timestampMs = new DateTimeOffset(msg.Timestamp).ToUnixTimeMilliseconds() });
         WebUiServer.Instance?.Notifications?.Publish("files", peer.Name ?? "Archivo recibido", fileName, "/chat.html?peer=" + peer.Id,
@@ -289,7 +288,8 @@ internal sealed partial class ChatApiModule : IDisposable
         var key = (peer.Id, fileId);
         lock (_fileGate)
         {
-            if (Volatile.Read(ref _disposed) != 0 || _uploads.Count >= MaxConcurrentTransfers || _uploads.ContainsKey(key)) return;
+            if (Volatile.Read(ref _disposed) != 0 || _uploads.Count >= MaxConcurrentTransfers || _uploads.ContainsKey(key) ||
+                !_sharedFiles.TryGetValue(fileId, out var current) || current != item || _history.IsRetired(peer.Id, fileId, true)) return;
             var state = new UploadState(_fileLifetime.Token);
             _uploads[key] = state;
             // One owned asynchronous task per transfer; blocks never create workers.
@@ -429,18 +429,40 @@ internal sealed partial class ChatApiModule : IDisposable
         try
         {
             while (await timer.WaitForNextTickAsync(_fileLifetime.Token).ConfigureAwait(false))
-                foreach (var entry in _activeDownloads.Where(e => e.Value.Inactivity >= TimeSpan.FromMinutes(2)))
-                {
-                    if (!_activeDownloads.TryRemove(new KeyValuePair<(Guid, Guid), ChatFileDownload>(entry.Key, entry.Value))) continue;
-                    await entry.Value.PauseAsync().ConfigureAwait(false);
-                    BroadcastDownloadPaused(entry.Key.PeerId, entry.Key.FileId);
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_fileLifetime.Token);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                    await ChatHandler.CancelFileAsync(entry.Key.PeerId, entry.Key.FileId, timeout.Token).ConfigureAwait(false);
-                }
+                await MaintainDownloadsAsync(_activeDownloads.Where(e => e.Value.Inactivity >= TimeSpan.FromMinutes(2))).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_fileLifetime.IsCancellationRequested) { }
-        catch (Exception ex) { WebUiServer.LogEvent($"[CHAT] File maintenance stopped: {ex.Message}"); }
+    }
+
+    private async Task PauseForMaintenanceAsync(ChatFileDownload download)
+    {
+        try { await download.PauseAsync().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            // The manifest still points at the last durable prefix. Resume is user initiated.
+            WebUiServer.LogEvent($"[CHAT] Download checkpoint failed ({ex.GetType().Name}).");
+            if (!_fileLifetime.IsCancellationRequested)
+                BroadcastFileError(download.PeerId, download.FileId, "No se pudo guardar el último avance. Reanuda desde el último punto guardado.");
+        }
+    }
+
+    internal async Task MaintainDownloadsAsync(IEnumerable<KeyValuePair<(Guid PeerId, Guid FileId), ChatFileDownload>> entries)
+    {
+        foreach (var entry in entries)
+        {
+            _fileLifetime.Token.ThrowIfCancellationRequested();
+            if (!_activeDownloads.TryRemove(entry)) continue;
+            try
+            {
+                await PauseForMaintenanceAsync(entry.Value).ConfigureAwait(false);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_fileLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                await ChatHandler.CancelFileAsync(entry.Key.PeerId, entry.Key.FileId, timeout.Token).ConfigureAwait(false);
+                BroadcastDownloadPaused(entry.Key.PeerId, entry.Key.FileId);
+            }
+            catch (OperationCanceledException) when (_fileLifetime.IsCancellationRequested) { throw; }
+            catch (Exception ex) { WebUiServer.LogEvent($"[CHAT] Download maintenance failed ({ex.GetType().Name})."); }
+        }
     }
 
     private async Task CancelPeerTransferAsync(PeerInfo peer, Guid fileId, CancellationToken ct)
@@ -468,33 +490,33 @@ internal sealed partial class ChatApiModule : IDisposable
         foreach (var entry in _activeDownloads.Where(e => e.Key.PeerId == peer.Id))
         {
             if (!_activeDownloads.TryRemove(new KeyValuePair<(Guid, Guid), ChatFileDownload>(entry.Key, entry.Value))) continue;
-            await entry.Value.PauseAsync().ConfigureAwait(false);
-            BroadcastDownloadPaused(peer.Id, entry.Key.FileId);
+            await PauseForMaintenanceAsync(entry.Value).ConfigureAwait(false);
+            try { BroadcastDownloadPaused(peer.Id, entry.Key.FileId); }
+            catch (Microsoft.Data.Sqlite.SqliteException) { WebUiServer.LogEvent("[CHAT] Could not load saved progress."); }
         }
     }
 
     private ChatHandler.FileOffer? FindOffer(Guid peerId, Guid fileId)
     {
-        if (_receivedOffers.TryGetValue((peerId, fileId), out var offer)) return offer;
-        if (_transferStore.Find(peerId, fileId) is { } saved)
-            return new ChatHandler.FileOffer(fileId, saved.Name, saved.Size, saved.Mime, saved.Sha256);
-        // Existing history remains the authoritative manifest after restarting the application.
-        foreach (var message in ChatMessages.Where(m => !m.IsMe && m.PeerId == peerId.ToString() &&
-            (m.ExpiresAtUtc == null || m.ExpiresAtUtc > DateTime.UtcNow)))
+        if (_history.IsRetired(peerId, fileId, false)) return null;
+        if (_history.ReceivedOffer(peerId, fileId) is { } message)
         {
             try
             {
                 using var doc = JsonDocument.Parse(message.Message);
                 var root = doc.RootElement;
-                if (root.GetProperty("type").GetString() != "file_offer" || root.GetProperty("fileId").GetGuid() != fileId) continue;
+                if (root.GetProperty("type").GetString() != "file_offer" || root.GetProperty("fileId").GetGuid() != fileId) return null;
                 string hash = root.GetProperty("sha256").GetString() ?? "";
                 long size = root.GetProperty("size").GetInt64();
-                if (!ChatHandler.IsValidFileHash(hash) || size < 0) continue;
+                if (!ChatHandler.IsValidFileHash(hash) || size < 0) return null;
                 return new ChatHandler.FileOffer(fileId, root.GetProperty("name").GetString() ?? "file", size,
                     root.GetProperty("mime").GetString() ?? "application/octet-stream", hash);
             }
-            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return null; }
         }
+        // A legacy resumable download may predate the attachment index and its message history.
+        if (_transferStore.Find(peerId, fileId) is { } saved)
+            return new ChatHandler.FileOffer(fileId, saved.Name, saved.Size, saved.Mime, saved.Sha256);
         return null;
     }
 
@@ -549,17 +571,26 @@ internal sealed partial class ChatApiModule : IDisposable
                 string finalPath = saved != null && !File.Exists(saved.FinalPath) ? saved.FinalPath : SafeUniquePath(_chatDownloadsPath, name);
                 string tempPath = saved?.TempPath ?? Path.Combine(_chatDownloadsPath, $".{peerId:N}.{fileId:N}.{Guid.NewGuid():N}.qp-part");
                 var record = saved ?? new ChatTransferRecord(peerId, fileId, name, offer.Size, offer.Mime, offer.Sha256,
-                    tempPath, finalPath, 0, Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())));
-                record = record with { FinalPath = finalPath, ExpiresAtUtc = saved?.ExpiresAtUtc ?? FindAttachmentExpiry(peerId, fileId) };
-                _transferStore.Save(record);
+                    tempPath, finalPath, 0, Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())), ManagedWorkingFile: true);
+                record = record with { FinalPath = finalPath, ExpiresAtUtc = saved?.ExpiresAtUtc ?? _history.ReceivedOffer(peerId, fileId)?.ExpiresAtUtc };
                 var stream = new FileStream(tempPath, saved == null ? FileMode.CreateNew : FileMode.Open, FileAccess.ReadWrite, FileShare.None,
                     ChatHandler.FileChunkBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                state = new ChatFileDownload(peerId, fileId, name, offer.Size, offer.Sha256, tempPath, finalPath, stream, _transferStore, record);
+                try
+                {
+                    _transferStore.Save(record);
+                    state = new ChatFileDownload(peerId, fileId, name, offer.Size, offer.Sha256, tempPath, finalPath, stream, _transferStore, record);
+                }
+                catch
+                {
+                    stream.Dispose();
+                    if (saved == null) File.Delete(tempPath);
+                    throw;
+                }
                 _activeDownloads[key] = state;
             }
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _fileLifetime.Token);
-            if (state.IsRestoring)
-                BroadcastFileState("chat_file_verifying", peerId, fileId, GetDownloadStatuses(peerId).First(r => r.fileId == fileId.ToString()));
+            if (state.IsRestoring && _transferStore.Find(peerId, fileId) is { } restoring)
+                BroadcastFileState("chat_file_verifying", peerId, fileId, DownloadStatus(restoring));
             await state.RestoreAsync(lifetime.Token).ConfigureAwait(false);
             BroadcastFileProgress(peerId, fileId, false, state.ReceivedBytes, state.TotalSize, emptyPercent: 0);
             if (!await ChatHandler.RequestFileAsync(peerId, fileId, state.ReceivedBytes, lifetime.Token).ConfigureAwait(false))
@@ -580,31 +611,70 @@ internal sealed partial class ChatApiModule : IDisposable
         }
     }
 
-    private void ForgetAttachment(WebUiServer.ChatMessage message)
+    private long _cleanupCursor;
+
+    private void DrainAttachmentCleanup()
     {
-        if (!message.Message.StartsWith('{')) return;
-        try
+        lock (_chatQueueLock)
         {
-            using var doc = JsonDocument.Parse(message.Message);
-            if (!doc.RootElement.TryGetProperty("fileId", out var fileIdElement) ||
-                fileIdElement.ValueKind != JsonValueKind.String ||
-                !Guid.TryParse(fileIdElement.GetString(), out Guid fileId)) return;
-            if (_sharedFiles.TryRemove(fileId, out var shared))
+            const int limit = 64;
+            var pending = _history.PendingAttachments(ref _cleanupCursor, limit);
+            foreach (var item in pending)
             {
-                _transferStore.Delete(shared.PeerId, fileId, upload: true);
-                try { File.Delete(shared.FullPath); } catch { }
-            }
-            if (Guid.TryParse(message.PeerId, out var peerId))
-            {
-                CancelDownloadStart(peerId, fileId);
-                _receivedOffers.TryRemove((peerId, fileId), out _);
-                _completedDownloads.TryRemove((peerId, fileId), out _);
-                if (_activeDownloads.TryRemove((peerId, fileId), out var download)) download.DisposeAsync().AsTask().GetAwaiter().GetResult();
-                DiscardSavedDownload(peerId, fileId);
-                if (_uploads.TryGetValue((peerId, fileId), out var upload)) upload.Cancel();
+                try
+                {
+                    if (item.File == Guid.Empty || item.Peer == Guid.Empty || RetireAttachment(item)) _history.CompleteAttachment(item.Id);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or JsonException)
+                {
+                    WebUiServer.LogEvent($"[CHAT] Attachment cleanup pending ({ex.GetType().Name}).");
+                }
             }
         }
-        catch (JsonException) { }
+    }
+
+    private bool RetireAttachment(ChatHistoryStore.Attachment item)
+    {
+        var key = (item.Peer, item.File);
+        var saved = _transferStore.FindRecord(item.Peer, item.File, item.Upload, includeExpired: true);
+        if (saved != null && !string.Equals(saved.Sha256, item.Digest, StringComparison.OrdinalIgnoreCase)) return false;
+        if (item.Upload)
+        {
+            lock (_fileGate)
+                if (_sharedFiles.TryGetValue(item.File, out var shared) && shared.PeerId == item.Peer)
+                    _sharedFiles.TryRemove(new KeyValuePair<Guid, SharedFileInfo>(item.File, shared));
+            if (_uploads.TryGetValue(key, out var upload)) { upload.Cancel(); return false; }
+        }
+        else
+        {
+            CancelDownloadStart(item.Peer, item.File);
+            _completedDownloads.TryRemove(key, out _);
+            if (_downloadStarts.ContainsKey(key)) return false;
+            if (_activeDownloads.TryRemove(key, out var download))
+            {
+                download.PauseAsync().GetAwaiter().GetResult();
+                return false;
+            }
+        }
+        if (saved == null) return true;
+        if (item.Upload || !saved.Completed)
+        {
+            // Never infer ownership from a path supplied in a chat message or a legacy manifest.
+            if (!saved.ManagedWorkingFile) return false;
+            string path = item.Upload ? saved.FinalPath : saved.TempPath;
+            string name = Path.GetFileName(path);
+            string prefix = $".{item.Peer:N}.{item.File:N}.";
+            if (item.Upload ? name != $"{item.File:N}_{saved.Name}" :
+                !name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(".qp-part", StringComparison.Ordinal)
+                || name.Length != prefix.Length + 32 + 8 || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _))
+                return false;
+            string folder = item.Upload ? _chatOutboxPath : _chatDownloadsPath;
+            if (Path.GetFullPath(path) != Path.GetFullPath(Path.Combine(folder, name)) ||
+                new DirectoryInfo(folder).LinkTarget != null || new FileInfo(path).LinkTarget != null) return false;
+            File.Delete(path);
+        }
+        _transferStore.Delete(item.Peer, item.File, item.Upload);
+        return true;
     }
 
     private void ReceiveDeliveryReceipt(PeerInfo peer, string msgId)
@@ -752,12 +822,13 @@ internal sealed partial class ChatApiModule : IDisposable
                 throw new InvalidDataException("Message limit must be between 1 and 100.");
             int limit = limitRaw == null ? 50 : int.Parse(limitRaw);
             var page = _history.LoadPage(peerId, limit, req.QueryString["before"]);
+            var transfers = Guid.TryParse(peerId, out var transferPeer) ? VisibleTransfers(transferPeer).ToArray() : [];
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage15(page.Messages.Select(ToWebMessage), page.NextBefore)
             {
-                downloads = Guid.TryParse(peerId, out var downloadPeer) ? GetDownloadStatuses(downloadPeer) : [],
-                uploads = Guid.TryParse(peerId, out var uploadPeer) ? _transferStore.Load(uploadPeer)
+                downloads = transfers.Where(record => !record.IsUpload).Select(DownloadStatus).ToArray(),
+                uploads = transfers
                     .Where(record => record.IsUpload && record.Completed)
-                    .Select(record => new global::QuicNet.Serialization.ChatApiModuleMessage11(record.PeerId.ToString(), record.FileId.ToString(), record.Size)).ToArray() : []
+                    .Select(record => new global::QuicNet.Serialization.ChatApiModuleMessage11(record.PeerId.ToString(), record.FileId.ToString(), record.Size)).ToArray()
             }).ConfigureAwait(false);
             return true;
         }
@@ -875,6 +946,7 @@ internal sealed partial class ChatApiModule : IDisposable
                 return true;
             }
             long totalBytes = 0;
+            bool created = false;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             try
             {
@@ -882,6 +954,7 @@ internal sealed partial class ChatApiModule : IDisposable
                 byte[] buffer = new byte[bufferSize];
                 await using (var output = new FileStream(outboxFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
+                    created = true;
                     while (true)
                     {
                         int read = await req.InputStream.ReadAsync(buffer.AsMemory(0, bufferSize), _fileLifetime.Token).ConfigureAwait(false);
@@ -898,7 +971,7 @@ internal sealed partial class ChatApiModule : IDisposable
             }
             catch (Exception ex)
             {
-                try { File.Delete(outboxFilePath); } catch { }
+                if (created) try { File.Delete(outboxFilePath); } catch { }
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, $"Failed to save file: {ex.Message}"), 500).ConfigureAwait(false);
                 return true;
             }
@@ -912,18 +985,30 @@ internal sealed partial class ChatApiModule : IDisposable
 
             string sha256 = Convert.ToHexString(hash.GetHashAndReset());
             var sharedInfo = new SharedFileInfo(fileId, fileName, outboxFilePath, totalBytes, mime, peerId, sha256);
-            _sharedFiles[fileId] = sharedInfo;
             int disappearSeconds = GetDisappearingSeconds(peerId.ToString());
             var uploadRecord = new ChatTransferRecord(peerId, fileId, fileName, totalBytes, mime, sha256,
-                "", outboxFilePath, 0, "", IsUpload: true,
+                "", outboxFilePath, 0, "", IsUpload: true, ManagedWorkingFile: true,
                 ExpiresAtUtc: disappearSeconds > 0 ? DateTime.UtcNow.AddSeconds(disappearSeconds) : null);
-            _transferStore.Save(uploadRecord);
-
             string msgId = Guid.NewGuid().ToString();
             string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage22("file_offer", fileId.ToString(), fileName, totalBytes, sha256, mime, true, outboxFilePath),global::QuicNet.WebUi.WebUiContext.JsonOptions);
 
-            var myMsg = EnqueueChat(new WebUiServer.ChatMessage(peerId.ToString(), msgId, "Me", offerPayload, DateTime.Now, true, false, uploadRecord.ExpiresAtUtc)
-            { DeliveryState = "failed" });
+            WebUiServer.ChatMessage myMsg;
+            lock (_chatQueueLock)
+            {
+                try
+                {
+                    _history.ReserveUpload(peerId, msgId, fileId, sha256);
+                    _transferStore.Save(uploadRecord);
+                }
+                catch
+                {
+                    try { File.Delete(outboxFilePath); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    throw;
+                }
+                myMsg = EnqueueChat(new WebUiServer.ChatMessage(peerId.ToString(), msgId, "Me", offerPayload, DateTime.Now, true, false, uploadRecord.ExpiresAtUtc)
+                    { DeliveryState = "failed" });
+                _sharedFiles[fileId] = sharedInfo;
+            }
             var (sent, _) = await ChatHandler.SendFileOfferAsync(peerId, LocalSenderName(peerId), fileId, fileName, totalBytes, mime, sha256,
                 _fileLifetime.Token, msgId).ConfigureAwait(false);
             var stored = _history.SetDeliveryState(myMsg.PeerId, msgId, sent ? "sent" : "failed");
@@ -1080,13 +1165,11 @@ internal sealed partial class ChatApiModule : IDisposable
                 peerIdStr = peerId.ToString();
             }
 
-            WebUiServer.ChatMessage[] cleared;
             await _outboxGate.WaitAsync(_fileLifetime.Token).ConfigureAwait(false);
             try
             {
               lock (_chatQueueLock)
               {
-                cleared = ChatMessages.Where(m => m.PeerId == peerIdStr).ToArray();
                 var remaining = ChatMessages.Where(m => m.PeerId != peerIdStr).ToList();
                 while (ChatMessages.TryDequeue(out _)) { }
                 _chatHistoryBytes = 0;
@@ -1099,7 +1182,7 @@ internal sealed partial class ChatApiModule : IDisposable
               }
             }
             finally { _outboxGate.Release(); }
-            foreach (var message in cleared) ForgetAttachment(message);
+            DrainAttachmentCleanup();
 
             _hub.Broadcast("chat_cleared", new global::QuicNet.Serialization.ChatApiModuleMessage5(peerIdStr));
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage25(true)).ConfigureAwait(false);
@@ -1228,7 +1311,7 @@ internal sealed partial class ChatApiModule : IDisposable
         foreach (var upload in _uploads.Values) upload.Cancel();
         foreach (var download in _activeDownloads.Values) download.Cancel();
         foreach (var entry in _activeDownloads.ToArray())
-            if (_activeDownloads.TryRemove(entry)) entry.Value.PauseAsync().GetAwaiter().GetResult();
+            if (_activeDownloads.TryRemove(entry)) PauseForMaintenanceAsync(entry.Value).GetAwaiter().GetResult();
         _activeDownloads.Clear();
         Task.WhenAll(_uploads.Values.Select(upload => upload.Task)).GetAwaiter().GetResult();
         _fileMaintenanceTask.GetAwaiter().GetResult();

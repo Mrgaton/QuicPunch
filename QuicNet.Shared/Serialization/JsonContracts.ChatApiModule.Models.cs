@@ -9,7 +9,7 @@ internal sealed record ChatReadEvent(string peerId, string[] msgIds);
 internal sealed record ChatApiModuleMessage4(string peerId, string peerName, bool isTyping);
 internal sealed record ChatApiModuleMessage5(string peerId);
 internal sealed record ChatApiModuleMessage6(string peerId, string protocol);
-internal sealed record ChatApiModuleMessage7(string[] msgIds);
+internal sealed record ChatApiModuleMessage7(string[] msgIds, string? peerId = null);
 internal sealed record ChatApiModuleMessage8(string type, string fileId, string name, long size, string sha256, string mime);
 internal sealed record ChatApiModuleMessage9(string peerId, string msgId, string sender, string message, string time, bool isMe, bool isConfirmed, global::System.Nullable<long> expiresAtUnixMs) { public long timestampMs { get; init; } }
 internal sealed record ChatApiModuleMessage10(string peerId, string fileId, bool isUpload, long received, long total, int percent);

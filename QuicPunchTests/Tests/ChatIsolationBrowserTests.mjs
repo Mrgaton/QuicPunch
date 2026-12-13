@@ -30,6 +30,13 @@ try {
   page.on('request',request => {if (/\/api\/(?:chat\/clear|remove-saved-peer)/.test(request.url())) destructiveRequests++;});
   await page.goto(url+'chat.html?peer='+alice);
   await page.waitForFunction(() => document.getElementById('messages').textContent.includes('Este historial se conserva'));
+  await page.evaluate(id => {
+    QP.emit('chat_expired', {peerId:id, msgIds:['preserved']});
+    QP.emit('chat_expired', {msgIds:['preserved']});
+  }, torId);
+  assert.match(await page.locator('#messages').innerText(), /Este historial se conserva/);
+  await page.evaluate(id => QP.emit('chat_expired', {peerId:id, msgIds:['preserved']}), alice);
+  await page.waitForFunction(() => !document.getElementById('messages').textContent.includes('Este historial se conserva'));
   assert.equal(await page.locator('#chatPeers').getByText('Contacto Tor',{exact:true}).count(),0);
   await page.locator('#messageInput').fill('Borrador conservado');
   const close = async () => {await page.locator('#chatOptionsMenu summary').click(); await page.locator('#chatCloseBtn').click();};
