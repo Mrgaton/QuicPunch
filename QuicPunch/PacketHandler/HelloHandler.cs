@@ -40,7 +40,6 @@ namespace QuicPunch.PacketHandler
                     return;
                 }
 
-                QuicPunchLog.Info($"[HELLO HANDLER] Received {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                 var peerId = new Guid(XxHash128.Hash(certHash));
                 bool isKnownPeer = qc.AvailablePeers.TryGetValue(peerId, out var peer) && peer?.Certificate != null;
 
@@ -204,6 +203,23 @@ namespace QuicPunch.PacketHandler
                         return;
                     }
 
+                    if (isKnownPeer)
+                    {
+                        // The IPv4 and IPv6 receive loops can deliver the same signed
+                        // beacon concurrently. Only a fresh one-use proof can reset the clock.
+                        long last;
+                        do
+                        {
+                            last = Volatile.Read(ref peer!.LastSeenHelloTicks);
+                            if (!isChallengeFresh && remoteTicks <= last)
+                            {
+                                if (remoteTicks < last)
+                                    QuicPunchLog.Info($"HELLO: Replay rejected from {remoteEndPoint}: timestamp {remoteTicks} < last seen {last}.");
+                                return;
+                            }
+                        } while (Interlocked.CompareExchange(ref peer.LastSeenHelloTicks, remoteTicks, last) != last);
+                    }
+                    QuicPunchLog.Info($"[HELLO HANDLER] Received {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                     string? peerName = Encoding.UTF8.GetString(nameBytes);
                     if (transport == TransportType.Tor && string.IsNullOrWhiteSpace(peerName))
                     {
@@ -241,6 +257,8 @@ namespace QuicPunch.PacketHandler
                             // exact local entropy that was sent in that challenge.
                             pendingChallenge?.ApplyLocalEntropy(peerInfo);
                             peerInfo.InitSession(qc, transport);
+                            if (transport == TransportType.Wan)
+                                qc.SelectControlRoute(peerInfo, targetControlEndPoint, reset: true);
                             if (lanProof != null) QuicPunch.RecordLanClock(peerInfo, lanProof, remoteTicks);
                             peerInfo.MarkAvailabilityConfirmed();
 
@@ -281,21 +299,18 @@ namespace QuicPunch.PacketHandler
                     }
                     else
                     {
-                        if (!isChallengeFresh && remoteTicks <= peer!.LastSeenHelloTicks)
-                        {
-                            QuicPunchLog.Info($"HELLO: Replay rejected from {remoteEndPoint}: timestamp {remoteTicks} <= last seen {peer.LastSeenHelloTicks}.");
-                            return;
-                        }
-
-                        peer!.LastSeenHelloTicks = remoteTicks;
-
                         // A known peer may be answering a mobility/rebind challenge.
                         // Reuse the exact local entropy that was advertised with that
                         // challenge before deriving the replacement session keys.
-                        pendingChallenge?.ApplyLocalEntropy(peer);
+                        pendingChallenge?.ApplyLocalEntropy(peer!);
 
-                        IPEndPoint? previousControlEndPoint = peer.ActiveEndPoint;
-                        peer.ActiveEndPoint = targetControlEndPoint;
+                        IPEndPoint? previousControlEndPoint = peer!.ActiveEndPoint;
+                        bool remoteChanged = peer.SessionNonce == null || !CryptographicOperations.FixedTimeEquals(peer.SessionNonce, remoteSessionNonce);
+                        var selected = transport == TransportType.Wan
+                            ? qc.SelectControlRoute(peer, targetControlEndPoint,
+                                remoteChanged || peer.ActiveTransport != transport || lanProof != null || routeProbeId != null)
+                            : targetControlEndPoint;
+                        peer.ActiveEndPoint = selected;
                         peer.ActiveTransport = transport;
                         if (addresses != null && addresses.Length > 0)
                         {
@@ -306,7 +321,6 @@ namespace QuicPunch.PacketHandler
                         if (portArray.Length > 0) peer.PortArray = portArray;
                         peer.NetworkType = Utilities.GetNetworkType(flags);
 
-                        bool remoteChanged = peer.SessionNonce == null || !CryptographicOperations.FixedTimeEquals(peer.SessionNonce, remoteSessionNonce);
                         bool localChanged = peer.ActiveLocalSessionNonce == null || !CryptographicOperations.FixedTimeEquals(peer.ActiveLocalSessionNonce, peer.LocalSessionNonce);
                         bool sessionChanged = remoteChanged || localChanged;
 
@@ -341,8 +355,8 @@ namespace QuicPunch.PacketHandler
                             peer.InitSession(qc, transport);
                         }
 
-                        if (transport == TransportType.Wan && peer.IsSessionReady && !Equals(previousControlEndPoint, targetControlEndPoint))
-                            qc.OnWanControlRouteChanged(peer.Id, targetControlEndPoint);
+                        if (transport == TransportType.Wan && peer.IsSessionReady && !Equals(previousControlEndPoint, selected))
+                            qc.OnWanControlRouteChanged(peer.Id, selected);
 
                         if (lanProof != null) QuicPunch.RecordLanClock(peer, lanProof, remoteTicks);
 

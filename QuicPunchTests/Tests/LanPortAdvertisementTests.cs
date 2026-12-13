@@ -16,6 +16,7 @@ internal static class LanPortAdvertisementTests
 
     public static async Task RunAsync()
     {
+        TestAlternatingRoutes();
         IPAddress lan = IPAddress.Parse("192.168.5.47");
         IPAddress wan = IPAddress.Parse("93.184.216.34");
         Check(!Utilities.GetConnectionFlags([new IPEndPoint(wan, 40000)], 40000).ExternalPortMayDiffer,
@@ -116,6 +117,35 @@ internal static class LanPortAdvertisementTests
         finally { try { Directory.Delete(root, true); } catch { } }
         await TestLanSocketAsync();
     }
+    private static void TestAlternatingRoutes()
+    {
+        var v4 = new IPEndPoint(IPAddress.Parse("192.168.5.60"), 65310);
+        var v6 = new IPEndPoint(IPAddress.Parse("fe80::60%2"), v4.Port);
+        var global = new IPEndPoint(IPAddress.Parse("2001:db8::60"), v4.Port);
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        long second = System.Diagnostics.Stopwatch.Frequency;
+        var routes = QP.SelectLanRoutes(null, v6, true, false, 1, start);
+        foreach (var endpoint in new[] { v4, global, v6, v4 })
+        {
+            routes = QP.SelectLanRoutes(routes, endpoint, !endpoint.Equals(global), true, 1, start + second);
+            Check(routes?.Active.Equals(v6) == true, "alternate announcements preserve the pending IPv6 negotiation");
+        }
+        Check(routes?.Alternate?.Equals(v4.Address) == true, "the other LAN family remains available for a signed probe");
+        Check(QP.SelectLanRoutes(routes, new IPEndPoint(IPAddress.Loopback, v4.Port), false, false, 1, start + second) == null,
+            "an authenticated same-machine route is not treated as a public echo");
+        Check(QP.SelectLanRoutes(routes, v4, true, true, 2, start + second)?.Active.Equals(v4) == true,
+            "a network change invalidates the pinned control path");
+        Check(QP.SelectLanRoutes(routes, v4, true, true, 1, start + 6 * second)?.Active.Equals(v4) == true,
+            "a silent path expires even while negotiating");
+        var rebound = new IPEndPoint(v6.Address, v6.Port - 1);
+        Check(QP.SelectLanRoutes(routes, rebound, true, true, 1, start + second)?.Active.Equals(rebound) == true,
+            "a changed control port immediately replaces a stale one");
+        routes = QP.SelectLanRoutes(routes, v4, true, false, 1, start + second);
+        routes = QP.SelectLanRoutes(routes, v6, true, false, 1, start + second);
+        Check(routes?.Active.Equals(v4) == true && routes.Alternate?.Equals(v6.Address) == true,
+            "idle peers converge on IPv4 and retain the original local IPv6 scope");
+    }
+
     private static async Task TestLanSocketAsync()
     {
         IPAddress lan = Utilities.GetValidLocalIPAddresses().FirstOrDefault(Utilities.IsPrivateLanAddress)

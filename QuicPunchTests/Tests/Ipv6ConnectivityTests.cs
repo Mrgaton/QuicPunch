@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using QuicPunch;
 using QuicPunch.Helpers;
@@ -94,9 +95,108 @@ internal static class Ipv6ConnectivityTests
             byte[] data = new byte[1];
             await serverStream.ReadExactlyAsync(data, deadline.Token);
             Check(data[0] == 42, "production pinned-certificate QUIC transfers data over IPv6");
+            await TestVerifiedFallback(a, b);
+            if (OperatingSystem.IsWindows()) await TestWindowsLinkLocal(a, b);
         }
         finally { Directory.Delete(root, true); }
         await SessionRecoveryTests.RunIpv6Async();
+    }
+
+    private static async Task TestVerifiedFallback(QuicPunch.QuicPunch a, QuicPunch.QuicPunch b)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var server = EndpointAddressCodec.CreateUdpClient();
+        using var client = EndpointAddressCodec.CreateUdpClient();
+        server.Client.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+        client.Client.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+        ushort serverPort = (ushort)((IPEndPoint)server.Client.LocalEndPoint!).Port;
+        ushort clientPort = (ushort)((IPEndPoint)client.Client.LocalEndPoint!).Port;
+        var id = Guid.NewGuid();
+        static CandidateEndpoint[] Targets(int port) =>
+            [new(new(IPAddress.IPv6Loopback, port), CandidateType.Host), new(new(IPAddress.Loopback, port), CandidateType.Host)];
+        var paths = await Task.WhenAll(
+            QuicPunchConnection.OpenPortCore(a.CurrentPeer, server, b.CurrentPeer, Targets(clientPort), clientPort,
+                id, timeout.Token, a.CertManager.Curve, isOnLocalLink: IPAddress.IsLoopback),
+            QuicPunchConnection.OpenPortCore(b.CurrentPeer, client, a.CurrentPeer, Targets(serverPort), serverPort,
+                id, timeout.Token, b.CertManager.Curve, isOnLocalLink: IPAddress.IsLoopback));
+        var verified = new[] { paths[1].remoteEndpoint, paths[1].alternate };
+        var v4 = new IPEndPoint(IPAddress.Loopback, serverPort);
+        var v6 = new IPEndPoint(IPAddress.IPv6Loopback, serverPort);
+        Check(paths.All(p => p.Success) && verified.Contains(v4) && verified.Contains(v6),
+            "both address families prove the return path on the same UDP socket and attempt");
+
+        var calls = new List<IPEndPoint>();
+        var error = MsQuicBridgeTransport.ConnectionFailure("establishment", unchecked((int)0x80072741));
+        var selected = await QuicPunchConnection.ConnectVerifiedPathsAsync(v6, v4, target =>
+        {
+            calls.Add(target);
+            if (target.Equals(v6)) throw error;
+            return Task.FromResult(target);
+        }, timeout.Token);
+        Check(selected.Equals(v4) && calls.SequenceEqual([v6, v4]), "10049 switches once to verified IPv4");
+        calls.Clear();
+        try
+        {
+            await QuicPunchConnection.ConnectVerifiedPathsAsync<bool>(v6, null, target =>
+            {
+                calls.Add(target);
+                throw error;
+            }, timeout.Token);
+            throw new Exception("Unavailable single path was accepted.");
+        }
+        catch (IOException ex) when (ReferenceEquals(ex, error)) { }
+        Check(calls.SequenceEqual([v6]), "no retries on an unavailable single route");
+        Check(MsQuicBridgeTransport.ConnectionFailure("start", unchecked((int)0x80072740))
+            is not MsQuicBridgeTransport.AddressUnavailableException, "address in use remains retryable");
+        using var cancel = new CancellationTokenSource();
+        calls.Clear();
+        try
+        {
+            await QuicPunchConnection.ConnectVerifiedPathsAsync<bool>(v6, v4, target =>
+            {
+                calls.Add(target);
+                cancel.Cancel();
+                throw error;
+            }, cancel.Token);
+            throw new Exception("Canceled fallback was accepted.");
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Check(calls.SequenceEqual([v6]), "cancellation prevents trying the second path");
+    }
+
+    private static async Task TestWindowsLinkLocal(QuicPunch.QuicPunch a, QuicPunch.QuicPunch b)
+    {
+        var address = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.SupportsMulticast &&
+                n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .FirstOrDefault(ip => ip.Address is { IsIPv6LinkLocal: true, ScopeId: > 0 } &&
+                ip.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred)?.Address;
+        if (address == null)
+        {
+            Console.WriteLine("SKIP: no active Windows interface with a scoped IPv6 link-local address");
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        for (int i = 0; i < 3; i++)
+        {
+            using var listener = new UdpClient(new IPEndPoint(IPAddress.IPv6Any, 0));
+            using var probe = new UdpClient(new IPEndPoint(IPAddress.IPv6Any, 0));
+            var target = new IPEndPoint(address, ((IPEndPoint)listener.Client.LocalEndPoint!).Port);
+            ushort localPort = (ushort)((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+            await probe.SendAsync(new byte[] { 1 }, target, timeout.Token);
+            Check((await listener.ReceiveAsync(timeout.Token)).RemoteEndPoint.Port == localPort, "UDP probe uses the selected port");
+            await using var server = MsQuicBridgeTransport.Create(a.CertManager.PeerCertificate, b.CurrentPeer.CertHash);
+            await using var client = MsQuicBridgeTransport.Create(b.CertManager.PeerCertificate, a.CurrentPeer.CertHash, target);
+            listener.Close();
+            server.Listen((ushort)target.Port);
+            probe.Close();
+            client.Connect(target, localPort);
+            await Task.WhenAll(server.WaitConnectedAsync(timeout.Token), client.WaitConnectedAsync(timeout.Token));
+            Check(client.LocalEndPoint is IPEndPoint bound && bound.Port == localPort &&
+                target.Equals(client.RemoteEndPoint), $"Windows link-local QUIC retains scope {address.ScopeId} and UDP port {localPort}");
+        }
     }
 
     private static void Check(bool value, string message)

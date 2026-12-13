@@ -244,6 +244,7 @@ namespace QuicPunch
         public AntiReplayWindow InboundReplayFilter { get; } = new();
         public long LastSeenHelloTicks;
         internal QuicPunch.LanClock? LocalLinkClock;
+        internal QuicPunch.LanRoutes? LocalRoutes;
         public long LastSeenAckTicks;
         public long LastSeenPingTimestamp;
         public readonly HashSet<Guid> ProcessedHandshakeGuids = new();

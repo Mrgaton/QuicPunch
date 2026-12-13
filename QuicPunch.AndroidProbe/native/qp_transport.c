@@ -583,7 +583,14 @@ static int qp_connect_address(qp_context* q, const QUIC_ADDR* remote, unsigned s
         status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_LOCAL_ADDRESS, sizeof(local), &local);
         if (QUIC_FAILED(status)) return (int)status;
     }
-    if (family == AF_INET6 && remote->Ipv6.sin6_scope_id != 0) {
+    // On Windows LOCAL_INTERFACE also writes the index into the local
+    // sockaddr. With an explicit port this would bind ::%index (WSAEADDRNOTAVAIL).
+    // The scoped remote already selects the link. Keep the local wildcard unscoped.
+    if (family == AF_INET6 && remote->Ipv6.sin6_scope_id != 0
+#ifdef _WIN32
+        && !local_port
+#endif
+    ) {
         uint32_t scope = remote->Ipv6.sin6_scope_id;
         status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_LOCAL_INTERFACE, sizeof(scope), &scope);
         if (QUIC_FAILED(status)) return (int)status;
