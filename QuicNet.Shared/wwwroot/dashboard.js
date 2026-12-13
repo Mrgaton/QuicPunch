@@ -174,7 +174,7 @@ function renderDashboard(s) {
     wanMetaEl.textContent = wanStatusText(s);
     const action=byId('wanErrorLogs');
     action.hidden=!s.wan?.lastError;
-    action.onclick=()=>{QP.navigate('settings','/settings.html?section=diagnostics&tab=tab-activity-logs');};
+    action.onclick = openRecentEvents;
   }
   QP.setText('discoveryMeta', discoveryStatusText(s.discovery?.wan || s.discovery, s.wan));
   QP.setText('torDiscoveryMeta', s.discovery?.tor?.desiredEnabled ? discoveryStatusText(s.discovery.tor, s.tor) : '');
@@ -183,7 +183,7 @@ function renderDashboard(s) {
     torMetaEl.textContent = torStatusText(s);
     const action=byId('torErrorLogs');
     action.hidden=!s.tor?.lastError;
-    action.onclick=()=>{QP.navigate('settings','/settings.html?section=diagnostics&tab=tab-activity-logs');};
+    action.onclick = openRecentEvents;
   }
   for (const [service, label] of [['wan', 'WAN'], ['tor', 'Tor']]) {
     const text = fullToken(s.node?.[service + 'Token']) || (s[service]?.isStarted === false ? `Servicio ${label} inactivo` : `Preparando invitación ${label}…`);
@@ -772,6 +772,11 @@ function renderRequests(items, snapshot) {
     const actions = QP.el('div', 'row-actions'); actions.append(QP.button('Aceptar y abrir', 'green', () => respondPetition(item, true)), QP.button('Rechazar', 'danger', () => respondPetition(item, false)));
     row.append(copy, actions); list.appendChild(row);
   });
+}
+
+function openRecentEvents() {
+  window.DiagnosticEvents?.showRecent();
+  QP.navigate('settings', '/settings.html?section=diagnostics&tab=tab-activity-logs');
 }
 
 function renderLogs(logs) {

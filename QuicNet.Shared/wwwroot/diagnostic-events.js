@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function highlight(node, text, words) {
     if (!words.length) { node.textContent = text; return; }
-    const pattern = new RegExp(words.map(word => word.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&')).join('|'), 'ig');
+    const pattern = new RegExp(words.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'ig');
     let offset = 0;
     for (const match of text.matchAll(pattern)) {
       node.append(text.slice(offset, match.index), QP.el('mark', '', match[0]));
@@ -38,7 +38,8 @@ document.addEventListener('DOMContentLoaded', () => {
     row.dataset.id = event.id;
     const summary = QP.el('summary');
     const text = QP.el('span', 'log-message');
-    highlight(text, event.message.split('\n', 1)[0], words);
+    const headline = event.message.split('\n', 1)[0];
+    highlight(text, words.length ? headline : headline.replace(/^\[(?:ERROR|WARN|INFO)\]\s*/i, ''), words);
     const time = QP.el('time'), id = QP.el('code', 'log-id');
     highlight(time, event.time, words);
     highlight(id, '#' + event.id, words);
@@ -48,12 +49,15 @@ document.addEventListener('DOMContentLoaded', () => {
     row.addEventListener('toggle', () => {
       if (!row.open || !row.isConnected) return;
       if (!history && !snapshot) pause();
-      if (row.children.length > 1) return;
-      const body = QP.el('div', 'log-detail'), full = QP.el('pre');
-      highlight(full, event.message, words);
-      body.append(full, QP.button('Copiar ID', 'sm ghost', () => QP.copy(event.id)),
-        QP.button('Copiar evento', 'sm', () => QP.copy(event.raw)));
-      row.append(body);
+      if (row.children.length === 1) {
+        const body = QP.el('div', 'log-detail'), full = QP.el('pre');
+        highlight(full, event.message, words);
+        body.append(full, QP.button('Copiar ID', 'sm ghost', () => QP.copy(event.id)),
+          QP.button('Copiar evento', 'sm', () => QP.copy(event.raw)));
+        row.append(body);
+      }
+      const bounds = row.getBoundingClientRect(), viewport = box.getBoundingClientRect();
+      if (bounds.bottom > viewport.bottom) box.scrollTop += Math.min(bounds.top - viewport.top, bounds.bottom - viewport.bottom);
     });
     return row;
   }
@@ -124,7 +128,14 @@ document.addEventListener('DOMContentLoaded', () => {
     live = live.concat(lines.slice(overlap).map(parse)).slice(-500);
     if (!history && !snapshot && box.getClientRects().length) render();
   }
-  window.DiagnosticEvents = {update};
+  function showRecent() {
+    cancel();
+    history = false;
+    snapshot = cleared = null;
+    category.value = search.value = level = notice = '';
+    render(true);
+  }
+  window.DiagnosticEvents = {update, showRecent};
   new ResizeObserver(() => {
     if (box.clientWidth && !history && !snapshot) render();
   }).observe(box);

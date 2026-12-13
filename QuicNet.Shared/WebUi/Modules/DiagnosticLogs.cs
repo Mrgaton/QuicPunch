@@ -48,16 +48,19 @@ internal static partial class DiagnosticLogs
         int end = first.IndexOfAny('\r', '\n');
         if (end >= 0) first = first[..end];
         level = Failure().IsMatch(first) ? "error" : Warning().IsMatch(first) ? "warn" : "info";
-        var source = first.StartsWith("[ERROR] ") ? first[8..] : first;
+        var source = first.StartsWith("[ERROR] ") ? first[8..] :
+            first.StartsWith("[WARN] ") || first.StartsWith("[INFO] ") ? first[7..] : first;
         string tag = source[..Math.Min(source.Length, 48)].ToString().ToUpperInvariant();
         category = tag switch
         {
             _ when tag.StartsWith("[HELLO") || tag.StartsWith("HELLO:") || tag.StartsWith("SEND HELLO") ||
-                   tag.StartsWith("[DISCOVERY") || tag.StartsWith("[NOSTR") || tag.StartsWith("[MDNS") => "discovery",
-            _ when tag.Contains("STUN") || tag.StartsWith("[NAT") || tag.StartsWith("[UPNP") => "stun",
+                   tag.StartsWith("[DISCOVERY") || tag.StartsWith("[LAN DISCOVERY") ||
+                   tag.StartsWith("[NOSTR") || tag.StartsWith("[MDNS") => "discovery",
+            _ when tag.Contains("STUN") || tag.StartsWith("[NAT") || tag.StartsWith("[UPNP") || tag.StartsWith("[PORT-MAP") => "stun",
             _ when tag.StartsWith("[TOR") => "tor",
             _ when tag.StartsWith("[QUIC") || tag.StartsWith("[WAN") || tag.StartsWith("[HANDSHAKE") ||
-                   tag.StartsWith("[MUX") || tag.StartsWith("[P2P") => "network",
+                   tag.StartsWith("[MUX") || tag.StartsWith("[P2P") || tag.StartsWith("[ACK") ||
+                   tag.StartsWith("[DISCONNECT") => "network",
             _ when tag.StartsWith("[WEB") || tag.StartsWith("[HTTP") || tag.StartsWith("[WS]") => "web",
             _ when tag.StartsWith("[CHAT") || tag.StartsWith("[VOICE") || tag.StartsWith("[MEDIA") ||
                    tag.StartsWith("[SCREEN") || tag.StartsWith("[DISK") => "apps",

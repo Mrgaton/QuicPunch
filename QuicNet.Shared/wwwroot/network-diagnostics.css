@@ -225,16 +225,16 @@
   .log-row > summary::after { grid-area: 1 / 5; }
 }
 @container network-diagnostics (max-width: 570px) {
-  .diagnostics-logs { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
-  .diagnostics-logs > :not(.log-controls, .log-meta), .log-levels { grid-column: 1 / -1; }
+  .diagnostics-logs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .diagnostics-logs > :not(.log-controls, .log-meta), .log-levels { flex: 1 0 100%; min-width: 0; }
   .log-controls { display: contents; }
   .log-toolbar { grid-template-columns: minmax(0, 1fr); }
   .log-levels { width: 100%; gap: 1px; }
   .log-levels button { padding: 0 5px; font-size: 12px; }
-  .log-actions { grid-column: 2; grid-row: 4; gap: 2px; }
-  .log-meta { grid-row: 4; font-size: 12px; }
-  #logReset { grid-column: 1 / -1; justify-self: start; }
-  .diagnostics-logs:has(#logHistory[aria-pressed=true]) .log-meta { grid-column: 1 / -1; }
+  .log-meta { order: 1; flex: 1 1 105px; font-size: 12px; }
+  .log-actions { order: 2; gap: 2px; }
+  .diagnostics-logs .log-list, .log-pages { order: 3; }
+  #logReset { margin-right: auto; }
   .log-actions .btn { padding-inline: 8px; font-size: 12px; }
   .diagnostics-logs :is(.btn, button) { min-height: 44px; }
   .log-row > summary { grid-template-columns: auto auto minmax(0, 1fr) 12px; gap: 4px 10px; }
@@ -248,6 +248,5 @@
 @container network-diagnostics (max-width: 313px) {
   .log-levels { display: grid; grid-template-columns: 1fr 1fr; }
   .log-row > summary { padding-inline: 6px; column-gap: 5px; }
-  .log-actions { grid-column: 1 / -1; }
-  .log-meta { grid-row: 5; grid-column: 1 / -1; }
+  .log-actions { margin-left: 0; }
 }
