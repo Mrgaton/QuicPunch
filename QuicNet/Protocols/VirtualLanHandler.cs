@@ -424,16 +424,17 @@ internal sealed class VirtualLanHandler : IVirtualLanHandler, QuicPunch.QuicPunc
             peerSession.IsReady = true;
             Console.WriteLine($"[LAN] {peer.Name} ready for IPv4 as {remoteIp}. Active LAN peers: {ActivePeerCount}.");
             StateChanged?.Invoke();
+            using var receive = CancellationTokenSource.CreateLinkedTokenSource(ct, peerSession.Lifetime);
             byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    await stream.ReadExactlyAsync(lenBuffer, ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(lenBuffer, receive.Token).ConfigureAwait(false);
                     ushort len = BinaryPrimitives.ReadUInt16LittleEndian(lenBuffer);
                     if (len == 0) { peerSession.SupportsFragmentedDatagrams = true; continue; }
 
-                    await stream.ReadExactlyAsync(rented.AsMemory(0, len), ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(rented.AsMemory(0, len), receive.Token).ConfigureAwait(false);
                     if (len == 6 && rented.AsSpan(0, 4).SequenceEqual("\u0021MTU"u8))
                     {
                         int remoteMtu = BinaryPrimitives.ReadUInt16LittleEndian(rented.AsSpan(4, 2));
@@ -442,6 +443,10 @@ internal sealed class VirtualLanHandler : IVirtualLanHandler, QuicPunch.QuicPunc
                     }
                     ProcessIncomingPacket(peerSession, rented.AsSpan(0, len));
                 }
+            }
+            catch (Exception) when (peerSession.SendError != null && !ct.IsCancellationRequested)
+            {
+                throw new IOException("LAN writer failed.", peerSession.SendError);
             }
             finally
             {
@@ -838,6 +843,7 @@ public sealed class PooledPacketQueue : IDisposable
 
     public PooledPacketQueue(int capacity = 512)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _capacity = capacity;
         _queue = new Queue<PooledPacket>(capacity);
     }
@@ -853,8 +859,6 @@ public sealed class PooledPacketQueue : IDisposable
     public bool Enqueue(PooledPacket packet, ref long droppedCounter)
     {
         PooledPacket? dropped = null;
-        bool releaseSignal = false;
-
         lock (_lock)
         {
             if (_disposed)
@@ -862,75 +866,57 @@ public sealed class PooledPacketQueue : IDisposable
                 packet.Dispose();
                 return false;
             }
-
-            if (_queue.Count >= _capacity)
+            if (_queue.Count == _capacity)
             {
                 dropped = _queue.Dequeue();
                 Interlocked.Increment(ref droppedCounter);
             }
-            else
-            {
-                releaseSignal = true;
-            }
 
             _queue.Enqueue(packet);
+            // Replacing an evicted packet retains its existing permit.
+            if (dropped == null) _signal.Release();
         }
-
         dropped?.Dispose();
-        if (releaseSignal)
-        {
-            try { _signal.Release(); } catch (ObjectDisposedException) { }
-        }
         return true;
     }
+
+    private int _waiters;
 
     public ValueTask<PooledPacket?> DequeueAsync(CancellationToken ct)
     {
         lock (_lock)
         {
-            if (_disposed)
-                return ValueTask.FromResult<PooledPacket?>(null);
-
-            if (_queue.Count > 0)
-            {
-                _signal.Wait(0);
-                return ValueTask.FromResult<PooledPacket?>(_queue.Dequeue());
-            }
+            if (_disposed) return ValueTask.FromResult<PooledPacket?>(null);
+            // A waiting reader may already own the only packet's permit.
+            if (_signal.Wait(0)) return ValueTask.FromResult<PooledPacket?>(_queue.Dequeue());
+            _waiters++;
+            return DequeueSlowAsync(ct);
         }
-
-        return DequeueSlowAsync(ct);
     }
 
     private async ValueTask<PooledPacket?> DequeueSlowAsync(CancellationToken ct)
     {
-        await _signal.WaitAsync(ct).ConfigureAwait(false);
-        lock (_lock)
+        try
         {
-            if (_disposed || _queue.Count == 0)
-                return null;
-
-            return _queue.Dequeue();
+            await _signal.WaitAsync(ct).ConfigureAwait(false);
+            lock (_lock) return _disposed ? null : _queue.Dequeue();
+        }
+        finally
+        {
+            lock (_lock) _waiters--;
         }
     }
 
     public void Dispose()
     {
-        List<PooledPacket> remaining;
         lock (_lock)
         {
             if (_disposed) return;
             _disposed = true;
-            remaining = new List<PooledPacket>(_queue);
-            _queue.Clear();
+            while (_queue.TryDequeue(out var packet)) packet.Dispose();
+            // The semaphore has no native wait handle. Let in-flight waits finish safely.
+            if (_waiters > 0) _signal.Release(_waiters);
         }
-
-        foreach (var p in remaining)
-        {
-            p.Dispose();
-        }
-
-        try { _signal.Release(int.MaxValue / 2); } catch { }
-        _signal.Dispose();
     }
 }
 
@@ -957,6 +943,9 @@ public sealed class PeerLanSession : IDisposable
     private readonly PooledPacketQueue _outQueue = new(512);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _sendTask;
+    private int _streamClosed;
+    internal Exception? SendError { get; private set; }
+    internal CancellationToken Lifetime { get; }
 
     public PeerLanSession(uint remoteIpUint, IPAddress remoteIp, PeerInfo peer, Stream stream, QuicConnection connection)
     {
@@ -966,6 +955,7 @@ public sealed class PeerLanSession : IDisposable
         Identity = Convert.ToHexString(peer.CertHash);
         Stream = stream;
         Connection = connection;
+        Lifetime = _cts.Token;
         _sendTask = Task.Run(SendLoopAsync);
     }
 
@@ -1037,8 +1027,14 @@ public sealed class PeerLanSession : IDisposable
                 }
             }
         }
-        catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception) when (IsDisposed) { }
+        catch (Exception ex)
+        {
+            SendError = ex;
+            _outQueue.Dispose();
+            _cts.Cancel();
+            CloseStream();
+        }
         finally
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(sendBuffer);
@@ -1050,9 +1046,16 @@ public sealed class PeerLanSession : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
         _outQueue.Dispose();
+        CloseStream();
+        // Cancellation can synchronously resume the owner on the writer's stack.
+        if (_sendTask.IsCompleted) _cts.Dispose();
+        else _ = _sendTask.ContinueWith(_ => _cts.Dispose(), TaskScheduler.Default);
+    }
+
+    private void CloseStream()
+    {
+        if (Interlocked.Exchange(ref _streamClosed, 1) != 0) return;
         try { Stream.Close(); } catch { }
-        try { _sendTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
-        _cts.Dispose();
     }
 }
 

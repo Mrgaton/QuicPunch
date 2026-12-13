@@ -14,6 +14,10 @@ namespace QuicNet.Vpn;
 internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHandler, IAsyncDisposable
 {
     private const byte DatagramCategory = 10;
+    private static readonly System.Diagnostics.Metrics.Meter TrafficMeter = new("QuicNet.Vpn");
+    private static readonly System.Diagnostics.Metrics.Counter<long> LocalDrops = TrafficMeter.CreateCounter<long>("quicnet.vpn.local_drops");
+    private static void CountDrop(string kind, string reason) =>
+        LocalDrops.Add(1, new KeyValuePair<string, object?>("kind", kind), new KeyValuePair<string, object?>("reason", reason));
     private const int ZoneIdLength = 16;
     private const int MaximumFrame = 9000 + ZoneIdLength;
     private const int RevisionHeader = 1 + ZoneIdLength + sizeof(ushort) * 2;
@@ -363,8 +367,9 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             if (shared.Length == 0) return;
             for (int index = 0; index < 32 && link.Pending.Reader.TryRead(out var outgoing); index++)
             {
-                if (zones.Contains(new Guid(outgoing.AsSpan(0, ZoneIdLength))))
-                    await WriteFrameAsync(stream, header, outgoing, token).ConfigureAwait(false);
+                if (zones.Contains(new Guid(outgoing.Frame.AsSpan(0, ZoneIdLength))))
+                    await WriteFrameAsync(stream, header, outgoing.Frame, token).ConfigureAwait(false);
+                else CountDrop(outgoing.Kind, "zone_removed");
             }
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(token);
             tick.CancelAfter(TimeSpan.FromMilliseconds(500));
@@ -464,7 +469,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 buffer.AsSpan(0, length).CopyTo(frame.AsSpan(ZoneIdLength));
             }
             int mtu = link.RemoteMtus.GetValueOrDefault(tunnel.Id, 1420);
-            if (length <= mtu) SendFrame(link, frame, CanUseDatagrams(link));
+            if (length <= mtu) SendFrame(link, frame, CanUseDatagrams(link), "packet");
             else if (!discovery)
             {
                 tunnel.ReportRemoteMtu(buffer.AsSpan(0, length), tunnel.Policy.Peer(link.Identity)!.Address, mtu);
@@ -473,15 +478,19 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                     byte[] part = new byte[ZoneIdLength + fragment.Length];
                     tunnel.Id.TryWriteBytes(part);
                     fragment.CopyTo(part, ZoneIdLength);
-                    SendFrame(link, part, CanUseDatagrams(link));
+                    SendFrame(link, part, CanUseDatagrams(link), "fragment");
                 }
             }
         }
     }
 
     private static bool CanUseDatagrams(Link link) => link.Connection.IsNativeQuic && link.Connection.DatagramChannel is { IsSendEnabled: true };
-    private static bool SendFrame(Link link, byte[] frame, bool datagram) => datagram
-        ? link.Connection.SendFrame(DatagramCategory, frame) : link.Pending.Writer.TryWrite(frame);
+    private static bool SendFrame(Link link, byte[] frame, bool datagram, string kind = "control")
+    {
+        bool accepted = datagram ? link.Connection.SendFrame(DatagramCategory, frame) : link.Pending.Writer.TryWrite((frame, kind));
+        if (!accepted) CountDrop(kind, datagram ? "transport_rejected" : "queue_closed");
+        return accepted;
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -503,8 +512,10 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         public PeerProbeBudget ProbeBudget { get; } = new();
         public ConcurrentDictionary<Guid, int> RemoteMtus { get; } = new();
         public long LastAddressRequest;
-        public Channel<byte[]> Pending { get; } = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(128)
-        { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+        public Channel<(byte[] Frame, string Kind)> Pending { get; } =
+            Channel.CreateBounded<(byte[] Frame, string Kind)>(new BoundedChannelOptions(128)
+            { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite },
+            static item => CountDrop(item.Kind, "queue_full"));
         public bool Contains(Guid id) => Volatile.Read(ref _remoteZones).Contains(id);
 
         public void UpdateManifest(ReadOnlySpan<byte> bytes)

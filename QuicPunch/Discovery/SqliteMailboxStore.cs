@@ -175,6 +175,75 @@ public sealed class SqliteMailboxStore : IMailboxStore
         return messages;
     }
 
+    internal async Task<string?> FindCorrelationAsync(Guid protocol, string correlation, CancellationToken ct)
+    {
+        await InitializeAsync(ct).ConfigureAwait(false);
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT message_id FROM mailbox_messages
+            WHERE protocol_id=$protocol AND correlation_id=$correlation AND direction=$outgoing
+            """;
+        command.Parameters.AddWithValue("$protocol", protocol.ToString("D"));
+        command.Parameters.AddWithValue("$outgoing", (int)MailboxMessageDirection.Outgoing);
+        command.Parameters.AddWithValue("$correlation", correlation);
+        return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+    }
+
+    // Keep retry order independent of the newest-first history API. Sort only metadata,
+    // then read individual payloads after obtaining the channel's publication reservation.
+    private const string RetryCandidates = """
+        SELECT message_id,recipient_pubkey,COALESCE(last_attempt_at + 1000 * (1 << MIN(8, MAX(0, attempt_count))), created_at) AS due
+        FROM mailbox_messages
+        WHERE protocol_id=$protocol AND direction=$outgoing AND state IN ($queued,$failed)
+          AND (expires_at IS NULL OR expires_at>$now)
+        """;
+
+    private static void BindRetry(SqliteCommand command, Guid protocol, DateTimeOffset now)
+    {
+        command.Parameters.AddWithValue("$protocol", protocol.ToString("D"));
+        command.Parameters.AddWithValue("$outgoing", (int)MailboxMessageDirection.Outgoing);
+        command.Parameters.AddWithValue("$queued", (int)MailboxDeliveryState.Queued);
+        command.Parameters.AddWithValue("$failed", (int)MailboxDeliveryState.Failed);
+        command.Parameters.AddWithValue("$now", now.ToUnixTimeMilliseconds());
+    }
+
+    internal async Task<List<string>> DueAsync(Guid protocol, DateTimeOffset now, int limit,
+        Func<string, bool> revoked, CancellationToken ct)
+    {
+        await InitializeAsync(ct).ConfigureAwait(false);
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT message_id,recipient_pubkey FROM ({RetryCandidates}) WHERE due<=$now ORDER BY due,message_id";
+        BindRetry(command, protocol, now);
+        var ids = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (ids.Count < limit && await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!revoked(reader.GetString(1))) ids.Add(reader.GetString(0));
+        }
+        return ids;
+    }
+
+    internal async Task<MailboxStoredMessage?> ReadDueAsync(Guid protocol, string id, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT * FROM mailbox_messages WHERE message_id=$id AND EXISTS (
+                SELECT 1 FROM ({RetryCandidates} AND message_id=$id) WHERE due<=$now
+            )
+            """;
+        BindRetry(command, protocol, now);
+        command.Parameters.AddWithValue("$id", id);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false) ? ReadMessage(reader) : null;
+    }
+
     public async Task<int> DeleteExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken = default)
     {
         await InitializeAsync(cancellationToken).ConfigureAwait(false);

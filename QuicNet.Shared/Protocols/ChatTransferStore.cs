@@ -6,7 +6,7 @@ namespace QuicNet.Protocols;
 
 internal sealed record ChatTransferRecord(Guid PeerId, Guid FileId, string Name, long Size, string Mime,
     string Sha256, string TempPath, string FinalPath, long Received, string PrefixHash,
-    bool Completed = false, bool IsUpload = false, DateTime? ExpiresAtUtc = null);
+    bool Completed = false, bool IsUpload = false, DateTime? ExpiresAtUtc = null, bool ManagedWorkingFile = false);
 
 /// <summary>Durable manifests and flushed byte offsets, independent of the in-memory chat window.</summary>
 internal sealed class ChatTransferStore
@@ -66,15 +66,42 @@ internal sealed class ChatTransferStore
     }
 
     public ChatTransferRecord? Find(Guid peerId, Guid fileId, bool includeExpired = false) =>
-        Load(peerId, includeExpired).FirstOrDefault(r => r.FileId == fileId && !r.IsUpload);
+        FindRecord(peerId, fileId, false, includeExpired);
+
+    internal ChatTransferRecord? FindRecord(Guid peerId, Guid fileId, bool upload, bool includeExpired)
+    {
+        lock (_gate)
+        {
+            using var db = Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT manifest FROM chat_transfers WHERE peer=$peer AND file=$file AND upload=$upload";
+            command.Parameters.AddWithValue("$peer", peerId.ToString());
+            command.Parameters.AddWithValue("$file", fileId.ToString());
+            command.Parameters.AddWithValue("$upload", upload);
+            if (command.ExecuteScalar() is not string json) return null;
+            var record = JsonSerializer.Deserialize(json, SharedJsonContext.Default.ChatTransferRecord);
+            return record != null && record.PeerId == peerId && record.FileId == fileId && record.IsUpload == upload &&
+                (includeExpired || record.ExpiresAtUtc == null || record.ExpiresAtUtc > DateTime.UtcNow) ? record : null;
+        }
+    }
 
     public void UpdateUpload(Guid peerId, Guid fileId, Func<ChatTransferRecord, ChatTransferRecord> update)
     {
         lock (_gate)
         {
-            var record = Load(peerId, includeExpired: true).FirstOrDefault(r => r.FileId == fileId && r.IsUpload);
-            // Do not recreate attachments concurrently removed with their conversation or expiry.
-            if (record != null) Save(update(record));
+            var record = FindRecord(peerId, fileId, true, true);
+            if (record == null) return;
+            var updated = update(record);
+            if (!updated.IsUpload || updated.PeerId != peerId || updated.FileId != fileId)
+                throw new InvalidOperationException("Upload identity changed.");
+            using var db = Open();
+            using var command = db.CreateCommand();
+            // A deletion through another store instance must win over a late acknowledgement.
+            command.CommandText = "UPDATE chat_transfers SET manifest=$json WHERE peer=$peer AND file=$file AND upload=1";
+            command.Parameters.AddWithValue("$peer", peerId.ToString());
+            command.Parameters.AddWithValue("$file", fileId.ToString());
+            command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(updated, SharedJsonContext.Default.ChatTransferRecord));
+            command.ExecuteNonQuery();
         }
     }
 

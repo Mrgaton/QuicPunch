@@ -18,6 +18,11 @@ namespace QuicPunch
 
         private static RotatingFileLogger? _fileLogger;
         private static readonly object _fileLoggerLock = new();
+        private static readonly string Session = Guid.NewGuid().ToString("N")[..8];
+        private static long _sequence;
+
+        internal static string FormatEntry(string text) =>
+            $"[{DateTime.Now:HH:mm:ss.fff}] [#{Session}-{System.Threading.Interlocked.Increment(ref _sequence):D5}] {text}";
 
         public static RotatingFileLogger FileLogger
         {
@@ -56,7 +61,7 @@ namespace QuicPunch
         {
             if (EnableLogging)
             {
-                string formatted = $"[{DateTime.Now:HH:mm:ss.fff}] {message}";
+                string formatted = FormatEntry(message);
 
                 if (LogHandler != null)
                     LogHandler(formatted);
@@ -76,7 +81,7 @@ namespace QuicPunch
             if (EnableErrorLogging || EnableLogging)
             {
                 string text = ex != null ? $"{message}: {ex}" : message;
-                string formatted = $"[{DateTime.Now:HH:mm:ss.fff}] [ERROR] {text}";
+                string formatted = FormatEntry($"[ERROR] {text}");
 
                 if (ErrorHandler != null)
                     ErrorHandler(formatted);

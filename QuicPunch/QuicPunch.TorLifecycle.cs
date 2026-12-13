@@ -91,13 +91,13 @@ namespace QuicPunch
                 {
                     QuicPunchLog.Info($"[TOR SERVER] Warning: Failed to load saved identity: {ex.Message}. Generating new one.");
                     TorIdentity = TorIdentity.CreateRandom();
-                    await SaveTorIdentityAsync(identityPath, torToken).ConfigureAwait(false);
+                    await SaveTorIdentityAsync(identityPath, TorIdentity, torToken).ConfigureAwait(false);
                 }
             }
             else
             {
                 TorIdentity = TorIdentity.CreateRandom();
-                await SaveTorIdentityAsync(identityPath, torToken).ConfigureAwait(false);
+                await SaveTorIdentityAsync(identityPath, TorIdentity, torToken).ConfigureAwait(false);
             }
 
             int resolvedPort = virtualPort > 0
@@ -198,12 +198,12 @@ namespace QuicPunch
             torToken.ThrowIfCancellationRequested();
         }
 
-        private async Task SaveTorIdentityAsync(string path, CancellationToken token)
+        private static async Task SaveTorIdentityAsync(string path, TorIdentity identity, CancellationToken token)
         {
             string temporary = path + ".tmp";
             try
             {
-                await File.WriteAllTextAsync(temporary, TorIdentity.PrivateKeyBase64, token).ConfigureAwait(false);
+                await File.WriteAllTextAsync(temporary, identity.PrivateKeyBase64, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 File.Move(temporary, path, overwrite: true);
             }

@@ -10,7 +10,8 @@ namespace QuicNet.Protocols;
 internal sealed record VirtualDeviceView(Guid id, Guid peerId, string peerName, bool incoming, bool administrator,
     bool camera, bool microphone, string phase);
 internal sealed record VirtualDeviceStatus(long revision, VirtualDeviceView? session, string? message = null);
-internal sealed record VirtualDeviceSupport(bool receiver, string? cameraError, string? microphoneError);
+internal sealed record VirtualDeviceSupport(bool receiver, string? cameraError, string? microphoneError,
+    string? cameraInstall = null, string? microphoneInstall = null);
 
 // A separate, non-recoverable QUIC session. Neither the call mixer nor a screen share can
 // subscribe to these frames. Opening the stream only permits a request, never capture.

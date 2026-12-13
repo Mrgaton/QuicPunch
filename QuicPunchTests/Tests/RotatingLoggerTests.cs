@@ -4,6 +4,8 @@ using System.Text;
 using System.Threading.Tasks;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicNet.WebUi.Modules;
+using System.Text.Json;
 
 namespace QuicPunchTests.Tests;
     public static class RotatingLoggerTests
@@ -85,6 +87,7 @@ namespace QuicPunchTests.Tests;
                 await RotatingFileLogger.DecompressZstandardToFileAsync(compressedFile, decompressedFile);
 
                 string decompressedText = await File.ReadAllTextAsync(decompressedFile);
+                await VerifyHistory(logger, pastDate, todayStr);
                 if (decompressedText != originalPastText)
                     throw new Exception("Decompressed log content does not match the original uncompressed log text!");
 
@@ -138,6 +141,34 @@ namespace QuicPunchTests.Tests;
                 }
                 catch { }
             }
+        }
+
+        private static async Task VerifyHistory(RotatingFileLogger logger, string past, string today)
+        {
+            async Task<LogHistoryPage> Query(string file, string search = "", string level = "", string category = "", int before = 0)
+            {
+                var query = JsonSerializer.SerializeToElement(new { file, search, level, category, before });
+                return await DiagnosticLogs.QueryAsync(logger, query, default);
+            }
+            if (!(await Query("")).files.Contains(past) || (await Query("../other")).notice == null)
+                throw new Exception("History must be limited to logger archives.");
+            var last = await Query(past);
+            var older = await Query(past, before: last.before);
+            if (last.entries.Length != 100 || !last.entries[^1].Contains("cycle #499") ||
+                !older.entries[^1].Contains("cycle #399") || (await Query(past, "cycle #103")).entries.Length != 1)
+                throw new Exception("Compressed log paging or full archive filtering failed.");
+            var entry = QuicPunchLog.FormatEntry("[ERROR] [HELLO HANDLER] test token=hidden-test-value\n  at Main()");
+            logger.Write(entry);
+            logger.Write("[12:34:56.123] HELLO: Replay rejected");
+            logger.Write("[12:34:56.123] [STUN] Refresh");
+            await logger.FlushAsync();
+            var live = DiagnosticLogs.LiveEntry(entry);
+            var errors = await Query(today, "handler TEST", "error", "discovery");
+            if (errors.entries.Single() != live || live.Contains("hidden-test-value") || !live.Contains("at Main()") ||
+                !live.StartsWith(entry[..entry.IndexOf("[ERROR]", StringComparison.Ordinal)]) ||
+                (await Query(today, level: "warn", category: "discovery")).entries.Length != 1 ||
+                (await Query(today, category: "stun")).entries.Length != 1)
+                throw new Exception("Live and historical log identity, filtering or redaction failed.");
         }
 
         private sealed class DelayedStream : MemoryStream

@@ -45,7 +45,25 @@ internal static class ConnectivitySecurityTests
         var epB = new IPEndPoint(IPAddress.Loopback, 41002);
         var epC = new IPEndPoint(IPAddress.Loopback, 41003);
         var attackerEp = new IPEndPoint(IPAddress.Loopback, 49999);
-        var peerB = await Discover(a, b, epB);
+        var previousHandler = QuicPunchLog.LogHandler;
+        var logging = QuicPunchLog.EnableLogging;
+        PeerInfo peerB;
+        try
+        {
+            var messages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            QuicPunchLog.LogHandler = messages.Enqueue;
+            QuicPunchLog.EnableLogging = true;
+            var local = new IPEndPoint(IPAddress.Loopback, 41001);
+            await a.ProcessIncomingPacketAsync(a.GenerateHelloPayload(MessageType.Interrogation, true), local, QP.TransportType.Wan);
+            peerB = await Discover(a, b, epB);
+            bool LoggedHello(IPEndPoint source) => messages.Any(line => line.Contains("[HELLO HANDLER]") && line.Contains(source.ToString()));
+            Check(!LoggedHello(local) && LoggedHello(epB), "Discovery logs remote peers but skips our own broadcast");
+        }
+        finally
+        {
+            QuicPunchLog.LogHandler = previousHandler;
+            QuicPunchLog.EnableLogging = logging;
+        }
         var peerC = await Discover(a, c, epC);
         a.TrustPeer(peerB.CertHash);
         Check(!a.IsTrustedPeer(peerC), "attacking identity is discovered but untrusted");

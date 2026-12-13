@@ -382,6 +382,24 @@ public static class NostrMailboxTests
                 {
                     throw new Exception("Stored mailbox history did not preserve delivery metadata.");
                 }
+                var now = DateTimeOffset.UtcNow;
+                foreach (var state in new[] { MailboxDeliveryState.Queued, MailboxDeliveryState.Failed })
+                {
+                    var retry = storedMessage with { State = state, CorrelationId = null, CreatedAt = now.AddMinutes(-5) };
+                    await store.TryAddAsync(retry with { MessageId = $"due-{state}" });
+                    for (int i = 0; i < 1000; i++)
+                        await store.TryAddAsync(retry with { MessageId = $"{state}-{i}", CreatedAt = now,
+                            AttemptCount = 8, LastAttemptAt = now });
+                }
+                var due = await store.DueAsync(storeProtocol, now, 32, _ => false, default);
+                if (await store.FindCorrelationAsync(storeProtocol, "idempotency-test", default) != storedMessageId)
+                    throw new Exception("Old correlation was lost outside the recent history window.");
+                if (!due.SequenceEqual(new[] { "due-Failed", "due-Queued" })) throw new Exception("Old eligible mailbox entries were starved.");
+                await store.UpdateDeliveryAsync(due[0], MailboxDeliveryState.RelayAccepted);
+                if (await store.ReadDueAsync(storeProtocol, due[0], now, default) != null)
+                    throw new Exception("Stale batch would republish an accepted message.");
+                if ((await store.DueAsync(storeProtocol, now, 32, _ => true, default)).Count != 0)
+                    throw new Exception("Revoked recipient entered retry batch.");
                 Console.WriteLine("PASSED");
             }
             finally
