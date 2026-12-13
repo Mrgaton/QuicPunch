@@ -171,13 +171,20 @@ public sealed class AndroidConnectionService : Service
             if (Guid.TryParse(intent.GetStringExtra("session"), out var session))
                 try { _voiceCallHandler?.VirtualDevices.Respond(session, "stop"); } catch (ArgumentException) { }
             if (!_started) StopSelf();
-            return StartCommandResult.NotSticky;
+            return RestartMode();
         }
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
         if (FilesDir?.AbsolutePath is { } dataDirectory)
             QuicNet.Diagnostics.CoreErrorReporter.Start(dataDirectory, typeof(AndroidConnectionService).Assembly);
         try
         {
+            // Android can recreate a sticky service with no intent. Recheck the latest
+            // preference, and never replay the activity's request for microphone access.
+            if (intent == null && !AndroidAppPlatform.Preferences(this).CanResumeInBackground)
+            {
+                StopSelf(startId);
+                return StartCommandResult.NotSticky;
+            }
             _microphoneAllowed = CheckSelfPermission(Android.Manifest.Permission.RecordAudio) == Permission.Granted &&
                 (_microphoneAllowed || intent?.GetBooleanExtra("allowMicrophone", false) == true);
             var manager = (NotificationManager)GetSystemService(NotificationService)!;
@@ -202,6 +209,7 @@ public sealed class AndroidConnectionService : Service
                 _started = true;
                 WebUiChanged?.Invoke();
             }
+            return RestartMode();
         }
         catch (Exception ex)
         {
@@ -212,6 +220,9 @@ public sealed class AndroidConnectionService : Service
         }
         return StartCommandResult.NotSticky;
     }
+
+    private StartCommandResult RestartMode() => _started && _preferences?.Snapshot().CanResumeInBackground == true
+        ? StartCommandResult.Sticky : StartCommandResult.NotSticky;
 
     private void InitializeNode()
     {
@@ -252,7 +263,8 @@ public sealed class AndroidConnectionService : Service
             _deviceIdle.Register(this);
         }
         _preferences = preferencesStore;
-        _preferences.Changed += UpdateMulticastLock;
+        _resumeInBackground = preferences.CanResumeInBackground;
+        _preferences.Changed += PreferencesChanged;
         MainActivity.VisibilityChanged += UpdateMulticastLock;
         MainActivity.LocalNetworkPermissionChanged += UpdateLocalNetworkAccess;
         UpdateLocalNetworkAccess();
@@ -288,12 +300,11 @@ public sealed class AndroidConnectionService : Service
         _voiceCallHandler.VirtualDevices.Changed += UpdateDeviceNotice;
         _voiceCallHandler.VirtualDevices.PrepareCapture = async (microphone, token) =>
         {
-            while (MainActivity.Foreground == null) await Task.Delay(250, token);
-            if (microphone && (MainActivity.Foreground is not { } activity ||
-                !await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.RecordAudio, token)))
+            var activity = await MainActivity.WaitForForegroundAsync(token);
+            if (microphone && !await activity.RequestNativeCapturePermissionAsync(Android.Manifest.Permission.RecordAudio, token))
                 throw new UnauthorizedAccessException("Android no concedió acceso al micrófono.");
             // Android may deliver the permission result before resuming the activity.
-            while (MainActivity.Foreground == null) await Task.Delay(250, token);
+            await MainActivity.WaitForForegroundAsync(token);
         };
         _qcc.RegisterProtocol(_voiceCallHandler.VirtualDevices);
         _qcc.RegisterProtocol(_speedTestHandler);
@@ -375,6 +386,11 @@ public sealed class AndroidConnectionService : Service
             builder.AddTransportType(Android.Net.TransportType.Wifi);
             builder.AddTransportType(Android.Net.TransportType.Ethernet);
             using var request = builder.Build();
+            if (request == null)
+            {
+                Android.Util.Log.Warn("QuicPunch", "[LAN CHANGE] Could not build local network request.");
+                return;
+            }
             var observer = new LanLinkObserver(this, token);
             try
             {
@@ -404,6 +420,19 @@ public sealed class AndroidConnectionService : Service
         try { await node.RefreshLocalNetworkAccessAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] Failed to refresh local network access: {ex.Message}"); }
+    }
+
+    private bool _resumeInBackground;
+    private void PreferencesChanged()
+    {
+        UpdateMulticastLock();
+        bool resume = _preferences?.Snapshot().CanResumeInBackground == true;
+        if (resume == _resumeInBackground) return;
+        _resumeInBackground = resume;
+        // Refresh the restart mode immediately after onboarding or changing the switch.
+        if (!_started || !MainActivity.IsVisible) return;
+        try { StartForegroundService(new Intent(this, typeof(AndroidConnectionService))); }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicNet", "No se pudo actualizar el servicio: " + ex.Message); }
     }
 
     private void UpdateMulticastLock()
@@ -478,7 +507,7 @@ public sealed class AndroidConnectionService : Service
         _cts?.Cancel();
         MainActivity.VisibilityChanged -= UpdateMulticastLock;
         MainActivity.LocalNetworkPermissionChanged -= UpdateLocalNetworkAccess;
-        if (_preferences != null) _preferences.Changed -= UpdateMulticastLock;
+        if (_preferences != null) _preferences.Changed -= PreferencesChanged;
         UpdateMulticastLock();
         lock (_multicastGate)
         {

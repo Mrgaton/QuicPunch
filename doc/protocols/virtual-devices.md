@@ -1,13 +1,22 @@
 # Cámara y micrófono remotos en Windows
 
-En **Llamadas → Usar cámara o micrófono remoto**, elige un contacto de confianza y marca los dispositivos que quieras usar. Ambos equipos deben tener una versión compatible de QuicNet. Puedes usar el móvil como origen sin disponer de cámara ni micrófono en el PC.
+Durante una llamada, abre **⋯** en la tarjeta de un participante y pulsa **Usar su cámara o micrófono**. El selector se abre con ese contacto seleccionado.
+
+Sin iniciar una llamada, entra en **Llamadas → Ajustes → Audio y dispositivos → Cámara y micrófono virtuales** y elige un contacto de confianza.
+
+Marca la cámara, el micrófono o ambos y pulsa **Solicitar acceso**. Ambos equipos deben tener una versión compatible de QuicNet. Puedes usar el móvil como origen aunque el PC no tenga cámara ni micrófono.
 
 | Dispositivo | Requisitos del PC | Qué elegir en la aplicación que recibe la señal |
 | --- | --- | --- |
 | Cámara | [OBS Studio](https://obsproject.com/) con la cámara virtual registrada y FFmpeg disponible para QuicNet | **OBS Virtual Camera** |
 | Micrófono | [VB-CABLE](https://vb-audio.com/Cable/) con **CABLE Input** habilitado para reproducción | **CABLE Output** como micrófono |
 
-QuicNet utiliza los controladores instalados. No instala controladores ni cambia los dispositivos predeterminados. Mantén detenida la cámara virtual dentro de OBS para que QuicNet pueda escribir en ella. Si otra aplicación envía sonido a CABLE Input también se oirá en CABLE Output. Tras instalar un componente, vuelve a abrir el selector.
+Si falta un componente, pulsa **Instalar** en la fila correspondiente. QuicNet pedirá confirmación y volverá a comprobar los dispositivos al finalizar. La instalación solo está disponible desde la aplicación local de Windows, fuera de sesiones temporales.
+
+- **Cámara.** WinGet instala OBS Studio y, si falta, FFmpeg. Se solicita confirmación por separado para cada programa. Mantén detenida la cámara virtual dentro de OBS para que QuicNet pueda escribir en ella.
+- **Micrófono.** QuicNet descarga el paquete oficial de [VB-CABLE de VB-Audio](https://www.vb-cable.com/), comprueba su SHA-256 y abre el asistente de Windows. Autoriza la instalación, pulsa **Install Driver** y reinicia el PC para finalizar. VB-CABLE se financia con donaciones y puedes [contribuir al proyecto](https://vb-audio.com/Cable/). Si ya tienes el controlador, habilita **CABLE Input** en las opciones de sonido y pulsa **Volver a detectar**.
+
+QuicNet no cambia los dispositivos predeterminados. Si otra aplicación envía sonido a CABLE Input, también se oirá en CABLE Output.
 
 ## Permiso y finalización
 

@@ -12,6 +12,7 @@ internal static class LinuxFfmpegPackage
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false });
 
+    [System.Runtime.Versioning.SupportedOSPlatformGuard("linux")]
     internal static bool IsSupported => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() &&
         RuntimeInformation.ProcessArchitecture == Architecture.X64;
 

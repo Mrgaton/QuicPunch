@@ -8,6 +8,7 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -25,12 +26,13 @@ using Microsoft::WRL::ComPtr;
 #define API extern "C" __declspec(dllexport)
 
 namespace {
-thread_local std::string error;
+// Keep diagnostics thread-local without a C++ destructor during pthread teardown.
+thread_local char error[512];
 
 int fail(const char* operation, int status = AVERROR_EXTERNAL) {
     char message[AV_ERROR_MAX_STRING_SIZE];
     av_strerror(status, message, sizeof(message));
-    error = std::string(operation) + ": " + message;
+    std::snprintf(error, sizeof(error), "%s: %s", operation, message);
     return status;
 }
 
@@ -319,7 +321,7 @@ struct Encoder {
 };
 } // namespace
 
-API const char* qpv_screen_error() { return error.c_str(); }
+API const char* qpv_screen_error() { return error; }
 
 API void* qpv_screen_open(const DisplayRegion* displays, int count, int codec_id, int width, int height,
     int fps, int bitrate, int gop_ms, int buffer_ms, const char* preset, int vbr, int quality) {

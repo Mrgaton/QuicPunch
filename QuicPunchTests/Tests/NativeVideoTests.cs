@@ -16,6 +16,7 @@ internal static class NativeVideoTests
     }
     internal static async Task RunAsync()
     {
+        if (OperatingSystem.IsWindows()) TestThreadExit();
         using var input=typeof(NativeVideoRuntime).Assembly.GetManifestResourceStream("QuicNet.NativeVideo.Probes.json")!;
         var fixtures=JsonSerializer.Deserialize(input,NativeVideoJsonContext.Default.NativeVideoFixtureArray)!;
         foreach(var fixture in fixtures)
@@ -73,6 +74,23 @@ internal static class NativeVideoTests
         Check(invalid, "Unbounded playback delay accepted");
         runtime.Configure(new());
         Console.WriteLine("PASS native FFmpeg codecs, hardware evidence, buffered timestamps, forced software, hidden/stop lifecycle and malformed input.");
+    }
+    private static void TestThreadExit()
+    {
+        // A pool thread that tried an unsupported decoder used to crash in native TLS cleanup.
+        // Use dedicated threads so termination happens inside the test, not minutes later.
+        for (int batch = 0; batch < 16; batch++)
+        {
+            var results = new bool[8];
+            var workers = Enumerable.Range(0, results.Length).Select(i => new Thread(() =>
+            {
+                var invalid = NativeMedia.qpv_open(255, 0, 0, 0, null, 0, 0, null);
+                results[i] = invalid == 0 && NativeMedia.Error.StartsWith("configuration:", StringComparison.Ordinal);
+            })).ToArray();
+            foreach (var thread in workers) thread.Start();
+            foreach (var thread in workers) Check(thread.Join(TimeSpan.FromSeconds(5)), "Native video thread did not exit.");
+            Check(results.All(ok => ok), "Native error text was not retained.");
+        }
     }
     private static void Check(bool value,string message){if(!value)throw new Exception(message);}
     private static async Task WaitAsync(Func<bool> condition,Func<string>? detail=null)

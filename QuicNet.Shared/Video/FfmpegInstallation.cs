@@ -44,7 +44,7 @@ internal static class FfmpegInstallation
         finally { Gate.Release(); }
     }
 
-    private static string? FindWinGet()
+    internal static string? FindWinGet()
     {
         if (!OperatingSystem.IsWindows()) return null;
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

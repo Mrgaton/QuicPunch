@@ -26,11 +26,38 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
     {
         if (!OperatingSystem.IsWindows()) return new(false, null, null);
         const string key = @"HKEY_CLASSES_ROOT\CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}\InprocServer32";
-        string? camera = !File.Exists(Registry.GetValue(key, "", null) as string)
-            ? "Instala OBS Studio con su cámara virtual."
-            : !File.Exists(FfmpegScreenEncoder.Executable) ? "Instala FFmpeg en los ajustes de vídeo." : null;
+        string? camera = null, cameraInstall = null;
+        try
+        {
+            if (!File.Exists(Registry.GetValue(key, "", null) as string))
+            {
+                camera = "Falta la cámara virtual de OBS Studio.";
+                cameraInstall = "obs";
+            }
+            else if (!File.Exists(FfmpegScreenEncoder.Executable))
+            {
+                camera = "Falta FFmpeg para recibir vídeo.";
+                cameraInstall = "ffmpeg";
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            camera = "No se pudo comprobar el acceso a OBS o FFmpeg.";
+        }
         using var audio = new WindowsWaveAudioBackend();
-        return new(true, camera, CableId(audio) == null ? "Instala VB-CABLE y habilita CABLE Input en Windows." : null);
+        if (CableId(audio) != null) return new(true, camera, null, cameraInstall);
+        // The vendor's installer offers removal when the driver is already present.
+        try
+        {
+            using var driver = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\VBAudioVACMME");
+            if (driver != null)
+                return new(true, camera, "Reinicia Windows y comprueba que CABLE Input esté habilitado.", cameraInstall);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return new(true, camera, "No se pudo comprobar VB-CABLE. Revisa CABLE Input en Windows.", cameraInstall);
+        }
+        return new(true, camera, "Falta el controlador VB-CABLE.", cameraInstall, "vbcable");
     }
 
     internal void Open(bool video, bool audio, CancellationTokenSource lifetime, string cameraName = "OBSVirtualCamVideo")

@@ -1,6 +1,7 @@
 // Native media ABI. Compressed packets enter once; decoded pixels never enter JS/.NET.
 // FFmpeg owns decoding. D3D11, Android Surface and X11 own presentation.
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <chrono>
@@ -47,12 +48,15 @@ extern "C" {
 #define API extern "C" __attribute__((visibility("default")))
 #endif
 
-static thread_local std::string error_text;
+// MinGW's emulated TLS may be released before its C++ thread-exit destructors.
+// The error must survive until qpv_error() but must not need a destructor.
+static thread_local char error_text[512];
 static int failure(int error, const char* where) {
     char message[AV_ERROR_MAX_STRING_SIZE]; av_strerror(error,message,sizeof(message));
-    error_text=std::string(where)+": "+message; return error;
+    std::snprintf(error_text, sizeof(error_text), "%s: %s", where, message);
+    return error;
 }
-API const char* qpv_error() { return error_text.c_str(); }
+API const char* qpv_error() { return error_text; }
 API const char* qpv_version() { return av_version_info(); }
 static AVCodecID codec_id(int id) { switch(id){case 1:return AV_CODEC_ID_H264;case 3:return AV_CODEC_ID_VP9;case 4:return AV_CODEC_ID_AV1;case 5:return AV_CODEC_ID_HEVC;default:return AV_CODEC_ID_NONE;} }
 static const char* codec_name(int id) { switch(id){case 1:return "h264";case 3:return "vp9";case 4:return "av1";case 5:return "hevc";default:return "";} }
@@ -444,7 +448,8 @@ static AVPixelFormat choose_format(AVCodecContext* ctx,const AVPixelFormat* form
     return AV_PIX_FMT_NONE;
 }
 API void* qpv_open(int id,int hardware,int width,int height,const uint8_t* extra,int extra_size,void* surface,const char* component){
-    error_text.clear();if(codec_id(id)==AV_CODEC_ID_NONE||width<2||height<2||width>7680||height>4320||extra_size<0||extra_size>65536){failure(AVERROR(EINVAL),"configuration");return nullptr;}
+    error_text[0] = '\0';
+    if(codec_id(id)==AV_CODEC_ID_NONE||width<2||height<2||width>7680||height>4320||extra_size<0||extra_size>65536){failure(AVERROR(EINVAL),"configuration");return nullptr;}
     Video* v=new Video();v->hardware=hardware;v->surface=surface;
     const AVCodec* decoder=nullptr;
 #ifdef _WIN32
