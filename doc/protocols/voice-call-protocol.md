@@ -11,7 +11,7 @@
 | **Protocol GUID** | `00000000-0000-0000-0000-000000000003` | [`VoiceCallHandler.ProtocolId`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
 | **Protocol Name** | `VoiceCall` | [`VoiceCallHandler.ProtocolName`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
 | **Audio Codec** | Concentus Opus 48 kHz VoIP (`OpusVoiceCodec`) | 20ms frames, in-band FEC, 10% packet loss concealment |
-| **Primary Data Plane** | RFC 9221 QUIC Datagrams (`MsQuicDatagramChannel`) | Hardware DSCP 46 (Voice EF) prioritized, unbuffered, TLS-encrypted |
+| **Primary Data Plane** | RFC 9221 QUIC Datagrams (`IQuicDatagramChannel`) | Hardware DSCP 46 (Voice EF) prioritized, unbuffered, TLS-encrypted |
 | **Max Voice Frame Size** | `64 KiB` (`65,536 bytes`) | [`VoiceCallHandler`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
 | **Control Plane** | Reliable `QuicConnection` & `QuicStream` | Lifecycle, call signaling, keepalive, and session teardown |
 

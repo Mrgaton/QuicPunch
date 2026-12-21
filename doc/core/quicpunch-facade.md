@@ -11,7 +11,7 @@
 | [`QuicPunch`](../../QuicPunch/QuicPunch.cs) | `QuicPunch.cs` | Main engine facade, lifecycle manager, UDP/Tor transport router. |
 | [`QuicPunchBuilder`](../../QuicPunch/QuicPunchBuilder.cs) | `QuicPunchBuilder.cs` | Fluent builder API for configuring relays, discovery, pool IDs, passwords, and ports. |
 | [`PeerInfo`](../../QuicPunch/Structures/PeerInfo.cs) | `Structures/PeerInfo.cs` | Cryptographic peer representation, identity keys, directional AES-GCM ciphers, sliding window. |
-| [`PackedFlags`](../../QuicPunch/Structures/PackedFlags.cs) | `Structures/PackedFlags.cs` | Bit-packed byte representation of NAT network types and capability flags. |
+| [`ConnectionFlags`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | Bit-packed byte representation of NAT network types and capability flags. |
 | [`CandidateEndpoint`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | Represents an ICE candidate (`Host`, `ServerReflexive`, `PeerReflexive`, `Relayed`) with priority. |
 | [`IncomingHandshakeSession`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | State container for inbound handshake decisions with time-to-live tracking. |
 

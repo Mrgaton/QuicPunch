@@ -1,6 +1,6 @@
 # Wintun Virtual Network Adapter
 
-> The `Wintun` project provides a high-performance C# P/Invoke wrapper around `wintun.dll`, the official WireGuard virtual TUN adapter driver for Windows.
+> `QuicPunch.Vpn/Windows` provides a high-performance C# P/Invoke wrapper around `wintun.dll`, the official WireGuard virtual TUN adapter driver for Windows.
 
 ---
 
@@ -8,10 +8,9 @@
 
 | Class | File | Responsibility |
 | :--- | :--- | :--- |
-| [`WintunApi`](../../Wintun/WintunApi.cs) | `Wintun/WintunApi.cs` | Native P/Invoke definitions for all `wintun.dll` exported functions. |
-| [`WintunAdapter`](../../Wintun/WintunAdapter.cs) | `Wintun/WintunAdapter.cs` | Managed handle to a virtual network adapter (`WintunCreateAdapter`, LUID lookup, session creation). |
-| [`WintunSession`](../../Wintun/WintunSession.cs) | `Wintun/WintunSession.cs` | High-speed ring-buffer reader and writer with kernel event synchronization. |
-| [`WintunLogger`](../../Wintun/WintunLogger.cs) | `Wintun/WintunLogger.cs` | Interop callback forwarder capturing driver kernel log messages. |
+| [`WintunApi`](../../QuicPunch.Vpn/Windows/WintunApi.cs) | `QuicPunch.Vpn/Windows/WintunApi.cs` | Native P/Invoke definitions for all `wintun.dll` exported functions. |
+| [`WintunAdapter`](../../QuicPunch.Vpn/Windows/WintunAdapter.cs) | `QuicPunch.Vpn/Windows/WintunAdapter.cs` | Managed handle to a virtual network adapter (`WintunCreateAdapter`, LUID lookup, session creation). |
+| [`WintunSession`](../../QuicPunch.Vpn/Windows/WintunSession.cs) | `QuicPunch.Vpn/Windows/WintunSession.cs` | High-speed ring-buffer reader and writer with kernel event synchronization. |
 
 ---
 

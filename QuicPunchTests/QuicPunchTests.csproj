@@ -27,7 +27,6 @@
   <ItemGroup>
     <None Update="Fixtures\bip340-test-vectors.csv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\profile-avatar.avif" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Fixtures\GeoIP2-City-Test.mmdb" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\profile-avatar-animated.avif" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

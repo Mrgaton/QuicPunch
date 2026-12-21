@@ -86,15 +86,13 @@ NAT classification uses a FIFO of up to 40 burst responses and a separate FIFO o
 
 ---
 
-## RFC 9221 Unbuffered Datagrams (`MsQuicDatagramChannel`)
+## RFC 9221 datagrams (`IQuicDatagramChannel`)
 
-For ultra-low-latency, real-time protocols such as Voice Calls, head-of-line blocking from reliable QUIC streams is unacceptable. QuicPunch integrates [`MsQuicDatagramChannel`](../../QuicPunch/Helpers/MsQuicDatagrams.cs), enabling **RFC 9221 Unreliable QUIC Datagrams** on top of `System.Net.Quic` in .NET 11:
+Voice, input and VPN packets use unreliable QUIC datagrams, so a lost packet does not stall the ones behind it. [`MsQuicBridgeTransport`](../../QuicPunch/Tor/MsQuicBridgeTransport.cs) exposes them through [`IQuicDatagramChannel`](../../QuicPunch/Helpers/IQuicDatagramChannel.cs) on top of the project's own [native MsQuic bridge](../../QuicPunch.AndroidProbe/native/qp_transport.c). `System.Net.Quic` is not used for them.
 
-- **Native MsQuic API Table Interception**: Hooks into `DatagramSend` and `NativeCallback` via native function pointers.
-- **Dynamic Configuration Patching**: Patches `QUIC_SETTINGS.DatagramReceiveEnabled` directly in the native configuration cache so that both endpoints negotiate datagram capability during the initial TLS 1.3 handshake.
-- **Unbuffered Async Channels**: Received datagrams are queued directly into high-throughput, lock-free `Channel<byte[]>` reader pipelines.
-- **Zero Head-of-Line Blocking**: Packet loss drops the audio frame without stalling subsequent audio frames, providing instantaneous, glitch-free voice communications.
-
+- `Send` returning `true` means the datagram was queued, not delivered. MsQuic discards what does not fit in the congestion window.
+- The native receive queue holds 256 KiB or 256 datagrams, for at most 250 ms.
+- `SendFrame` splits a frame into fragments without pacing. On a cold connection about 12 KiB fit in the window. The rest of a larger burst is lost, and repeating the same burst does not open the window. Ramp the frame size, or use a stream for large payloads.
 
 ## LAN control ports and eight-port STUN advertisements (2026-10-15)
 

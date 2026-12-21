@@ -30,9 +30,9 @@ graph TD
     end
 
     subgraph QuicLayer [" Layer 3: Connection & Multiplexing Engine"]
-        NativeQuic["System.Net.Quic (mTLS WAN)"]
+        NativeQuic["MsQuicBridgeTransport (native MsQuic, mTLS WAN)"]
         MsTuner["MsQuicTuner (BBR Congestion / DSCP QoS)"]
-        DgramChan["MsQuicDatagramChannel (RFC 9221 Unbuffered Datagrams)"]
+        DgramChan["IQuicDatagramChannel (RFC 9221 datagrams)"]
         TorQuic["TorQuicConnectionManager (Tor Emulated QUIC)"]
         SessionReg["Session & Glare Arbiter (_activeProtocolSessions)"]
     end

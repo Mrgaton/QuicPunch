@@ -9,7 +9,7 @@
 | Helper Class | File | Responsibility |
 | :--- | :--- | :--- |
 | [`MsQuicTuner`](../../QuicPunch/Helpers/MsQuicTuner.cs) | `Helpers/MsQuicTuner.cs` | Native MsQuic tuner: BBR configuration before the handshake, DSCP QoS voice/video tagging, microsecond stats. |
-| [`MsQuicDatagramChannel`](../../QuicPunch/Helpers/MsQuicDatagramChannel.cs) | `Helpers/MsQuicDatagramChannel.cs` | RFC 9221 unbuffered datagram channel and native configuration cache patcher for real-time audio/video. |
+| [`IQuicDatagramChannel`](../../QuicPunch/Helpers/IQuicDatagramChannel.cs) | `Helpers/IQuicDatagramChannel.cs` | RFC 9221 datagram contract. `MsQuicBridgeDatagramChannel` implements it for WAN and `TorEmulatedDatagramChannel` for Tor. |
 | [`RotatingFileLogger`](../../QuicPunch/Helpers/RotatingFileLogger.cs) | `Helpers/RotatingFileLogger.cs` | Asynchronous channel-backed file logger with flush barriers, 50MB limits, daily rolling, and Zstandard archiving. |
 | [`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) | `Helpers/OpusVoiceCodec.cs` | Concentus pure C# Opus 48kHz encoder/decoder with adaptive bitrate and in-band Forward Error Correction (FEC). |
 | [`AntiReplayWindow`](../../QuicPunch/Helpers/AntiReplayWindow.cs) | `Helpers/AntiReplayWindow.cs` | RFC 6479 128-packet sliding bitmap anti-replay filter. |

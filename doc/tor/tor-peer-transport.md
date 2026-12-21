@@ -1,6 +1,6 @@
 # Tor Peer Transport & QUIC Stream Emulation
 
-> [`TorPeerTransportHub`](../../QuicPunch/Tor/TorPeerTransportHub.cs) and [`DummyQuicTransport`](../../QuicPunch/Tor/DummyQuicTransport.cs) provide full QUIC interface parity over Tor TCP streams.
+> [`TorPeerTransportHub`](../../QuicPunch/Tor/TorPeerTransportHub.cs) and [`DummyQuicConnectionTransport`](../../QuicPunch/Tor/DummyQuicConnectionTransport.cs) provide full QUIC interface parity over Tor TCP streams.
 
 ---
 
@@ -16,7 +16,7 @@ QuicConnection / QuicStream (Unified API)
    │                                   │
    ▼                                   ▼
 Native WAN Transport               Tor Peer Transport
-(System.Net.Quic over UDP)         (DummyQuicConnectionTransport)
+(native MsQuic bridge over UDP)    (DummyQuicConnectionTransport)
                                        │
                                        ▼
                                TorQuicConnectionManager
