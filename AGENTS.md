@@ -8,11 +8,17 @@
 
 ## Desarrollo y pruebas
 
-- Para localizar el código y las suites relacionadas, consulta el [mapa de flujos y pruebas](doc/architecture/development-map.md) cuando haga falta y busca primero en los proyectos activos con `rg`. Lee solo la documentación y los archivos pertinentes al cambio.
+- Para localizar el código y las suites relacionadas, consulta el [mapa de flujos y pruebas](doc/architecture/development-map.md) cuando haga falta y busca primero en los proyectos activos con `rg`. Con `git grep` añade `--untracked`: suele haber código nuevo sin confirmar. Lee solo la documentación y los archivos pertinentes al cambio.
 - Elige las comprobaciones según el alcance y el riesgo. Empieza por las suites que cubren el comportamiento afectado; amplía a consumidores, plataformas o integración cuando cambien contratos, código compartido o exista una incertidumbre concreta. Una edición exclusivamente documental puede requerir solo revisar el diff y los enlaces.
-- Desde la raíz: C# `./scripts/test.ps1 -Tests <suite>`; JavaScript `node scripts/test-web.mjs --web --filter=<nombre>`; navegador `node scripts/test-web.mjs --browser --filter=<nombre>`. Usa `--list` con `--web` o `--browser` para encontrar nombres. `npm run test:web` ejecuta todas las suites web cuando se necesite cobertura amplia.
+- Desde la raíz: C# `./scripts/test.ps1 -Tests <suite>`; JavaScript `node scripts/test-web.mjs --web --filter=<nombre>`; navegador `node scripts/test-web.mjs --browser --filter=<nombre>`. Usa `--list` con `--web` o `--browser` para encontrar nombres. `npm run test:web` ejecuta todas las suites web y `./scripts/test.ps1 -Tests all` las de C# que no necesitan laboratorio, permisos elevados ni Tor. Los ejecutores ya reparten el trabajo en paralelo y repiten a solas lo que falla.
 - Agrupa las suites C# necesarias en una sola llamada para compilar una vez. Usa `-NoBuild` o `--no-build` solo si los binarios existentes corresponden al código y configuración actuales. No repitas comprobaciones que ya pasaron salvo que haya cambios posteriores, un fallo o dudas nuevas; revisa primero el log indicado por el runner.
 - Comunica qué comprobaciones se ejecutaron y cualquier fallo, omisión o limitación relevante. Respeta las pruebas solicitadas expresamente; si se pide no ejecutarlas, indícalo en el resultado.
+
+## Limpieza
+
+- El código, las bibliotecas y los documentos retirados se guardan en la rama `deprecated/2026-12` (índice en `DEPRECATED.md`), no en `codigo-actual`. No recuperes la geolocalización por pings: solo se mantiene el catálogo local de `QuicNet.Geolocation`.
+- Al retirar o mover un archivo, actualiza la documentación que lo cita y ejecuta `node scripts/check-development-guide.mjs`.
+- `precached/` guarda mediciones privadas de la red local. No las publiques ni las borres sin permiso del usuario.
 
 ## Cambios de comportamiento
 

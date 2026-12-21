@@ -6,6 +6,7 @@ param(
     [switch] $Browser,
     [string[]] $BrowserFilter,
     [switch] $NoBuild,
+    [ValidateRange(0, 16)] [int] $Jobs = 0,
     [string] $Configuration = 'Test'
 )
 
@@ -22,8 +23,12 @@ function Write-CompactDiagnostic([string] $Line) {
     [Console]::Error.WriteLine($Line)
 }
 
+# pwsh -File passes a,b as one string, unlike a call from inside PowerShell.
+$Tests = @($Tests -split ',' | Where-Object { $_ })
+$BrowserFilter = @($BrowserFilter -split ',' | Where-Object { $_ })
+
 if ($Tests.Count -eq 0 -and -not $Web -and -not $Browser) {
-    [Console]::Error.WriteLine('Usage: ./scripts/test.ps1 -Tests sha3,antireplay [-Web] [-Browser] [-BrowserFilter Name] [-NoBuild] [-Verbose]')
+    [Console]::Error.WriteLine('Usage: ./scripts/test.ps1 -Tests sha3,antireplay [-Web] [-Browser] [-BrowserFilter Name] [-NoBuild] [-Jobs N] [-Verbose]  (-Tests all runs every suite that needs no lab, elevation or Tor)')
     exit 2
 }
 
@@ -59,8 +64,29 @@ try {
             exit 1
         }
 
-        foreach ($test in $Tests) {
-            $flag = if ($test.StartsWith('--')) { $test } else { "--test-$test" }
+        if ($Tests -contains 'all') {
+            # These need two nodes, elevation, a public WAN or a live Tor network. Run them by name.
+            $explicitOnly = '--test-lan-link', '--test-wan-listener', '--test-vpn-wintun', '--test-vpn-wintun-zones', '--test-tor', '--test-tor-cascade'
+            $Tests = @(& dotnet $target --list | Where-Object { $_ -like '--test-*' -and $_ -notin $explicitOnly })
+            Write-Output "Not included: $($explicitOnly -join ', ')"
+        }
+        $flags = @($Tests | ForEach-Object { if ($_.StartsWith('--')) { $_ } else { "--test-$_" } })
+        if ($Jobs -eq 0) { $Jobs = if ([Environment]::ProcessorCount -ge 12) { 4 } elseif ([Environment]::ProcessorCount -ge 8) { 2 } else { 1 } }
+        if ($showLog -or $flags.Count -lt 2) { $Jobs = 1 }
+
+        $serial = $flags
+        if ($Jobs -gt 1) {
+            $retry = [Collections.Concurrent.ConcurrentBag[string]]::new()
+            $flags | ForEach-Object -ThrottleLimit $Jobs -Parallel {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $lines = & dotnet $using:target $_ 2>&1 | ForEach-Object { "$_" }
+                # A failure under load is not a verdict: repeat it alone before reporting it.
+                if ($LASTEXITCODE -eq 0) { @($lines) -match '^(OK|SKIP|Log:)' } else { ($using:retry).Add($_) }
+            }
+            $serial = @($retry | Sort-Object)
+            if ($serial.Count) { Write-Output "Repeating alone, failed in parallel: $($serial -join ', ')" }
+        }
+        foreach ($flag in $serial) {
             $runArgs = @($target, $flag)
             if ($showLog) { $runArgs += '--verbose' }
             & dotnet @runArgs

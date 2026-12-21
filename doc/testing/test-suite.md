@@ -81,12 +81,13 @@ For agents and repeated verification, use the PowerShell runner. It builds once,
 ./scripts/test.ps1 -Tests output,sha3,antireplay -Web
 ./scripts/test.ps1 -Tests security,handshake-cancellation -NoBuild
 ./scripts/test.ps1 -Tests quic-telemetry -Verbose
+./scripts/test.ps1 -Tests all
 ./scripts/test.ps1 -Web
 ./scripts/test.ps1 -Browser
 ./scripts/test.ps1 -Web -Browser -BrowserFilter Voice
 ```
 
-`-Tests` accepts short names or existing `--test-*` flags. `-Web` runs every `*WebTests.mjs` suite with Node.js and one result line per file. The default `Test` build configuration keeps test binaries separate from a running Debug/Release app. `-NoBuild` uses the existing binaries; omit it after changing C# source. `-Configuration Release` selects a different build configuration. `--test-output` verifies compact reporting, failure exit codes, skips, full diagnostic logs and verbose mode.
+`-Tests` accepts short names or existing `--test-*` flags. `-Tests all` runs every suite that needs no second node, elevation, public WAN or Tor, and prints the ones it leaves out. Several suites run in parallel according to the CPU count; `-Jobs 1` forces serial runs and `-Jobs N` sets the limit. A suite that fails in parallel is repeated alone, and only that second result counts. `-Web` runs every `*WebTests.mjs` suite with Node.js and one result line per file. The default `Test` build configuration keeps test binaries separate from a running Debug/Release app. `-NoBuild` uses the existing binaries; omit it after changing C# source. `-Configuration Release` selects a different build configuration. `--test-output` verifies compact reporting, failure exit codes, skips, full diagnostic logs and verbose mode.
 
 Run `dotnet run --project QuicPunchTests -c Test -- --list` to list canonical C# flags and use `--help` for aliases and suite requirements. See the [development map](../architecture/development-map.md) for test selection by feature.
 
@@ -116,7 +117,7 @@ node scripts/test-web.mjs --browser --filter=Voice --list
 
 `-Browser` (or `npm run test:browser`) runs every `*BrowserTests.mjs` suite explicitly. `-BrowserFilter ContactHome,ConnectionModes` selects browser suites without filtering `-Web`. In Node, repeat `--filter=Name` to select several suites. Use `node scripts/test-web.mjs --browser --list` to list them. The browser tests use isolated HTTP fixtures and synthetic media. The download page suite uses the Release build of `QuicNet.ReleaseTools`. Pass `--no-build` in Node or `-NoBuild` in PowerShell to reuse a previously compiled ReleaseTools build. FFmpeg must be installed separately for the synthetic video cases; `QUICNET_FFMPEG_PATH` overrides its location. On Windows, the viewer fixture also finds WinGet installations when the shell's PATH is stale.
 
-`BrowserFixture.mjs` owns preview startup, browser creation and shutdown. It defaults to the Chromium version installed for the locked Playwright dependency, with loopback permission for intercepted local test pages. `QUICNET_PLAYWRIGHT_MODULE`, `QUICNET_TEST_BROWSER` and `QUICNET_TEST_BROWSER_PATH` remain optional overrides. Neither microphone/camera permission nor application CSP is relaxed. The Node runner and PowerShell wrapper share discovery, output and failure logs in `.artifacts/test-output/`. No matching suites or invalid arguments return 2; a failing suite returns 1 and does not prevent the remaining selected suites from running.
+`BrowserFixture.mjs` owns preview startup, browser creation and shutdown. It defaults to the Chromium version installed for the locked Playwright dependency, with loopback permission for intercepted local test pages. `QUICNET_PLAYWRIGHT_MODULE`, `QUICNET_TEST_BROWSER` and `QUICNET_TEST_BROWSER_PATH` remain optional overrides. Neither microphone/camera permission nor application CSP is relaxed. The Node runner is parallel too (`--jobs=N`). A line ending in `load-sensitive` failed in parallel and passed alone. The Node runner and PowerShell wrapper share discovery, output and failure logs in `.artifacts/test-output/`. No matching suites or invalid arguments return 2; a failing suite returns 1 and does not prevent the remaining selected suites from running.
 
 Without PowerShell, build once and use `--no-build` for each subsequent run:
 

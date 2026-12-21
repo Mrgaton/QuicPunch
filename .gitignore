@@ -6,6 +6,9 @@
 
 #Custom
 
+# Local measurements and bulky experiments. They may contain private network data.
+/precached/
+
 .old
 *.backup/
 wwwroot.backup/

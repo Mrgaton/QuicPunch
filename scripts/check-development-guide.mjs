@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +25,35 @@ for (const [, suite] of text.matchAll(/`([\w]+(?:WebTests|BrowserTests)\.mjs)`/g
   }
 }
 
+// Living documentation must point at files that exist. doc/audits/ is a dated record and is exempt.
+const documents = ['AGENTS.md', 'README.md', ...(await readdir(new URL('doc/', root), { recursive: true }))
+  .map(path => 'doc/' + path.replaceAll('\\', '/'))
+  .filter(path => path.endsWith('.md') && !path.startsWith('doc/audits/'))];
+for (const document of documents) {
+  const base = new URL(document, root);
+  for (const [, target] of (await readFile(base, 'utf8')).matchAll(/\]\(<?([^\s)>#]+)/g)) {
+    const url = new URL(target, base);
+    if (url.protocol !== 'file:') continue;
+    await access(url).catch(() => failures.push(
+      `${document}: broken link ${target}. Point it at the current file, or drop the paragraph if the feature was retired.`));
+  }
+}
+
+// Agents load AGENTS.md in every session: keep it a short map, with the detail in doc/.
+const agentLines = (await readFile(new URL('AGENTS.md', root), 'utf8')).trimEnd().split('\n').length;
+if (agentLines > 60) failures.push(`AGENTS.md has ${agentLines} lines (limit 60). Move the detail to doc/ and link it.`);
+
+// Stray redirections and logs used to accumulate here.
+const rootFiles = new Set(['.gitattributes', '.gitignore', 'AGENTS.md', 'CHANGELOG.md', 'LICENSE.txt', 'README.md', 'Release.props',
+  'global.json', 'package.json', 'package-lock.json', 'QuicPunch.slnx', 'Publicar-Beta-QuicNet.cmd', 'Publicar-QuicNet.cmd']);
+const listed = spawnSync('git', ['-c', 'core.quotepath=off', 'ls-files', '-co', '--exclude-standard', '--', ':(glob)*'],
+  { cwd: fileURLToPath(root), encoding: 'utf8' });
+if (listed.status !== 0) failures.push('Could not list root files: ' + (listed.error?.message ?? listed.stderr.trim()));
+for (const file of (listed.stdout ?? '').split('\n').filter(Boolean)) {
+  if (!rootFiles.has(file)) failures.push(
+    `Unexpected file in the repository root: ${file}. Move temporary output to .artifacts/, or add it to rootFiles in this script if it belongs here.`);
+}
+
 const [harness, ...extraArgs] = process.argv.slice(2);
 if (extraArgs.length) {
   console.error('Usage: node scripts/check-development-guide.mjs [path-to-QuicPunchTests.dll]');
@@ -43,6 +72,6 @@ if (harness) {
 }
 
 for (const failure of failures) console.error(failure);
-if (!failures.length) console.log('OK development map' + (harness ? ' (links, JS and C# suites)' : ' (links and JS suites)'));
+if (!failures.length) console.log('OK development guide: map, documentation links, AGENTS.md and root files' + (harness ? ', C# suites' : ''));
 process.exitCode = failures.length ? 1 : 0;
 
