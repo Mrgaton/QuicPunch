@@ -51,7 +51,7 @@ También se puede separar la preparación de la copia al servidor. Tras ejecutar
 
 ## Zstandard y página de descarga
 
-Desde 1.1.12 (Build 14), cada plataforma incluye un `.zst`, comprimido con nivel **19**, ventana máxima **27 (128 MiB)** y búsqueda de coincidencias a larga distancia. Windows y Linux usan un binario Native AOT; Android conserva su APK firmada. El manifiesto mantiene los campos anteriores y añade `compressed: {algorithm, url, sha256, size, windowLog}` dentro de cada artefacto. Su firma cubre ambos conjuntos de hashes y tamaños. Se conservan los archivos normales para que los clientes anteriores puedan actualizarse; los clientes nuevos prefieren Zstandard. No se modifica el funcionamiento de Estable/Beta.
+Desde 1.1.12 (Build 14), cada plataforma incluye un `.zst`, comprimido con nivel **19**, ventana máxima **27 (128 MiB)** y búsqueda de coincidencias a larga distancia. Windows y Linux usan un binario Native AOT; Android conserva su APK firmada. El manifiesto mantiene los campos anteriores y añade `compressed: {algorithm, url, sha256, size, windowLog}` dentro de cada artefacto. Su firma cubre ambos conjuntos de hashes y tamaños. **El CDN solo guarda los `.zst`**: el ejecutable o APK original nunca se sube. `url`, `sha256` y `size` siguen describiendo el archivo original, que el actualizador y la página de descargas reconstruyen desde `compressed` y comprueban con esos valores. Las publicaciones anteriores que conservan los archivos normales, y a las que apuntan los manifiestos antiguos y `versiones-anteriores.html`, no se tocan.
 
 El actualizador valida la firma y la URL HTTPS, limita el tamaño y ventana, verifica el SHA-256 comprimido, descomprime a un temporal con límite de salida y verifica de nuevo tamaño/SHA-256 antes de instalar. Un fallo no expone un archivo parcial al instalador. Windows y Linux mantienen sustitución, confirmación de arranque y restauración; Linux conserva el permiso de ejecución. Android sigue requiriendo la confirmación de instalación del sistema.
 
@@ -61,7 +61,7 @@ Los recursos del portal se publican en `web-assets/<versión-build-hash>/` para 
 
 Linux x64 usa Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana nativa no puede abrirse, QuicNet abre la interfaz local en el navegador predeterminado. El parámetro `--browser` permite abrir directamente el navegador. El visor de pantallas requiere la ventana de QuicNet; en Wayland la ventana usa XWayland.
 
-El BIN incluye las bibliotecas del visor y un ejecutable FFmpeg estático con H.264 por CPU, así que ver y compartir pantalla no requiere instalar ni descargar nada, tampoco en modo temporal. Si el sistema tiene un FFmpeg con x11grab, libx264 y mjpeg, QuicNet lo prefiere para aprovechar sus codificadores de GPU. En la ventana de escritorio también puedes elegir otro binario. El artefacto `ffmpeg-linux-x64` se sigue publicando para las versiones anteriores, que lo descargan aparte. También se incluye un sustituto de `libnuma`, que solo se carga si el sistema no la tiene.
+El BIN incluye las bibliotecas del visor y un ejecutable FFmpeg estático con H.264 por CPU, así que ver y compartir pantalla no requiere instalar ni descargar nada, tampoco en modo temporal. Si el sistema tiene un FFmpeg con x11grab, libx264 y mjpeg, QuicNet lo prefiere para aprovechar sus codificadores de GPU. En la ventana de escritorio también puedes elegir otro binario. El artefacto `ffmpeg-linux-x64` se publica aparte, también solo como `.zst`; las versiones que no saben descomprimirlo tienen que actualizar QuicNet, que ya lo incluye. También se incluye un sustituto de `libnuma`, que solo se carga si el sistema no la tiene.
 
 ## Desinstalar QuicNet en Windows
 
@@ -85,7 +85,7 @@ En Linux, con el binario en la carpeta actual:
 chmod u+x ./QuicNet && ./QuicNet --temporary
 ```
 
-Los lanzadores del repositorio permiten descargar y ejecutar en un solo comando. Pasa la URL HTTPS del ejecutable para ese sistema y el SHA-256 del mismo artefacto obtenido del manifiesto de publicación verificado. Linux puede descargar con `wget` o Python 3, aunque no tenga `curl`.
+Los lanzadores del repositorio permiten descargar y ejecutar en un solo comando. Pasa la URL HTTPS del ejecutable para ese sistema y el SHA-256 del mismo artefacto obtenido del manifiesto de publicación verificado. Linux puede descargar con `wget` o Python 3, aunque no tenga `curl`. Las publicaciones actuales solo existen como `.zst`: pasa esa URL con el SHA-256 del ejecutable original y ten `zstd` instalado, o descarga desde la página y ejecútalo con `--temporary`.
 
 ```bat
 scripts\quicnet-temporary.cmd "URL_HTTPS_DE_LA_PUBLICACION" "SHA256_VERIFICADO"

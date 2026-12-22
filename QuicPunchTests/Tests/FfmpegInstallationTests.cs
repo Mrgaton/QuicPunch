@@ -83,10 +83,32 @@ public static class FfmpegInstallationTests
                 throw new InvalidDataException("The verified media installer must reject truncated, altered and oversized downloads.");
             }
             File.Delete(destination);
+            await VerifyCompressedDownloadAsync(directory.FullName, content);
             try { await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(content), destination, artifact, new CancellationToken(true)); }
             catch (OperationCanceledException) { return; }
             throw new InvalidDataException("The media installer must honor cancellation.");
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    // Releases publish only the compressed executable.
+    private static async Task VerifyCompressedDownloadAsync(string directory, byte[] content)
+    {
+        string original = Path.Combine(directory, "original"), packed = Path.Combine(directory, "packed.zst");
+        await File.WriteAllBytesAsync(original, content);
+        await UpdateCompression.CompressAsync(original, packed);
+        byte[] wire = await File.ReadAllBytesAsync(packed);
+        var url = new Uri("https://cdn.example/QuicNet/releases/QuicNet-ffmpeg-linux-x64.bin");
+        var artifact = new UpdateArtifact("1.2.6", 37, url, Convert.ToHexString(SHA256.HashData(content)), content.Length,
+            Compressed: new CompressedUpdate(new Uri(url + ".zst"), Convert.ToHexString(SHA256.HashData(wire)), wire.Length, 27, UpdateSigner.Digest(wire)),
+            Sha3_384: UpdateSigner.Digest(content));
+        string destination = Path.Combine(directory, "ffmpeg.unpacked");
+        await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(wire), destination, artifact, default);
+        if (!(await File.ReadAllBytesAsync(destination)).AsSpan().SequenceEqual(content) || File.Exists(destination + ".zst"))
+            throw new InvalidDataException("The media installer must unpack the published package and remove it.");
+        File.Delete(destination);
+        try { await LinuxFfmpegPackage.DownloadAsync(new MemoryStream(content), destination, artifact, default); }
+        catch (InvalidDataException) { File.Delete(destination); return; }
+        throw new InvalidDataException("The media installer must reject a package other than the signed one.");
     }
 }

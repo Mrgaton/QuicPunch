@@ -276,8 +276,12 @@ foreach($item in $pending) {
         Copy-Item -LiteralPath $mediaBinary,$mediaSources -Destination $releaseDir -Force
         $mediaFile=Get-Item -LiteralPath (Join-Path $releaseDir $mediaName)
         if ($mediaFile.Length -le 0 -or $mediaFile.Length -gt 64MB) { throw 'Tamaño del paquete FFmpeg inválido.' }
+        $mediaZstd=$mediaFile.FullName+'.zst'
+        & dotnet $compressor compress $mediaFile.FullName $mediaZstd
+        if($LASTEXITCODE -ne 0){throw "No se pudo comprimir $mediaName."}
         $artifacts['ffmpeg-linux-x64']=[ordered]@{
             url="releases/$releaseName/$mediaName"; sha256=$info.ffmpegSha256; size=$mediaFile.Length
+            compressed=[ordered]@{algorithm='zstd';url="releases/$releaseName/$mediaName.zst";sha256=(Get-FileHash -LiteralPath $mediaZstd -Algorithm SHA256).Hash.ToLowerInvariant();size=(Get-Item -LiteralPath $mediaZstd).Length;windowLog=27}
             source=[ordered]@{url="releases/$releaseName/$mediaSourceName"; sha256=$info.ffmpegSourceSha256; size=(Get-Item -LiteralPath $mediaSources).Length}
         }
     }

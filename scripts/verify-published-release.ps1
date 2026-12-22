@@ -28,8 +28,10 @@ if ($manifest.legacyBridge) {
 foreach($entry in $manifest.artifacts.PSObject.Properties){
     $artifact=$entry.Value
     $isFfmpeg=$entry.Name -ceq 'ffmpeg-linux-x64'
-    $companion=if($isFfmpeg){$artifact.source}else{$artifact.compressed}
-    foreach($variant in @($artifact,$companion)){
+    # Only the compressed package is published; the original is rebuilt below.
+    $variants=@($artifact.compressed)
+    if($isFfmpeg){$variants+=$artifact.source}
+    foreach($variant in $variants){
         if(!$variant -or !$variant.url){throw "Falta un archivo firmado para $($entry.Name)."}
         $url=[uri]::new($base,[string]$variant.url)
         if($url.Scheme -ne 'https' -or $url.Authority -ne $base.Authority -or !$url.AbsolutePath.StartsWith($base.AbsolutePath+"releases/$release/") -or $url.Query -or $url.Fragment){throw 'URL de artefacto insegura.'}
@@ -38,17 +40,13 @@ foreach($entry in $manifest.artifacts.PSObject.Properties){
         Assert-ReleaseDigest $file $variant
         if((Get-Item -LiteralPath $file).Length -ne $variant.size -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $variant.sha256){throw "Tamaño/hash público incorrecto: $url"}
     }
-    if($isFfmpeg){
-        Write-Host 'VERIFIED ffmpeg-linux-x64: HTTPS, executable and corresponding-source sizes and hashes.'
-        continue
-    }
     $packed=Join-Path $directory ([IO.Path]::GetFileName($artifact.compressed.url))
     $unpacked=Join-Path $directory ([IO.Path]::GetFileName($artifact.url)+'.verified')
     & dotnet run --project (Join-Path $repo 'QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj') -c Release --no-build -- decompress $packed $unpacked ([string]$artifact.size)
     if($LASTEXITCODE -ne 0){throw "No se pudo descomprimir."}
     Assert-ReleaseDigest $unpacked $artifact
     if((Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash -ine $artifact.sha256){throw 'La descompresión pública no coincide.'}
-    Write-Host "VERIFIED $($entry.Name): HTTPS, raw/Zstandard sizes and hashes, decompressed hash."
+    Write-Host "VERIFIED $($entry.Name): HTTPS, Zstandard size and hashes, decompressed size and hashes."
 }
 $page=Invoke-SecureDownload -Uri ([uri]::new($base,('index.html?check='+[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))) -TimeoutSec 60
 if(!$page.Content.Contains('Descargar QuicNet')){throw 'Falta la página de descarga.'}

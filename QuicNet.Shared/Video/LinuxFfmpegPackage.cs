@@ -60,7 +60,7 @@ internal static class LinuxFfmpegPackage
             var artifact = await ReadArtifactAsync(timeout.Token).ConfigureAwait(false);
             Directory.CreateDirectory(DirectoryPath);
             temporary = Path.Combine(DirectoryPath, "ffmpeg." + Guid.NewGuid().ToString("N") + ".partial");
-            using var response = await Http.GetAsync(artifact.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            using var response = await Http.GetAsync(artifact.Compressed?.Url ?? artifact.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             await DownloadAsync(input, temporary, artifact, timeout.Token).ConfigureAwait(false);
@@ -117,7 +117,27 @@ internal static class LinuxFfmpegPackage
         return artifact;
     }
 
+    /// <summary>Stores the verified executable; a compressed package is checked before and after unpacking it.</summary>
     internal static async Task DownloadAsync(Stream source, string destination, UpdateArtifact artifact, CancellationToken token)
+    {
+        if (artifact.Compressed is not { } compressed)
+        {
+            await ReceiveAsync(source, destination, artifact, token).ConfigureAwait(false);
+            return;
+        }
+        string packed = destination + ".zst";
+        try
+        {
+            var wire = artifact with { Sha256 = compressed.Sha256, Sha3_384 = compressed.Sha3_384, Size = compressed.Size, Compressed = null };
+            await ReceiveAsync(source, packed, wire, token).ConfigureAwait(false);
+            await UpdateCompression.DecompressAsync(packed, destination, artifact.Size,
+                hash => UpdateManifest.VerifyHash(hash, artifact.Sha256), token).ConfigureAwait(false);
+            await UpdateManifest.VerifyFileAsync(destination, artifact, token).ConfigureAwait(false);
+        }
+        finally { File.Delete(packed); }
+    }
+
+    private static async Task ReceiveAsync(Stream source, string destination, UpdateArtifact artifact, CancellationToken token)
     {
         var buffer = new byte[65536];
         await using (var file = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, buffer.Length, useAsync: true))

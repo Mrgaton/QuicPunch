@@ -56,11 +56,8 @@ try {
         $file=switch -CaseSensitive ($entry.Name){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}'ffmpeg-linux-x64'{'QuicNet-ffmpeg-linux-x64.bin'}default{throw 'Plataforma desconocida.'}}
         $artifact=$entry.Value
         if ($entry.Name -ceq 'ffmpeg-linux-x64') {
-            if ($artifact.url -cne "$releaseRelative/$file" -or $artifact.size -gt 64MB -or
-                $artifact.source.url -cne "$releaseRelative/ffmpeg-linux-source.tar.gz") { throw 'Ruta o tamaño del paquete FFmpeg inválido.' }
-            Assert-File (Join-Path $Distribution $artifact.url) $artifact
+            if ($artifact.size -gt 64MB -or $artifact.source.url -cne "$releaseRelative/ffmpeg-linux-source.tar.gz") { throw 'Ruta o tamaño del paquete FFmpeg inválido.' }
             Assert-File (Join-Path $Distribution $artifact.source.url) $artifact.source
-            continue
         }
         if($artifact.url -cne "$releaseRelative/$file" -or $artifact.compressed.url -cne "$releaseRelative/$file.zst" -or
             $artifact.compressed.algorithm -cne 'zstd' -or $artifact.compressed.windowLog -lt 10 -or $artifact.compressed.windowLog -gt 27){throw 'Ruta o compresión de artefacto inválida.'}
@@ -91,7 +88,11 @@ try {
         if ($manifest.build -le $previous.Manifest.build) { throw "Build debe superar el publicado en $($previous.Name)." }
     }
     $remoteRelease=Join-Path $cdn $releaseRelative
-    foreach($file in Get-ChildItem -LiteralPath $releaseDir -File | Where-Object Extension -NE '.md') {
+    # The CDN only stores the compressed packages: `url` identifies the original file, which every
+    # consumer rebuilds from the .zst and checks against the signed size and hashes.
+    $originals=@($entries | ForEach-Object { Split-Path $_.Value.url -Leaf })
+    $uploads=@(Get-ChildItem -LiteralPath $releaseDir -File | Where-Object { $_.Extension -ne '.md' -and $_.Name -cnotin $originals })
+    foreach($file in $uploads) {
         $existing=Join-Path $remoteRelease $file.Name
         if(!(Test-Path -LiteralPath $existing)){continue}
         $found=Get-Digests $existing
@@ -113,7 +114,7 @@ try {
             $remote[$key]=$actual
         } finally { [IO.File]::Delete($temporary) }
     }
-    foreach($file in Get-ChildItem -LiteralPath $releaseDir -File | Where-Object Extension -NE '.md'){Copy-Verified $file.FullName (Join-Path $remoteRelease $file.Name)}
+    foreach($file in $uploads){Copy-Verified $file.FullName (Join-Path $remoteRelease $file.Name)}
     # Never infer a feed from the directory contents. Only copy the portal
     # files referenced by this version, including during interrupted uploads.
     $pageFile=Join-Path $Distribution 'index.html'
@@ -139,9 +140,8 @@ try {
     # The application links to this page, so it must exist before any feed is activated.
     Copy-Verified $previousPage (Join-Path $cdn 'versiones-anteriores.html')
     foreach($entry in $entries) {
-        Assert-File (Join-Path $cdn $entry.Value.url) $entry.Value
-        $companion=if ($entry.Name -ceq 'ffmpeg-linux-x64') {$entry.Value.source} else {$entry.Value.compressed}
-        Assert-File (Join-Path $cdn $companion.url) $companion
+        Assert-File (Join-Path $cdn $entry.Value.compressed.url) $entry.Value.compressed
+        if ($entry.Name -ceq 'ffmpeg-linux-x64') { Assert-File (Join-Path $cdn $entry.Value.source.url) $entry.Value.source }
     }
     function Activate-Feed([string]$Name) {
         $destination=Join-Path $cdn $Name

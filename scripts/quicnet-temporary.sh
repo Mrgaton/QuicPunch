@@ -43,11 +43,18 @@ trap 'stop_session 130' INT
 trap 'stop_session 143' TERM
 trap 'stop_session 129' HUP
 binary="$directory/QuicNet"
+# Releases are published compressed; the SHA-256 is always the one of the program itself.
+download="$binary"
+case "$1" in
+    *.zst)
+        command -v zstd >/dev/null 2>&1 || { printf 'Install zstd to open a compressed release.\n' >&2; exit 1; }
+        download="$binary.zst" ;;
+esac
 
 if command -v wget >/dev/null 2>&1; then
-    wget --https-only -O "$binary" -- "$1"
+    wget --https-only -O "$download" -- "$1"
 elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$1" "$binary" <<'PY'
+    python3 - "$1" "$download" <<'PY'
 import shutil
 import sys
 import urllib.request
@@ -62,12 +69,15 @@ except (OSError, ValueError) as error:
     sys.exit(f"Could not download QuicNet: {error}")
 PY
 elif command -v curl >/dev/null 2>&1; then
-    curl --fail --location --proto '=https' --proto-redir '=https' -o "$binary" -- "$1"
+    curl --fail --location --proto '=https' --proto-redir '=https' -o "$download" -- "$1"
 else
     printf 'Install wget or Python 3, or run the downloaded binary with --temporary.\n' >&2
     exit 1
 fi
 
+if [ "$download" != "$binary" ]; then
+    zstd --quiet --decompress --long=27 -o "$binary" "$download"
+fi
 if ! printf '%s  %s\n' "$2" "$binary" | sha256sum --check --status; then
     printf 'QuicNet download failed SHA-256 verification.\n' >&2
     exit 1

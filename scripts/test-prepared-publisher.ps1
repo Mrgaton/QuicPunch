@@ -54,7 +54,7 @@ try {
             $url="$prefix/QuicNet-$platform.$ext"
             $item=New-Variant $url
             if($platform -eq 'ffmpeg-linux-x64'){$item.source=New-Variant "$prefix/ffmpeg-linux-source.tar.gz"}
-            else{$item.compressed=New-Variant "$url.zst";$item.compressed.algorithm='zstd';$item.compressed.windowLog=27}
+            $item.compressed=New-Variant "$url.zst";$item.compressed.algorithm='zstd';$item.compressed.windowLog=27
             $artifacts[$platform]=$item
         }
         if($UnsafeUrl){$artifacts['win-x64'].url='../escape.exe'}
@@ -92,6 +92,9 @@ try {
     $prior=[IO.File]::ReadAllBytes($old)
     Publish
     $frozen=(Get-FileHash $prepared).Hash
+    $published=Join-Path $cdn 'releases/9.0.0-100-beta'
+    $uploaded=(Get-ChildItem $published -File | ForEach-Object Name | Sort-Object) -join ' '
+    if($uploaded -cne 'ffmpeg-linux-source.tar.gz QuicNet-android-arm64.apk.zst QuicNet-ffmpeg-linux-x64.bin.zst QuicNet-linux-x64.bin.zst QuicNet-win-x64.exe.zst'){throw "Uploaded files other than the compressed packages: $uploaded"}
     if((Get-FileHash $old).Hash -ne $frozen -or (Get-FileHash $current).Hash -ne $frozen){throw 'Bridge bytes changed'}
     Reject {Publish}
     [IO.File]::WriteAllBytes($old,$prior)
@@ -103,7 +106,7 @@ try {
     Prepare 101
     $future=Join-Path $cdn 'releases/9.0.0-101-beta'
     New-Item -ItemType Directory -Force $future|Out-Null
-    $conflict=Join-Path $future 'QuicNet-win-x64.exe'
+    $conflict=Join-Path $future 'QuicNet-win-x64.exe.zst'
     [IO.File]::WriteAllText($conflict,'immutable-conflict');Reject {Publish}
     [IO.File]::WriteAllBytes($conflict,[byte[]](1,2,3,4))
     Publish
