@@ -37,8 +37,9 @@ if($Platform -eq 'linux-x64'){
     if($LASTEXITCODE -ne 0){throw 'No se pudo compilar o verificar el paquete FFmpeg para el usuario.'}
 }
 Run-DotNet (@('publish',$project,'-r',$Platform,'-c','Release','--self-contained','true','-p:PublishAot=false','-o',$dependencies,'-v','minimal')+$common)
-$names=if($Platform -eq 'win-x64'){@('msquic.dll','qp_transport.dll','e_sqlite3.dll','Photino.Native.dll','WebView2Loader.dll','wintun.dll','nettt_media.dll','avcodec-62.dll','avfilter-11.dll','avutil-60.dll','swscale-9.dll','libwinpthread-1.dll')}else{@('libmsquic.so','libqp_transport.so','libe_sqlite3.so','Photino.Native.so','libnettt_media.so','libavcodec.so.62','libavutil.so.60','libswscale.so.9','quicnet-screencast')}
+$names=if($Platform -eq 'win-x64'){@('msquic.dll','qp_transport.dll','e_sqlite3.dll','Photino.Native.dll','WebView2Loader.dll','wintun.dll','nettt_media.dll','avcodec-62.dll','avfilter-11.dll','avutil-60.dll','swscale-9.dll','libwinpthread-1.dll')}else{@('libmsquic.so','libqp_transport.so','libe_sqlite3.so','Photino.Native.so','libnettt_media.so','libavcodec.so.62','libavutil.so.60','libswscale.so.9','libnuma.so.1','quicnet-screencast')}
 foreach($name in $names){Copy-Item -LiteralPath (Join-Path $dependencies $name) -Destination (Join-Path $native $name) -Force}
+if($Platform -eq 'linux-x64'){Copy-Item -LiteralPath (Join-Path $OutputDirectory 'QuicNet-ffmpeg-linux-x64.bin') -Destination (Join-Path $native 'ffmpeg') -Force}
 $nativeManifest = Join-Path $native 'native-provenance.json'
 Copy-Item -LiteralPath (Join-Path $dependencies 'native-provenance.json') -Destination $nativeManifest -Force
 $nativeQuic = Get-Content -LiteralPath $nativeManifest -Raw | ConvertFrom-Json
@@ -58,6 +59,8 @@ if ($Platform -eq 'win-x64') {
     } finally { $stream.Dispose() }
 }
 if((& $binary --version |Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
+$anchorHash=(Get-FileHash -LiteralPath (Join-Path $repo 'QuicNet.Shared/Updates/release-mldsa65.der')).Hash
+if((& $binary --version --update-anchor | Select-Object -Last 1) -cne $anchorHash){throw 'El binario AOT no incorpora el ancla ML-DSA-65 de publicación.'}
 if((& $binary --version --channel |Select-Object -Last 1) -cne $Channel){throw 'Canal del binario incorrecto.'}
 if((& $binary --version --temporary | Out-String).TrimEnd() -cne 'quicnet-temporary-v1'){throw 'El binario no reconoce el modo de sesión temporal.'}
 if (!$SkipTests) {
@@ -68,7 +71,7 @@ Copy-Item -LiteralPath $binary -Destination $test -Force
 & $test --release-smoke-test | Out-Host
 if($LASTEXITCODE -ne 0){throw 'La distribución Native AOT no superó la prueba aislada.'}
 }
-$identity=@{platform=$Platform;version=$Version;build=$Build;channel=$Channel;sha256=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant();nativeQuic=$nativeQuic}
+$identity=@{updateAnchor=$anchorHash;platform=$Platform;version=$Version;build=$Build;channel=$Channel;sha256=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant();nativeQuic=$nativeQuic}
 if ($Platform -eq 'linux-x64') {
     $identity.ffmpegSha256=(Get-FileHash -LiteralPath (Join-Path $OutputDirectory 'QuicNet-ffmpeg-linux-x64.bin')).Hash.ToLowerInvariant()
     $identity.ffmpegSourceSha256=(Get-FileHash -LiteralPath (Join-Path $OutputDirectory 'ffmpeg-linux-source.tar.gz')).Hash.ToLowerInvariant()

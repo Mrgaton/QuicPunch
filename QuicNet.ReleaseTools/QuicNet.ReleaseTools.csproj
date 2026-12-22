@@ -2,5 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup>
     <Compile Include="../QuicNet.Shared/Updates/UpdateCompression.cs" Link="UpdateCompression.cs" />
+    <Compile Include="../QuicPunch/Security/SecureNetwork.cs;../QuicPunch/Security/DnsMessage.cs;../QuicPunch/Security/CertificateTransparencyLog.cs" />
+    <EmbeddedResource Include="../QuicPunch/Security/log_list.json;../QuicPunch/Security/log_list.sig" LogicalName="QuicPunch.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -5,50 +5,125 @@ $distribution=Join-Path $root 'distribution';$cdn=Join-Path $root 'cdn'
 New-Item -ItemType Directory -Force $distribution,$cdn|Out-Null
 $rsa=[Security.Cryptography.RSA]::Create(2048)
 try {
-    $public=Join-Path $root 'public.pem';[IO.File]::WriteAllText($public,$rsa.ExportSubjectPublicKeyInfoPem())
-    function Prepare([long]$Build,[switch]$UnsafeUrl) {
-        $directory=Join-Path $distribution "releases/9.0.0-$Build";New-Item -ItemType Directory -Force $directory|Out-Null
-        $raw=Join-Path $directory 'QuicNet-win-x64.exe';$packed=$raw+'.zst'
-        [IO.File]::WriteAllBytes($raw,[byte[]](1,2,3,4));[IO.File]::WriteAllBytes($packed,[byte[]](5,6,7))
-        $url=if($UnsafeUrl){'../escape.exe'}else{"releases/9.0.0-$Build/QuicNet-win-x64.exe"}
-        $media=Join-Path $directory 'QuicNet-ffmpeg-linux-x64.bin'
-        $source=Join-Path $directory 'ffmpeg-linux-source.tar.gz'
-        [IO.File]::WriteAllBytes($media,[byte[]](1,5,6,7))
-        [IO.File]::WriteAllBytes($source,[byte[]](2,3))
-        $artifacts=@{
-            'win-x64'=@{url=$url;size=4;sha256=(Get-FileHash $raw).Hash;compressed=@{algorithm='zstd';windowLog=27;url="$url.zst";size=3;sha256=(Get-FileHash $packed).Hash}}
-            'ffmpeg-linux-x64'=@{url="releases/9.0.0-$Build/QuicNet-ffmpeg-linux-x64.bin";size=4;sha256=(Get-FileHash $media).Hash
-                source=@{url="releases/9.0.0-$Build/ffmpeg-linux-source.tar.gz";size=2;sha256=(Get-FileHash $source).Hash}}
-        }
-        $payload=[Text.Encoding]::UTF8.GetBytes((@{schema=1;channel='stable';version='9.0.0';build=$Build;artifacts=$artifacts}|ConvertTo-Json -Depth 8 -Compress))
-        [IO.File]::WriteAllText((Join-Path $distribution 'latest.json'),(@{payload=[Convert]::ToBase64String($payload);signature=[Convert]::ToBase64String($rsa.SignData($payload,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))}|ConvertTo-Json -Compress))
-        [IO.File]::WriteAllText((Join-Path $distribution 'index.html'),'Fixture portal')
+    # Run an isolated copy with disposable keys. OpenSSL pkeyutl cannot read a
+    # key from standard input, so the fixture lives in the temporary root.
+    $scripts=Join-Path $root 'scripts'
+    $updates=Join-Path $root 'QuicNet.Shared/Updates'
+    New-Item -ItemType Directory -Force $scripts,$updates|Out-Null
+    foreach ($file in 'publish-prepared-updates.ps1','ReleasePostQuantum.psm1','ReleaseSecrets.psm1','CdnDiscovery.psm1') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $scripts
     }
-    function Publish {& (Join-Path $PSScriptRoot 'publish-prepared-updates.ps1') -Distribution $distribution -CdnRoot $cdn -PublicKeyPath $public}
+    Import-Module (Join-Path $scripts 'ReleasePostQuantum.psm1') -Force
+    $openssl=Get-ReleaseOpenSsl
+    $privateFixture=Join-Path $root 'fixture-private.pem'
+    & $openssl genpkey -algorithm ML-DSA-65 -out $privateFixture
+    $anchor=Join-Path $updates 'release-mldsa65.der'
+    & $openssl pkey -in $privateFixture -pubout -outform DER -out $anchor
+    if ($LASTEXITCODE) {throw 'Failed generating fixture'}
+    $public=Join-Path $updates 'release-public.pem'
+    [IO.File]::WriteAllText($public,$rsa.ExportSubjectPublicKeyInfoPem())
+    Copy-Item -LiteralPath $public -Destination $distribution
+    function Write-Manifest($document,$path,[switch]$Legacy) {
+        $payload=[Text.Encoding]::UTF8.GetBytes(($document | ConvertTo-Json -Depth 10 -Compress))
+        $envelope=@{payload=[Convert]::ToBase64String($payload);signature=[Convert]::ToBase64String($rsa.SignData($payload,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))}
+        if (!$Legacy) {
+            $inputFile=Join-Path $root 'payload'
+            $signatureFile=Join-Path $root 'signature'
+            [IO.File]::WriteAllBytes($inputFile,$payload)
+            & $openssl pkeyutl -sign -rawin -inkey $privateFixture -in $inputFile -out $signatureFile
+            if ($LASTEXITCODE) {throw 'Failed signing fixture'}
+            $envelope.mlDsa65=[Convert]::ToBase64String([IO.File]::ReadAllBytes($signatureFile))
+        }
+        [IO.File]::WriteAllText($path,($envelope|ConvertTo-Json -Compress))
+    }
+    function New-Variant($url) {
+        $file=Join-Path $distribution $url
+        [IO.File]::WriteAllBytes($file,[byte[]](1,2,3,4))
+        return @{url=$url;size=4;sha256=(Get-FileHash $file).Hash;sha3_384=Get-ReleaseSha384 $file}
+    }
+    function Prepare([long]$Build,[switch]$UnsafeUrl,[switch]$Bridge,[switch]$Incomplete) {
+        $name="9.0.0-$Build-beta"
+        $prefix="releases/$name"
+        $directory=Join-Path $distribution $prefix
+        $assets="web-assets/$name-abc"
+        New-Item -ItemType Directory -Force $directory,(Join-Path $distribution $assets)|Out-Null
+        $artifacts=@{}
+        foreach($platform in 'win-x64','android-arm64','linux-x64','ffmpeg-linux-x64'){
+            if ($Incomplete -and $platform -eq 'android-arm64') {continue}
+            $ext=switch($platform){'win-x64'{'exe'}'android-arm64'{'apk'}default{'bin'}}
+            $url="$prefix/QuicNet-$platform.$ext"
+            $item=New-Variant $url
+            if($platform -eq 'ffmpeg-linux-x64'){$item.source=New-Variant "$prefix/ffmpeg-linux-source.tar.gz"}
+            else{$item.compressed=New-Variant "$url.zst";$item.compressed.algorithm='zstd';$item.compressed.windowLog=27}
+            $artifacts[$platform]=$item
+        }
+        if($UnsafeUrl){$artifacts['win-x64'].url='../escape.exe'}
+        Write-Manifest @{schema=1;channel='beta';version='9.0.0';build=$Build;signaturePolicy='rsa+mldsa65-v2';legacyBridge=[bool]$Bridge;artifacts=$artifacts} $prepared
+        [IO.File]::WriteAllText((Join-Path $distribution 'index.html'),('<script src="'+$assets+'/download.js"></script>'))
+        [IO.File]::WriteAllText((Join-Path $distribution 'versiones-anteriores.html'),'previous versions')
+        [IO.File]::WriteAllText((Join-Path $distribution "$assets/download.js"),[Convert]::ToBase64String([IO.File]::ReadAllBytes($anchor)))
+        [IO.File]::WriteAllText((Join-Path $distribution 'latest.json'),'must never be copied')
+        [IO.File]::WriteAllText((Join-Path $directory 'CHANGELOG.md'),'private')
+    }
+    function Publish([switch]$ReplaceBridge) {& (Join-Path $scripts 'publish-prepared-updates.ps1') -Distribution $distribution -CdnRoot $cdn -Channel beta -RequireAllPlatforms -ReplaceBridge:$ReplaceBridge}
     function Reject([scriptblock]$Action) { $rejected=$false;try{& $Action|Out-Null}catch{$rejected=$true};if(!$rejected){throw 'La publicación inválida se aceptó.'} }
-    Prepare 100
-    Reject { & (Join-Path $PSScriptRoot 'publish-prepared-updates.ps1') -Distribution $distribution -CdnRoot $cdn -PublicKeyPath $public -RequireAllPlatforms }
-    if(Test-Path (Join-Path $cdn 'latest.json')){throw 'Una publicación incompleta activó el manifiesto.'}
-    [IO.File]::WriteAllText((Join-Path $distribution 'releases/9.0.0-100/QuicNet-win-x64.exe'),'tampered')
-    Reject {Publish};if(Test-Path (Join-Path $cdn 'latest.json')){throw 'Se publicó un paquete alterado.'}
-    Prepare 100 -UnsafeUrl;Reject {Publish}
-    Prepare 100
-    [IO.File]::WriteAllText((Join-Path $distribution 'releases/9.0.0-100/ffmpeg-linux-source.tar.gz'),'tampered')
-    Reject {Publish};if(Test-Path (Join-Path $cdn 'latest.json')){throw 'Se publicó un paquete FFmpeg con fuentes alteradas.'}
-    Prepare 100
-    $envelope=Get-Content (Join-Path $distribution 'latest.json') -Raw|ConvertFrom-Json;$envelope.signature=[Convert]::ToBase64String([byte[]](1,2,3));$envelope|ConvertTo-Json -Compress|Set-Content (Join-Path $distribution 'latest.json')
+    $prepared=Join-Path $distribution 'latest-v2-beta.json'
+    $old=Join-Path $cdn 'latest-beta.json'
+    $stable=Join-Path $cdn 'latest.json'
+    $current=Join-Path $cdn 'latest-v2-beta.json'
+    Write-Manifest @{schema=1;version='8.0.0';build=99} $stable -Legacy
+    Write-Manifest @{schema=1;version='8.0.0';build=98;channel='beta'} $old -Legacy
+    $stableHash=(Get-FileHash $stable).Hash
+    Prepare 100 -Bridge -Incomplete; Reject {Publish}
+    Prepare 100 -Bridge -UnsafeUrl; Reject {Publish}
+    Prepare 100 -Bridge
+    $valid=[IO.File]::ReadAllBytes($prepared)
+    $envelope=Get-Content $prepared -Raw|ConvertFrom-Json
+    $envelope.mlDsa65=$null
+    $envelope|ConvertTo-Json -Compress|Set-Content $prepared
     Reject {Publish}
-    Prepare 100;Publish
-    if ((Get-FileHash (Join-Path $distribution 'releases/9.0.0-100/ffmpeg-linux-source.tar.gz')).Hash -ne
-        (Get-FileHash (Join-Path $cdn 'releases/9.0.0-100/ffmpeg-linux-source.tar.gz')).Hash) { throw 'Se modificaron las fuentes del paquete FFmpeg.' }
-    if((Get-FileHash (Join-Path $distribution 'latest.json')).Hash -ne (Get-FileHash (Join-Path $cdn 'latest.json')).Hash){throw 'Se modificó el manifiesto firmado.'}
+    [IO.File]::WriteAllBytes($prepared,$valid)
+    foreach($name in 'QuicNet-win-x64.exe','ffmpeg-linux-source.tar.gz','QuicNet-android-arm64.apk.zst'){
+        $file=Join-Path $distribution "releases/9.0.0-100-beta/$name"
+        [IO.File]::WriteAllText($file,'tampered');Reject {Publish}
+        [IO.File]::WriteAllBytes($file,[byte[]](1,2,3,4))
+    }
+    if(Test-Path $current){throw 'Activated incomplete bridge'}
+    $prior=[IO.File]::ReadAllBytes($old)
+    Publish
+    $frozen=(Get-FileHash $prepared).Hash
+    if((Get-FileHash $old).Hash -ne $frozen -or (Get-FileHash $current).Hash -ne $frozen){throw 'Bridge bytes changed'}
     Reject {Publish}
+    [IO.File]::WriteAllBytes($old,$prior)
+    Prepare 101; Reject {Publish}
+    Prepare 100 -Bridge
+    [IO.File]::WriteAllBytes($prepared,$valid)
+    Publish
+    Prepare 101 -Bridge;Reject {Publish}
     Prepare 101
-    $future=Join-Path $cdn 'releases/9.0.0-101';New-Item -ItemType Directory -Force $future|Out-Null
-    [IO.File]::WriteAllText((Join-Path $future 'QuicNet-win-x64.exe'),'immutable-conflict');Reject {Publish}
-    $current=Get-Content (Join-Path $cdn 'latest.json') -Raw|ConvertFrom-Json
-    if(([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($current.payload))|ConvertFrom-Json).build -ne 100){throw 'Un fallo reemplazó la release anterior.'}
-    Write-Host 'PASS prepared publisher: signed identity, hashes, path rejection, exact bytes, downgrade/immutable guards and manifest-last failure safety.'
+    $future=Join-Path $cdn 'releases/9.0.0-101-beta'
+    New-Item -ItemType Directory -Force $future|Out-Null
+    $conflict=Join-Path $future 'QuicNet-win-x64.exe'
+    [IO.File]::WriteAllText($conflict,'immutable-conflict');Reject {Publish}
+    [IO.File]::WriteAllBytes($conflict,[byte[]](1,2,3,4))
+    Publish
+    if((Get-FileHash $current).Hash -ne (Get-FileHash $prepared).Hash -or (Get-FileHash $old).Hash -ne $frozen -or
+       (Get-FileHash $stable).Hash -ne $stableHash -or (Test-Path (Join-Path $future 'CHANGELOG.md'))){throw 'Channel isolation failure'}
+    Prepare 100;Reject {Publish}
+    $prior=[IO.File]::ReadAllBytes($old)
+    Prepare 102;Reject {Publish -ReplaceBridge}
+    Prepare 99 -Bridge;Reject {Publish -ReplaceBridge}
+    Prepare 102 -Bridge;Reject {Publish}
+    Publish -ReplaceBridge
+    $replacement=(Get-FileHash $prepared).Hash
+    if((Get-FileHash $old).Hash -ne $replacement -or (Get-FileHash $current).Hash -ne $replacement){throw 'Bridge was not replaced'}
+    # An interruption after the v2 feed resumes with the same envelope.
+    [IO.File]::WriteAllBytes($old,$prior)
+    Publish
+    if((Get-FileHash $old).Hash -ne $replacement){throw 'Bridge replacement was not resumed'}
+    Prepare 103;Publish
+    if((Get-FileHash $old).Hash -ne $replacement -or (Get-FileHash $stable).Hash -ne $stableHash){throw 'Replaced bridge is not frozen'}
+    Write-Host 'PASS isolated bridge, explicit replacement, resumption, integrity, channel isolation, frozen legacy feed and rollback protection.'
 } finally {
     $rsa.Dispose();$resolved=[IO.Path]::GetFullPath($root)
     if(!$resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))){throw 'Directorio temporal fuera del espacio esperado.'}

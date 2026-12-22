@@ -1,3 +1,4 @@
+import { verifyRelease } from './vendor/release-crypto.js';
 const $=id=>document.getElementById(id),limit=512*1024*1024;
 const base=new URL('./',location.href);
 const assets=new URL('./',import.meta.url);
@@ -32,7 +33,7 @@ function render(){
   $('platform').disabled=$('channel').disabled=busy||loading;
   const platform=$('platform').value,channel=$('channel').value;
   selected=feeds.filter(f=>(channel==='beta'||f.channel==='stable')&&f.artifacts[platform]).sort((a,b)=>b.build-a.build||Number(a.channel==='beta')-Number(b.channel==='beta'))[0];
-  $('release').textContent=loading?'Buscando la última versión…':selected?`QuicNet ${selected.version} · Build ${selected.build} · ${selected.channel==='beta'?'Beta':'Release'}`:feedError?'No se pudo comprobar si hay una versión disponible.':'No hay una versión disponible para esta selección.';
+  $('release').textContent=loading?'Buscando la última versión…':selected?`QuicNet ${selected.version} · Build ${selected.build} · ${selected.channel==='beta'?'Beta':'Release'}`:feedError?'No se pudo comprobar si hay una versión disponible.':channel==='stable' && feeds.some(f=>f.channel==='beta')?'Aún no hay una versión estable v2. Puedes elegir Beta para probarla.':'No hay una versión disponible para esta selección.';
   $('download').disabled=busy||loading||!selected?.artifacts[platform]?.compressed;
   $('retry').hidden=!feedError;$('retry').disabled=busy||loading;
   $('cancel').hidden=!busy;
@@ -51,14 +52,23 @@ async function init(){
   try{key=await crypto.subtle.importKey('spki',from64(pem.replace(/-----[^-]+-----|\s/g,'')),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);}
   catch{throw Error('La clave de verificación recibida no es válida. Reintenta la consulta; no se ha preparado ninguna descarga.');}
   const results=await Promise.allSettled(['stable','beta'].map(async channel=>{
-    const {response,bytes}=await fetchMetadata(new URL((channel==='stable'?'latest.json':'latest-beta.json')+'?check='+Math.floor(Date.now()/60000),base),65536);
+    const {response,bytes}=await fetchMetadata(new URL((channel==='stable'?'latest-v2.json':'latest-v2-beta.json')+'?check='+Math.floor(Date.now()/60000),base),65536);
     if(response.status===404)return null;if(!response.ok)throw Error('No se pudo consultar el canal '+channel+'.');
     let envelope,payload;
     try{envelope=JSON.parse(new TextDecoder().decode(bytes));payload=from64(envelope.payload);}
     catch{throw Error('La publicación recibida no tiene un formato válido. Reintenta la consulta.');}
     if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,from64(envelope.signature),payload))throw Error('Firma de publicación inválida.');
     const item=JSON.parse(new TextDecoder().decode(payload));
-    if(!item||item.schema!==1||(item.channel||'stable')!==channel||!Number.isSafeInteger(item.build)||item.build<=0||typeof item.version!=='string'||!item.version.trim()||!item.artifacts||typeof item.artifacts!=='object'||Array.isArray(item.artifacts))throw Error('Los datos de publicación no son válidos. No se ha preparado esta descarga.');
+    if(!item||item.schema!==1||item.channel!==channel||!Number.isSafeInteger(item.build)||item.build<=0||typeof item.version!=='string'||!item.version.trim()||!item.artifacts||typeof item.artifacts!=='object'||Array.isArray(item.artifacts))throw Error('Los datos de publicación no son válidos.');
+    const anchor='__RELEASE_MLDSA65__';
+    if(anchor.startsWith('__') || item.signaturePolicy!=='rsa+mldsa65-v2' || !envelope.mlDsa65)
+      throw Error('Se requiere la doble firma de publicación.');
+    if(!verifyRelease(from64(anchor),payload,from64(envelope.mlDsa65)))
+      throw Error('Firma ML-DSA-65 de publicación inválida.');
+    for(const [platform,artifact] of Object.entries(item.artifacts)){
+      for(const entry of [artifact,platform==='ffmpeg-linux-x64'?artifact.source:artifact.compressed])
+        if(!/^[a-f0-9]{96}$/i.test(entry?.sha3_384||''))throw Error('Falta el hash de publicación SHA3-384.');
+    }
     return item;
   }));
   feeds=results.filter(r=>r.status==='fulfilled'&&r.value).map(r=>r.value);
@@ -98,7 +108,7 @@ $('download').addEventListener('click',async()=>{
       controller.signal.addEventListener('abort',abort,{once:true});
       worker.onmessage=({data})=>{cleanup();data.error?reject(Error(data.error)):resolve(data.bytes);};
       worker.onerror=event=>{cleanup();reject(Error(event.message||'No se pudo preparar el archivo. Vuelve a intentarlo.'));};
-      worker.postMessage({bytes:bytes.buffer,size:artifact.size,sha256:artifact.sha256},[bytes.buffer]);
+      worker.postMessage({bytes:bytes.buffer,packedDigest:packed.sha3_384,size:artifact.size,sha256:artifact.sha256,sha3_384:artifact.sha3_384},[bytes.buffer]);
     });
     controller.signal.throwIfAborted();
     if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(new Blob([output],{type:'application/octet-stream'}));

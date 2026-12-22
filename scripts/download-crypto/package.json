@@ -1,0 +1,13 @@
+{
+  "name": "quicnet-download-crypto",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.0",
+    "esbuild": "0.28.2"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

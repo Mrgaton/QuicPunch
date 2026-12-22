@@ -14,9 +14,12 @@ param(
     [string]$AndroidKeyStore,
     [string]$AndroidKeyAlias = 'androiddebugkey',
     [string]$DotNetSdkVersion = '11.0.100',
+    [string]$LinuxDotNetSdkVersion,
     [string]$AndroidSdkDirectory,
     [string]$JavaSdkDirectory,
     [switch]$LocalOnly,
+    [switch]$Bridge,
+    [switch]$ReplaceBridge,
     [switch]$SkipBuild,
     [switch]$SkipTests
 )
@@ -26,18 +29,38 @@ $repo = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $repo
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseSecrets.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
+if (!(Test-ReleaseAnchor)) { throw 'Falta el ancla ML-DSA-65. No se puede preparar una publicación v2.' }
 if (!$Platforms) { $Platforms=@($(if($IsWindows){'win-x64'}else{'linux-x64'}),'android-arm64') }
 $Platforms=@($Platforms|ForEach-Object {$_.Split(',')}|Select-Object -Unique)
 foreach($platform in $Platforms){if($platform -notin @('win-x64','linux-x64','android-arm64')){throw "Plataforma desconocida: $platform"}}
 if ($LinuxArtifact -and 'linux-x64' -notin $Platforms) {$Platforms+='linux-x64'}
 if ($WindowsArtifact -and 'win-x64' -notin $Platforms) {$Platforms+='win-x64'}
 if (!$LocalOnly) { $CdnRoot=Resolve-CdnRoot -ExplicitPath $CdnRoot; Write-Host "CDN detectado: $CdnRoot" }
+$anchorFile = Join-Path $repo 'QuicNet.Shared/Updates/release-mldsa65.der'
+$anchorHash = (Get-FileHash -LiteralPath $anchorFile).Hash
+$null=Get-ReleaseMlDsaKey -CdnRoot $CdnRoot
+$feeds=@()
+if ($CdnRoot) {
+    $feeds=@(Get-ReleaseFeeds $CdnRoot)
+    $needed=Test-ReleaseBridgeNeeded $feeds $Channel
+    if ($Bridge -and !$needed -and !$ReplaceBridge) { throw 'El puente ya está congelado. Usa -ReplaceBridge para sustituirlo.' }
+    $Bridge=$needed
+}
+if ($ReplaceBridge) { $Bridge=$true }
+if ($Bridge -and ('android-arm64' -notin $Platforms -or 'win-x64' -notin $Platforms -or ('linux-x64' -notin $Platforms -and !$WithLinux))) {
+    throw 'El puente requiere Windows, Linux y Android juntos.'
+}
 [xml]$currentProps=Get-Content -LiteralPath (Join-Path $repo 'Release.props')
 $currentVersion=[version]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText
 $currentBuild=[long]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText
 if (!$Build) {
     $published=$currentBuild
-    if($CdnRoot){foreach($name in @('latest.json','latest-beta.json')){ $path=Join-Path $CdnRoot $name; if(Test-Path -LiteralPath $path){$envelope=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json; $item=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload))|ConvertFrom-Json; $published=[Math]::Max($published,[long]$item.build); if([version]$item.version -gt $currentVersion){$currentVersion=[version]$item.version}} }}
+    foreach($feed in $feeds) {
+        $item=$feed.Manifest
+        $published=[Math]::Max($published,[long]$item.build)
+        if([version]$item.version -gt $currentVersion){$currentVersion=[version]$item.version}
+    }
     $Build=if($SkipBuild){$currentBuild}else{$published+1}
 }
 if (!$Version) {$Version=if($SkipBuild){$currentVersion.ToString()}else{"$($currentVersion.Major).$($currentVersion.Minor).$($currentVersion.Build+1)"}}
@@ -64,7 +87,7 @@ $public.Dispose()
 
 $releaseName = "$Version-$Build"
 if ($Channel -eq 'beta') { $releaseName += '-beta' }
-$manifestName = if ($Channel -eq 'beta') { 'latest-beta.json' } else { 'latest.json' }
+$manifestName = Get-ReleaseFeedName $Channel
 $work = Join-Path $repo ".artifacts/releases/$releaseName"
 $distribution = Join-Path $work 'cdn'
 $native = Join-Path $work 'native'
@@ -74,7 +97,10 @@ $releaseDir = Join-Path $distribution "releases/$releaseName"
 New-Item -ItemType Directory -Force $releaseDir, $native | Out-Null
 if($WithLinux -and $IsWindows -and !$LinuxArtifact) {
     $LinuxArtifact=Join-Path $work 'linux'
-    if(!$SkipBuild){& (Join-Path $PSScriptRoot 'build-linux-wsl.ps1') -Version $Version -Build $Build -Channel $Channel -Distribution $WslDistribution -OutputDirectory $LinuxArtifact -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests}
+    if (!$SkipBuild) {
+        $linuxSdkVersion = $LinuxDotNetSdkVersion ? $LinuxDotNetSdkVersion : $DotNetSdkVersion
+        & (Join-Path $PSScriptRoot 'build-linux-wsl.ps1') -Version $Version -Build $Build -Channel $Channel -Distribution $WslDistribution -OutputDirectory $LinuxArtifact -DotNetSdkVersion $linuxSdkVersion -SkipTests:$SkipTests
+    }
     if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
 }
 $sdkHost = Join-Path $work 'sdk-host'
@@ -123,6 +149,7 @@ if(Test-Path -LiteralPath $cachedManifest){
     $cachedEnvelope=Get-Content -LiteralPath $cachedManifest -Raw|ConvertFrom-Json
     $cachedPayload=[Convert]::FromBase64String($cachedEnvelope.payload)
     if($rsa.VerifyData($cachedPayload,[Convert]::FromBase64String($cachedEnvelope.signature),[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){
+        Assert-ReleaseEnvelope -Payload $cachedPayload -Envelope $cachedEnvelope
         $cached=[Text.Encoding]::UTF8.GetString($cachedPayload)|ConvertFrom-Json
         if($cached.version -ceq $Version -and $cached.build -eq $Build -and $cached.channel -ceq $Channel){$cachedArtifacts=$cached.artifacts}
     }
@@ -148,6 +175,12 @@ foreach($platform in $Platforms) {
         if(($certificate|Where-Object {$_ -match 'certificate SHA-256 digest:'}) -notmatch [regex]::Escape($expected)){throw 'La clave Android no coincide con las instalaciones existentes. Importa el keystore original; no se publica.'}
         $package=[IO.Compression.ZipFile]::OpenRead($apk.FullName)
         try {
+            $anchorEntry=$package.GetEntry('assets/release-mldsa65.der')
+            if (!$anchorEntry) { throw 'Falta el ancla ML-DSA-65 en la APK.' }
+            $anchorStream=$anchorEntry.Open()
+            try { $apkAnchor=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($anchorStream)) }
+            finally { $anchorStream.Dispose() }
+            if ($apkAnchor -cne $anchorHash) { throw 'La APK contiene otra ancla de publicación.' }
             if($package.GetEntry('lib/arm64-v8a/libnettt_test_pattern.so')){throw 'La APK de publicación contiene el generador de pruebas Debug.'}
             foreach($library in @('libnettt_media.so','libavcodec.so','libavutil.so','libswscale.so')) {
                 $entry=$package.GetEntry("lib/arm64-v8a/$library")
@@ -164,8 +197,9 @@ foreach($platform in $Platforms) {
         $dir=if($platform -eq 'win-x64'){if($WindowsArtifact){$WindowsArtifact}else{$desktop}}else{if($LinuxArtifact){$LinuxArtifact}else{Join-Path $work 'linux'}}
         $source=Join-Path $dir $(if($platform -eq 'win-x64'){'QuicNet.exe'}else{'QuicNet'})
         $info=Get-Content -LiteralPath (Join-Path $dir 'build-info.json') -Raw|ConvertFrom-Json
-        if($info.platform -cne $platform -or $info.version -cne $Version -or $info.build -ne $Build -or $info.channel -cne $Channel -or $info.sha256 -ine (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Artefacto importado incorrecto: $source"}
+        if($info.updateAnchor -cne $anchorHash -or $info.platform -cne $platform -or $info.version -cne $Version -or $info.build -ne $Build -or $info.channel -cne $Channel -or $info.sha256 -ine (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Artefacto importado incorrecto: $source"}
         if(($platform -eq 'win-x64') -eq $IsWindows){
+            if((& $source --version --update-anchor | Select-Object -Last 1) -cne $anchorHash){throw 'El ejecutable contiene otra ancla de publicación.'}
             if((& $source --version|Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
             if (!$SkipTests) {
                 & $source --release-smoke-test | Out-Host
@@ -200,33 +234,45 @@ foreach($platform in $Platforms) {
         }
     }
 }
-foreach($asset in Get-ChildItem -LiteralPath (Join-Path $repo 'scripts/download-page') -Recurse -File){
-    $relative=[IO.Path]::GetRelativePath((Join-Path $repo 'scripts/download-page'),$asset.FullName)
-    $target=Join-Path $distribution $relative
-    New-Item -ItemType Directory -Force (Split-Path $target -Parent)|Out-Null
-    Copy-Item -LiteralPath $asset.FullName -Destination $target -Force
-}
+$webSource=Join-Path $repo 'scripts/download-page'
+Copy-Item -LiteralPath (Join-Path $webSource 'index.html') -Destination (Join-Path $distribution 'index.html') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'QuicNet.Shared/Updates/release-public.pem') -Destination (Join-Path $distribution 'release-public.pem') -Force
-$pageFile=Join-Path $distribution 'index.html'
-$assetVersion=$releaseName+'-'+(Get-FileHash -LiteralPath (Join-Path $distribution 'download.js') -Algorithm SHA256).Hash.Substring(0,12)
-$assetPrefix="download-assets/$assetVersion"
-foreach($asset in Get-ChildItem -LiteralPath (Join-Path $repo 'scripts/download-page') -Recurse -File|Where-Object Name -NE 'index.html'){
-    $relative=[IO.Path]::GetRelativePath((Join-Path $repo 'scripts/download-page'),$asset.FullName)
+$pages=@('index.html','versiones-anteriores.html')
+Copy-Item -LiteralPath (Join-Path $webSource 'versiones-anteriores.html') -Destination $distribution -Force
+$webAssets=@(Get-ChildItem -LiteralPath $webSource -Recurse -File | Where-Object { $_.Name -notin $pages -and $_.Extension -ne '.md' } | Sort-Object FullName)
+$assetFingerprint=($webAssets | ForEach-Object { [IO.Path]::GetRelativePath($webSource,$_.FullName).Replace('\','/') + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join "`n"
+$anchorText = [Convert]::ToBase64String([IO.File]::ReadAllBytes($anchorFile))
+$assetFingerprint += $anchorText
+$assetHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($assetFingerprint))).Substring(0,12)
+$assetPrefix="web-assets/$releaseName-$assetHash"
+foreach($asset in $webAssets){
+    $relative=[IO.Path]::GetRelativePath($webSource,$asset.FullName)
     $target=Join-Path (Join-Path $distribution $assetPrefix) $relative
     New-Item -ItemType Directory -Force (Split-Path $target -Parent)|Out-Null
     Copy-Item -LiteralPath $asset.FullName -Destination $target -Force
+    if ($asset.Name -eq 'download.js') {
+        [IO.File]::WriteAllText($target,[IO.File]::ReadAllText($target).Replace('__RELEASE_MLDSA65__',$anchorText),[Text.UTF8Encoding]::new($false))
+    }
 }
-[IO.File]::WriteAllText($pageFile,[IO.File]::ReadAllText($pageFile).Replace('__ASSET_PREFIX__',$assetPrefix),[Text.UTF8Encoding]::new($false))
-$payload = [Text.Encoding]::UTF8.GetBytes(([ordered]@{ schema = 1; channel = $Channel; version = $Version; build = $Build;
-    publishedAt = [DateTimeOffset]::UtcNow.ToString('O'); artifacts = $artifacts } | ConvertTo-Json -Depth 8 -Compress))
+foreach ($page in $pages) {
+    $pageFile=Join-Path $distribution $page
+    [IO.File]::WriteAllText($pageFile,[IO.File]::ReadAllText($pageFile).Replace('__ASSET_PREFIX__',$assetPrefix),[Text.UTF8Encoding]::new($false))
+}
+$document = [ordered]@{ schema = 1; channel = $Channel; version = $Version; build = $Build;
+    signaturePolicy = 'rsa+mldsa65-v2'; legacyBridge = [bool]$Bridge;
+    publishedAt = [DateTimeOffset]::UtcNow.ToString('O'); artifacts = $artifacts }
+foreach ($artifact in $artifacts.Values) {
+    foreach ($variant in @($artifact,$artifact.compressed,$artifact.source)) {
+        if ($variant) { $variant.sha3_384 = Get-ReleaseSha384 (Join-Path $distribution $variant.url) }
+    }
+}
+$payload = [Text.Encoding]::UTF8.GetBytes(($document | ConvertTo-Json -Depth 8 -Compress))
 $signature = $rsa.SignData($payload, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
 $rsa.Dispose()
-$envelope = [ordered]@{ payload = [Convert]::ToBase64String($payload); signature = [Convert]::ToBase64String($signature) } | ConvertTo-Json -Compress
+$signed = [ordered]@{ payload = [Convert]::ToBase64String($payload); signature = [Convert]::ToBase64String($signature) }
+$signed.mlDsa65 = Invoke-ReleaseMlDsa -Payload $payload -Sign -CdnRoot $CdnRoot
+$envelope = $signed | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $distribution $manifestName), $envelope, [Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath 'doc/deployment/auto-updates.md' -Destination (Join-Path $distribution 'PUBLISHING.md') -Force
-Copy-Item -LiteralPath 'doc/deployment/auto-updates.md' -Destination (Join-Path $releaseDir 'PUBLISHING.md') -Force
-Copy-Item -LiteralPath 'CHANGELOG.md' -Destination (Join-Path $distribution 'CHANGELOG.md') -Force
-Copy-Item -LiteralPath 'CHANGELOG.md' -Destination (Join-Path $releaseDir 'CHANGELOG.md') -Force
 Copy-Item -LiteralPath 'QuicNet.Geolocation/Data/NOTICE.txt' -Destination (Join-Path $releaseDir 'GEOLOCATION-NOTICE.txt') -Force
 $mediaSource = Join-Path $repo '.artifacts/native-media-source.tar.gz'
 if (!(Test-Path -LiteralPath $mediaSource)) { throw 'Falta native-media-source.tar.gz. Ejecuta scripts/package-native-media-source.sh antes de publicar las bibliotecas FFmpeg.' }
@@ -235,54 +281,5 @@ Copy-Item -LiteralPath (Join-Path $repo 'native/media/NOTICE.txt') -Destination 
 Write-Host "Distribución lista: $distribution"
 if ($LocalOnly) { Write-Host 'Solo preparación local: no se ha escrito en el CDN.'; return }
 
-# Never replace the manifest until BOTH immutable artifacts have been uploaded and hashed.
-$cdn = [IO.Path]::GetFullPath($CdnRoot)
-if ($cdn -eq [IO.Path]::GetPathRoot($cdn)) { throw 'CdnRoot no puede ser la raíz de una unidad.' }
-New-Item -ItemType Directory -Force $cdn | Out-Null
-$remoteManifest = Join-Path $cdn $manifestName
-# Android versionCode and desktop rollback protection require globally increasing builds.
-foreach ($existingName in @('latest.json', 'latest-beta.json')) {
-    $existingManifest = Join-Path $cdn $existingName
-    if (!(Test-Path -LiteralPath $existingManifest)) { continue }
-    $previousEnvelope = Get-Content -LiteralPath $existingManifest -Raw | ConvertFrom-Json
-    $previousPayload = [Convert]::FromBase64String($previousEnvelope.payload)
-    $previousPublic = [Security.Cryptography.RSA]::Create()
-    $previousPublic.ImportFromPem([IO.File]::ReadAllText((Join-Path $repo 'QuicNet.Shared/Updates/release-public.pem')))
-    if (!$previousPublic.VerifyData($previousPayload, [Convert]::FromBase64String($previousEnvelope.signature),
-        [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'El manifiesto existente tiene una firma inválida.' }
-    $previousPublic.Dispose()
-    $previous = [Text.Encoding]::UTF8.GetString($previousPayload) | ConvertFrom-Json
-    if ($Build -le $previous.build) { throw "Build debe ser mayor que el publicado en $existingName ($($previous.build))." }
-}
-$remoteRelease = Join-Path $cdn "releases/$releaseName"
-if (Test-Path -LiteralPath $remoteRelease) {
-    # An interrupted upload can be resumed; published versions must never be overwritten.
-    foreach ($file in Get-ChildItem -LiteralPath $releaseDir -File) {
-        $remoteFile = Join-Path $remoteRelease $file.Name
-        if ((Test-Path -LiteralPath $remoteFile) -and (Get-FileHash -LiteralPath $remoteFile).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
-            throw "Una carpeta de versión existente contiene bytes distintos: $remoteFile. Incrementa Build."
-        }
-    }
-}
-New-Item -ItemType Directory -Force $remoteRelease | Out-Null
-foreach ($file in Get-ChildItem -LiteralPath $releaseDir -File) {
-    $temporary = Join-Path $remoteRelease ($file.Name + '.partial')
-    $destination = Join-Path $remoteRelease $file.Name
-    Copy-Item -LiteralPath $file.FullName -Destination $temporary -Force
-    if ((Get-FileHash -LiteralPath $temporary).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw 'La copia del CDN no coincide.' }
-    Move-Item -LiteralPath $temporary -Destination $destination -Force
-}
-foreach($item in Get-ChildItem -LiteralPath $distribution -Recurse -File) {
-    $relative=[IO.Path]::GetRelativePath($distribution,$item.FullName)
-    if($relative.StartsWith('releases') -or $relative -in @('latest.json','latest-beta.json')){continue}
-    $destination=Join-Path $cdn $relative
-    New-Item -ItemType Directory -Force (Split-Path $destination -Parent)|Out-Null
-    $temporary=$destination+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
-    Copy-Item -LiteralPath $item.FullName -Destination $temporary -Force
-    Move-Item -LiteralPath $temporary -Destination $destination -Force
-}
-$manifestTemporary = Join-Path $cdn ($manifestName + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
-[IO.File]::WriteAllText($manifestTemporary, $envelope, [Text.UTF8Encoding]::new($false))
-# Same-directory rename is atomic on the hosting filesystem; no missing/truncated latest.json window.
-[IO.File]::Move($manifestTemporary, $remoteManifest, $true)
-Write-Host "Publicado $Version ($Build), canal ${Channel}: https://cdn.gato.ovh/QuicNet/$manifestName"
+# A single activation path handles direct publication and resuming a prepared release.
+& (Join-Path $PSScriptRoot 'publish-prepared-updates.ps1') -Distribution $distribution -CdnRoot $CdnRoot -Channel $Channel -ReplaceBridge:$ReplaceBridge

@@ -17,8 +17,21 @@ if [ "${#2}" -ne 64 ]; then
     exit 2
 fi
 
-directory=$(mktemp -d "${TMPDIR:-/tmp}/QuicNet-download-XXXXXXXX")
-trap 'rm -rf -- "$directory"' EXIT
+# The download must run from here, so skip temporary folders mounted with noexec.
+directory=
+trap 'if [ -n "$directory" ]; then rm -rf -- "$directory"; fi' EXIT
+for root in "${TMPDIR:-/tmp}" /dev/shm "${XDG_RUNTIME_DIR:-/var/tmp}" /var/tmp; do
+    directory=$(mktemp -d "$root/QuicNet-download-XXXXXXXX" 2>/dev/null) || { directory=; continue; }
+    printf '#!/bin/sh\n' > "$directory/probe"
+    chmod u+x "$directory/probe"
+    if "$directory/probe" 2>/dev/null; then rm -- "$directory/probe"; break; fi
+    rm -rf -- "$directory"
+    directory=
+done
+if [ -z "$directory" ]; then
+    printf 'No temporary folder allows running programs.\n' >&2
+    exit 1
+fi
 stop_session() {
     if [ -n "${session_pid:-}" ]; then
         kill -TERM "$session_pid" 2>/dev/null || :
