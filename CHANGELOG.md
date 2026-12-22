@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- **Importante: identidad nueva, hay que volver a añadir los contactos.** QuicNet usa ahora identidades poscuánticas, incompatibles con las anteriores. Actualiza los dos equipos y añadid de nuevo el contacto. Se copian el nombre, la foto y los ajustes del perfil; las identidades, los contactos y las conversaciones se quedan en el perfil anterior.
+- **Android.** Los datos de QuicNet, incluidas las claves de identidad, ya no entran en las copias de seguridad ni en el traspaso a otro móvil.
 - **Actualizaciones.** La pantalla se ha rediseñado: muestra primero el estado y su acción, explica los errores con palabras sencillas y deja el mensaje original en «Detalles técnicos». Con las actualizaciones automáticas desactivadas ya no aparece el aviso de versión pendiente fuera de Ajustes.
 - **Ajustes.** Se rediseñan todos los apartados con una estructura común: la etiqueta y su explicación a la izquierda, el control a la derecha. El menú lateral incorpora iconos, el texto pequeño crece y las conexiones directa y Tor se muestran una debajo de otra.
 - **Interfaz local.** Solo la ventana o el navegador que abre QuicNet puede usar la interfaz. Para volver a entrar tras reiniciar, ábrela desde la aplicación.
