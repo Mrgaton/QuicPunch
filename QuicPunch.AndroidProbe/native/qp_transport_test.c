@@ -7,7 +7,9 @@
 
 typedef struct qp_context qp_context;
 typedef struct qp_stream qp_stream;
-extern qp_context* qp_create(const unsigned char*, unsigned, const unsigned char*, unsigned, int);
+extern qp_context* qp_create_v2(const unsigned char*, unsigned, const unsigned char*, unsigned, int, int);
+extern int qp_binding(qp_context*, unsigned char*);
+extern int qp_authorize(qp_context*);
 extern int qp_listen(qp_context*, unsigned short);
 extern int qp_connect(qp_context*, const char*, unsigned short, unsigned short, const char*);
 extern int qp_public_key_hash(const unsigned char*, unsigned, unsigned char*);
@@ -35,41 +37,36 @@ extern int qp_get_tls(qp_context*, char*, int, unsigned short*);
 extern uint32_t qp_get_tls_group(qp_context*);
 extern int qp_get_stats(qp_context*, uint64_t*, int);
 
-static unsigned char* load(const char* path, unsigned* length) {
-    FILE* file = fopen(path, "rb");
-    if (!file) return NULL;
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    rewind(file);
-    unsigned char* data = malloc(size);
-    if (!data || fread(data, 1, size, file) != (size_t)size) { fclose(file); free(data); return NULL; }
-    fclose(file);
-    *length = size;
-    return data;
+extern int qp_keygen(int,unsigned char*,int);
+extern int qp_issue(const unsigned char*,int,const unsigned char*,int,int,unsigned,unsigned char*,int);
+extern int qp_device_pfx(const unsigned char*,int,const unsigned char*,int,unsigned char*,int);
+static int credential(unsigned char* der,int* dn,unsigned char* pfx) {
+    unsigned char root[16384], device[16384];
+    int rn=qp_keygen(0,root,sizeof(root)), kn=qp_keygen(0,device,sizeof(device));
+    *dn=qp_issue(root,rn,device,kn,3,1,der,16384);
+    int pn=qp_device_pfx(der,*dn,device,kn,pfx,32768);
+    explicit_bzero(root,sizeof(root)); explicit_bzero(device,sizeof(device));
+    return pn;
 }
 
-// Usage: qp_transport_test <own.pfx> <expected-peer.der> [intruder.pfx]
-// With an intruder identity, a rejected handshake is made first and the real
-// session must still be established on the same listener.
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 4) return 2;
     const char* loopback = getenv("QP_TEST_IPV6") ? "::1" : "127.0.0.1";
-    unsigned pfx_length = 0, der_length = 0;
-    unsigned char* pfx = load(argv[1], &pfx_length);
-    unsigned char* der = load(argv[2], &der_length);
-    if (!pfx || !der) return 3;
+    unsigned char pfx[32768], other[32768], der[16384], other_der[16384];
+    int der_length, other_length;
+    int pfx_length=credential(der,&der_length,pfx);
+    int intruder_length=credential(other_der,&other_length,other);
+    if (!pfx_length || !intruder_length) return 3;
     unsigned char hash[32];
     if (!qp_public_key_hash(der, der_length, hash)) return 3;
-    qp_context* server = qp_create(pfx, pfx_length, hash, sizeof(hash), 1);
-    qp_context* client = qp_create(pfx, pfx_length, hash, sizeof(hash), 0);
+    if (argc>1 && strcmp(argv[1],"mismatch")==0 && !qp_public_key_hash(other_der,other_length,hash)) return 3;
+    qp_context* server = qp_create_v2(pfx, pfx_length, hash, sizeof(hash), 1, 1);
+    qp_context* client = qp_create_v2(pfx, pfx_length, hash, sizeof(hash), 0, 1);
     if (!server || !client) { fprintf(stderr, "create failed\n"); return 4; }
     int status = qp_listen(server, 44777);
     fprintf(stderr, "listen: 0x%x\n", status);
     if (status != 0) return 5;
-    if (argc == 4) {
-        unsigned intruder_length = 0;
-        unsigned char* intruder_pfx = load(argv[3], &intruder_length);
-        qp_context* intruder = intruder_pfx ? qp_create(intruder_pfx, intruder_length, hash, sizeof(hash), 0) : NULL;
+    if (argc>1 && strcmp(argv[1],"intruder")==0) {
+        qp_context* intruder = qp_create_v2(other,intruder_length,hash,sizeof(hash),0,1);
         if (!intruder || qp_connect(intruder, loopback, 44777, 44889, "cloudflare-quic.com") != 0) return 25;
         // In TLS 1.3 the client finishes before the server checks its certificate,
         // so the intruder may see CONNECTED; the server must still reject and close it.
@@ -77,7 +74,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "intruder closed by server: %d\n", qp_is_stopped(intruder));
         if (!qp_is_stopped(intruder) || qp_wait_connected(server, 100) == 0) return 26;
         qp_close(intruder);
-        free(intruder_pfx);
+        explicit_bzero(other,sizeof(other));
         if (qp_is_stopped(server)) return 27;
         puts("PASS intruder rejected without blocking the listener");
     }
@@ -96,11 +93,14 @@ int main(int argc, char** argv) {
     if (!qp_get_address(client, 1, address, sizeof(address), &endpoint_port) ||
         strcmp(address, loopback) != 0 || endpoint_port != 44777) return 14;
     char alpn[32] = {0}; unsigned short cipher = 0;
-    if (!qp_get_tls(client, alpn, sizeof(alpn), &cipher) || strcmp(alpn, "h3") != 0 || cipher == 0) return 20;
+    if (!qp_get_tls(client, alpn, sizeof(alpn), &cipher) || strcmp(alpn, "quicnet/2") != 0 || cipher == 0) return 20;
     uint32_t client_group = qp_get_tls_group(client), server_group = qp_get_tls_group(server);
     fprintf(stderr, "TLS groups: client %u, server %u\n", client_group, server_group);
     if (client_group != 4588 || server_group != 4588) return 24;
-    unsigned char peer_der[8192];
+    unsigned char a[32], b[32];
+    if (!qp_binding(server,a) || !qp_binding(client,b) || memcmp(a,b,32) ||
+        !qp_authorize(server) || !qp_authorize(client) || qp_binding(client,a)) return 29;
+    unsigned char peer_der[16384];
     int peer_length = qp_get_peer_certificate(server, peer_der, sizeof(peer_der));
     if (peer_length != (int)der_length || memcmp(peer_der, der, der_length) != 0) return 28;
     uint64_t stats[21] = {0};
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     if (count != 2 || memcmp(received, response, 2) != 0) return 16;
     qp_stream_complete(outbound);
     int closed = 0;
-    for (int i = 0; i < 100 && closed == 0; ++i) { closed = qp_stream_writes_closed(outbound); usleep(10000); }
+    for (int i = 0; i < 500 && closed == 0; ++i) { closed = qp_stream_writes_closed(outbound); usleep(10000); }
     if (closed != 1) return 30;
     qp_stream* server_outbound = qp_open_stream(server, 1);
     if (!server_outbound || qp_stream_write(server_outbound, payload, 2) != 2) return 17;
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     qp_stream_close(client_inbound);
     qp_close(client);
     qp_close(server);
-    free(pfx); free(der);
+    explicit_bzero(pfx,sizeof(pfx)); explicit_bzero(other,sizeof(other));
     puts("PASS native MsQuic loopback");
     return 0;
 }

@@ -13,7 +13,9 @@
 #endif
 typedef struct qp_context qp_context;
 typedef struct qp_stream qp_stream;
-extern qp_context* qp_create(const unsigned char*, unsigned, const unsigned char*, unsigned, int);
+extern qp_context* qp_create_v2(const unsigned char*, unsigned, const unsigned char*, unsigned, int, int);
+extern int qp_binding(qp_context*, unsigned char*);
+extern int qp_authorize(qp_context*);
 extern int qp_public_key_hash(const unsigned char*, unsigned, unsigned char*);
 extern int qp_listen(qp_context*, unsigned short);
 extern int qp_connect(qp_context*, const char*, unsigned short, unsigned short, const char*);
@@ -46,7 +48,7 @@ int main(int argc, char** argv) {
     int server = strcmp(argv[1],"server")==0;
     unsigned pn=0,dn=0; unsigned char* pfx=load(argv[2],&pn), *der=load(argv[3],&dn), hash[32];
     if (!pfx || !der || !qp_public_key_hash(der,dn,hash)) return 3;
-    qp_context* q=qp_create(pfx,pn,hash,32,server);
+    qp_context* q=qp_create_v2(pfx,pn,hash,32,server,1);
     memset(pfx,0,pn); free(pfx); free(der);
     if (!q) return 4;
     int status=server ? qp_listen(q,(unsigned short)atoi(argv[5])) :
@@ -63,6 +65,9 @@ int main(int argc, char** argv) {
     int got_stats=qp_get_stats(q,stats,21);
     printf("TLS group=%u stats=%d cc=%llu\n",qp_get_tls_group(q),got_stats,(unsigned long long)stats[20]);
     if (qp_get_tls_group(q)!=4588 || !got_stats || stats[20]!=1) return 7;
+    // Transport-only fixture. The managed pair exercises the application proof.
+    unsigned char binding[32];
+    if (!qp_binding(q,binding) || !qp_authorize(q)) return 21;
     qp_stream* s=server ? NULL : qp_open_stream(q,1);
     unsigned char payload[1000],data[1000];
     for(int i=0;i<1000;i++) payload[i]=(unsigned char)(i*17+3);

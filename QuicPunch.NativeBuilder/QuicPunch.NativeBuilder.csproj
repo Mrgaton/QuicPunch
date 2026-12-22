@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="msquic-openssl4.patch;msquic-cms.patch;msquic-bbr-implicit.patch;msquic-migration-guard.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-ack-frequency.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-callback-query.patch" CopyToOutputDirectory="PreserveNewest" />
     <None Include="msquic-openssl-pqc.patch" CopyToOutputDirectory="PreserveNewest" />

@@ -6,6 +6,7 @@ cache="${QUICNET_MEDIA_CACHE:-$HOME/.cache/nettt-media}"
 platform="${1:-android-arm64}"
 ffmpeg_commit=1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7
 dav1d_commit=42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa
+pipewire_commit=a2287be601710eea0d073261223ec34b92384c8a
 mkdir -p "$cache"
 checkout() {
     local url="$1" name="$2" tag="$3" commit="$4"
@@ -16,6 +17,10 @@ checkout https://github.com/FFmpeg/FFmpeg.git ffmpeg n8.1.3 "$ffmpeg_commit"
 checkout https://code.videolan.org/videolan/dav1d.git dav1d 1.5.1 "$dav1d_commit"
 if [[ "$platform" == sources || "$platform" == win-x64 ]]; then
     checkout https://github.com/FFmpeg/nv-codec-headers.git nv-codec-headers n12.2.72.0 c69278340ab1d5559c7d7bf0edf615dc33ddbba7
+fi
+if [[ "$platform" == sources || "$platform" == linux-x64 ]]; then
+    # Only the headers are used: the Wayland helper loads the desktop's own libpipewire.
+    checkout https://gitlab.freedesktop.org/pipewire/pipewire.git pipewire 1.0.5 "$pipewire_commit"
 fi
 if [[ "$platform" == sources ]]; then exit 0; fi
 python3 "$repo/native/media/patch_ffmpeg.py" "$cache/ffmpeg"
@@ -90,7 +95,14 @@ if [[ "$platform" == linux-x64 ]]; then
     done
     portal_config="$(pkg-config --cflags --libs gio-unix-2.0)"
     read -r -a portal_flags <<< "$portal_config"
-    "$cc" -std=c11 -O2 "$repo/native/media/linux_screencast.c" "${portal_flags[@]}" -o "$destination/quicnet-screencast"
+    mkdir -p "$build/pipewire/pipewire"
+    sed -e 's/@PIPEWIRE_VERSION_MAJOR@/1/; s/@PIPEWIRE_VERSION_MINOR@/0/; s/@PIPEWIRE_VERSION_MICRO@/5/; s/@PIPEWIRE_API_VERSION@/0.3/' \
+        "$cache/pipewire/src/pipewire/version.h.in" > "$build/pipewire/pipewire/version.h"
+    "$cc" -std=gnu11 -O3 "$repo/native/media/linux_screencast.c" -isystem "$build/pipewire" -isystem "$cache/pipewire/src" \
+        -isystem "$cache/pipewire/spa/include" "${portal_flags[@]}" -ldl -o "$destination/quicnet-screencast"
+    "$destination/quicnet-screencast" --version
+    "$cc" -O2 -fPIC -shared -Wl,-soname,libnuma.so.1 -Wl,--version-script="$repo/native/media/libnuma_stub.map" \
+        "$repo/native/media/libnuma_stub.c" -o "$destination/libnuma.so.1"
 elif [[ "$platform" == win-x64 ]]; then
     "$cxx" -std=c++17 -O2 -shared -static-libgcc -static-libstdc++ -I"$prefix/include" "$repo/native/media/nettt_media.cpp" "$repo/native/media/windows_screen_encoder.cpp" -L"$prefix/lib" -lavfilter -lavcodec -lavutil -lswscale -ld3d11 -ldxgi -luser32 -o "$destination/nettt_media.dll"
     cp "$prefix/bin/"*.dll "$destination/"

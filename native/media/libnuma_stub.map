@@ -1,0 +1,2 @@
+libnuma_1.1 { global: numa_available; local: *; };
+libnuma_1.2 { global: numa_num_configured_nodes; numa_node_of_cpu; numa_node_to_cpus; } libnuma_1.1;

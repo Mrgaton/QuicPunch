@@ -12,7 +12,7 @@ git -C "$cache/ffmpeg" archive --format=tar --prefix=ffmpeg/ HEAD > "$destinatio
 git -C "$cache/dav1d" archive --format=tar --prefix=dav1d/ HEAD > "$destination/dav1d.tar"
 git -C "$cache/nv-codec-headers" archive --format=tar --prefix=nv-codec-headers/ HEAD > "$destination/nv-codec-headers.tar"
 cp "$repo/scripts/build-native-media.sh" "$repo/scripts/package-native-media-source.sh" "$destination/scripts/"
-cp "$repo/native/media/"*.cpp "$repo/native/media/linux_screencast.c" "$repo/native/media/patch_ffmpeg.py" "$repo/native/media/NOTICE.txt" "$destination/native/media/"
+cp "$repo/native/media/"*.cpp "$repo/native/media/linux_screencast.c" "$repo/native/media/linux_pipewire.h" "$repo/native/media/"libnuma_stub.* "$repo/native/media/patch_ffmpeg.py" "$repo/native/media/NOTICE.txt" "$destination/native/media/"
 cp -r "$repo/native/media/licenses" "$destination/native/media/"
 cat > "$destination/README.txt" <<'EOF'
 Extract ffmpeg.tar, dav1d.tar and nv-codec-headers.tar for the complete pinned upstream source trees.
@@ -21,7 +21,7 @@ scripts/build-native-media.sh documents the complete cross-compilation commands,
 versions, dependency selection and platform flags. It also verifies source commits.
 Run that script from the repository root for win-x64, android-arm64 or linux-x64.
 Use MinGW for Windows, the Android NDK for Android, or GCC with the X11, Xext
-and GLib/GIO development libraries for Linux. The receiver builds the pinned
+and GLib/GIO development libraries for Linux (the script fetches PipeWire headers). The receiver builds the pinned
 FFmpeg libraries from source on all three platforms. Source checkouts are cached
 outside the application. NOTICE.txt explains replacement of the shared
 libraries in distributed applications. No publication keys are included or needed

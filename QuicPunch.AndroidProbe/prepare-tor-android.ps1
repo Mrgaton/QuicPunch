@@ -1,6 +1,7 @@
 param([ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'arm64-v8a')
 
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot '../scripts/SecureDownload.psm1')
 
 # Guardian Project publishes Android independently of the desktop Expert Bundle.
 $torLock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tor-runtime.lock.json') -Raw | ConvertFrom-Json
@@ -11,7 +12,7 @@ $nativeDirectory = if ($Abi -eq 'x86_64') { 'bin/native' } else { 'native' }
 $destination = Join-Path $PSScriptRoot "$nativeDirectory/$Abi/libtor.so"
 
 try {
-    Invoke-WebRequest -Uri $uri -OutFile $archive
+    Invoke-SecureDownload -Uri $uri -OutFile $archive
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $torLock.archiveSha256) {
         throw 'Tor Android archive SHA-256 verification failed.'
     }
@@ -43,7 +44,7 @@ $bridgeDirectory = Join-Path $PSScriptRoot "obj/tor-runtime/$Abi"
 $bundleFile = "tor-expert-bundle-android-$bundleArch-$bundleVersion.tar.gz"
 $bundle = Join-Path $bridgeDirectory $bundleFile
 if (!(Test-Path -LiteralPath $bundle) -or (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ine $torLock.expertBundleSha256.$Abi) {
-    Invoke-WebRequest -Uri "https://archive.torproject.org/tor-package-archive/torbrowser/$bundleVersion/$bundleFile" -OutFile $bundle
+    Invoke-SecureDownload -Uri "https://archive.torproject.org/tor-package-archive/torbrowser/$bundleVersion/$bundleFile" -OutFile $bundle
 }
 if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ine $torLock.expertBundleSha256.$Abi) {
     throw "Tor Expert Bundle SHA-256 verification failed for $Abi."

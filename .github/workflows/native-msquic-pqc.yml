@@ -82,9 +82,15 @@ jobs:
         run: node scripts/check-development-guide.mjs QuicPunchTests/bin/Release/net11.0/QuicPunchTests.dll
       - name: Verify PQC handshake
         run: dotnet QuicPunchTests/bin/Release/net11.0/QuicPunchTests.dll --test-pqc-handshake
+      - name: Check direct DNS and default HTTP clients
+        shell: pwsh
+        run: |
+          git grep -n -E 'Dns\.GetHost|new HttpClient\(\)|new HttpClientHandler|new SocketsHttpHandler|\.ConnectAsync\("' -- 'QuicPunch/*.cs' 'QuicNet/*.cs' 'QuicNet.Shared/*.cs' 'QuicPunch.AndroidProbe*/*.cs' ':!QuicPunch/Shared/**' ':!QuicNet/ReleaseSmokeTest.cs' ':!QuicPunch/Discovery/UpnpPortMapper.cs'
+          if ($LASTEXITCODE -ne 1) { throw 'Review public connections for SecureNetwork use.' }
+          exit 0
       - name: Verify managed reliability and security
         shell: pwsh
-        run: ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Tests session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport
+        run: ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Tests doh,session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport
       - name: Verify five two-node LAN scenarios
         if: runner.os == 'Linux'
         shell: bash

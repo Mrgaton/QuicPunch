@@ -2,7 +2,7 @@
   "msQuicRepository": "https://github.com/microsoft/msquic.git",
   "msQuicCommit": "d9c912419f6e80f2ace5e8aa64ac2fd7fd831e9d",
   "openSslRepository": "https://github.com/openssl/openssl.git",
-  "openSslCommit": "45e844fa2a14ec92d146bd8f5778ac130b6625fb",
-  "openSslVersion": "3.5.9",
-  "tlsGroups": "X25519MLKEM768:X25519"
+  "openSslCommit": "e6d19b7ea82019f3b12f1dc6c291e4d7bda36e39",
+  "openSslVersion": "4.1.1",
+  "tlsGroups": "X25519MLKEM768"
 }

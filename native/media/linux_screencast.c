@@ -1,10 +1,10 @@
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
-#include <glib-unix.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/prctl.h>
 #include <unistd.h>
+#include "linux_pipewire.h"
 
 #define PORTAL_BUS "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
@@ -82,30 +82,16 @@ static guint available_sources(GDBusConnection *bus, GError **error)
     return g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ? g_variant_get_uint32(value) & 3 : 0;
 }
 
-static gboolean has_element(const char *name)
-{
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GSubprocess) probe = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-        &error, "gst-inspect-1.0", name, NULL);
-    return probe && g_subprocess_wait_check(probe, NULL, NULL);
-}
-
 static void parent_lifetime(gpointer data)
 {
     pid_t parent = GPOINTER_TO_INT(data);
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(1);
 }
 
-static void child_exited(GObject *child, GAsyncResult *completion, gpointer data)
-{
-    g_subprocess_wait_finish(G_SUBPROCESS(child), completion, NULL);
-    g_main_loop_quit(data);
-}
-
 static void session_closed(GDBusConnection *connection, const gchar *sender, const gchar *path,
                            const gchar *interface, const gchar *signal, GVariant *parameters, gpointer data)
 {
-    g_subprocess_force_exit(data);
+    g_main_loop_quit(data);
 }
 
 static int capture(GDBusConnection *bus, guint sources, guint fps, GError **error)
@@ -148,33 +134,19 @@ static int capture(GDBusConnection *bus, guint sources, guint fps, GError **erro
     g_variant_get(remote, "(h)", &index);
     int fd = fds ? g_unix_fd_list_get(fds, index, error) : -1;
     if (fd < 0) return 1;
-    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
-    g_subprocess_launcher_take_fd(launcher, fd, 3);
-    g_subprocess_launcher_set_child_setup(launcher, parent_lifetime, GINT_TO_POINTER(getpid()), NULL);
-    g_autofree char *source = g_strdup_printf("path=%u", node);
-    guint64 serial;
-    if (g_variant_lookup(properties, "pipewire-serial", "t", &serial)) {
-        g_free(g_steal_pointer(&source));
-        source = g_strdup_printf("target-object=%" G_GUINT64_FORMAT, serial);
-    }
-    g_autofree char *caps = g_strdup_printf("video/x-raw,format=I420,framerate=%u/1", fps);
-    g_autoptr(GSubprocess) child = g_subprocess_launcher_spawn(launcher, error, "gst-launch-1.0", "-q",
-        "pipewiresrc", "fd=3", source, "keepalive-time=1000", "!", "queue", "leaky=downstream", "max-size-buffers=2",
-        "!", "videoconvert", "!", "videorate", "!", caps, "!", "y4menc", "!", "fdsink", "fd=1", "sync=false", NULL);
-    if (!child) return 1;
-    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
-    guint monitor = g_dbus_connection_signal_subscribe(bus, PORTAL_BUS, SESSION, "Closed",
-        session, NULL, G_DBUS_SIGNAL_FLAGS_NONE, session_closed, child, NULL);
-    g_subprocess_wait_async(child, NULL, child_exited, loop);
-    g_main_loop_run(loop);
-    g_dbus_connection_signal_unsubscribe(bus, monitor);
-    return g_subprocess_get_successful(child) ? 0 : 1;
+    guint64 value;
+    g_autofree char *serial = g_variant_lookup(properties, "pipewire-serial", "t", &value)
+        ? g_strdup_printf("%" G_GUINT64_FORMAT, value) : NULL;
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    g_dbus_connection_signal_subscribe(bus, PORTAL_BUS, SESSION, "Closed",
+        session, NULL, G_DBUS_SIGNAL_FLAGS_NONE, session_closed, loop, NULL);
+    return stream_video(fd, node, serial, fps, loop, error) ? 0 : 1;
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 2 && g_str_equal(argv[1], "--version")) {
-        puts("QuicNet ScreenCast 1");
+        puts("QuicNet ScreenCast 2");
         return 0;
     }
     gboolean check = argc == 2 && g_str_equal(argv[1], "--check");
@@ -188,13 +160,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", "El escritorio no ofrece el portal de captura de pantalla.");
         return 1;
     }
-    g_autofree char *gst = g_find_program_in_path("gst-launch-1.0");
-    if (!gst || !has_element("pipewiresrc") || !has_element("y4menc")) {
-        fprintf(stderr, "%s\n", "Faltan las herramientas GStreamer o sus componentes PipeWire y YUV4MPEG.");
+    if (!load_pipewire()) {
+        fprintf(stderr, "%s\n", "No se encuentra la biblioteca PipeWire del escritorio (libpipewire-0.3).");
         return 1;
     }
     if (check) return 0;
     int exit_code = capture(bus, sources, (guint)fps, &error);
     if (error) fprintf(stderr, "%s\n", error->message);
-    return exit_code;
+    _exit(exit_code); // The PipeWire and writer threads are still running.
 }

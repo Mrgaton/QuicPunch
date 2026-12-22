@@ -10,6 +10,7 @@
 #include <time.h>
 #include <errno.h>
 #include "qp_datagram_queue.h"
+#include "qp_identity.h"
 
 
 #if defined(__ANDROID__)
@@ -89,7 +90,8 @@ struct qp_stream {
     HQUIC handle;
     pthread_mutex_t mutex;
     pthread_cond_t condition;
-    qp_signal read_signal;
+    qp_signal read_signal, write_signal;
+    int read_error, send_blocked;
     qp_chunk *head, *tail;
     size_t buffered_bytes;
     size_t pending_send_bytes;
@@ -104,11 +106,13 @@ struct qp_context {
     pthread_mutex_t mutex;
     pthread_cond_t condition;
     qp_signal connection_signal;
-    qp_signal datagram_signal;
+    qp_signal datagram_signal, path_signal;
+    uint64_t path_revision, migration_generation;
     qp_stream *streams_head, *streams_tail;
     qp_datagram_queue datagrams;
-    size_t pending_datagram_bytes;
-    // SHA3-256 of the peer's public key, the same identity desktop pins (PeerInfo.CertHash).
+    size_t pending_datagram_bytes, buffer_bytes;
+    int scope, authorized;
+    unsigned char binding[32];
     unsigned char expected_hash[32];
     // DER of the certificate that passed pinning, and the handshake it belongs to.
     unsigned char* peer_cert;
@@ -132,12 +136,130 @@ static void release_datagram_send(void* context) {
     free(send);
 }
 
+// Blocks are owned by one queue until drained. Keep at most 2 MiB idle.
+// The global lock never enters MsQuic or waits on a stream lock.
+#define QP_BLOCK 16384u
+#define QP_MIB 1048576u
+#ifdef _WIN32
+static SRWLOCK pool_mutex = SRWLOCK_INIT;
+#define POOL_LOCK() AcquireSRWLockExclusive(&pool_mutex)
+#define POOL_UNLOCK() ReleaseSRWLockExclusive(&pool_mutex)
+#else
+static pthread_mutex_t pool_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define POOL_LOCK() pthread_mutex_lock(&pool_mutex)
+#define POOL_UNLOCK() pthread_mutex_unlock(&pool_mutex)
+#endif
+static qp_chunk* pool_free;
+static size_t pool_idle, pool_active, pair_bytes[256];
+static uint64_t pool_peak, pool_alloc, pool_reuse, pool_waits, pool_rejected, pool_copied;
+static unsigned pair_bucket(qp_context* q) { return q->expected_hash[0]; }
+
+QP_EXPORT int qp_memory_stats(uint64_t* values, unsigned n) {
+    if (!values || n<8) return 0;
+    POOL_LOCK();
+    values[0]=pool_active; values[1]=pool_peak; values[2]=pool_idle;
+    values[3]=pool_alloc; values[4]=pool_reuse; values[5]=pool_waits;
+    values[6]=pool_rejected; values[7]=pool_copied;
+    POOL_UNLOCK();
+    return 1;
+}
+
+static int reserve_payload(qp_stream* s, size_t length) {
+    qp_context* q=s->owner;
+    unsigned slot=pair_bucket(q);
+    int control = s->id==0 || s->id==4;
+    POOL_LOCK();
+    int ok = length<=4*QP_MIB && q->buffer_bytes+length<=(control ? 32u : 30u)*QP_MIB &&
+        pair_bytes[slot]+length<=(control ? 64u : 60u)*QP_MIB &&
+        pool_active+length<=(control ? 256u : 240u)*QP_MIB;
+    if (ok) {
+        q->buffer_bytes+=length; pair_bytes[slot]+=length; pool_active+=length;
+        if (pool_active>pool_peak) pool_peak=pool_active;
+    } else ++pool_rejected;
+    POOL_UNLOCK();
+    return ok;
+}
+
+static void release_payload(qp_stream* s,size_t bytes) {
+    POOL_LOCK();
+    s->owner->buffer_bytes-=bytes; pair_bytes[pair_bucket(s->owner)]-=bytes; pool_active-=bytes;
+    POOL_UNLOCK();
+}
+
+static qp_chunk* acquire_chunk(qp_stream* s) {
+    if (!reserve_payload(s,QP_BLOCK)) return NULL;
+    POOL_LOCK();
+    qp_chunk* c=pool_free;
+    if (c) { pool_free=c->next; pool_idle-=QP_BLOCK; ++pool_reuse; }
+    else ++pool_alloc;
+    POOL_UNLOCK();
+    if (!c) c=malloc(sizeof(*c)+QP_BLOCK);
+    if (!c) { release_payload(s,QP_BLOCK); return NULL; }
+    c->next=NULL; c->offset=c->size=0;
+    return c;
+}
+
+static void recycle_chunk(qp_stream* s,qp_chunk* c) {
+    OPENSSL_cleanse(c->data,c->size);
+    release_payload(s,QP_BLOCK);
+    POOL_LOCK();
+    if (pool_idle<2*QP_MIB) { c->next=pool_free; pool_free=c; pool_idle+=QP_BLOCK; c=NULL; }
+    POOL_UNLOCK();
+    free(c);
+}
+
+// Allocate the entire accepted prefix before exposing any byte to the reader.
+static int append_receive(qp_stream* s,const QUIC_STREAM_EVENT* event) {
+    uint64_t total=event->RECEIVE.TotalBufferLength;
+    if (!total) return 1;
+    if (total>4*QP_MIB || total+s->buffered_bytes>4*QP_MIB) return 0;
+    size_t tail_space=s->tail ? QP_BLOCK-s->tail->size : 0;
+    qp_chunk* first=NULL;
+    qp_chunk* last=NULL;
+    for (size_t allocated=tail_space;allocated<total;allocated+=QP_BLOCK) {
+        qp_chunk* next=acquire_chunk(s);
+        if (!next) {
+            while (first) { qp_chunk* tmp=first; first=first->next; recycle_chunk(s,tmp); }
+            return 0;
+        }
+        if (last) last->next=next; else first=next;
+        last=next;
+    }
+    qp_chunk* dest=tail_space ? s->tail : first;
+    if (first) {
+        if (s->tail) s->tail->next=first; else s->head=first;
+        s->tail=last;
+    }
+    size_t remaining=(size_t)total;
+    for (uint32_t i=0;remaining && i<event->RECEIVE.BufferCount;++i) {
+        const QUIC_BUFFER* b=&event->RECEIVE.Buffers[i];
+        for (size_t j=0;remaining && j<b->Length;) {
+            if (dest->size==QP_BLOCK) dest=dest->next;
+            size_t n=QP_BLOCK-dest->size;
+            if (n>b->Length-j) n=b->Length-j;
+            if (n>remaining) n=remaining;
+            remaining-=n;
+            memcpy(dest->data+dest->size,b->Buffer+j,n);
+            dest->size+=n; j+=n;
+        }
+    }
+    s->buffered_bytes+=(size_t)total;
+    POOL_LOCK(); pool_copied+=total; POOL_UNLOCK();
+    return 1;
+}
+
 QP_EXPORT void qp_stream_close(qp_stream* s);
 
 QP_EXPORT void qp_set_connection_signal(qp_context* q, qp_notify notify, void* state) {
     pthread_mutex_lock(&q->mutex);
     q->connection_signal = (qp_signal){ notify, state };
     pthread_mutex_unlock(&q->mutex);
+}
+
+QP_EXPORT void qp_set_stream_write_signal(qp_stream* s, qp_notify notify, void* state) {
+    pthread_mutex_lock(&s->mutex);
+    s->write_signal = (qp_signal){ notify, state };
+    pthread_mutex_unlock(&s->mutex);
 }
 
 QP_EXPORT void qp_set_stream_read_signal(qp_stream* s, qp_notify notify, void* state) {
@@ -152,24 +274,9 @@ QP_EXPORT void qp_set_datagram_signal(qp_context* q, qp_notify notify, void* sta
     pthread_mutex_unlock(&q->mutex);
 }
 
-// Matches Sha3Crypto.Hash256(X509Certificate.GetPublicKey()): the hash covers the
-// subjectPublicKey BIT STRING contents (for EC keys, the uncompressed point).
-static int public_key_hash(X509* cert, unsigned char hash[32]) {
-    const ASN1_BIT_STRING* key = X509_get0_pubkey_bitstr(cert);
-    if (!key) return 0;
-    unsigned length = 0;
-    return EVP_Digest(ASN1_STRING_get0_data(key), (size_t)ASN1_STRING_length(key),
-        hash, &length, EVP_sha3_256(), NULL) == 1 && length == 32;
-}
-
+// Only WAN laboratory fixtures call this helper. The transport uses its own scope.
 QP_EXPORT int qp_public_key_hash(const unsigned char* der, unsigned der_len, unsigned char* hash) {
-    if (!der || !der_len || !hash) return 0;
-    const unsigned char* p = der;
-    X509* cert = d2i_X509(NULL, &p, (long)der_len);
-    if (!cert) return 0;
-    int ok = public_key_hash(cert, hash);
-    X509_free(cert);
-    return ok;
+    return der_len<=QP_CERT_LIMIT && qp_validate(der,(int)der_len,3,hash)>0;
 }
 
 static int is_active(qp_context* q, HQUIC h) {
@@ -192,6 +299,7 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
         pthread_mutex_lock(&s->mutex);
         s->id = event->START_COMPLETE.ID;
         s->started = 1;
+        signal_waiter(&s->write_signal);
         s->start_status = event->START_COMPLETE.Status;
         if (QUIC_FAILED(event->START_COMPLETE.Status)) {
             s->stopped = 1;
@@ -201,29 +309,39 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
         pthread_mutex_unlock(&s->mutex);
     } else if (event->Type == QUIC_STREAM_EVENT_RECEIVE) {
         pthread_mutex_lock(&s->mutex);
-        for (uint32_t i = 0; i < event->RECEIVE.BufferCount; ++i) {
-            const QUIC_BUFFER* b = &event->RECEIVE.Buffers[i];
-            if (!b->Length) continue;
-            qp_chunk* c = malloc(sizeof(qp_chunk) + b->Length);
-            if (!c) { pthread_mutex_unlock(&s->mutex); return QUIC_STATUS_OUT_OF_MEMORY; }
-            c->next = NULL; c->size = b->Length; c->offset = 0;
-            memcpy(c->data, b->Buffer, b->Length);
-            if (s->tail) s->tail->next = c; else s->head = c;
-            s->tail = c;
-            s->buffered_bytes += b->Length;
+        // MsQuic disables receive synchronously on a partial indication. Queuing
+        // SetEnabled(FALSE) here would race additional callbacks on this worker.
+        size_t available=4*QP_MIB-s->buffered_bytes;
+        int partial=event->RECEIVE.TotalBufferLength>available;
+        if (partial) {
+            event->RECEIVE.TotalBufferLength=available;
+            s->receive_paused=1;
         }
-        int pause_receive = s->buffered_bytes >= 4 * 1024 * 1024 && !s->receive_paused;
-        if (pause_receive) s->receive_paused = 1;
-        if (event->RECEIVE.Flags & QUIC_RECEIVE_FLAG_FIN) s->eof = 1;
+        if (!append_receive(s,event)) {
+            s->read_error=1;
+            s->stopped=1;
+            signal_waiter(&s->read_signal);
+            signal_waiter(&s->write_signal);
+            pthread_cond_broadcast(&s->condition);
+            pthread_mutex_unlock(&s->mutex);
+            s->owner->api->StreamShutdown(handle,QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE,0x5102);
+            return QUIC_STATUS_SUCCESS;
+        }
+        if (!partial && (event->RECEIVE.Flags & QUIC_RECEIVE_FLAG_FIN)) s->eof = 1;
         signal_waiter(&s->read_signal);
         pthread_cond_broadcast(&s->condition);
         pthread_mutex_unlock(&s->mutex);
-        if (pause_receive) s->owner->api->StreamReceiveSetEnabled(handle, FALSE);
     } else if (event->Type == QUIC_STREAM_EVENT_SEND_COMPLETE) {
         qp_send* send = event->SEND_COMPLETE.ClientContext;
         if (send) {
             pthread_mutex_lock(&s->mutex);
             s->pending_send_bytes -= send->buffer.Length;
+            release_payload(s,send->buffer.Length);
+            if (s->pending_send_bytes<=2*QP_MIB && s->send_blocked) {
+                s->send_blocked=0;
+                signal_waiter(&s->write_signal);
+            }
+            OPENSSL_cleanse(send->data,send->buffer.Length);
             pthread_cond_broadcast(&s->condition);
             pthread_mutex_unlock(&s->mutex);
             free(send);
@@ -232,7 +350,10 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
                event->Type == QUIC_STREAM_EVENT_PEER_SEND_ABORTED ||
                event->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE) {
         pthread_mutex_lock(&s->mutex);
+        if (event->Type==QUIC_STREAM_EVENT_PEER_SEND_ABORTED ||
+            (event->Type==QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE && !s->eof)) s->read_error=1;
         s->eof = 1;
+        signal_waiter(&s->write_signal);
         if (event->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE) s->stopped = 1;
         signal_waiter(&s->read_signal);
         pthread_cond_broadcast(&s->condition);
@@ -240,6 +361,7 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
     } else if (event->Type == QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE) {
         pthread_mutex_lock(&s->mutex);
         s->send_shutdown_complete = event->SEND_SHUTDOWN_COMPLETE.Graceful ? 1 : -1;
+        signal_waiter(&s->write_signal);
         pthread_cond_broadcast(&s->condition);
         pthread_mutex_unlock(&s->mutex);
     }
@@ -263,20 +385,16 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
     qp_context* q = context;
     QLOG("connection event type %d", event->Type);
     if (event->Type == QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED) {
-        X509* cert = (X509*)event->PEER_CERTIFICATE_RECEIVED.Certificate;
+        const QUIC_BUFFER* cert = (const QUIC_BUFFER*)event->PEER_CERTIFICATE_RECEIVED.Certificate;
         unsigned char hash[32];
-        if (!cert || !public_key_hash(cert, hash)) return QUIC_STATUS_BAD_CERTIFICATE;
-        unsigned diff = 0;
-        for (int i = 0; i < 32; ++i) diff |= hash[i] ^ q->expected_hash[i];
-        if (diff) {
-            QLOG("peer certificate rejected");
-            return QUIC_STATUS_BAD_CERTIFICATE;
-        }
-        int size = i2d_X509(cert, NULL);
-        unsigned char* der = size > 0 ? malloc(size) : NULL;
+        const QUIC_BUFFER* chain = (const QUIC_BUFFER*)event->PEER_CERTIFICATE_RECEIVED.Chain;
+        if ((chain && chain->Length > 32768) || !cert || !cert->Buffer || cert->Length > QP_CERT_LIMIT ||
+            !qp_validate(cert->Buffer,(int)cert->Length,q->scope+2,hash) ||
+            CRYPTO_memcmp(hash,q->expected_hash,32)) return QUIC_STATUS_BAD_CERTIFICATE;
+        int size = (int)cert->Length;
+        unsigned char* der = malloc(size);
         if (!der) return QUIC_STATUS_OUT_OF_MEMORY;
-        unsigned char* p = der;
-        i2d_X509(cert, &p);
+        memcpy(der,cert->Buffer,size);
         pthread_mutex_lock(&q->mutex);
         if (!q->connected) {
             free(q->peer_cert);
@@ -290,13 +408,20 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         QUIC_HANDSHAKE_INFO info = {0};
         uint32_t info_length = sizeof(info);
         QUIC_STATUS tls_status = q->api->GetParam(h, QUIC_PARAM_TLS_HANDSHAKE_INFO, &info_length, &info);
+        unsigned char binding[32] = {0};
+        const QUIC_KEYING_MATERIAL_CONFIG exporter = {"EXPORTER-Channel-Binding",0,NULL,32};
+        int secure = QUIC_SUCCEEDED(tls_status) && info.TlsGroup == 4588 &&
+            !event->CONNECTED.SessionResumed && event->CONNECTED.NegotiatedAlpnLength == 9 &&
+            !memcmp(event->CONNECTED.NegotiatedAlpn,"quicnet/2",9) &&
+            q->api->ConnectionExportKeyingMaterial &&
+            QUIC_SUCCEEDED(q->api->ConnectionExportKeyingMaterial(h,&exporter,binding));
         BOOLEAN datagram_enabled = FALSE;
         uint32_t datagram_size = sizeof(datagram_enabled);
         q->api->GetParam(h, QUIC_PARAM_CONN_DATAGRAM_SEND_ENABLED, &datagram_size, &datagram_enabled);
         pthread_mutex_lock(&q->mutex);
         // A server may see several handshakes on the punched port; only the
         // first one that passed pinning becomes the session.
-        int accept = q->validated == h && !q->stopped && (q->connection == NULL || q->connection == h);
+        int accept = secure && q->validated == h && !q->stopped && (q->connection == NULL || q->connection == h);
         if (accept) {
             q->connection = h;
             // A server's initial DATAGRAM_STATE_CHANGED can precede installation
@@ -316,6 +441,7 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
             if (alpn_length >= sizeof(q->negotiated_alpn)) alpn_length = sizeof(q->negotiated_alpn) - 1;
             if (alpn_length) memcpy(q->negotiated_alpn, event->CONNECTED.NegotiatedAlpn, alpn_length);
             q->negotiated_alpn[alpn_length] = 0;
+            memcpy(q->binding,binding,32);
             q->connected = 1;
         } else if (q->connection == h) {
             q->error = QUIC_STATUS_BAD_CERTIFICATE;
@@ -323,6 +449,7 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         signal_waiter(&q->connection_signal);
         pthread_cond_broadcast(&q->condition);
         pthread_mutex_unlock(&q->mutex);
+        OPENSSL_cleanse(binding,sizeof(binding));
         // The return value of CONNECTED is ignored by MsQuic, so close explicitly.
         if (!accept) q->api->ConnectionShutdown(h, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
     } else if (!is_active(q, h)) {
@@ -373,15 +500,17 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         const QUIC_BUFFER* b = event->DATAGRAM_RECEIVED.Buffer;
         if (b && b->Length && b->Length <= 65535) {
             pthread_mutex_lock(&q->mutex);
-            if (!q->stopped && qp_datagram_enqueue(&q->datagrams, b->Buffer, b->Length, monotonic_ms())) {
+            if (q->authorized && !q->stopped && qp_datagram_enqueue(&q->datagrams, b->Buffer, b->Length, monotonic_ms())) {
                 signal_waiter(&q->datagram_signal);
                 pthread_cond_broadcast(&q->condition);
             }
             pthread_mutex_unlock(&q->mutex);
         }
-    } else if (event->Type == QUIC_CONNECTION_EVENT_PEER_ADDRESS_CHANGED) {
+    } else if (event->Type == QUIC_CONNECTION_EVENT_PEER_ADDRESS_CHANGED ||
+               event->Type == QUIC_CONNECTION_EVENT_LOCAL_ADDRESS_CHANGED) {
         pthread_mutex_lock(&q->mutex);
-        signal_waiter(&q->datagram_signal);
+        ++q->path_revision;
+        signal_waiter(&q->path_signal);
         pthread_mutex_unlock(&q->mutex);
     } else if (event->Type == QUIC_CONNECTION_EVENT_DATAGRAM_SEND_STATE_CHANGED) {
         if (QUIC_DATAGRAM_SEND_STATE_IS_FINAL(event->DATAGRAM_SEND_STATE_CHANGED.State))
@@ -430,8 +559,27 @@ static QUIC_STATUS QUIC_API listener_event(HQUIC h, void* context, QUIC_LISTENER
     return QUIC_STATUS_SUCCESS;
 }
 
-QP_EXPORT qp_context* qp_create(const unsigned char* pfx, unsigned pfx_len,
-        const unsigned char* expected_hash, unsigned expected_len, int server) {
+QP_EXPORT int qp_binding(qp_context* q, unsigned char* output) {
+    if (!q || !output) return 0;
+    pthread_mutex_lock(&q->mutex);
+    int ok = q->connected && !q->stopped && !q->authorized && q->validated == q->connection;
+    if (ok) memcpy(output,q->binding,32);
+    pthread_mutex_unlock(&q->mutex);
+    return ok;
+}
+
+QP_EXPORT int qp_authorize(qp_context* q) {
+    if (!q) return 0;
+    pthread_mutex_lock(&q->mutex);
+    int ok = q->connected && !q->stopped && !q->authorized && q->validated == q->connection;
+    if (ok) { q->authorized = 1; OPENSSL_cleanse(q->binding,32); }
+    pthread_mutex_unlock(&q->mutex);
+    return ok;
+}
+
+QP_EXPORT qp_context* qp_create_v2(const unsigned char* pfx, unsigned pfx_len,
+        const unsigned char* expected_hash, unsigned expected_len, int server, int scope) {
+    if (qp_identity_abi()!=2 || (scope != 1 && scope != 2)) return NULL;
     if (!pfx || !pfx_len || !expected_hash || expected_len != sizeof(((qp_context*)0)->expected_hash)) return NULL;
     qp_context* q = calloc(1, sizeof(*q));
     if (!q) return NULL;
@@ -439,11 +587,12 @@ QP_EXPORT qp_context* qp_create(const unsigned char* pfx, unsigned pfx_len,
     pthread_cond_init(&q->condition, NULL);
     memcpy(q->expected_hash, expected_hash, expected_len);
     q->server = server;
+    q->scope = scope;
     if (QUIC_FAILED(MsQuicOpen2(&q->api))) goto fail;
     QUIC_REGISTRATION_CONFIG reg = { "quicpunch", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
     if (QUIC_FAILED(q->api->RegistrationOpen(&reg, &q->registration))) goto fail;
-    uint8_t a[] = "h3", b[] = "h3-29", c[] = "quic-punch";
-    QUIC_BUFFER alpn[] = { { 2, a }, { 5, b }, { 10, c } };
+    uint8_t a[] = "quicnet/2";
+    QUIC_BUFFER alpn[] = { { 9, a } };
     QUIC_SETTINGS settings = {0};
     // Match desktop before the handshake: changing the stored CC setting after
     // ConnectionStart does not replace MsQuic's active congestion controller.
@@ -455,7 +604,7 @@ QP_EXPORT qp_context* qp_create(const unsigned char* pfx, unsigned pfx_len,
     settings.StreamRecvWindowDefault = 4 * 1024 * 1024;
     settings.IsSet.StreamRecvBufferDefault = TRUE;
     settings.StreamRecvBufferDefault = 64 * 1024;
-    settings.IsSet.MigrationEnabled = TRUE; settings.MigrationEnabled = TRUE;
+    settings.IsSet.MigrationEnabled = TRUE; settings.MigrationEnabled = scope == 1;
     settings.IsSet.GreaseQuicBitEnabled = TRUE; settings.GreaseQuicBitEnabled = TRUE;
     settings.IsSet.SendBufferingEnabled = TRUE;
     settings.SendBufferingEnabled = TRUE;
@@ -474,17 +623,28 @@ QP_EXPORT qp_context* qp_create(const unsigned char* pfx, unsigned pfx_len,
     settings.IsSet.EcnEnabled = TRUE; settings.EcnEnabled = TRUE;
     settings.IsSet.KeepAliveIntervalMs = TRUE;
     settings.KeepAliveIntervalMs = 19000;
+    if (scope == 2) {
+        // Tor carries QUIC over a reliable circuit. A delayed burst can exceed
+        // MsQuic's 10s handshake and 16s loss detection deadlines. Keep both
+        // within the managed 45s bootstrap budget and let the control heartbeat
+        // detect a stalled established circuit first.
+        settings.IsSet.HandshakeIdleTimeoutMs = TRUE;
+        settings.HandshakeIdleTimeoutMs = 30000;
+        settings.IsSet.DisconnectTimeoutMs = TRUE;
+        settings.DisconnectTimeoutMs = 35000;
+    }
     // Same as desktop (QuicPunchConnection: IdleTimeout = 10 min). Without it MsQuic's
     // 30 s default wins the negotiation and sessions drop whenever keep-alives stall.
     settings.IsSet.IdleTimeoutMs = TRUE;
     settings.IdleTimeoutMs = 10 * 60 * 1000;
-    if (QUIC_FAILED(q->api->ConfigurationOpen(q->registration, alpn, 3, &settings, sizeof(settings), NULL, &q->configuration))) goto fail;
+    if (QUIC_FAILED(q->api->ConfigurationOpen(q->registration, alpn, 1, &settings, sizeof(settings), NULL, &q->configuration))) goto fail;
     QUIC_CERTIFICATE_PKCS12 pkcs12 = { pfx, pfx_len, NULL };
     QUIC_CREDENTIAL_CONFIG credential = {0};
     credential.Type = QUIC_CREDENTIAL_TYPE_CERTIFICATE_PKCS12;
     credential.CertificatePkcs12 = &pkcs12;
     credential.Flags = QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
         QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED |
+        QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES |
         (server ? QUIC_CREDENTIAL_FLAG_REQUIRE_CLIENT_AUTHENTICATION : QUIC_CREDENTIAL_FLAG_CLIENT);
     if (QUIC_FAILED(q->api->ConfigurationLoadCredential(q->configuration, &credential))) goto fail;
     return q;
@@ -494,30 +654,88 @@ fail:
     if (q->api) MsQuicClose(q->api);
     pthread_cond_destroy(&q->condition);
     pthread_mutex_destroy(&q->mutex);
+    OPENSSL_cleanse(q->binding,32);
     free(q);
     return NULL;
 }
 
 // Stable bridge ABI: QUIC_SETTINGS layout stays on the native side, compiled
 // against the pinned public header. Never inspect System.Net.Quic objects.
-QP_EXPORT int qp_configure(qp_context* q, const uint64_t* v, int count) {
-    if (!q || !v || count != 13 || q->connection || q->listener || v[12] > 1 ||
-        v[0] < 1248 || v[1] < v[0] || v[1] > 65527 || !v[2] || !v[3]) return 0;
+typedef struct qp_policy {
+    uint32_t Size, Version;
+    uint64_t Present;
+    uint32_t MinimumMtu,
+        MaximumMtu,
+        ConnFlowControlWindow,
+        StreamRecvWindowDefault,
+        KeepAliveIntervalMs,
+        MtuDiscoveryMissingProbeCount,
+        InitialWindowPackets,
+        PacingEnabled,
+        EcnEnabled,
+        HyStartEnabled,
+        CongestionControlAlgorithm,
+        MigrationEnabled,
+        DatagramReceiveEnabled,
+        SendBufferingEnabled,
+        GreaseQuicBitEnabled;
+    uint32_t Reserved;
+    uint64_t MtuDiscoverySearchCompleteTimeoutUs;
+} qp_policy;
+
+QP_EXPORT int qp_read_policy(qp_context* q, int active, qp_policy* v, unsigned bytes) {
+    if (!q || !v || bytes != sizeof(*v)) return 0;
+    HQUIC h = active ? q->connection : q->configuration;
     QUIC_SETTINGS s = {0};
-    s.IsSet.CongestionControlAlgorithm = TRUE; s.CongestionControlAlgorithm = (uint16_t)v[12];
-    s.IsSet.MinimumMtu = TRUE; s.MinimumMtu = (uint16_t)v[0];
-    s.IsSet.MaximumMtu = TRUE; s.MaximumMtu = (uint16_t)v[1];
-    s.IsSet.ConnFlowControlWindow = TRUE; s.ConnFlowControlWindow = (uint32_t)v[2];
-    s.IsSet.StreamRecvWindowDefault = TRUE; s.StreamRecvWindowDefault = (uint32_t)v[3];
-    s.IsSet.KeepAliveIntervalMs = TRUE; s.KeepAliveIntervalMs = (uint32_t)v[4];
-    s.IsSet.MtuDiscoverySearchCompleteTimeoutUs = TRUE; s.MtuDiscoverySearchCompleteTimeoutUs = v[5];
-    s.IsSet.MtuDiscoveryMissingProbeCount = TRUE; s.MtuDiscoveryMissingProbeCount = (uint8_t)v[6];
-    s.IsSet.InitialWindowPackets = TRUE; s.InitialWindowPackets = (uint32_t)v[7];
-    // Application authentication is replay-sensitive. Do not enable 0-RTT.
-    if (v[8]) return 0;
-    s.IsSet.PacingEnabled = TRUE; s.PacingEnabled = v[9] != 0;
-    s.IsSet.EcnEnabled = TRUE; s.EcnEnabled = v[10] != 0;
-    s.IsSet.HyStartEnabled = TRUE; s.HyStartEnabled = v[11] != 0;
+    uint32_t n = sizeof(s);
+    if (!h || QUIC_FAILED(q->api->GetParam(h, active ? QUIC_PARAM_CONN_SETTINGS : QUIC_PARAM_CONFIGURATION_SETTINGS, &n, &s))) return 0;
+    v->Size = sizeof(*v); v->Version = 2; v->Present = 0xffff;
+    v->MinimumMtu = s.MinimumMtu;
+    v->MaximumMtu = s.MaximumMtu;
+    v->ConnFlowControlWindow = s.ConnFlowControlWindow;
+    v->StreamRecvWindowDefault = s.StreamRecvWindowDefault;
+    v->KeepAliveIntervalMs = s.KeepAliveIntervalMs;
+    v->MtuDiscoveryMissingProbeCount = s.MtuDiscoveryMissingProbeCount;
+    v->InitialWindowPackets = s.InitialWindowPackets;
+    v->PacingEnabled = s.PacingEnabled;
+    v->EcnEnabled = s.EcnEnabled;
+    v->HyStartEnabled = s.HyStartEnabled;
+    v->CongestionControlAlgorithm = s.CongestionControlAlgorithm;
+    v->MigrationEnabled = s.MigrationEnabled;
+    v->DatagramReceiveEnabled = s.DatagramReceiveEnabled;
+    v->SendBufferingEnabled = s.SendBufferingEnabled;
+    v->GreaseQuicBitEnabled = s.GreaseQuicBitEnabled;
+    v->MtuDiscoverySearchCompleteTimeoutUs = s.MtuDiscoverySearchCompleteTimeoutUs;
+    return 1;
+}
+
+QP_EXPORT int qp_configure_v2(qp_context* q, const qp_policy* v) {
+    if (!q || !v || v->Size != sizeof(*v) || v->Version != 2 || v->Present != 0xffff || v->Reserved ||
+        q->connection || q->listener || v->CongestionControlAlgorithm > 1 ||
+        (v->HyStartEnabled && v->CongestionControlAlgorithm != 0) || (q->scope == 2 && v->MigrationEnabled) ||
+        v->MinimumMtu < 1248 || v->MaximumMtu < v->MinimumMtu || v->MaximumMtu > 65527 ||
+        !v->ConnFlowControlWindow || v->StreamRecvWindowDefault < 65536 ||
+        (v->StreamRecvWindowDefault & (v->StreamRecvWindowDefault-1)) || !v->InitialWindowPackets ||
+        !v->MtuDiscoveryMissingProbeCount || v->MtuDiscoveryMissingProbeCount > 255 || !v->MtuDiscoverySearchCompleteTimeoutUs ||
+        (v->HyStartEnabled | v->MigrationEnabled | v->GreaseQuicBitEnabled | v->DatagramReceiveEnabled |
+         v->SendBufferingEnabled | v->PacingEnabled | v->EcnEnabled) > 1) return 0;
+    QUIC_SETTINGS s = {0};
+    s.IsSet.MinimumMtu = TRUE; s.MinimumMtu = (uint16_t)v->MinimumMtu;
+    s.IsSet.MaximumMtu = TRUE; s.MaximumMtu = (uint16_t)v->MaximumMtu;
+    s.IsSet.ConnFlowControlWindow = TRUE; s.ConnFlowControlWindow = v->ConnFlowControlWindow;
+    s.IsSet.StreamRecvWindowDefault = TRUE; s.StreamRecvWindowDefault = v->StreamRecvWindowDefault;
+    s.IsSet.KeepAliveIntervalMs = TRUE; s.KeepAliveIntervalMs = v->KeepAliveIntervalMs;
+    s.IsSet.MtuDiscoveryMissingProbeCount = TRUE; s.MtuDiscoveryMissingProbeCount = (uint8_t)v->MtuDiscoveryMissingProbeCount;
+    s.IsSet.InitialWindowPackets = TRUE; s.InitialWindowPackets = v->InitialWindowPackets;
+    s.IsSet.PacingEnabled = TRUE; s.PacingEnabled = v->PacingEnabled != 0;
+    s.IsSet.EcnEnabled = TRUE; s.EcnEnabled = v->EcnEnabled != 0;
+    s.IsSet.HyStartEnabled = TRUE; s.HyStartEnabled = v->HyStartEnabled != 0;
+    s.IsSet.CongestionControlAlgorithm = TRUE; s.CongestionControlAlgorithm = (uint16_t)v->CongestionControlAlgorithm;
+    s.IsSet.MigrationEnabled = TRUE; s.MigrationEnabled = v->MigrationEnabled != 0;
+    s.IsSet.DatagramReceiveEnabled = TRUE; s.DatagramReceiveEnabled = v->DatagramReceiveEnabled != 0;
+    s.IsSet.SendBufferingEnabled = TRUE; s.SendBufferingEnabled = v->SendBufferingEnabled != 0;
+    s.IsSet.GreaseQuicBitEnabled = TRUE; s.GreaseQuicBitEnabled = v->GreaseQuicBitEnabled != 0;
+    s.IsSet.MtuDiscoverySearchCompleteTimeoutUs = TRUE; s.MtuDiscoverySearchCompleteTimeoutUs = v->MtuDiscoverySearchCompleteTimeoutUs;
     return QUIC_SUCCEEDED(q->api->SetParam(q->configuration, QUIC_PARAM_CONFIGURATION_SETTINGS, sizeof(s), &s));
 }
 
@@ -525,6 +743,7 @@ QP_EXPORT int qp_get_param(qp_context* q, uint32_t param, uint32_t* length, void
     return q && q->connection && QUIC_SUCCEEDED(q->api->GetParam(q->connection, param, length, value));
 }
 QP_EXPORT int qp_set_param(qp_context* q, uint32_t param, uint32_t length, const void* value) {
+    if (param != QUIC_PARAM_CONN_SEND_DSCP && param != QUIC_PARAM_CONN_STREAM_SCHEDULING_SCHEME) return 0;
     return q && q->connection && QUIC_SUCCEEDED(q->api->SetParam(q->connection, param, length, value));
 }
 QP_EXPORT int qp_global_get_param(uint32_t param, uint32_t* length, void* value) {
@@ -554,13 +773,18 @@ QP_EXPORT int qp_tune(qp_context* q, int option, uint64_t a, uint64_t b, uint64_
 QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
     if (!q) return -1;
     if (!q->listener && QUIC_FAILED(q->api->ListenerOpen(q->registration, listener_event, q, &q->listener))) return -2;
-    uint8_t a[] = "h3", b[] = "h3-29", c[] = "quic-punch";
-    QUIC_BUFFER alpn[] = { { 2, a }, { 5, b }, { 10, c } };
+    uint8_t a[] = "quicnet/2";
+    QUIC_BUFFER alpn[] = { { 9, a } };
     QUIC_ADDR addr = {0};
     // MsQuic listener matching uses AF_UNSPEC for both families. AF_INET6
     // alone opens a dual UDP binding but rejects IPv4 clients with ALPN failure.
     addr.Ipv6.sin6_family = AF_UNSPEC; addr.Ipv6.sin6_port = htons(port);
-    QUIC_STATUS status = q->api->ListenerStart(q->listener, alpn, 3, &addr);
+    if (q->scope == 2) {
+        addr.Ipv4.sin_family = AF_INET;
+        addr.Ipv4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.Ipv4.sin_port = htons(port);
+    }
+    QUIC_STATUS status = q->api->ListenerStart(q->listener, alpn, 1, &addr);
     if (QUIC_FAILED(status)) {
         q->api->ListenerClose(q->listener);
         q->listener = NULL;
@@ -576,10 +800,14 @@ static int qp_connect_address(qp_context* q, const QUIC_ADDR* remote, unsigned s
     if (QUIC_FAILED(status)) { q->connection = NULL; return (int)status; }
     status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_REMOTE_ADDRESS, sizeof(*remote), remote);
     if (QUIC_FAILED(status)) return (int)status;
-    if (local_port) {
+    if (local_port || q->scope == 2) {
         QUIC_ADDR local = {0};
         if (family == AF_INET) { local.Ipv4.sin_family = AF_INET; local.Ipv4.sin_port = htons(local_port); }
         else { local.Ipv6.sin6_family = AF_INET6; local.Ipv6.sin6_port = htons(local_port); }
+        if (q->scope == 2) {
+            if (family != AF_INET || remote->Ipv4.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return -1;
+            local.Ipv4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        }
         status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_LOCAL_ADDRESS, sizeof(local), &local);
         if (QUIC_FAILED(status)) return (int)status;
     }
@@ -694,7 +922,8 @@ QP_EXPORT int qp_stream_read(qp_stream* s, unsigned char* data, int capacity, in
     struct timespec deadline = deadline_ms(timeout_ms);
     while (timeout_ms > 0 && !s->head && !s->eof && !s->stopped && pthread_cond_timedwait(&s->condition, &s->mutex, &deadline) != ETIMEDOUT) {}
     int result = (!s->head && !s->eof && !s->stopped) ? -3 : 0;
-    if (s->head) {
+    if (s->read_error) result=-2;
+    else if (s->head) {
         qp_chunk* c = s->head;
         result = (int)((c->size - c->offset) < (size_t)capacity ? c->size - c->offset : (size_t)capacity);
         memcpy(data, c->data + c->offset, result);
@@ -703,7 +932,7 @@ QP_EXPORT int qp_stream_read(qp_stream* s, unsigned char* data, int capacity, in
         if (c->offset == c->size) {
             s->head = c->next;
             if (!s->head) s->tail = NULL;
-            free(c);
+            recycle_chunk(s,c);
         }
     }
     int resume_receive = s->receive_paused && s->buffered_bytes < 2 * 1024 * 1024;
@@ -718,27 +947,41 @@ QP_EXPORT int qp_stream_write(qp_stream* s, const unsigned char* data, int lengt
     if (!s->can_write) return -2;
     pthread_mutex_lock(&s->mutex);
     if (s->stopped || s->writes_closed) { pthread_mutex_unlock(&s->mutex); return -2; }
-    if (s->pending_send_bytes >= 4 * 1024 * 1024) { pthread_mutex_unlock(&s->mutex); return -3; }
+    if (length>4*QP_MIB) { pthread_mutex_unlock(&s->mutex); return -4; }
+    if (s->send_blocked || s->pending_send_bytes + length > 4*QP_MIB) {
+        s->send_blocked=1;
+        POOL_LOCK(); ++pool_waits; POOL_UNLOCK();
+        pthread_mutex_unlock(&s->mutex); return -3;
+    }
+    if (!reserve_payload(s,length)) { pthread_mutex_unlock(&s->mutex); return -4; }
     s->pending_send_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     qp_send* send = malloc(sizeof(qp_send) + length);
     if (!send) {
         pthread_mutex_lock(&s->mutex);
         s->pending_send_bytes -= length;
+        release_payload(s,length);
+        s->send_blocked=0;
+        signal_waiter(&s->write_signal);
         pthread_mutex_unlock(&s->mutex);
         return -4;
     }
     send->buffer.Buffer = send->data;
     send->buffer.Length = length;
     memcpy(send->data, data, length);
+    POOL_LOCK(); pool_copied+=length; POOL_UNLOCK();
     QUIC_STATUS status = s->owner->api->StreamSend(s->handle, &send->buffer, 1, QUIC_SEND_FLAG_NONE, send);
     QLOG("stream send status 0x%x length %d", status, length);
     if (QUIC_FAILED(status)) {
         pthread_mutex_lock(&s->mutex);
         s->pending_send_bytes -= length;
+        release_payload(s,length);
+        s->send_blocked=0;
+        signal_waiter(&s->write_signal);
         pthread_mutex_unlock(&s->mutex);
+        OPENSSL_cleanse(send->data,length);
         free(send);
-        return (int)status;
+        return -4;
     }
     return length;
 }
@@ -764,6 +1007,7 @@ QP_EXPORT void qp_stream_abort(qp_stream* s, uint64_t error) {
     if (!s) return;
     pthread_mutex_lock(&s->mutex);
     s->stopped = 1;
+    signal_waiter(&s->write_signal);
     signal_waiter(&s->read_signal);
     pthread_cond_broadcast(&s->condition);
     pthread_mutex_unlock(&s->mutex);
@@ -808,7 +1052,7 @@ QP_EXPORT void qp_stream_close(qp_stream* s) {
     }
     s->owner->api->StreamClose(s->handle);
     qp_chunk* c = s->head;
-    while (c) { qp_chunk* next = c->next; free(c); c = next; }
+    while (c) { qp_chunk* next = c->next; recycle_chunk(s,c); c = next; }
     pthread_cond_destroy(&s->condition);
     pthread_mutex_destroy(&s->mutex);
     free(s);
@@ -879,9 +1123,66 @@ QP_EXPORT int qp_datagram_state(qp_context* q) {
     return state;
 }
 
+QP_EXPORT void qp_set_path_signal(qp_context* q, qp_notify notify, void* state) {
+    pthread_mutex_lock(&q->mutex);
+    q->path_signal=(qp_signal){notify,state};
+    pthread_mutex_unlock(&q->mutex);
+}
+QP_EXPORT uint64_t qp_path_revision(qp_context* q) {
+    pthread_mutex_lock(&q->mutex);
+    uint64_t value=q->path_revision;
+    pthread_mutex_unlock(&q->mutex);
+    return value;
+}
+#define QP_PARAM_CONN_FORCE_CID_UPDATE 0x85000001 // msquicp.h, no payload.
+QP_EXPORT int qp_migrate(qp_context* q, uint64_t generation, const uint8_t* bytes, unsigned n) {
+    if (!q || !generation || !bytes || (n!=4 && n!=16)) return 0;
+    pthread_mutex_lock(&q->mutex);
+    HQUIC h=q->connection;
+    int allowed=h && q->connected && q->authorized && !q->stopped && !q->server &&
+        q->scope==1 && q->migration_generation<generation;
+    if (allowed) q->migration_generation=generation;
+    pthread_mutex_unlock(&q->mutex);
+    if (!allowed) return 0;
+    QUIC_ADDR remote={0}, local={0};
+    uint32_t length=sizeof(remote);
+    if (QUIC_FAILED(q->api->GetParam(h,QUIC_PARAM_CONN_REMOTE_ADDRESS,&length,&remote))) return 0;
+    if (n==4 && QuicAddrGetFamily(&remote)==AF_INET && bytes[0] && bytes[0]!=127 && bytes[0]<224) {
+        local.Ipv4.sin_family=AF_INET;
+        memcpy(&local.Ipv4.sin_addr,bytes,4);
+    } else if (n==16 && QuicAddrGetFamily(&remote)==AF_INET6 && bytes[0]!=0xff &&
+               (bytes[0]!=0xfe || (bytes[1]&0xc0)!=0x80) && memcmp(bytes,&local.Ipv6.sin6_addr,15)!=0) {
+        local.Ipv6.sin6_family=AF_INET6;
+        memcpy(&local.Ipv6.sin6_addr,bytes,16);
+    } else return 0;
+    // RFC 9000 9.5: a connection ID must not be used from two local addresses.
+    // The provider keeps the current one when it changes binding, so retire it
+    // first. Without a spare ID the caller reconnects instead.
+    QUIC_STATUS status=q->api->SetParam(h,QP_PARAM_CONN_FORCE_CID_UPDATE,0,NULL);
+    if (QUIC_FAILED(status)) return -3;
+    // The pinned provider enforces handshake confirmation, peer transport
+    // parameters and nonzero CIDs immediately before replacing its binding.
+    status=q->api->SetParam(h,QUIC_PARAM_CONN_LOCAL_ADDRESS,sizeof(local),&local);
+    if (QUIC_FAILED(status)) return status==QUIC_STATUS_INVALID_STATE ? -1 : -2;
+    pthread_mutex_lock(&q->mutex);
+    ++q->path_revision;
+    signal_waiter(&q->path_signal);
+    pthread_mutex_unlock(&q->mutex);
+    return 1;
+}
+
 QP_EXPORT int qp_get_endpoint(qp_context* q, int remote, unsigned char address[16],
         unsigned short* port, uint32_t* scope) {
-    if (!q || !q->connection || !address || !port || !scope) return 0;
+    if (!q || !address || !port || !scope) return 0;
+    if (q->scope == 2 && !remote && q->listener) {
+        QUIC_ADDR actual = {0};
+        uint32_t size = sizeof(actual);
+        if (QUIC_FAILED(q->api->GetParam(q->listener,QUIC_PARAM_LISTENER_LOCAL_ADDRESS,&size,&actual))) return 0;
+        *port = QuicAddrGetPort(&actual); *scope = 0;
+        address[0]=127; address[1]=0; address[2]=0; address[3]=1;
+        return 4;
+    }
+    if (!q->connection) return 0;
     QUIC_ADDR addr = {0};
     uint32_t length = sizeof(addr);
     QUIC_STATUS status = q->api->GetParam(q->connection,
@@ -980,6 +1281,25 @@ QP_EXPORT uint32_t qp_get_tls_group(qp_context* q) {
     return group;
 }
 
+// Managed disposal still owns the context and all open streams. Retire
+// the connection before aborting streams, so the peer sees transport loss
+// rather than an application RESET_STREAM on a still-healthy connection.
+QP_EXPORT void qp_begin_close(qp_context* q, uint64_t error) {
+    if (!q) return;
+    pthread_mutex_lock(&q->mutex);
+    HQUIC connection = q->connection;
+    q->stopped = 1;
+    q->authorized = 0;
+    signal_waiter(&q->connection_signal);
+    signal_waiter(&q->datagram_signal);
+    signal_waiter(&q->path_signal);
+    pthread_cond_broadcast(&q->condition);
+    pthread_mutex_unlock(&q->mutex);
+    if (connection)
+        q->api->ConnectionShutdown(connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE,
+            error <= QUIC_UINT62_MAX ? error : 0);
+}
+
 QP_EXPORT void qp_close(qp_context* q) {
     if (!q) return;
     pthread_mutex_lock(&q->mutex);
@@ -1011,5 +1331,6 @@ QP_EXPORT void qp_close(qp_context* q) {
     free(q->peer_cert);
     pthread_cond_destroy(&q->condition);
     pthread_mutex_destroy(&q->mutex);
+    OPENSSL_cleanse(q->binding,32);
     free(q);
 }

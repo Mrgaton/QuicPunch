@@ -20,7 +20,7 @@ checkout() {
 
 checkout portable-ffmpeg https://github.com/FFmpeg/FFmpeg.git "$ffmpeg"
 checkout portable-x264 https://github.com/mirror/x264.git "$x264"
-build="$cache/linux-ffmpeg-$ffmpeg-$x264"
+build="$cache/linux-ffmpeg-static-$ffmpeg-$x264"
 prefix="$build/install"
 mkdir -p "$build/x264" "$build/ffmpeg"
 cd "$build/x264"
@@ -38,10 +38,13 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PAT
     --enable-avdevice --enable-indev=xcbgrab,lavfi --enable-decoder=rawvideo,wrapped_avframe \
     --enable-demuxer=rawvideo,yuv4mpegpipe --enable-encoder=libx264,mjpeg,wrapped_avframe \
     --enable-muxer=matroska,ivf,image2pipe,null --enable-protocol=pipe \
-    --enable-filter=testsrc2,scale,format,fps,setsar,trim
+    --enable-filter=testsrc2,scale,format,fps,setsar,trim \
+    --pkg-config-flags=--static --extra-ldexeflags=-static
 make -j"$jobs" ffmpeg
 install -m 0755 ffmpeg "$destination/QuicNet-ffmpeg-linux-x64.bin"
 ffmpeg_bin="$destination/QuicNet-ffmpeg-linux-x64.bin"
+# The bundled program must run on a system without FFmpeg, XCB or a matching glibc.
+if readelf -d "$ffmpeg_bin" | grep -q NEEDED; then echo "FFmpeg no debe depender de bibliotecas del sistema." >&2; exit 1; fi
 "$ffmpeg_bin" -hide_banner -devices | awk '$2 == "x11grab" { enabled = 1 } END { exit !enabled }'
 "$ffmpeg_bin" -v error -nostdin -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 2 \
     -an -c:v libx264 -pix_fmt yuv420p -profile:v high -preset ultrafast -tune zerolatency \
@@ -63,7 +66,8 @@ Corresponding sources for the standalone QuicNet-ffmpeg-linux-x64.bin program.
 FFmpeg with libx264 is distributed under GNU GPL version 2 or later.
 The two upstream archives and build-linux-ffmpeg.sh contain the exact source
 revisions, configuration and commands used for this separately executed binary.
-Build on Linux x86_64 with GCC, GNU make, nasm, pkg-config, and XCB,
-XCB SHM and XCB XFixes development headers.
+The program is statically linked. Build on Linux x86_64 with GCC, GNU make,
+nasm, pkg-config, and the glibc, XCB, XCB SHM, XCB XFixes, Xau and Xdmcp
+development packages, which include their static libraries.
 EOF
 tar -czf "$destination/ffmpeg-linux-source.tar.gz" -C "$sources" .

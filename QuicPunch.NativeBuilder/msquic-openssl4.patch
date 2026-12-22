@@ -1,0 +1,52 @@
+--- a/src/platform/selfsign_openssl.c
++++ b/src/platform/selfsign_openssl.c
+@@ -108,7 +108,7 @@
+     EVP_PKEY_CTX *EcKeyCtx = NULL;
+     X509 *Cert = NULL;
+     X509_NAME *Name = NULL;
+-    X509_NAME *IssuerName = NULL;
++    const X509_NAME *IssuerName = NULL;
+ 
+     // Generate private key (RSA)
+     PKey = EVP_PKEY_new();
+@@ -179,7 +179,11 @@
+ 
+     X509_set_pubkey(Cert, PKey);
+ 
+-    Name = X509_get_subject_name(Cert);
++    Name = X509_NAME_new();
++    if (Name == NULL) {
++        Status = QUIC_STATUS_OUT_OF_MEMORY;
++        goto Exit;
++    }
+ 
+     Ret =
+         X509_NAME_add_entry_by_txt(
+@@ -235,6 +239,11 @@
+         goto Exit;
+     }
+ 
++    if (X509_set_subject_name(Cert, Name) != 1) {
++        Status = QUIC_STATUS_TLS_ERROR;
++        goto Exit;
++    }
++
+     // Issue certificate from CA cert, or create self-signed cert
+     if (CaX509 != NULL) {
+         IssuerName = X509_get_subject_name(CaX509);
+@@ -300,6 +309,7 @@
+         goto Exit;
+     }
+ 
++    X509_NAME_free(Name);
+     *OutCert = Cert;
+     *PrivKey = PKey;
+ 
+@@ -311,6 +321,7 @@
+     return Status;
+ 
+ Exit:
++    X509_NAME_free(Name);
+     if (PKey != NULL) {
+         EVP_PKEY_free(PKey);
+         PKey= NULL;

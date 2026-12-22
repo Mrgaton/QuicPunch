@@ -1,0 +1,16 @@
+diff --git a/src/core/connection.c b/src/core/connection.c
+--- a/src/core/connection.c
++++ b/src/core/connection.c
+@@ -6488,7 +6488,11 @@
+         if (Connection->State.Started &&
+-            !Connection->State.HandshakeConfirmed) {
++            (!Connection->State.HandshakeConfirmed ||
++             (Connection->PeerTransportParams.Flags & QUIC_TP_FLAG_DISABLE_ACTIVE_MIGRATION) ||
++             !QuicPathGetActive(&Connection->Paths)->DestCid ||
++             QuicPathGetActive(&Connection->Paths)->DestCid->CID.Length == 0 ||
++             !Connection->Settings.MigrationEnabled)) {
+             Status = QUIC_STATUS_INVALID_STATE;
+             break;
+         }
+ 
+         const QUIC_ADDR* LocalAddress = (const QUIC_ADDR*)Buffer;

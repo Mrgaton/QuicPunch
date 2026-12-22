@@ -16,6 +16,8 @@ internal static partial class NativeBuilder
         try
         {
             bool prepareSource = args is ["--prepare-source"];
+            bool compileOnly = args is ["--compile-only", ..];
+            if (compileOnly) args = args[1..];
             if (args is ["--record-android", var androidRid, var ndk])
             {
                 NativeBuildProvenance.RecordAndroid(FindRepositoryRoot(), androidRid, ndk);
@@ -29,12 +31,14 @@ internal static partial class NativeBuilder
             string rid = ParseRid(prepareSource ? [] : args);
             string repositoryRoot = FindRepositoryRoot();
             BuildLock buildLock = await ReadLockAsync();
+            if (buildLock.TlsGroups != "X25519MLKEM768")
+                throw new InvalidDataException("A classical TLS group is not allowed in QuicNet v2.");
             // OpenSSL's Windows Perl generator still creates paths that can exceed MAX_PATH.
             // Keep the source/build cache name intentionally short on Windows.
             string artifactsRoot = OperatingSystem.IsWindows()
                 ? @"C:\qp_nb"
                 : Environment.GetEnvironmentVariable("QUICNET_NATIVE_BUILD_CACHE") ?? Path.Combine(repositoryRoot, ".artifacts", "native-builder");
-            string sourceDirectory = Path.Combine(artifactsRoot, $"m{buildLock.MsQuicCommit[..8]}-{buildLock.OpenSslCommit[..8]}");
+            string sourceDirectory = Path.Combine(artifactsRoot, $"m{buildLock.MsQuicCommit[..8]}-{buildLock.OpenSslCommit[..8]}-cms");
 
             ValidateHost(rid);
             Toolchain tools = DiscoverToolchain(rid);
@@ -48,6 +52,22 @@ internal static partial class NativeBuilder
             ApplyPqcPatch(tools, sourceDirectory, repositoryRoot);
             ApplyCallbackQueryPatch(tools, sourceDirectory, repositoryRoot);
             ApplyAckFrequencyPatch(tools, sourceDirectory, repositoryRoot);
+            string x509Patch = Path.Combine(repositoryRoot,"QuicPunch.NativeBuilder","msquic-openssl4.patch");
+            if (!File.ReadAllText(Path.Combine(sourceDirectory,"src","platform","selfsign_openssl.c")).Contains(
+                "const X509_NAME *IssuerName = NULL;",StringComparison.Ordinal))
+                Run(tools.Git,["-C",sourceDirectory,"apply",x509Patch],null,tools.Path);
+            string cmsPatch = Path.Combine(repositoryRoot, "QuicPunch.NativeBuilder", "msquic-cms.patch");
+            if (File.ReadAllText(Path.Combine(sourceDirectory, "submodules", "CMakeLists.txt"))
+                    .Contains("no-comp no-cms no-ct", StringComparison.Ordinal))
+                Run(tools.Git, ["-C", sourceDirectory, "apply", cmsPatch], null, tools.Path);
+            string bbrPatch = Path.Combine(repositoryRoot, "QuicPunch.NativeBuilder", "msquic-bbr-implicit.patch");
+            if (!File.ReadAllText(Path.Combine(sourceDirectory, "src", "core", "bbr.c"))
+                    .Contains("They no longer count against the send window.", StringComparison.Ordinal))
+                Run(tools.Git, ["-C", sourceDirectory, "apply", bbrPatch], null, tools.Path);
+            string guard = Path.Combine(repositoryRoot,"QuicPunch.NativeBuilder","msquic-migration-guard.patch");
+            if (!File.ReadAllText(Path.Combine(sourceDirectory,"src","core","connection.c")).Contains(
+                "QuicPathGetActive(&Connection->Paths)->DestCid->CID.Length == 0 ||",StringComparison.Ordinal))
+                Run(tools.Git,["-C",sourceDirectory,"apply",guard],null,tools.Path);
             VerifyPinnedOpenSsl(sourceDirectory, buildLock.OpenSslVersion);
             if (prepareSource)
             {
@@ -55,12 +75,21 @@ internal static partial class NativeBuilder
                 return 0;
             }
             BuildMsQuic(tools, sourceDirectory, rid);
-            BuildOpenSslCli(tools, sourceDirectory, rid);
+            if (!compileOnly) BuildOpenSslCli(tools, sourceDirectory, rid);
 
             string builtLibrary = FindBuiltLibrary(sourceDirectory, rid);
-            VerifyNativeDependencies(tools, builtLibrary, rid);
-            VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups);
+            if (!compileOnly)
+            {
+                VerifyNativeDependencies(tools, builtLibrary, rid);
+                VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups);
+            }
             string bridge = BuildTransportBridge(tools, repositoryRoot, sourceDirectory, rid);
+            if (compileOnly)
+            {
+                // Never install unverified artifacts or write a provenance stamp.
+                Console.WriteLine($"Staged native build in {Path.GetDirectoryName(bridge)}");
+                return 0;
+            }
             string destinationDirectory = Path.Combine(repositoryRoot, "QuicPunch", "runtimes", rid, "native");
             Directory.CreateDirectory(destinationDirectory);
             string destination = CopyIfChanged(builtLibrary, destinationDirectory, out string hash);
@@ -213,7 +242,8 @@ internal static partial class NativeBuilder
     {
         string tlsSource = Path.Combine(sourceDirectory, "src", "platform", "tls_openssl.c");
         string source = File.ReadAllText(tlsSource);
-        if (source.Contains("X25519MLKEM768:X25519", StringComparison.Ordinal) &&
+        if (source.Contains("SSL_set1_groups_list(TlsContext->Ssl, \"X25519MLKEM768\")", StringComparison.Ordinal) &&
+            source.Contains("SSL_set1_sigalgs_list(TlsContext->Ssl, \"mldsa65\")", StringComparison.Ordinal) &&
             source.Contains("SSL_get0_group_name", StringComparison.Ordinal))
             return;
 
@@ -359,9 +389,11 @@ internal static partial class NativeBuilder
         string version = Run(executable, ["version", "-a"], null, tools.Path, captureOutput: true);
         string kems = Run(executable, ["list", "-kem-algorithms"], null, tools.Path, captureOutput: true);
         string groups = Run(executable, ["list", "-tls1_3", "-tls-groups"], null, tools.Path, captureOutput: true);
-        if (!kems.Contains("ML-KEM-768", StringComparison.OrdinalIgnoreCase) ||
-            !groups.Contains(expectedGroups.Split(':')[0], StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("The built OpenSSL does not expose ML-KEM-768 and X25519MLKEM768.");
+        string signatures = Run(executable, ["list", "-signature-algorithms"], null, tools.Path, captureOutput: true);
+        if (!signatures.Contains("ML-DSA-65", StringComparison.OrdinalIgnoreCase) ||
+            !kems.Contains("ML-KEM-768", StringComparison.OrdinalIgnoreCase) ||
+            !groups.Contains(expectedGroups, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The built OpenSSL does not expose ML-DSA-65, ML-KEM-768 and X25519MLKEM768.");
 
         Console.WriteLine(version.Trim());
         Console.WriteLine($"Verified ML-KEM-768 and TLS groups {expectedGroups}.");

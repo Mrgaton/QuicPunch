@@ -1,0 +1,28 @@
+--- a/src/core/bbr.c
++++ b/src/core/bbr.c
+@@ -780,6 +780,13 @@
+     BOOLEAN PreviousCanSendState = BbrCongestionControlCanSend(Cc);
+     QUIC_CONNECTION* Connection = QuicCongestionControlGetConnection(Cc);
+ 
++    // QuicLossDetectionDiscardPackets retires outstanding handshake
++    // packets too. They no longer count against the send window.
++    uint32_t PrevInflightBytes = Bbr->BytesInFlight;
++
++    CXPLAT_DBG_ASSERT(Bbr->BytesInFlight >= AckEvent->NumRetransmittableBytes);
++    Bbr->BytesInFlight -= AckEvent->NumRetransmittableBytes;
++
+     if (AckEvent->IsImplicit) {
+         BbrCongestionControlUpdateCongestionWindow(
+             Cc, AckEvent->NumTotalAckedRetransmittableBytes, AckEvent->NumRetransmittableBytes);
+@@ -789,11 +796,6 @@
+         }
+         return BbrCongestionControlUpdateBlockedState(Cc, PreviousCanSendState);
+     }
+-
+-    uint32_t PrevInflightBytes = Bbr->BytesInFlight;
+-
+-    CXPLAT_DBG_ASSERT(Bbr->BytesInFlight >= AckEvent->NumRetransmittableBytes);
+-    Bbr->BytesInFlight -= AckEvent->NumRetransmittableBytes;
+ 
+     if (AckEvent->MinRttValid) {
+         Bbr->RttSampleExpired = Bbr->MinRttTimestampValid ?

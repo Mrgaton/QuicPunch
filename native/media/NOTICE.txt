@@ -12,6 +12,13 @@ included in the pinned source archive.
 The native C++ bridge is linked with GCC/libstdc++ or Android libc++; their
 runtime redistribution notices are included in licenses/.
 
+Linux also embeds a separate, statically linked ffmpeg program (same FFmpeg
+commit, with libx264) used for screen capture. It is covered by the GNU GPL,
+version 2 or later. Its complete sources and build script are published beside
+each release as ffmpeg-linux-source.tar.gz. Set QUICNET_FFMPEG_PATH to use your
+own build instead. The Wayland helper is compiled with PipeWire 1.0.5 headers,
+Copyright Wim Taymans and PipeWire authors, under the MIT license.
+
 Complete upstream sources, the deterministic local FFmpeg patch, bridge source,
 build scripts and license texts are provided beside each release as
 native-media-source.tar.gz. This archive can be regenerated using
