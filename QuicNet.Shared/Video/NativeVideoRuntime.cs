@@ -65,7 +65,8 @@ internal static unsafe class NativeMedia
 
     private static nint ResolveLinuxMedia()
     {
-        if (Environment.GetEnvironmentVariable("QUICNET_MEDIA_LIBRARY_DIRECTORY") is { Length: > 0 } mediaOverride)
+        if (!Environment.IsPrivilegedProcess &&
+            Environment.GetEnvironmentVariable("QUICNET_MEDIA_LIBRARY_DIRECTORY") is { Length: > 0 } mediaOverride)
             return LoadLinuxMedia(Path.GetFullPath(mediaOverride));
         string? directory = Path.GetDirectoryName(QuicPunch.Helpers.MsQuicNativeLoader.LoadedPath);
         if (!string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory, "libnettt_media.so")))

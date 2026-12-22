@@ -98,21 +98,24 @@ internal static class FfmpegInstallation
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in new[] { "install", "--id", WindowsPackage, "--exact", "--source", "winget",
-            "--scope", "user", "--disable-interactivity", "--no-upgrade" }) start.ArgumentList.Add(arg);
+            "--scope", QuicPunch.Helpers.ElevatedProcess.Restricted ? "machine" : "user", "--disable-interactivity", "--no-upgrade" }) start.ArgumentList.Add(arg);
         return start;
     }
 
     internal static string ResolveExecutable()
     {
         if (_cached is { installed: true, executable: { } executable } && File.Exists(executable)) return executable;
-        return ChosenCandidates().FirstOrDefault(File.Exists) ?? LinuxFfmpegPackage.Bundled ?? Candidates().FirstOrDefault() ?? "ffmpeg";
+        return ChosenCandidates().FirstOrDefault(File.Exists) ?? LinuxFfmpegPackage.Bundled ?? Candidates().FirstOrDefault() ??
+            // Por nombre, Windows lo buscaría en PATH, que incluye carpetas del usuario.
+            (QuicPunch.Helpers.ElevatedProcess.Restricted ? Path.Combine(QuicPunch.Helpers.ElevatedProcess.ExtractionDirectory, "ffmpeg.exe") : "ffmpeg");
     }
 
     /// <summary>Programs the user chose or installed from QuicNet. They are never second-guessed.</summary>
     private static List<string> ChosenCandidates()
     {
         var candidates = new List<string>();
-        if (Environment.GetEnvironmentVariable("QUICNET_FFMPEG_PATH") is { Length: > 0 } configured) candidates.Add(configured);
+        if (!QuicPunch.Helpers.ElevatedProcess.Restricted &&
+            Environment.GetEnvironmentVariable("QUICNET_FFMPEG_PATH") is { Length: > 0 } configured) candidates.Add(configured);
         if (LinuxFfmpegPackage.IsSupported)
         {
             if (LinuxFfmpegPackage.ReadSelection() is { } selection && Path.IsPathFullyQualified(selection)) candidates.Add(selection);
@@ -180,6 +183,8 @@ internal static class FfmpegInstallation
         if (LinuxFfmpegPackage.IsSupported && Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home)
             candidates.Add(Path.Combine(home, ".local", "bin", name));
         if (LinuxFfmpegPackage.Bundled is { } bundled) candidates.Add(bundled);
+        if (QuicPunch.Helpers.ElevatedProcess.Restricted)
+            candidates.RemoveAll(candidate => !QuicPunch.Helpers.ElevatedProcess.IsProtected(candidate));
         return candidates.Where(File.Exists).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
     }
 

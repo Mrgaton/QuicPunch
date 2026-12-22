@@ -147,6 +147,13 @@ internal static partial class ElevatedStartup
         // When the original is gone the uninstaller itself runs from this directory.
         if (!string.Equals(managed, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) File.Delete(managed);
         File.Delete(Path.Combine(directory, "original-path.txt"));
+        // Bibliotecas extraídas por la copia elevada; si siguen cargadas se quedan.
+        try
+        {
+            string native = Path.Combine(directory, "native");
+            if (Directory.Exists(native)) Directory.Delete(native, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
     }
 
