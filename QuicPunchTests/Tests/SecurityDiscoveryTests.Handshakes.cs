@@ -126,39 +126,6 @@ public static partial class SecurityDiscoveryTests
         }
     }
 
-    private static async Task TestPingIgnoredForUnknownPeers()
-    {
-        Console.Write("[TEST] Ping handler ignores and does not amplify/respond to unknown peers... ");
-
-        string tempDir = Path.Combine(Path.GetTempPath(), "qp_test_ping_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-
-        try
-        {
-            using var qp = new QuicPunch.QuicPunch(appDataPath: tempDir, listeningPort: 0) { Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-            await qp.StartAsync();
-
-            long timestamp = PreciseTime.GetCorrectTime().Ticks;
-            byte[] fakePingPacket = qp.BuildPingPacket(timestamp, isResponse: false);
-
-            Guid fakeGuid = Guid.NewGuid();
-            fakeGuid.ToByteArray().CopyTo(fakePingPacket.AsSpan(QuicPunch.QuicPunch.MagicHeader.Length + 2, 16));
-
-            var fakeEndpoint = new IPEndPoint(IPAddress.Parse("127.0.0.1"), 44444);
-
-            await qp.ProcessIncomingPacketAsync(fakePingPacket, fakeEndpoint, QuicPunch.QuicPunch.TransportType.Wan);
-
-            if (qp.AvailablePeers.ContainsKey(fakeGuid))
-                throw new Exception("Fake peer GUID was added to AvailablePeers via unauthenticated Ping!");
-
-            Console.WriteLine("PASSED");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, true); } catch { }
-        }
-    }
-
     private static async Task TestHelloAntiReplayAndSaltDerivation()
     {
         Console.Write("[TEST] Hello Anti-Replay protection & 256-bit PBKDF2 salt derivation... ");
@@ -718,56 +685,6 @@ public static partial class SecurityDiscoveryTests
         }
     }
 
-    private static async Task TestPingCannotRefreshDiscoveredPeerLiveness()
-    {
-        Console.Write("[TEST] unauthenticated Ping cannot refresh discovered-peer liveness... ");
-        string tempDirA = Path.Combine(Path.GetTempPath(), "qp_test_ping_live_a_" + Guid.NewGuid().ToString("N"));
-        string tempDirB = Path.Combine(Path.GetTempPath(), "qp_test_ping_live_b_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDirA);
-        Directory.CreateDirectory(tempDirB);
-        try
-        {
-            using var qpA = Isolate(new QuicPunch.QuicPunchBuilder()
-                .WithAppDataPath(tempDirA)
-                .WithPort(0)
-                .WithAutoDiscovery(false).WithPeerTransport(new() { AutoConnectDiscoveredPeers = false })
-                .Build());
-            qpA.Discovery.LanDiscoveryPort = 48511;
-
-            using var qpB = Isolate(new QuicPunch.QuicPunchBuilder()
-                .WithAppDataPath(tempDirB)
-                .WithPort(0)
-                .WithAutoDiscovery(false).WithPeerTransport(new() { AutoConnectDiscoveredPeers = false })
-                .Build());
-            qpB.Discovery.LanDiscoveryPort = 48512;
-
-            // Exercise the parser without live Hello replies changing LastSeen concurrently.
-            qpA.WanEnabled = false;
-            qpB.WanEnabled = false;
-            await qpA.StartAsync();
-            await qpB.StartAsync();
-
-            var epB = new IPEndPoint(IPAddress.Loopback, 45000);
-            byte[] helloB = qpB.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
-            await qpA.ProcessIncomingPacketAsync(helloB, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (!qpA.AvailablePeers.TryGetValue(qpB.CurrentPeer.Id, out var peerB))
-                throw new Exception("Peer B was not discovered on A.");
-
-            DateTime before = peerB.LastSeen;
-            byte[] ping = qpB.BuildPingPacket(PreciseTime.GetCorrectTime().Ticks, false);
-            await qpA.ProcessIncomingPacketAsync(ping, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (peerB.LastSeen != before)
-                throw new Exception("Unauthenticated Ping refreshed LastSeen and could defeat discovered-peer TTL pruning.");
-
-            Console.WriteLine("PASSED");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDirA, true); } catch { }
-            try { Directory.Delete(tempDirB, true); } catch { }
-        }
-    }
-
     private static void TestHandshakeCandidateFramingIsBounded()
     {
         Console.Write("[TEST] Handshake candidate framing is bounded and byte-count aligned... ");
@@ -912,64 +829,6 @@ public static partial class SecurityDiscoveryTests
         finally
         {
             try { Directory.Delete(tempDir, true); } catch { }
-        }
-    }
-
-    private static async Task TestPingTimestampDriftAndFutureDrop()
-    {
-        Console.Write("[TEST] Ping handler drops timestamps drifted > 5s or future (PreciseTime)... ");
-        string tempDirA = Path.Combine(Path.GetTempPath(), "qp_test_ping_drift_a_" + Guid.NewGuid().ToString("N"));
-        string tempDirB = Path.Combine(Path.GetTempPath(), "qp_test_ping_drift_b_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDirA);
-        Directory.CreateDirectory(tempDirB);
-
-        try
-        {
-            using var qpA = new QuicPunch.QuicPunch(appDataPath: tempDirA, listeningPort: 0) { Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-            using var qpB = new QuicPunch.QuicPunch(appDataPath: tempDirB, listeningPort: 0) { Discovery = { LanDiscoveryPort = 0 }, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-            await qpA.StartAsync();
-            await qpB.StartAsync();
-
-            // Connect A and B
-            var epB = new IPEndPoint(IPAddress.Loopback, qpB.LocalBoundPort);
-            byte[] helloB = qpB.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
-            await qpA.ProcessIncomingPacketAsync(helloB, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (!qpA.AvailablePeers.TryGetValue(qpB.CurrentPeer.Id, out var peerBOnA))
-                throw new Exception("Peer B was not discovered on A.");
-
-            await Task.Delay(200);
-
-            // 1. Future timestamp Ping response (> nowTicks) must be dropped and NOT poison LastSeenPingTimestamp
-            long futureTicks = PreciseTime.GetCorrectTime().Ticks + TimeSpan.FromSeconds(60).Ticks;
-            byte[] futurePingResponse = qpB.BuildPingPacket(futureTicks, isResponse: true);
-            await qpA.ProcessIncomingPacketAsync(futurePingResponse, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (peerBOnA.LastSeenPingTimestamp == futureTicks)
-                throw new Exception("Future timestamp ping response poisoned LastSeenPingTimestamp!");
-
-            // 2. Stale timestamp Ping response (> 5 seconds in the past) must be dropped
-            long staleTicks = PreciseTime.GetCorrectTime().Ticks - TimeSpan.FromSeconds(10).Ticks;
-            byte[] stalePingResponse = qpB.BuildPingPacket(staleTicks, isResponse: true);
-            await qpA.ProcessIncomingPacketAsync(stalePingResponse, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (peerBOnA.LastSeenPingTimestamp == staleTicks)
-                throw new Exception("Stale (>5s) ping response was accepted into LastSeenPingTimestamp!");
-
-            // Legacy unsigned pongs must not update RTT or liveness, even with a recent timestamp.
-            var previousPing = peerBOnA.Ping;
-            var previousResponse = peerBOnA.LastPingResponseUtc;
-            var previousTimestamp = peerBOnA.LastSeenPingTimestamp;
-            long recentTicks = PreciseTime.GetCorrectTime().Ticks - TimeSpan.FromMilliseconds(15).Ticks;
-            byte[] validPingResponse = qpB.BuildPingPacket(recentTicks, isResponse: true);
-            await qpA.ProcessIncomingPacketAsync(validPingResponse, epB, QuicPunch.QuicPunch.TransportType.Wan);
-            if (peerBOnA.LastSeenPingTimestamp != previousTimestamp || peerBOnA.Ping != previousPing
-                || peerBOnA.LastPingResponseUtc != previousResponse)
-                throw new Exception("Unsigned ping response changed RTT or liveness!");
-
-            Console.WriteLine("PASSED");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDirA, true); } catch { }
-            try { Directory.Delete(tempDirB, true); } catch { }
         }
     }
 }

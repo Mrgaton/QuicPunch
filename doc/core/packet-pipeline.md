@@ -16,7 +16,6 @@
 | `Handshake` | `'S'` | `0x53` | [`HandshakeHandler`](../../QuicPunch/PacketHandler/HandshakeHandler.cs) | Application protocol request, accept, decline, or candidate exchange. |
 | `FinalHandshake` | `'F'` | `0x46` | [`QuicPunchConnection`](../../QuicPunch/QuicPunchConnection.cs) | Hole punching burst packet to punch firewall pinholes. |
 | `QuicReady` | `'Q'` | `0x51` | [`QuicPunch.QuicReady`](../../QuicPunch/QuicPunch.QuicReady.cs) | Server signals that `QuicListener` is bound and ready to accept TLS connection. |
-| `Ping` | `'P'` | `0x50` | [`PingHandler`](../../QuicPunch/PacketHandler/PingHandler.cs) | Lightweight RTT latency measurement. |
 | `Disconnect` | `'X'` | `0x58` | [`DisconnectHandler`](../../QuicPunch/PacketHandler/DisconnectHandler.cs) | Signed teardown notification with immediate session cleanup. |
 
 ---

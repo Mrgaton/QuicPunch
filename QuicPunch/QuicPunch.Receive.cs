@@ -70,10 +70,6 @@ namespace QuicPunch
                         HandshakeHandler.HandleHandshake(this, r, udp, remoteEndPoint, buffer, transport, torChannel);
                         break;
 
-                    case (byte)MessageType.Ping:
-                        PingHandler.HandlePing(this, r, udp, remoteEndPoint, transport, torChannel);
-                        break;
-
                     case (byte)MessageType.Disconnect:
                         DisconnectHandler.HandleDisconnect(this, r, udp, remoteEndPoint, buffer, transport, torChannel);
                         break;

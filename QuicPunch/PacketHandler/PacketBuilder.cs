@@ -210,21 +210,6 @@ namespace QuicPunch.PacketHandler
             return payload;
         }
 
-        public static byte[] BuildPingPacket(QuicPunch qp, long timestamp, bool isResponse = false, TransportType transport = TransportType.Wan)
-        {
-            var currentPeer = qp.GetCurrentPeer(transport);
-            int size = QuicPunch.MagicHeader.Length + 1 + 1 + 16 + 8;
-            byte[] packet = new byte[size];
-
-            Buffer.BlockCopy(QuicPunch.MagicHeader, 0, packet, 0, QuicPunch.MagicHeader.Length);
-            packet[QuicPunch.MagicHeader.Length] = (byte)MessageType.Ping;
-            packet[QuicPunch.MagicHeader.Length + 1] = (byte)(isResponse ? 1 : 0);
-            Buffer.BlockCopy(currentPeer.IdRaw, 0, packet, QuicPunch.MagicHeader.Length + 2, 16);
-            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(QuicPunch.MagicHeader.Length + 2 + 16, 8), timestamp);
-
-            return packet;
-        }
-
         public static byte[] GenerateHandshakePayload(QuicPunch qp, HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null, byte[]? encapsulation = null, RouteOffer? offer = null)
         {
             var currentPeer = qp.GetCurrentPeer(transport);

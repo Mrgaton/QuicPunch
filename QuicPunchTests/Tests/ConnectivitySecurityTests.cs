@@ -156,18 +156,6 @@ internal static class ConnectivitySecurityTests
         await a.ProcessIncomingPacketAsync(stale, epB, QP.TransportType.Wan);
         Check(!a.IncomingHandshakeSessions.ContainsKey(staleId), "correctly signed expired request is rejected");
 
-        peerB.LastPingResponseUtc = DateTime.UtcNow.AddMinutes(-10);
-        var lastPing = peerB.LastPingResponseUtc;
-        var lastTimestamp = peerB.LastSeenPingTimestamp;
-        var lastSeen = peerB.LastSeen;
-        var lastActivity = peerB.LastActivityTimestampMonotonic;
-        var latency = peerB.Ping;
-        foreach (var source in new[] { attackerEp, epB })
-            await a.ProcessIncomingPacketAsync(b.BuildPingPacket(PreciseTime.GetCorrectTime().Ticks - 10000, true), source, QP.TransportType.Wan);
-        Check(peerB.LastPingResponseUtc == lastPing && peerB.LastSeenPingTimestamp == lastTimestamp
-            && peerB.LastSeen == lastSeen && peerB.LastActivityTimestampMonotonic == lastActivity && peerB.Ping == latency,
-            "unsigned pongs change neither liveness nor latency, even from the expected address");
-
         var migrated = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 54321);
         QuicPunchConnection.UpdateQuicEndPoint(peerB, migrated);
         Check(peerB.QuicEndPoint!.Equals(migrated) && epB.Equals(peerB.ActiveEndPoint), "QUIC migration preserves the control route");

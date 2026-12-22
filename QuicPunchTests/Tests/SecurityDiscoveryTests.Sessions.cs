@@ -95,8 +95,9 @@ public static partial class SecurityDiscoveryTests
 
             using var testClient = new System.Net.Sockets.UdpClient();
             testClient.Connect(IPAddress.Loopback, qp.LocalBoundPort);
-            byte[] ping = qp.BuildPingPacket(PreciseTime.GetCorrectTime().Ticks, false, QuicPunch.QuicPunch.TransportType.Wan);
-            await testClient.SendAsync(ping, ping.Length);
+            // Cualquier datagrama basta para que el bucle de recepción esté ocupado al detenerse.
+            byte[] probe = [.. QuicPunch.QuicPunch.MagicHeader, 0];
+            await testClient.SendAsync(probe, probe.Length);
 
             await qp.StopAsync();
             qp.Dispose();

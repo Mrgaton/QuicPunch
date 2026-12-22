@@ -592,8 +592,6 @@ namespace QuicPunch
         internal byte[] GenerateHelloPayload(MessageType type, bool passwordProof, byte[]? challengeNonce = null, TransportType transport = TransportType.Wan, PeerInfo? targetPeer = null) =>
             PacketBuilder.GenerateHelloPayload(this, type, passwordProof, challengeNonce, transport, targetPeer);
 
-        internal byte[] BuildPingPacket(long timestamp, bool isResponse = false, TransportType transport = TransportType.Wan) =>
-            PacketBuilder.BuildPingPacket(this, timestamp, isResponse, transport);
 
         internal byte[] GenerateHandshakePayload(HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null, byte[]? encapsulation = null, RouteOffer? offer = null) =>
             PacketBuilder.GenerateHandshakePayload(this, type, port, protocolId, connectionGuid, candidates, transport, timestamp, encapsulation, offer);

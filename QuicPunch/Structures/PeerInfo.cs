@@ -292,7 +292,6 @@ namespace QuicPunch
         internal QuicPunch.LanClock? LocalLinkClock;
         internal QuicPunch.LanRoutes? LocalRoutes;
         public long LastSeenAckTicks;
-        public long LastSeenPingTimestamp;
 
         public ulong GetNextOutboundSequence() => Interlocked.Increment(ref _outboundSequence);
 

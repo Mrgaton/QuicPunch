@@ -10,12 +10,11 @@ namespace QuicPunch
         public enum MessageType : byte
         {
             Hello = (byte)('H'),
-            Ping = (byte)('P'),
             Interrogation = (byte)('I'),
             Ack = (byte)('K'),
             Handshake = (byte)('S'),
             FinalHandshake = (byte)('F'),
-            // 'D' is reserved for the retired UDP application-data format. Do not reuse it.
+            // 'D' (UDP application data) and 'P' (unsigned UDP ping) are retired. Do not reuse them.
             Disconnect = (byte)('X'),
             QuicReady = (byte)('Q'),
             LanChallenge = (byte)('L'),
