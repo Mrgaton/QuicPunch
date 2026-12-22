@@ -21,10 +21,21 @@ $lock=$null
 $rsa=[Security.Cryptography.RSA]::Create()
 try {
     $rsa.ImportFromPem([IO.File]::ReadAllText($PublicKeyPath))
+    # Digests of files already read from the CDN. Under the lock nobody else writes there, so each
+    # uploaded file is read back once and both digests are compared from that reading.
+    $remote=@{}
+    function Get-Digests([string]$Path) {
+        $digests=Read-ReleaseDigests $Path
+        if(!$digests.Sha3_384){$digests.Sha3_384=Get-ReleaseSha384 $Path}
+        return $digests
+    }
     function Assert-File([string]$Path,$Metadata) {
-        Assert-ReleaseDigest $Path $Metadata
-        if($Metadata.size -le 0 -or $Metadata.size -gt 512MB -or $Metadata.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or !(Test-Path -LiteralPath $Path -PathType Leaf) -or
-            (Get-Item -LiteralPath $Path).Length -ne $Metadata.size -or (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Metadata.sha256){throw "Tamaño/hash incorrecto: $Path"}
+        if(!(Test-Path -LiteralPath $Path -PathType Leaf)){throw "Tamaño/hash incorrecto: $Path"}
+        $actual=$remote[[IO.Path]::GetFullPath($Path)]
+        if(!$actual){$actual=Get-Digests $Path}
+        if($Metadata.sha3_384 -notmatch '^[0-9a-fA-F]{96}$' -or $actual.Sha3_384 -ine $Metadata.sha3_384){throw "El archivo no coincide con su SHA3-384 firmado: $Path"}
+        if($Metadata.size -le 0 -or $Metadata.size -gt 512MB -or $Metadata.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+            $actual.Length -ne $Metadata.size -or $actual.Sha256 -ine $Metadata.sha256){throw "Tamaño/hash incorrecto: $Path"}
     }
     $manifestPath=Join-Path $Distribution $feed
     $signed=Read-ReleaseManifest $manifestPath $rsa $Channel
@@ -82,14 +93,25 @@ try {
     $remoteRelease=Join-Path $cdn $releaseRelative
     foreach($file in Get-ChildItem -LiteralPath $releaseDir -File | Where-Object Extension -NE '.md') {
         $existing=Join-Path $remoteRelease $file.Name
-        if((Test-Path -LiteralPath $existing) -and (Get-FileHash -LiteralPath $existing).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw "Artefacto inmutable distinto: $existing"}
+        if(!(Test-Path -LiteralPath $existing)){continue}
+        $found=Get-Digests $existing
+        if($found.Sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw "Artefacto inmutable distinto: $existing"}
+        $remote[[IO.Path]::GetFullPath($existing)]=$found
     }
     function Copy-Verified([string]$Source,[string]$Destination) {
+        $key=[IO.Path]::GetFullPath($Destination)
+        $expected=(Get-FileHash -LiteralPath $Source).Hash
+        # Resuming an interrupted upload: what already arrived intact is not sent again.
+        if($remote[$key].Sha256 -ieq $expected){Write-Host "    ya está en el CDN: $(Split-Path $Destination -Leaf)";return}
         [IO.Directory]::CreateDirectory((Split-Path $Destination -Parent))|Out-Null
         $temporary=$Destination+'.'+[guid]::NewGuid().ToString('N')+'.partial'
-        Copy-ReleaseFile $Source $temporary
-        if((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $temporary).Hash){throw 'La copia del CDN no coincide.'}
-        [IO.File]::Move($temporary,$Destination,$true)
+        try {
+            Copy-ReleaseFile $Source $temporary
+            $actual=Get-Digests $temporary
+            if($actual.Sha256 -ine $expected){throw 'La copia del CDN no coincide.'}
+            [IO.File]::Move($temporary,$Destination,$true)
+            $remote[$key]=$actual
+        } finally { [IO.File]::Delete($temporary) }
     }
     foreach($file in Get-ChildItem -LiteralPath $releaseDir -File | Where-Object Extension -NE '.md'){Copy-Verified $file.FullName (Join-Path $remoteRelease $file.Name)}
     # Never infer a feed from the directory contents. Only copy the portal

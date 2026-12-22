@@ -57,6 +57,7 @@ function Complete-ReleaseStatus([ValidateSet('published','failed','checked')][st
     Close-ReleasePhase $status
     $status.state = $State
     if ($ErrorMessage) { $status.error = $ErrorMessage }
+    else { $status.detail = $null }
     Write-ReleaseStatusFile $status
     Write-Host ''
     foreach ($phase in $status.phases) { Write-Host ("  {0,7:N1} s  {1}" -f $phase.seconds, $phase.name) }
@@ -94,4 +95,35 @@ function Copy-ReleaseFile([Parameter(Mandatory)][string]$Source, [Parameter(Mand
     Set-ReleaseStatus -Detail ("{0} copiado; verificando" -f $name)
 }
 
-Export-ModuleMember -Function Start-ReleaseStatus, Start-ReleasePhase, Set-ReleaseStatus, Complete-ReleaseStatus, Copy-ReleaseFile
+# Reads a file once and returns every digest the publisher compares. Reading a package back from a
+# network drive costs as much as uploading it, so it must not be done once per digest.
+function Read-ReleaseDigests([Parameter(Mandatory)][string]$Path) {
+    $name = [IO.Path]::GetFileName($Path) -replace '\.[0-9a-f]{32}\.partial$'
+    $hashes = @([Security.Cryptography.IncrementalHash]::CreateHash('SHA256'))
+    # Without SHA-3 in the operating system the caller computes it with OpenSSL.
+    if ([Security.Cryptography.SHA3_384]::IsSupported) { $hashes += [Security.Cryptography.IncrementalHash]::CreateHash('SHA3-384') }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $reported = 0.0
+    $reader = [IO.File]::OpenRead($Path)
+    try {
+        $buffer = [byte[]]::new(1MB)
+        [long]$done = 0
+        while (($read = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            foreach ($hash in $hashes) { $hash.AppendData($buffer, 0, $read) }
+            $done += $read
+            if ($clock.Elapsed.TotalSeconds - $reported -ge 10) {
+                $reported = $clock.Elapsed.TotalSeconds
+                $text = "verificando {0}: {1:N0} de {2:N0} MB" -f $name, ($done / 1MB), ($reader.Length / 1MB)
+                Write-Host "      $text"
+                Set-ReleaseStatus -Detail $text
+            }
+        }
+        $values = @($hashes | ForEach-Object { [Convert]::ToHexString($_.GetHashAndReset()).ToLowerInvariant() })
+        return [pscustomobject]@{ Length = $done; Sha256 = $values[0]; Sha3_384 = $values.Count -gt 1 ? $values[1] : $null }
+    } finally {
+        $reader.Dispose()
+        foreach ($hash in $hashes) { $hash.Dispose() }
+    }
+}
+
+Export-ModuleMember -Function Start-ReleaseStatus, Start-ReleasePhase, Set-ReleaseStatus, Complete-ReleaseStatus, Copy-ReleaseFile, Read-ReleaseDigests

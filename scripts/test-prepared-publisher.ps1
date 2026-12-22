@@ -119,8 +119,10 @@ try {
     if((Get-FileHash $old).Hash -ne $replacement -or (Get-FileHash $current).Hash -ne $replacement){throw 'Bridge was not replaced'}
     # An interruption after the v2 feed resumes with the same envelope.
     [IO.File]::WriteAllBytes($old,$prior)
-    Publish
+    $log=Publish 6>&1 | Out-String
     if((Get-FileHash $old).Hash -ne $replacement){throw 'Bridge replacement was not resumed'}
+    if($log -notmatch 'ya está en el CDN'){throw 'Resuming uploaded again what was already there'}
+    if(Get-ChildItem $cdn -Recurse -Filter *.partial){throw 'Partial files were left behind'}
     Prepare 103;Publish
     if((Get-FileHash $old).Hash -ne $replacement -or (Get-FileHash $stable).Hash -ne $stableHash){throw 'Replaced bridge is not frozen'}
     Write-Host 'PASS isolated bridge, explicit replacement, resumption, integrity, channel isolation, frozen legacy feed and rollback protection.'
