@@ -38,6 +38,7 @@ internal static class Program
         new("--test-geolocation", _ => GeolocationTests.RunAsync(), SupportsLoopback: true),
         new("--test-updates", _ => AutoUpdateTests.RunAsync()),
         new("--test-core-logs", _ => CoreErrorReporterTests.RunAsync()),
+        new("--test-connection-diagnosis", _ => ConnectionDiagnosisTests.RunAsync()),
         new("--test-discovery-announcements", _ => DiscoveryAnnouncementTests.RunAsync(), SupportsLoopback: true, DisableJsonReflection: true, Description: "Android/AOT with JSON reflection disabled"),
         new("--test-aot-json", _ => VerifyAotJsonContractAsync()),
         new("--test-critical-reliability", _ => CriticalReliabilityTests.RunAsync()),

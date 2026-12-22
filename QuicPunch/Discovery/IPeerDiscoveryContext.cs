@@ -20,6 +20,9 @@ namespace QuicPunch.Discovery
         /// <summary>Whether the Tor onion service and client subsystem are started and active.</summary>
         bool IsTorStarted { get; }
 
+        /// <summary>A verified contact published its presence.</summary>
+        void RecordAnnouncement(Guid peerId, string detail) { }
+
         /// <summary>Cancellation token tied to the lifetime of the QuicPunch instance.</summary>
         CancellationToken LifecycleToken { get; }
 

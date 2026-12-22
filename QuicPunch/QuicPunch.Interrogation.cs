@@ -302,6 +302,8 @@ namespace QuicPunch
 
                     session.RecordProbe();
                     tries++;
+                    ConnectionTraces.Record(peer.Id, global::QuicPunch.Diagnostics.ConnectionStep.ProbeSent,
+                        $"{string.Join(", ", peer.Addresses.AsEnumerable())} · {peer.PortArray.Length} puerto(s)");
 
                     int delayMs;
                     delayMs = AutomaticContactRetryDelayMilliseconds(tries);

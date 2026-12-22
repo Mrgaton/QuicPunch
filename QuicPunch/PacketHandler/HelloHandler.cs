@@ -113,9 +113,16 @@ namespace QuicPunch.PacketHandler
                     return;
                 if (!qc.GetCertManager(transport).Device.Accepts(certHash, certBytes) ||
                     !PqIdentity.Verify(certBytes, buffer.AsSpan(0, payloadLength).ToArray(), signature))
+                {
+                    qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedIdentity, remoteEndPoint.ToString(), onlyKnown: true);
                     return;
+                }
                 if (isKnownPeer && (!CryptographicOperations.FixedTimeEquals(peer!.CertHash, certHash) ||
-                    peer.DeviceScope != scope)) return;
+                    peer.DeviceScope != scope))
+                {
+                    qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedIdentity, remoteEndPoint.ToString(), onlyKnown: true);
+                    return;
+                }
 
                 {
                     if (lanRequest)
@@ -135,7 +142,12 @@ namespace QuicPunch.PacketHandler
                         qc.ProbeLanControl(peerId, certHash, targetControlEndPoint, isKnownPeer ? peer : null);
                     // A signed answer to our unexpired one-use challenge proves freshness
                     // without requiring synchronized wall clocks.
-                    if (!isChallengeFresh && !PreciseTime.IsTimestampFresh(remoteTicks, nowTicks)) return;
+                    if (!isChallengeFresh && !PreciseTime.IsTimestampFresh(remoteTicks, nowTicks))
+                    {
+                        qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedClock,
+                            ((remoteTicks - nowTicks) / TimeSpan.TicksPerSecond).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        return;
+                    }
                     if (pendingChallenge?.ExpectedCertHash is { Length: > 0 } expectedCertHash &&
                         !CryptographicOperations.FixedTimeEquals(expectedCertHash, certHash))
                     {
@@ -145,6 +157,7 @@ namespace QuicPunch.PacketHandler
 
                     if (isKnownPeer && !peer!.AdmitVerifiedHello(certBytes, certHash, scope, remoteTicks, isChallengeFresh))
                         return;
+                    qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.Reply, remoteEndPoint.ToString());
                     QuicPunchLog.Info($"[HELLO HANDLER] Received {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                     string? peerName = Encoding.UTF8.GetString(nameBytes);
                     if (transport == TransportType.Tor && string.IsNullOrWhiteSpace(peerName))

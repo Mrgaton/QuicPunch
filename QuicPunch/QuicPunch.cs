@@ -392,6 +392,9 @@ namespace QuicPunch
         public bool AcceptSharedPeers { get; set; }
 
         public PeerDiscoveryManager Discovery { get; }
+
+        /// <summary>History of connection attempts, to explain why a contact does not connect.</summary>
+        public Diagnostics.ConnectionTraceLog ConnectionTraces { get; } = new();
         public NostrMailbox Mailbox { get; }
         private IMailboxStore? _mailboxStore;
         public IMailboxStore MailboxStore => _mailboxStore ?? throw new InvalidOperationException("La identidad está pendiente de autorización.");
@@ -454,6 +457,8 @@ namespace QuicPunch
 
         bool IPeerDiscoveryContext.IsStarted => IsStarted;
         bool IPeerDiscoveryContext.IsTorStarted => IsTorStarted;
+        void IPeerDiscoveryContext.RecordAnnouncement(Guid peerId, string detail) =>
+            ConnectionTraces.Record(peerId, Diagnostics.ConnectionStep.Announced, detail);
         CancellationToken IPeerDiscoveryContext.LifecycleToken => LifecycleToken;
         byte[] IPeerDiscoveryContext.PoolId => PoolId;
         public byte[]? LocalWanCertHash => CurrentPeer?.TryGetCertificateHash(out var h) == true ? h : null;

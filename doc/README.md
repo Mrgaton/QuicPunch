@@ -10,6 +10,7 @@ Start with the [development map](architecture/development-map.md): it leads from
 | Section | Focus Areas | Key Code Symbols / Files |
 | :--- | :--- | :--- |
 | **[Architecture Overview](architecture/overview.md)** | Dual WAN/Tor Stack, Zero-Trust Model, Glare Arbitration, MsQuic Tuning | [`QuicPunch`](../QuicPunch/QuicPunch.cs), [`QuicPunchConnection`](../QuicPunch/QuicPunchConnection.cs), [`MsQuicTuner`](../QuicPunch/Helpers/MsQuicTuner.cs) |
+| **[Propuesta: UDP solo para abrir el camino](architecture/udp-knock-quic-control.md)** | Diseño sin implementar: llamada autenticada y control por QUIC | [`ControlExchange`](../QuicPunch/Security/ControlExchange.cs), [`PeerAuthentication`](../QuicPunch/Security/PeerAuthentication.cs) |
 | **[Cryptography and Security](architecture/cryptography-and-security.md)** | Identidad post-cuántica, pines, sondas y control de acceso | [`CertManager`](../QuicPunch/Helpers/CertManager.cs), [`PeerAccessController`](../QuicPunch/Security/PeerAccessController.cs), [`PeerInfo`](../QuicPunch/Structures/PeerInfo.cs) |
 | **[Lifecycle & State Machine](architecture/lifecycle-and-state-machine.md)** | Generational Tracking, Token Lifecycles, Glare Resolution | [`QuicPunchLifecycleState`](../QuicPunch/QuicPunch.cs), [`OutboundNegotiation`](../QuicPunch/QuicPunch.cs) |
 | **[Core Facade](core/quicpunch-facade.md)** | QuicPunch Main API, Builder, Structures, Subservice Controls | [`QuicPunchBuilder`](../QuicPunch/QuicPunchBuilder.cs), [`ConnectionFlags`](../QuicPunch/QuicPunchStructures.cs), [`QuicPunch`](../QuicPunch/QuicPunch.cs) |

@@ -70,6 +70,7 @@ namespace QuicPunch
                 var decisionTask = _manager.WaitForDecisionAsync(new HandshakeRequest(connectionGuid, protocolHandler, epForRequest, peer.Id, peer.CertHash, transport), TimeSpan.FromSeconds(25), false, linkedCts.Token);
                 int attempts = 0;
                 TorQuicConnectionManager? sentOn = null;
+                ConnectionTraces.Record(peer.Id, global::QuicPunch.Diagnostics.ConnectionStep.NegotiationStarted, transport.ToString());
 
                 while (!decisionTask.IsCompleted && !linkedCts.Token.IsCancellationRequested)
                 {
@@ -107,6 +108,9 @@ namespace QuicPunch
                         outbound.DecisionTcs.TrySetResult(yieldedResult);
                         return yieldedResult;
                     }
+                    if (decision.FailureReason != "cancelled")
+                        ConnectionTraces.Record(peer.Id, decision.FailureReason == "timeout"
+                            ? global::QuicPunch.Diagnostics.ConnectionStep.NegotiationTimeout : global::QuicPunch.Diagnostics.ConnectionStep.NegotiationDeclined);
                     Exception declinedEx = decision.FailureReason == "timeout"
                         ? new TimeoutException($"No authenticated handshake response from {peer.Name} within 25s over {transport}.")
                         : decision.FailureReason == "cancelled"
@@ -121,6 +125,7 @@ namespace QuicPunch
                     if (decision.Offer==null) throw new InvalidDataException("Missing route agreement.");
                     decision = decision with { Agreement=AgreeRoute(connectionGuid,offer,decision.Offer,peer) };
                 }
+                ConnectionTraces.Record(peer.Id, global::QuicPunch.Diagnostics.ConnectionStep.NegotiationAccepted);
                 var acceptResult = (decision, connectionGuid);
                 outbound.DecisionTcs.TrySetResult(acceptResult);
                 return acceptResult;
@@ -303,6 +308,8 @@ namespace QuicPunch
             catch (Exception ex)
             {
                 peer.LastQuicConnectionError = ex.Message;
+                if (!cancellationToken.IsCancellationRequested)
+                    ConnectionTraces.Record(peer.Id, global::QuicPunch.Diagnostics.ConnectionStep.Failed, ex.Message);
                 myTcs!.TrySetException(ex);
                 throw;
             }

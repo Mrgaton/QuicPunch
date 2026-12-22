@@ -260,6 +260,18 @@ const server=http.createServer(async(req,res)=>{
   if(path==='/api/chat/history')return json({messages:[],disappearingSeconds:0});
   if(path==='/api/voice/devices')return json({inputs:[{id:'default',name:'Micrófono predeterminado'}],outputs:[{id:'default',name:'Altavoces predeterminados'}],backend:'Vista de prueba'});
   if(path==='/api/voice/outgoing')return json([]);
+  if(path==='/api/diagnostics/connection'){
+    const at=seconds=>new Date(Date.now()-seconds*1000).toISOString();
+    const stage=(title,status,detail)=>({title,status,detail});
+    return json({name:'Contacto de ejemplo',state:'failing',summary:'Se queda en «Recibir respuesta».',
+      stages:[stage('Tu red','ok','Sale a internet; el router cambia de puerto según el destino.'),stage('Localizar el equipo','ok','Publicó su presencia hace 40 s.'),
+        stage('Recibir respuesta','failed','6 rondas de saludos sin respuesta.'),stage('Acordar la conexión','pending','Sin llegar a esta etapa.'),
+        stage('Abrir el camino de datos','pending','Sin llegar a esta etapa.'),stage('Canal cifrado','pending','Sin llegar a esta etapa.')],
+      causes:[{title:'Los dos routers cambian de puerto',why:'Es un NAT simétrico en ambos lados: cada uno saluda a un puerto que el otro ya no usa.',action:'Abre un puerto en uno de los dos routers, usa IPv6 si ambos lo tienen o conectad por Tor.',likelihood:'Muy probable'},
+        {title:'Está en línea, pero los paquetes no llegan',why:'Ha publicado su presencia hace nada: algo entre los dos descarta el UDP.',action:'Permitid QuicNet en el cortafuegos de los dos equipos y probad desde otra red; como alternativa, Tor.',likelihood:'Probable'}],
+      facts:['Puerto UDP de este equipo: 51820','Dirección pública según STUN: 203.0.113.24:40112','Tu router: cambia de puerto (NAT simétrico)','Apertura de puertos del router: el router no la ofrece','Servidores de descubrimiento conectados: 4','Direcciones suyas conocidas: 2','Su router: cambia de puerto'],
+      log:[{utc:at(3),text:'Saludos enviados: 198.51.100.7 · 4 puerto(s)'},{utc:at(40),text:'Publicó su presencia: 2 candidato(s) públicos'}]});
+  }
   if(path==='/api/voice/virtual-devices/support')return json({receiver:true,cameraError:null,microphoneError:null});
   if(path==='/api/voice/virtual-devices')return json({revision:0,session:null});
   if(path==='/api/voice/outgoing-tone'){

@@ -401,6 +401,7 @@ internal sealed partial class PeerApiModule
 
     public async Task<bool> HandleRequestAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
+        if (await HandleDiagnosticsRouteAsync(path, req, resp).ConfigureAwait(false)) return true;
         if (await HandleNetworkRouteAsync(path, req, resp).ConfigureAwait(false)) return true;
         if (await HandleSavedPeersRouteAsync(path, req, resp).ConfigureAwait(false)) return true;
         if (path == "/api/voice/outgoing" && req.HttpMethod == "GET")

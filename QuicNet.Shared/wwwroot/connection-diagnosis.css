@@ -1,0 +1,52 @@
+/* Diálogo «¿Por qué no conecta?». El marco y los botones vienen de dialogs.css. */
+dialog.connection-diagnosis { --dialog-width: 600px; }
+.connection-diagnosis header h2 { margin: 0 0 2px; }
+.connection-diagnosis header p { margin: 0 0 16px; overflow-wrap: anywhere; }
+.connection-diagnosis p { margin: 0; line-height: 1.45; }
+/* Copying and closing stay reachable however long the report is. */
+.connection-diagnosis .dialog-actions {
+  position: sticky; bottom: calc(-1 * var(--dialog-padding)); z-index: 1;
+  margin: 16px 0 calc(-1 * var(--dialog-padding)); padding: 12px 0 var(--dialog-padding); background: var(--surface);
+}
+.diagnosis-body { display: grid; gap: 18px; min-height: 180px; align-content: start; }
+.diagnosis-section h3 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; }
+
+.diagnosis-summary {
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface-2); color: var(--text-strong); font-weight: 600;
+}
+.diagnosis-summary[data-state="connected"] { border-color: var(--ok-border); background: var(--ok-soft); }
+.diagnosis-summary[data-state="failing"] { border-color: var(--danger-border); background: var(--danger-soft); }
+.diagnosis-summary[data-state="trying"] { border-color: var(--warn-border); background: var(--warn-soft); }
+
+.diagnosis-stages, .diagnosis-causes, .diagnosis-facts, .diagnosis-log { list-style: none; margin: 0; padding: 0; }
+.diagnosis-stages li { display: grid; grid-template-columns: 24px 1fr; gap: 10px; position: relative; padding-bottom: 12px; }
+.diagnosis-stages li:last-child { padding-bottom: 0; }
+/* The line between marks reads the stages as one route. */
+.diagnosis-stages li:not(:last-child)::before { content: ""; position: absolute; left: 11px; top: 26px; bottom: 2px; width: 2px; background: var(--line); }
+.diagnosis-mark {
+  width: 24px; height: 24px; box-sizing: border-box; display: grid; place-items: center;
+  border: 2px solid var(--line-strong); border-radius: 50%; font-size: 12px; font-weight: 700;
+}
+.diagnosis-stages li p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.diagnosis-stages [data-status="ok"] .diagnosis-mark { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok); }
+.diagnosis-stages [data-status="failed"] .diagnosis-mark { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger); }
+.diagnosis-stages [data-status="failed"] p { color: var(--danger); }
+.diagnosis-stages [data-status="waiting"] .diagnosis-mark { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+.diagnosis-stages [data-status="pending"] strong { color: var(--muted); font-weight: 500; }
+
+.diagnosis-causes { display: grid; gap: 10px; }
+.diagnosis-causes li { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.diagnosis-cause-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; }
+.diagnosis-causes p { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.diagnosis-causes .diagnosis-action { color: var(--text); }
+
+.diagnosis-technical summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.diagnosis-technical summary::before { content: "▸"; }
+.diagnosis-technical[open] summary::before { content: "▾"; }
+.diagnosis-facts { margin: 6px 0 12px; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.diagnosis-log { font-size: 12px; display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.diagnosis-log li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; overflow-wrap: anywhere; }
+.diagnosis-log time { color: var(--muted); }
+
+.btn.contact-diagnose { justify-self: start; align-self: flex-start; font-size: 13px; }

@@ -95,6 +95,7 @@ namespace QuicPunch.PacketHandler
                 !handshakePeer.VerifySignature(buffer.AsSpan(0, (int)r.BaseStream.Position - signatureHandshake.Length), signatureHandshake))
             {
                 QuicPunchLog.Info("Received invalid signature from " + remoteEndPoint);
+                qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedIdentity, remoteEndPoint.ToString(), onlyKnown: true);
                 return;
             }
 
@@ -103,6 +104,7 @@ namespace QuicPunch.PacketHandler
             if (transport == TransportType.Wan && !Equals(handshakePeer.ActiveEndPoint, remoteEndPoint))
             {
                 QuicPunchLog.Info($"[HANDSHAKE ROUTING] Ignored authenticated {handShakeType} from {handshakePeer.Name} at {remoteEndPoint}: discovery control endpoint is {handshakePeer.ActiveEndPoint} (session {guid}).");
+                qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedRoute, remoteEndPoint.ToString());
                 return;
             }
 
@@ -113,7 +115,12 @@ namespace QuicPunch.PacketHandler
             switch (handShakeType)
             {
                 case HandShakeType.Request:
-                    if (qc.IsConnectionPaused(peerId)) return;
+                    if (qc.IsConnectionPaused(peerId))
+                    {
+                        qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.IncomingDeclined, "paused");
+                        return;
+                    }
+                    qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.IncomingRequest, remoteEndPoint.ToString());
                     lock (qc.HandshakeCoordinationLock)
                     {
                         var session = qc.GetOrAddIncomingHandshakeSession(guid, peerId, connectionType, transport);
@@ -147,6 +154,7 @@ namespace QuicPunch.PacketHandler
                                 ? "[Handshake] Declined duplicate tunnel while an incoming negotiation is active."
                                 : "[Handshake] Declined tunnel because transport capacity is unavailable.");
                             session.MarkRejected();
+                            if (!alreadyPreparing) qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.IncomingDeclined, "capacity");
                             var decline = qc.GenerateHandshakePayload(HandShakeType.Decline, 0, connectionType, guid, null, transport, qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
                             session.ResponsePayloadTcs.TrySetResult(decline);
                             _ = qc.SendResponseAsync(decline, remoteEndPoint, transport, torChannel);
@@ -260,6 +268,7 @@ namespace QuicPunch.PacketHandler
                                         // A UI/callback is not allowed to turn discovery into trust.
                                         // Untrusted identities are rejected by the core before any
                                         // application-level decision handler is invoked.
+                                        qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.IncomingDeclined, isTrusted ? "policy" : "untrusted");
                                         decision = new HandshakeDecision(false, null, CancellationToken.None);
                                     }
                                     else

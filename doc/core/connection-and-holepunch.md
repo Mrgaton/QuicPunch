@@ -213,3 +213,15 @@ sessions retain the existing heartbeat deadline. This is an authenticated QUIC
 control ping, not an unauthenticated UDP ping. A regression
 uses a transport whose writes succeed but which never returns a correlated pong
 and verifies that the replacement request is accepted after liveness fails.
+
+---
+
+## Diagnóstico: «¿Por qué no conecta?»
+
+Cada contacto sin conexión que esté guardado o tenga un intento fallido ofrece este informe.
+
+- [`ConnectionTraceLog`](../../QuicPunch/Diagnostics/ConnectionTraceLog.cs) anota en memoria, por contacto, cada etapa de un intento: presencia publicada, saludos, respuesta, acuerdo, perforación y QUIC, además de los descartes que antes eran silenciosos (hora desajustada, firma o identidad distinta, ruta distinta). No se guarda en disco. Está limitado a 256 contactos y 40 sucesos por contacto.
+- [`ConnectionDiagnostician`](../../QuicNet.Shared/Diagnostics/ConnectionDiagnostician.cs) convierte esos sucesos y el estado de la red local en la etapa donde se queda y hasta tres causas ordenadas por probabilidad. Las puntuaciones son reglas fijas, no mediciones.
+- La interfaz consulta `GET /api/diagnostics/connection?certHash=…`. «Copiar informe» recorta las direcciones IP.
+
+Al añadir un paso o un rechazo nuevo en la conexión, anótalo en el registro y da una regla a la función. Pruebas: `./scripts/test.ps1 -Tests connection-diagnosis`.

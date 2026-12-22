@@ -512,6 +512,12 @@
       if (!p.isTrusted && p.interrogationId) actions.prepend(contactButton('Cancelar búsqueda', 'cancel', p));
       if (meta.childElementCount && (!split || awaitingReview || p.hasNameCollision)) target.append(meta);
       if (actions.childElementCount && !actions.isConnected) target.append(actions);
+      // Offered where a connection is expected or has failed, not on every passer-by.
+      if (p.certHash && !p.isQuicConnected && (p.isSaved || p.lastConnectionError || p.udpUnanswered || p.interrogationId)) {
+        const diagnose = contactButton('¿Por qué no conecta?', 'diagnose', p);
+        diagnose.classList.add('ghost', 'contact-diagnose');
+        target.append(diagnose);
+      }
     }
     if (activeContact) {
       const card = [...box.querySelectorAll('[data-contact-key]')].find(row => row.dataset.contactKey === activeContact);
@@ -548,6 +554,7 @@
       return;
     }
     if (action === 'review') { reviewContact(p); return; }
+    if (action === 'diagnose') { QP.connectionDiagnosis.open(p); return; }
     if (action === 'trust' || action === 'decline') {
       if (!p.certHash || ['trust', 'decline'].some(decision => pending.has(`${p.certHash || p.id}:${decision}`))) return;
       const key = button.dataset.actionKey;

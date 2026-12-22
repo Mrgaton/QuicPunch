@@ -132,16 +132,34 @@ namespace QuicPunch
 
             Func<IPEndPoint, IPEndPoint>? translate = qc == null ? null : qc.TranslateWanTarget;
             Func<IPEndPoint, long?>? lanTimestamp = qc == null ? null : endpoint => qc.GetLanProbeTimestamp(remotePeer, endpoint);
-            var udpResult = await OpenPortCore(ownPeer, nudp, remotePeer, remoteCandidates, peerPort, connectionGuid, openPortLinkedCts.Token,
-                routeKey.Bytes, translate, lanTimestamp, qc == null ? null : qc.Discovery.IsOnLocalLink,
-                qc?.GetAlternateLanAddress(remotePeer))
-                .WaitAsync(openPortLinkedCts.Token);
+            void PunchFailed()
+            {
+                if (!mainCt.IsCancellationRequested)
+                    qc?.ConnectionTraces.Record(remotePeer.Id, global::QuicPunch.Diagnostics.ConnectionStep.PunchFailed,
+                        $"{remoteCandidates?.Count ?? 0} candidato(s), puerto {peerPort}");
+            }
+
+            (bool Success, UdpClient? client, IPEndPoint? remoteEndpoint, IPEndPoint? alternate) udpResult;
+            try
+            {
+                udpResult = await OpenPortCore(ownPeer, nudp, remotePeer, remoteCandidates, peerPort, connectionGuid, openPortLinkedCts.Token,
+                    routeKey.Bytes, translate, lanTimestamp, qc == null ? null : qc.Discovery.IsOnLocalLink,
+                    qc?.GetAlternateLanAddress(remotePeer))
+                    .WaitAsync(openPortLinkedCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                PunchFailed();
+                throw;
+            }
 
             if (!udpResult.Success || udpResult.remoteEndpoint == null)
             {
+                PunchFailed();
                 try { nudp.Dispose(); } catch { }
                 return (null!, null!);
             }
+            qc?.ConnectionTraces.Record(remotePeer.Id, global::QuicPunch.Diagnostics.ConnectionStep.PunchOk, udpResult.remoteEndpoint.ToString());
 
             nudp = udpResult.client!;
             var localPort = ((IPEndPoint)nudp.Client.LocalEndPoint!).Port;
@@ -155,6 +173,7 @@ namespace QuicPunch
 
             QuicConnection? connection = null;
             QuicStream? stream = null;
+            string? failure = null;
 
             QuicPunchLog.Info($"\n--- QUIC Establishment: Acting as {(isServer ? "SERVER" : "CLIENT")} --- LocalPort: {localPort} -> Nominated Remote: {udpResult.remoteEndpoint}");
 
@@ -230,6 +249,7 @@ namespace QuicPunch
             catch (OperationCanceledException)
             {
                 QuicPunchLog.Info($"[QUIC] {(isServer ? "Listening" : "Connecting")} timed out.");
+                failure = "tiempo de espera agotado";
             }
             catch (Exception ex)
             {
@@ -237,6 +257,7 @@ namespace QuicPunch
                     Volatile.Write(ref _androidQuicUnavailableReason,
                         $"Android native MsQuic transport could not load: {missingLibrary.Message}");
                 QuicPunchLog.Error("[QUIC] Failure", ex);
+                failure = ex.GetBaseException().Message;
             }
             finally
             {
@@ -254,9 +275,12 @@ namespace QuicPunch
                 QuicPunchLog.Info(mainCt.IsCancellationRequested
                     ? $"[QUIC] Connection attempt with {remotePeer.Name ?? "Peer"} canceled."
                     : $"[QUIC] Could not establish connection with {remotePeer.Name ?? "Peer"}.");
+                if (!mainCt.IsCancellationRequested)
+                    qc?.ConnectionTraces.Record(remotePeer.Id, global::QuicPunch.Diagnostics.ConnectionStep.QuicFailed, failure);
                 return (null!, null!);
             }
 
+            qc?.ConnectionTraces.Record(remotePeer.Id, global::QuicPunch.Diagnostics.ConnectionStep.QuicOk, connection.RemoteEndPoint?.ToString());
             return (connection, stream);
         }
 

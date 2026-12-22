@@ -1108,6 +1108,9 @@ namespace QuicPunch.Discovery
                     _context.QueueSavedPeerReconnect(peer, presenceChanged || endpointsChanged);
                 if (!isTor && !repeatedWanRevision && peer.WanRouteRevision > 0)
                     QuicPunchLog.Info($"[WAN RECOVERY] Accepted announcement {peer.WanRouteRevision} ({peer.WanCandidates?.Length ?? 0} public candidates).");
+                if (peer.IsCertVerified)
+                    _context.RecordAnnouncement(peer.Id,
+                        isTor ? "Tor" : $"{peer.WanCandidates?.Length ?? 0} candidato(s) públicos");
                 if (!peer.IsCertVerified || existingDp == null)
                     RecordDiscoveredPeer(peer, token, isTor ? "Nostr (Tor)" : "Nostr (WAN)", announcedAtUtc);
                 if (shouldReconnect && _context.IsStarted && !savedContactHandled && _context.PeerStore?.IsConnectionPaused(peer.Id) != true)
