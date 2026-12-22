@@ -6,6 +6,8 @@ internal sealed record StatusApiModuleMessage1(string peerId, string peerName, s
 internal sealed record AvailablePeerStatus(string id, string canonicalId, string name, string? savedName, string? peerName, global::System.Nullable<double> ping, bool hasPing, string? pingSource, bool isQuicConnected, global::System.Nullable<bool> vpnCanStart, string? lastConnectionError, global::System.Nullable<global::System.DateTime> lastConnectionAttemptUtc, string connectionState, string quicEndpoint, int unresponsiveSeconds, string endpoint, string[] addresses, ushort[] ports, string portMode, string networkType, bool isTor, string onionAddress, string certHash, string nostrPubKey, bool canSendOffline, bool isTrusted, bool isSaved, bool autoConnectOnStartup, string[] automaticPermissions, string profile, int lastSeenSecondsAgo, object? telemetry)
 {
     public string? activeTransport { get; init; }
+    public bool connectionPaused { get; init; }
+    public bool identityVerified { get; init; }
     public bool reviewEligible { get; init; }
     public global::QuicNet.Networking.PeerLocation? location { get; init; }
     public global::System.DateTime? discoveryAvailableUntilUtc { get; init; }
@@ -15,11 +17,15 @@ internal sealed record AvailablePeerStatus(string id, string canonicalId, string
     public long usageCount { get; init; }
     public bool locationIsHistorical { get; init; }
 }
-internal sealed record SavedPeerStatus(string id, string canonicalId, string name, string certHash, string nostrPubKey, bool canSendOffline, bool autoConnect, string[] automaticPermissions, string profile, string onionAddress, string[] addresses, ushort[] ports, string portMode, string networkType) { public bool continuousWanSearch { get; init; } public bool lockEndpoints { get; init; } public bool isTrusted { get; init; } public global::QuicNet.Networking.PeerLocation? location { get; init; } public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } public global::System.DateTime? lastConnectedUtc { get; init; } public global::System.DateTime? lastUsedUtc { get; init; } public string? lastKnownIp { get; init; } public long usageCount { get; init; } public bool locationIsHistorical { get; init; } }
+internal sealed record SavedPeerStatus(string id, string canonicalId, string name, string certHash, string nostrPubKey, bool canSendOffline, bool autoConnect, string[] automaticPermissions, string profile, string onionAddress, string[] addresses, ushort[] ports, string portMode, string networkType) { public bool needsNewInvitation { get; init; } public bool connectionPaused { get; init; } public bool continuousWanSearch { get; init; } public bool lockEndpoints { get; init; } public bool isTrusted { get; init; } public global::QuicNet.Networking.PeerLocation? location { get; init; } public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } public global::System.DateTime? lastConnectedUtc { get; init; } public global::System.DateTime? lastUsedUtc { get; init; } public string? lastKnownIp { get; init; } public long usageCount { get; init; } public bool locationIsHistorical { get; init; } }
 internal sealed record StatusApiModuleMessage4(string peerId, string msgId, string sender, string message, string time, bool isMe, bool isConfirmed, global::System.Nullable<long> expiresAtUnixMs) { public long timestampMs { get; init; } public string deliveryState { get; init; } = "sent"; public bool isRead { get; init; } }
 internal sealed record StatusApiModuleMessage5(string peerId, string peerName, string text, string time, bool isMe);
 internal sealed record StatusApiModuleMessage6(string requestId, string peerId, string peerName, string protocolId, string protocolName, bool notify = true);
-internal sealed record StatusApiModuleMessage7(string id, string sessionId, string canonicalId, string peerId, string certHash, string peerName, string[] addresses, ushort[] ports, string portMode, string startTime);
+internal sealed record StatusApiModuleMessage7(string id, string sessionId, string canonicalId, string peerId, string certHash, string peerName, string[] addresses, ushort[] ports, string portMode, string startTime)
+{
+    public int probeRounds { get; init; }
+}
+internal sealed record VerifiedContact(string id, string certHash, string canonicalId, string name, bool isTor, bool isTrusted);
 internal sealed record StatusApiModuleMessage8(bool enabled, bool desiredEnabled, bool running, int connectedRelays, int relayCount, global::QuicNet.Serialization.StatusApiModuleMessage9 wan, global::QuicNet.Serialization.StatusApiModuleMessage9 tor);
 internal sealed record StatusApiModuleMessage9(bool enabled, bool desiredEnabled, bool running, int connectedRelays, int relayCount, bool serviceRunning, bool serviceDesiredEnabled) { public global::System.DateTime? lastAnnouncedUtc { get; init; } public global::System.DateTime? lastAcknowledgedUtc { get; init; } }
 internal sealed record StatusApiModuleMessage10(bool desiredEnabled, bool isStarted, int port, string lastError);
@@ -79,6 +85,8 @@ internal sealed record WebUiStatusSnapshot(
     global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage24> activeVoiceCalls,
     global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage25> registeredProtocols)
 {
+    public VerifiedContact[] verifiedContacts { get; init; } = [];
+    public global::QuicPunch.MobilityStatus? mobility { get; init; }
     public global::QuicNet.Networking.ConnectionModeTransition? connectionMode { get; init; }
     public global::QuicNet.Notifications.LocalNetworkPermissionStatus? localNetworkPermission { get; init; }
     public global::QuicNet.Networking.DirectNetworkStatus? directNetwork { get; init; }
@@ -111,6 +119,9 @@ internal sealed record StatusApiModuleMessage26(double rttMs, double minRttMs, d
     public string? correlationId { get; init; }
 }
 internal sealed record StatusApiModuleMessage27(string peerId, string peerName, string endpoint, object? telemetry);
-internal sealed record StatusApiModuleMessage28(bool success, string timestamp, int sessionCount, global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage1> sessions, global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage27> peers);
+internal sealed record StatusApiModuleMessage28(bool success, string timestamp, int sessionCount, global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage1> sessions, global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage27> peers)
+{
+    public global::QuicPunch.MobilityStatus? mobility { get; init; }
+}
 internal sealed record StatusApiModuleMessage29(bool success, string error);
 internal sealed record StatusApiModuleMessage30(bool success, string algorithm, string peerId, string protocolId);

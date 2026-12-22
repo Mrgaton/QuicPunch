@@ -287,7 +287,9 @@ public sealed class WatchWebServer : IAsyncDisposable
         byte[]? bytes = req.HttpMethod == "HEAD" ? null : await _library.ReadRangeAsync(mediaId, start, length, ct).ConfigureAwait(false);
 
         resp.StatusCode = 206;
-        resp.ContentType = manifest.MimeType;
+        // A room owner chooses this type; only media may render in the app's origin.
+        resp.ContentType = ReceivedFileSafety.CanRenderInline(manifest.MimeType) ? manifest.MimeType : "application/octet-stream";
+        resp.Headers["Content-Security-Policy"] = ReceivedFileSafety.ContentSecurityPolicy;
         resp.ContentLength64 = length;
         resp.AddHeader("Accept-Ranges", "bytes");
         resp.AddHeader("Content-Range", $"bytes {start}-{end}/{manifest.Size}");

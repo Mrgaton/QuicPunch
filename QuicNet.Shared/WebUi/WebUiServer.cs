@@ -14,7 +14,7 @@ using QuicNet.Watch.Web;
 
 namespace QuicNet.WebUi;
 
-public sealed class WebUiServer
+public sealed partial class WebUiServer
 {
     private static WebUiServer? _instance;
     public static WebUiServer? Instance => _instance;
@@ -164,7 +164,9 @@ public sealed class WebUiServer
         int port = 5000,
         NodeCapabilities? capabilities = null,
         Func<AppPreferences, Task>? startAfterOnboarding = null,
-        bool temporary = false)
+        bool temporary = false,
+        string? previousProfile = null,
+        string? previousVersion = null)
     {
         _qcc = qcc;
         _chatHandler = chatHandler;
@@ -208,7 +210,7 @@ public sealed class WebUiServer
         };
         _chatModule = new ChatApiModule(_qcc, _chatHandler, _hub,
             downloadsPath: temporary ? Path.Combine(qcc.NodeAppDataPath, "downloads") : null);
-        _voiceModule = new VoiceApiModule(_voiceHandler, _hub);
+        _voiceModule = new VoiceApiModule(_voiceHandler, _hub, _preferences);
         _lanModule = new LanApiModule(_qcc, _lanHandler, _preferences);
         _speedTestModule = new SpeedTestApiModule(_qcc, _speedTestHandler, _hub, _cts);
         _peerModule = new PeerApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
@@ -217,21 +219,24 @@ public sealed class WebUiServer
         {
             startNode = async selected =>
             {
+                qcc.ApproveIdentity();
                 await startAfterOnboarding(selected).ConfigureAwait(false);
                 ObservePeerStore();
                 _ = RestoreTorAsync();
             };
         }
         _onboarding = new(preferences, () => Notifications.Platform, startNode, _peerModule.SetDiscoveryAsync,
-            qcc.TorCurrentPeer.Name ?? "");
+            qcc.TorCurrentPeer.Name ?? "", qcc.IdentityPending, previousProfile, previousVersion);
         _geolocation = new();
         _statusModule = new StatusApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _geolocation, _presence, Notifications, _contactReviews);
 
         _hub.GetStatusSnapshot = () => _statusModule.GetStatusObject();
         ConfigureUpdateSocket();
 
-        _qcc.OnPeerAvailable += _ => BroadcastStatusUpdate();
+        _qcc.OnPeerAvailable += peer => { _peerModule.RememberIdentity(peer); BroadcastStatusUpdate(); };
+        foreach (var peer in _qcc.AvailablePeers.Values) _peerModule.RememberIdentity(peer);
         _qcc.OnPeerDisconnected += _ => BroadcastStatusUpdate();
+        _qcc.OnTransportChanged += () => BroadcastStatusUpdate();
         _qcc.RouterPortMappingsChanged += () => BroadcastStatusUpdate();
         _qcc.Discovery.PeerDiscovered += (_, _) => BroadcastStatusUpdate();
         _qcc.Discovery.PeerUpdated += (_, _) => BroadcastStatusUpdate();
@@ -299,8 +304,12 @@ public sealed class WebUiServer
 
     public void Start()
     {
-        for (int attempt = 0; attempt < 20; attempt++, _port++)
+        const int nearbyPorts = 20;
+        Exception? failure = null;
+        for (int attempt = 0; attempt <= nearbyPorts; attempt++, _port++)
         {
+            // Windows reserves whole blocks of ports for Hyper-V and WSL, so every nearby port can be refused.
+            if (attempt == nearbyPorts) _port = FindFreePort();
             try
             {
                 _listener = new HttpListener();
@@ -308,8 +317,9 @@ public sealed class WebUiServer
                 _listener.Start();
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                failure = ex;
                 try { _listener?.Close(); } catch { }
                 _listener = null;
             }
@@ -317,7 +327,7 @@ public sealed class WebUiServer
 
         if (_listener == null || !_listener.IsListening)
         {
-            Console.WriteLine("[WebUI] Could not start the local web server.");
+            Console.WriteLine($"[WebUI] Could not start the local web server: {failure?.Message}");
             return;
         }
 
@@ -328,6 +338,13 @@ public sealed class WebUiServer
         CancellationToken stopToken = _cts.Token;
         _ = Task.Run(() => ListenLoopAsync(stopToken));
         if (_onboarding?.Required != true) _diskModule?.StartAutoMounts(_port);
+    }
+
+    private static int FindFreePort()
+    {
+        using var socket = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        return ((IPEndPoint)socket.LocalEndpoint).Port;
     }
 
     public void Stop()
@@ -398,11 +415,22 @@ public sealed class WebUiServer
 
             ApplySecurityHeaders(resp);
 
-            if (!IsAllowedOrigin(req))
+            if (!IsAllowedHost(req) || !IsAllowedOrigin(req))
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Cross-origin requests are not allowed."), 403).ConfigureAwait(false);
                 return;
             }
+
+            if (path == "/api/instance/open")
+            {
+                await HandleInstanceOpenAsync(req, resp).ConfigureAwait(false);
+                return;
+            }
+
+            // Mounted drives cannot send the session cookie; their URL carries its own
+            // random token. Match it exactly and never let such a request reach another route.
+            bool diskRoute = req.Url?.AbsolutePath.StartsWith("/virtual-disk-dav/", StringComparison.Ordinal) == true;
+            if (!diskRoute && await HandleAccessAsync(req, resp).ConfigureAwait(false)) return;
 
             bool onboardingRequired = _onboarding?.Required == true;
             bool onboardingPage = path == "/onboarding.html";
@@ -431,8 +459,12 @@ public sealed class WebUiServer
                 return;
             }
 
-            if (_diskModule != null && path.StartsWith("/virtual-disk-dav/", StringComparison.Ordinal) &&
-                await _diskModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (diskRoute)
+            {
+                if (_diskModule == null || !await _diskModule.HandleAsync(path, req, resp).ConfigureAwait(false))
+                    resp.StatusCode = 404;
+                return;
+            }
 
             // WebSocket Upgrade Handler (Protected with Origin + CSRF verification)
             if (req.IsWebSocketRequest && (path == "/ws" || path == "/api/ws"))
@@ -492,12 +524,6 @@ public sealed class WebUiServer
                     Environment.Exit(0);
                 });
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage4(true)).ConfigureAwait(false);
-                return;
-            }
-
-            if (req.HttpMethod == "OPTIONS")
-            {
-                resp.StatusCode = 204;
                 return;
             }
 
@@ -576,7 +602,7 @@ public sealed class WebUiServer
 
             if (_temporary && req.HttpMethod == "POST" &&
                 path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install"
-                    or "/api/voice/virtual-devices/install" or "/api/chat/open-file")
+                    or "/api/voice/virtual-devices/sound-settings" or "/api/voice/virtual-devices/install" or "/api/voice/virtual-devices/rdp-audio" or "/api/chat/open-file")
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(
                     false, "Esta acción no está disponible en una sesión temporal."), 403).ConfigureAwait(false);
@@ -854,7 +880,7 @@ public sealed class WebUiServer
         resp.Headers["X-Content-Type-Options"] = "nosniff";
         resp.Headers["Referrer-Policy"] = "no-referrer";
         resp.Headers["Cache-Control"] = "no-store";
-        resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+        resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
     }
 
     private bool IsAllowedOrigin(HttpListenerRequest req)

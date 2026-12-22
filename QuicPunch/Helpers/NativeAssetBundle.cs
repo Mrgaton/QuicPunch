@@ -8,8 +8,17 @@ namespace QuicPunch.Helpers;
 internal static class NativeAssetBundle
 {
     private static string? _directory;
+    private const string NumaLibrary = "libnuma.so.1";
     internal const string SessionNativeDirectoryName = "native";
     internal static string? UserDataDirectory { private get; set; }
+
+    /// <summary>Path of a bundled program, or of its copy beside a development build.</summary>
+    internal static string? Find(string name)
+    {
+        string path = Path.Combine(Prepare() ?? AppContext.BaseDirectory, name);
+        return File.Exists(path) ? path : null;
+    }
+
     internal static string? Prepare()
     {
         if (_directory != null) return _directory;
@@ -47,7 +56,7 @@ internal static class NativeAssetBundle
                 try { File.WriteAllBytes(temporary, asset.Bytes); File.Move(temporary, path, true); }
                 finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }
-            if (OperatingSystem.IsLinux() && asset.Name == "quicnet-screencast")
+            if (OperatingSystem.IsLinux() && asset.Name is "quicnet-screencast" or "ffmpeg")
                 File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
         if (OperatingSystem.IsWindows() && !SetDllDirectory(directory)) throw new IOException("No se pudo configurar la carpeta de bibliotecas nativas.");
@@ -69,6 +78,9 @@ internal static class NativeAssetBundle
         foreach (var asset in assets.Where(a => a.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).OrderBy(a => a.Name == "Photino.Native.dll" ? 1 : 0))
             if (string.IsNullOrWhiteSpace(mediaOverride) || !mediaLibraries.Contains(asset.Name))
                 NativeLibrary.Load(Path.Combine(directory, asset.Name));
+        // MsQuic links to libnuma, which many distributions do not install. Prefer the system's copy.
+        if (OperatingSystem.IsLinux() && assets.Any(a => a.Name == NumaLibrary) && !NativeLibrary.TryLoad(NumaLibrary, out _))
+            NativeLibrary.Load(Path.Combine(directory, NumaLibrary));
         if (OperatingSystem.IsLinux())
             // Optional GUI and FFmpeg dependencies are loaded on first use.
             foreach (var asset in assets.Where(a => a.Name.EndsWith(".so", StringComparison.Ordinal) &&

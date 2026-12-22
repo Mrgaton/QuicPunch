@@ -14,6 +14,8 @@ using QuicPunch.Helpers;
 
 namespace QuicPunch
 {
+    internal sealed class MailPendingException(string reason) : IOException(reason);
+
     /// <summary>
     /// Asynchronous store-and-forward encrypted mailbox and global public chat using the decentralized Nostr relay network.
     /// Allows sending and receiving end-to-end encrypted messages to/from peers even when they are offline,
@@ -47,6 +49,29 @@ namespace QuicPunch
 
         private const int MaxMessageBytes = 64 * 1024;
 
+        private readonly CertManager? _authority;
+        private PqIdentity? _device => _authority?.Device;
+        internal Func<string,byte[],bool>? CanUseCredential { get; set; }
+        private sealed record Contact(byte[] Pin, byte[] Signer, byte[] Recipient, long Revision);
+        private readonly ConcurrentDictionary<string,Contact> _contacts = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string,long> _opened = new(StringComparer.Ordinal);
+
+        internal void Observe(string author, byte[] pin, byte[] device, byte[] recipient, long revision)
+        {
+            if (CanUseCredential?.Invoke(author,pin) != true || !PqIdentity.Validate(device,1,pin,out _) ||
+                PqNative.CheckMail(device,device.Length,recipient,recipient.Length) != 1) return;
+            var value = new Contact(pin.ToArray(),device.ToArray(),recipient.ToArray(),revision);
+            _contacts.AddOrUpdate(author,value,(_,old) => old.Revision < revision ? value : old);
+        }
+
+        private Contact RequireContact(string author)
+        {
+            if (!_contacts.TryGetValue(author,out var c) || CanUseCredential?.Invoke(author,c.Pin) != true ||
+                !_device!.Accepts(c.Pin,c.Signer) || PqNative.CheckMail(c.Signer,c.Signer.Length,c.Recipient,c.Recipient.Length) != 1)
+                throw new MailPendingException("En cola hasta disponer de una credencial de buzón verificada.");
+            return c;
+        }
+
         private readonly byte[] _secretKey;
         private readonly string _publicKeyHex;
         private readonly string? _stateFilePath;
@@ -77,9 +102,10 @@ namespace QuicPunch
         public NostrMailbox(CertManager certManager, string? stateFilePath = null, IWebProxy? proxy = null, Func<IWebProxy?>? proxyProvider = null)
             : this(certManager?.NostrPrivateKey ?? throw new ArgumentNullException(nameof(certManager)), stateFilePath, proxy, proxyProvider)
         {
+            _authority = certManager;
         }
 
-        public NostrMailbox(byte[] nostrPrivateKey, string? stateFilePath = null, IWebProxy? proxy = null, Func<IWebProxy?>? proxyProvider = null)
+        internal NostrMailbox(byte[] nostrPrivateKey, string? stateFilePath = null, IWebProxy? proxy = null, Func<IWebProxy?>? proxyProvider = null)
         {
             if (nostrPrivateKey == null || nostrPrivateKey.Length != 32)
                 throw new ArgumentException("Nostr private key must be exactly 32 bytes.", nameof(nostrPrivateKey));
@@ -109,7 +135,7 @@ namespace QuicPunch
                         _lastSyncTimestamp = savedTs;
                     }
                 }
-                catch { }
+                catch (Exception swallowed) { QuicPunchLog.Recovered("Mailbox state not loaded", swallowed); }
             }
 
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -166,7 +192,7 @@ namespace QuicPunch
 
                 Task[] tasks = _relayTasks;
                 _relayTasks = Array.Empty<Task>();
-                try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { }
+                try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Mailbox worker failed", swallowed); }
                 foreach (SemaphoreSlim sendLock in _sendLocks.Values) sendLock.Dispose();
                 _sendLocks.Clear();
 
@@ -195,40 +221,12 @@ namespace QuicPunch
             DateTimeOffset? expiresAt = null,
             CancellationToken cancellationToken = default)
         {
-            if (string.IsNullOrWhiteSpace(recipientPubKeyHex) || recipientPubKeyHex.Length != 64 || !recipientPubKeyHex.All(Uri.IsHexDigit))
-                throw new ArgumentException("Recipient public key must be a 64-character hex string.", nameof(recipientPubKeyHex));
-            if (payload.Length == 0)
-                throw new ArgumentException("Payload cannot be empty.", nameof(payload));
-            if (payload.Length > MaxApplicationPayloadBytes)
-                throw new ArgumentOutOfRangeException(nameof(payload), $"A mailbox payload cannot exceed {MaxApplicationPayloadBytes} bytes. Split larger data at the application protocol layer.");
-
-            byte[] recipientPubKey = Convert.FromHexString(recipientPubKeyHex);
-
+            var (eventId, utf8Bytes) = PrepareDirectMessage(recipientPubKeyHex, payload, protocolId, senderName,
+                msgId, contentType, expiresAt);
             Guid proto = protocolId ?? DefaultProtocolId;
-            string id = msgId ?? Guid.NewGuid().ToString();
-
-            // Keep a single binary representation; duplicating UTF-8 text would needlessly inflate
-            // the nested NIP-44/NIP-59 event and can exceed relay event-size policies.
-            var envelopeObj = new Dictionary<string, object>
-            {
-                ["v"] = 1,
-                ["type"] = "dm",
-                ["proto"] = proto.ToString(),
-                ["sender"] = senderName ?? "",
-                ["msgId"] = id,
-                ["contentType"] = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
-                ["bin"] = Convert.ToBase64String(payload.Span),
-                ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            };
-
-            string envelopeJson = JsonSerializer.Serialize(envelopeObj, MailboxJsonOptions);
-            WireEvent giftWrap = CreateGiftWrap(recipientPubKeyHex.ToLowerInvariant(), recipientPubKey, envelopeJson, expiresAt);
-            string jsonMessage = JsonSerializer.Serialize(new object[] { "EVENT", giftWrap }, MailboxJsonOptions);
-            byte[] utf8Bytes = Encoding.UTF8.GetBytes(jsonMessage);
-
             var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_publishAcknowledgements.TryAdd(giftWrap.id, accepted))
-                throw new InvalidOperationException($"A publish operation for event {giftWrap.id} is already pending.");
+            if (!_publishAcknowledgements.TryAdd(eventId, accepted))
+                throw new InvalidOperationException($"A publish operation for event {eventId} is already pending.");
 
             int sentCount = 0;
             try
@@ -267,11 +265,72 @@ namespace QuicPunch
             }
             finally
             {
-                _publishAcknowledgements.TryRemove(giftWrap.id, out _);
+                _publishAcknowledgements.TryRemove(eventId, out _);
             }
 
-            QuicPunchLog.Info($"[NOSTR MAILBOX] Sent NIP-17 gift wrap to {recipientPubKeyHex[..8]}... (Protocol: {proto}, Event ID: {giftWrap.id[..8]}..., broadcasted to {sentCount} relays).");
-            return giftWrap.id;
+            QuicPunchLog.Info($"[NOSTR MAILBOX] Sent NIP-17 gift wrap to {recipientPubKeyHex[..8]}... (Protocol: {proto}, Event ID: {eventId[..8]}..., broadcasted to {sentCount} relays).");
+            return eventId;
+        }
+
+        internal (string EventId, byte[] Frame) PrepareDirectMessage(string recipientPubKeyHex,
+            ReadOnlyMemory<byte> payload, Guid? protocolId, string? senderName = null, string? msgId = null,
+            string? contentType = null, DateTimeOffset? expiresAt = null)
+        {
+            if (string.IsNullOrWhiteSpace(recipientPubKeyHex) || recipientPubKeyHex.Length != 64 || !recipientPubKeyHex.All(Uri.IsHexDigit))
+                throw new ArgumentException("Recipient public key must be a 64-character hex string.", nameof(recipientPubKeyHex));
+            if (payload.Length == 0)
+                throw new ArgumentException("Payload cannot be empty.", nameof(payload));
+            if (payload.Length > MaxApplicationPayloadBytes)
+                throw new ArgumentOutOfRangeException(nameof(payload), $"A mailbox payload cannot exceed {MaxApplicationPayloadBytes} bytes. Split larger data at the application protocol layer.");
+
+            byte[] recipientPubKey = Convert.FromHexString(recipientPubKeyHex);
+
+            Guid proto = protocolId ?? DefaultProtocolId;
+            string id = msgId ?? Guid.NewGuid().ToString();
+
+            // Keep a single binary representation; duplicating UTF-8 text would needlessly inflate
+            // the nested NIP-44/NIP-59 event and can exceed relay event-size policies.
+            var envelopeObj = new Dictionary<string, object>
+            {
+                ["v"] = 1,
+                ["type"] = "dm",
+                ["proto"] = proto.ToString(),
+                ["sender"] = senderName ?? "",
+                ["msgId"] = id,
+                ["contentType"] = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType,
+                ["bin"] = Convert.ToBase64String(payload.Span),
+                ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            };
+
+            if (_device != null)
+            {
+                var contact = RequireContact(recipientPubKeyHex);
+                envelopeObj["v"] = 2;
+                envelopeObj["from"] = _publicKeyHex;
+                envelopeObj["to"] = recipientPubKeyHex.ToLowerInvariant();
+                envelopeObj["device"] = Convert.ToHexString(Sha3Crypto.Hash384(_device.Certificate));
+                envelopeObj["target"] = Convert.ToHexString(Sha3Crypto.Hash384(contact.Signer));
+                envelopeObj["expires"] = Math.Min((expiresAt ?? DateTimeOffset.MaxValue).ToUnixTimeSeconds(),
+                    DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds());
+            }
+            string envelopeJson = JsonSerializer.Serialize(envelopeObj, MailboxJsonOptions);
+            if (_device != null)
+            {
+                try
+                {
+                    byte[] cms = _device.Mail(false, RequireContact(recipientPubKeyHex).Recipient, Encoding.UTF8.GetBytes(envelopeJson));
+                    envelopeJson = "QPM2." + Convert.ToBase64String(cms);
+                    if (envelopeJson.Length > 24000) throw new MailPendingException("En cola para QUIC por tamaño del sobre.");
+                }
+                catch (CryptographicException) { throw new MailPendingException("En cola para QUIC por falta de soporte CMS poscuántico."); }
+            }
+            WireEvent giftWrap = CreateGiftWrap(recipientPubKeyHex.ToLowerInvariant(), recipientPubKey, envelopeJson, expiresAt);
+            string jsonMessage = JsonSerializer.Serialize(new object[] { "EVENT", giftWrap }, MailboxJsonOptions);
+            byte[] utf8Bytes = Encoding.UTF8.GetBytes(jsonMessage);
+
+            if (_device != null && utf8Bytes.Length > MaxMessageBytes)
+                throw new MailPendingException("En cola para QUIC por tamaño del evento Nostr.");
+            return (giftWrap.id, utf8Bytes);
         }
 
         private WireEvent CreateGiftWrap(string recipientPubKeyHex, byte[] recipientPubKey, string envelopeJson, DateTimeOffset? expiresAt = null)
@@ -397,6 +456,7 @@ namespace QuicPunch
             if (payload.Length == 0)
                 throw new ArgumentException("Payload cannot be empty.", nameof(payload));
 
+            if (_device != null) throw new NotSupportedException("El canal público no ofrece autenticación de dispositivo v2.");
             long createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             string safeName = string.IsNullOrWhiteSpace(senderName) ? _publicKeyHex[..8] : senderName;
             Guid proto = protocolId ?? DefaultProtocolId;
@@ -494,12 +554,12 @@ namespace QuicPunch
                     ws = new ClientWebSocket();
                     ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                     var p = _proxyProvider?.Invoke() ?? _proxy;
-                    if (p != null) ws.Options.Proxy = p;
+                    using var transport = new HttpMessageInvoker(SecureNetwork.CreateRelayHandler(p));
 
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     connectCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-                    await ws.ConnectAsync(new Uri(relay), connectCts.Token).ConfigureAwait(false);
+                    await ws.ConnectAsync(new Uri(relay), transport, connectCts.Token).ConfigureAwait(false);
                     failures = 0;
 
                     // Subscribe to incoming direct messages addressed to our public key
@@ -695,6 +755,7 @@ namespace QuicPunch
                     }
                 }
 
+                if (_device != null && kind != GiftWrapKind) return;
                 // 1. NIP-17 private message in a NIP-59 persistent gift wrap.
                 if (kind == GiftWrapKind)
                 {
@@ -841,7 +902,32 @@ namespace QuicPunch
                 if (!string.Equals(calculatedRumorId, rumorId, StringComparison.OrdinalIgnoreCase))
                     return;
 
-                ProcessDirectEnvelope(sealAuthor, rumorContent, timeEl.GetInt64(), wrapperEventId);
+                long created = timeEl.GetInt64();
+                if (_device != null)
+                {
+                    if (!rumorContent.StartsWith("QPM2.",StringComparison.Ordinal) || rumorContent.Length > 24000) return;
+                    var contact = RequireContact(sealAuthor);
+                    byte[] plain = _device.Mail(true,contact.Signer,Convert.FromBase64String(rumorContent[5..]));
+                    try { rumorContent = Encoding.UTF8.GetString(plain); }
+                    finally { CryptographicOperations.ZeroMemory(plain); }
+                    using var document = JsonDocument.Parse(rumorContent);
+                    JsonElement item = document.RootElement;
+                    long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    created = item.GetProperty("timestamp").GetInt64();
+                    long expiry = item.GetProperty("expires").GetInt64();
+                    string? id = item.GetProperty("msgId").GetString();
+                    if (item.GetProperty("v").GetInt32()!=2 || item.GetProperty("type").GetString()!="dm" ||
+                        item.GetProperty("from").GetString()!=sealAuthor || item.GetProperty("to").GetString()!=_publicKeyHex ||
+                        item.GetProperty("device").GetString()!=Convert.ToHexString(Sha3Crypto.Hash384(contact.Signer)) ||
+                        item.GetProperty("target").GetString()!=Convert.ToHexString(Sha3Crypto.Hash384(_device.Certificate)) ||
+                        created > now+120 || created < now-604800 || expiry <= now || expiry <= created || expiry-created > 604800 ||
+                        !Guid.TryParse(item.GetProperty("proto").GetString(),out _) || string.IsNullOrWhiteSpace(id) || id.Length>160 ||
+                        item.GetProperty("bin").GetBytesFromBase64().Length is 0 or > MaxApplicationPayloadBytes) return;
+                    if (_opened.Count >= 4096)
+                        foreach (var seen in _opened) if (seen.Value <= now) _opened.TryRemove(seen.Key,out _);
+                    if (_opened.Count >= 4096 || !_opened.TryAdd(sealAuthor+":"+id,expiry)) return;
+                }
+                ProcessDirectEnvelope(sealAuthor, rumorContent, created, wrapperEventId);
             }
             catch (Exception ex)
             {
@@ -948,7 +1034,7 @@ namespace QuicPunch
                     var state = new MailboxSyncState(LastSyncTimestamp, LastGlobalSyncTimestamp);
                     File.WriteAllText(_stateFilePath, JsonSerializer.Serialize(state, MailboxJsonOptions));
                 }
-                catch { }
+                catch (Exception swallowed) { QuicPunchLog.Recovered("Mailbox state not saved", swallowed); }
             });
         }
 

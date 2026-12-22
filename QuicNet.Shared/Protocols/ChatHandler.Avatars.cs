@@ -23,7 +23,7 @@ public sealed partial class ChatHandler
         if (session.IsTor || Avatars == null || UsesProfileAvatarStream?.Invoke(session.Peer.Id) == true) return;
         await SendAvatarAsync(session, cancellationToken).ConfigureAwait(false);
         try { await session.SendJsonAsync(new PeerAvatarMessage("peer_avatar_req", ""), cancellationToken).ConfigureAwait(false); }
-        catch { /* A disconnected session synchronizes again on reconnect. */ }
+        catch (Exception ex) { /* A disconnected session synchronizes again on reconnect. */ global::QuicPunch.QuicPunchLog.Recovered("Avatar request not sent", ex); }
     }
     internal Task RequestAvatarsAsync(CancellationToken cancellationToken = default) =>
         Task.WhenAll(ActiveChats.Values.Select(session => SynchronizeAvatarAsync(session, cancellationToken)));

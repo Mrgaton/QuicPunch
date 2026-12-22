@@ -68,7 +68,7 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
             {
                 _error = ex.Message;
                 initial.Enabled = false;
-                uint local = Ipv4Prefix.Address(initial.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(node.CertManager.CertPublicHash, node.PoolId).ToString() : initial.LocalAddress);
+                uint local = Ipv4Prefix.Address(initial.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(node.CertManager.LocalAddressSeed, node.PoolId).ToString() : initial.LocalAddress);
                 _handler.ApplyConfiguration(initial, new VpnPolicy(local, []));
             }
         }
@@ -77,7 +77,7 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
 
     internal VpnPolicy Compile(VpnConfiguration config)
     {
-        string local = config.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(_node.CertManager.CertPublicHash, _node.PoolId).ToString() : config.LocalAddress;
+        string local = config.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(_node.CertManager.LocalAddressSeed, _node.PoolId).ToString() : config.LocalAddress;
         uint localAddress = Ipv4Prefix.Address(local);
         var entries = config.Peers.ToDictionary(p => p.CertHash, StringComparer.OrdinalIgnoreCase);
         foreach (var peer in _node.PeerStore?.SavedPeers ?? [])
@@ -104,7 +104,7 @@ internal sealed class VpnController : IVpnControl, IAsyncDisposable
     {
         var config = Configuration;
         string local = Convert.ToHexString(_node.CertManager.CertPublicHash);
-        string address = config.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(_node.CertManager.CertPublicHash, _node.PoolId).ToString() : config.LocalAddress;
+        string address = config.AutoAssign ? VirtualLanHandler.ComputeAutomaticIp(_node.CertManager.LocalAddressSeed, _node.PoolId).ToString() : config.LocalAddress;
         var subnet = Ipv4Prefix.Parse($"{address}/{(config.AutoAssign ? 24 : Ipv4Prefix.MaskLength(config.SubnetMask))}");
         var contacts = (_node.PeerStore?.SavedPeers ?? []).ToDictionary(peer => Convert.ToHexString(peer.CertHash), StringComparer.OrdinalIgnoreCase);
         var connected = _handler.ActivePeers.Values.Where(peer => peer.IsReady).ToDictionary(peer => peer.Identity, StringComparer.OrdinalIgnoreCase);

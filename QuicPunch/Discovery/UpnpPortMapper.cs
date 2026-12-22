@@ -30,7 +30,7 @@ public sealed class UpnpPortMapper : IPortMapper
         "urn:schemas-upnp-org:device:InternetGatewayDevice:1"
     };
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3) };
     private int _disposed;
 
     public Uri? ControlUrl { get; private set; }
@@ -139,6 +139,10 @@ public sealed class UpnpPortMapper : IPortMapper
         return false;
     }
 
+    private static bool IsGatewayUri(Uri uri, IPAddress gateway) =>
+        uri.Scheme is "http" or "https" && IPAddress.TryParse(uri.IdnHost, out var address) &&
+        address.Equals(gateway);
+
     /// <summary>
     /// Downloads and parses the IGD device XML description to extract the control URL and service type.
     /// </summary>
@@ -147,6 +151,7 @@ public sealed class UpnpPortMapper : IPortMapper
         try
         {
             var baseUri = new Uri(locationUrl);
+            if (!IsGatewayUri(baseUri, gatewayIp)) return false;
             string xml = await _http.GetStringAsync(baseUri, ct).ConfigureAwait(false);
 
             var settings = new XmlReaderSettings
@@ -175,7 +180,9 @@ public sealed class UpnpPortMapper : IPortMapper
                     !string.IsNullOrEmpty(controlUrl))
                 {
                     ServiceType = serviceType.Trim();
-                    ControlUrl = new Uri(baseUri, controlUrl.Trim());
+                    var control = new Uri(baseUri, controlUrl.Trim());
+                    if (!IsGatewayUri(control, gatewayIp)) return false;
+                    ControlUrl = control;
                     return true;
                 }
             }
@@ -283,7 +290,7 @@ public sealed class UpnpPortMapper : IPortMapper
                 }
             }
         }
-        catch { }
+        catch (Exception swallowed) { QuicPunchLog.Recovered("UPnP external address not read", swallowed); }
 
         return null;
     }
@@ -379,7 +386,7 @@ public sealed class UpnpPortMapper : IPortMapper
                 return lep.Address;
             }
         }
-        catch { }
+        catch (Exception swallowed) { QuicPunchLog.Recovered("UPnP local address toward the gateway not found", swallowed); }
 
         return IPAddress.Loopback;
     }

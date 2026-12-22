@@ -38,7 +38,7 @@ internal partial class QuicPunchConnection
 
     internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> OpenBirthdaySocketsAsync(
         IPEndPoint target, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
-        ECDsa key, byte[]? passwordHash, CancellationToken token)
+        ECDsa? key, byte[]? passwordHash, CancellationToken token)
     {
         if (!BirthdayPoolGate.Wait(0)) return (null, null);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -104,7 +104,7 @@ internal partial class QuicPunchConnection
                     {
                         stop.Token.ThrowIfCancellationRequested();
                         try { await socket.SendAsync(probe, target, stop.Token).ConfigureAwait(false); }
-                        catch (SocketException) { }
+                        catch (SocketException swallowed) { QuicPunchLog.Recovered("Birthday probe not sent", swallowed, target); }
                         catch (ObjectDisposedException) { }
                     }
                     await Task.Delay(500, stop.Token).ConfigureAwait(false);

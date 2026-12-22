@@ -54,6 +54,47 @@ public static class Sha3Crypto
         hash.CopyTo(destination);
     }
 
+    public static byte[] Hash384(ReadOnlySpan<byte> data)
+    {
+        if (HasNativeSha3 && SHA3_384.IsSupported) return SHA3_384.HashData(data);
+        return Keccak(data, rateBytes: 104, outputBytes: 48, domainSuffix: 0x06);
+    }
+
+    public static async Task<byte[]> Hash384Async(Stream source, CancellationToken token = default)
+    {
+        if (HasNativeSha3 && SHA3_384.IsSupported)
+            return await SHA3_384.HashDataAsync(source, token).ConfigureAwait(false);
+        const int rate = 104;
+        byte[] buffer = new byte[rate * 512];
+        ulong[] state = new ulong[25];
+        int used = 0;
+        void Absorb(int offset)
+        {
+            for (int i=0;i<13;i++) state[i] ^= BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(offset+i*8));
+            KeccakPermute(state);
+        }
+        try
+        {
+            int read;
+            while ((read = await source.ReadAsync(buffer.AsMemory(used),token).ConfigureAwait(false)) != 0)
+            {
+                used += read;
+                int offset = 0;
+                for (; offset+rate<=used; offset+=rate) Absorb(offset);
+                used -= offset;
+                buffer.AsSpan(offset,used).CopyTo(buffer);
+            }
+            buffer.AsSpan(used,rate-used).Clear();
+            buffer[used]=6;
+            buffer[rate-1]|=0x80;
+            Absorb(0);
+            byte[] result = new byte[48];
+            for (int i=0;i<6;i++) BinaryPrimitives.WriteUInt64LittleEndian(result.AsSpan(i*8),state[i]);
+            return result;
+        }
+        finally { CryptographicOperations.ZeroMemory(buffer); Array.Clear(state); }
+    }
+
     public static byte[] Hash512(byte[] data) => Hash512(data.AsSpan());
 
     public static byte[] Hash512(ReadOnlySpan<byte> data)
@@ -257,6 +298,7 @@ public static class Sha3Crypto
 
         // Final block with padding
         Span<byte> block = stackalloc byte[rateBytes];
+        block.Clear();
         int rem = message.Length - offset;
         if (rem > 0)
         {

@@ -332,9 +332,7 @@ internal sealed class VpnZoneWorkspace
 
     private SignedVpnZone Issue(VpnZone zone, DateTimeOffset now)
     {
-        var certificate = _node.CertManager.PeerCertificate;
-        using var key = certificate.GetECDsaPrivateKey() ?? throw new InvalidDataException("La identidad de este dispositivo no puede firmar la zona.");
-        return SignedVpnZone.Issue(zone, certificate, key, now);
+        return SignedVpnZone.Issue(zone, _node.CertManager.Device, now);
     }
 
     private static VpnZoneInvitation DecodeInvitation(string? code)

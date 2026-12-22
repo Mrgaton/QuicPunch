@@ -12,14 +12,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Security/log_list.json;Security/log_list.sig" LogicalName="QuicPunch.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Concentus" Version="2.2.3" />
-    <PackageReference Include="NBitcoin.Secp256k1" Version="4.0.4" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
-    <PackageReference Include="SQLite" Version="3.54.1" />
-    <PackageReference Include="System.IO.Hashing" Version="11.0.0" />
+    <PackageReference Include="NBitcoin.Secp256k1" Version="4.0.5" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="SQLite" Version="3.55.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
+    <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
     <ProjectReference Include="..\QuicPunch.NativeBuilder\QuicPunch.NativeBuilder.csproj" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;RuntimeIdentifier;SelfContained;BaseOutputPath" PrivateAssets="all" />
     <InternalsVisibleTo Include="QuicPunchTests" />
     <InternalsVisibleTo Include="QuicNet" />
@@ -66,7 +68,7 @@
     <Delete Files="$(_NativeVerificationStamp)" Condition="Exists('$(_NativeVerificationStamp)') and (!Exists('$(_NativeMsQuicOutput)') or !Exists('$(_NativeBridgeOutput)') or !Exists('$(_NativeProvenance)'))" />
   </Target>
 
-  <Target Name="BuildNativeMsQuic" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences;ValidateNativeMsQuicHost;InvalidateMissingNativeAssets" Condition="'$(DesignTimeBuild)' != 'true' and '$(_NativeMsQuicRid)' != ''" Inputs="$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\Program.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\NativeBuildProvenance.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\QuicPunch.NativeBuilder.csproj;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\native-build.lock.json;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl-pqc.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-callback-query.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-ack-frequency.patch;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_transport.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_platform.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_datagram_queue.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\CMakeLists.txt" Outputs="$(_NativeVerificationStamp)">
+  <Target Name="BuildNativeMsQuic" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences;ValidateNativeMsQuicHost;InvalidateMissingNativeAssets" Condition="'$(DesignTimeBuild)' != 'true' and '$(_NativeMsQuicRid)' != ''" Inputs="$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\Program.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\NativeBuildProvenance.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\QuicPunch.NativeBuilder.csproj;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\native-build.lock.json;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl-pqc.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-callback-query.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-ack-frequency.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-migration-guard.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl4.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-cms.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-bbr-implicit.patch;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_identity.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_transport.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_platform.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_datagram_queue.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\CMakeLists.txt" Outputs="$(_NativeVerificationStamp)">
     <Message Importance="high" Text="Building mandatory application-local MsQuic/OpenSSL PQC library for $(_NativeMsQuicRid)..." />
     <Exec Command="dotnet &quot;$(_NativeBuilderAssembly)&quot; --rid $(_NativeMsQuicRid)" />
     <Error Condition="!Exists('$(_NativeMsQuicOutput)')" Text="The native builder completed without producing '$(_NativeMsQuicOutput)'." />
@@ -80,6 +82,7 @@
   <ItemGroup Condition="'$(NativeBundleDirectory)' != ''">
     <EmbeddedResource Include="$(NativeBundleDirectory)/*.dll;$(NativeBundleDirectory)/*.so;$(NativeBundleDirectory)/*.so.*" WithCulture="false" LogicalName="QuicNet.Native.%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(NativeBundleDirectory)/quicnet-screencast" LogicalName="QuicNet.Native.quicnet-screencast" Condition="Exists('$(NativeBundleDirectory)/quicnet-screencast')" />
+    <EmbeddedResource Include="$(NativeBundleDirectory)/ffmpeg" LogicalName="QuicNet.Native.ffmpeg" Condition="Exists('$(NativeBundleDirectory)/ffmpeg')" />
     <EmbeddedResource Include="$(NativeBundleDirectory)/native-provenance.json" LogicalName="QuicNet.NativeProvenance.json" />
   </ItemGroup>
 </Project>

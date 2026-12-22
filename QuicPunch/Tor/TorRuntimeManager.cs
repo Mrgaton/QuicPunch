@@ -82,9 +82,6 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         Path.Combine(DataDirectory, "control_auth_cookie");
 
     public string? TorExecutablePath => _torExecutable;
-    public string? LyrebirdExecutablePath => _lyrebirdExecutable;
-
-    public IReadOnlyCollection<string> RecentLogs => _logs.ToArray();
 
     public event Action<string>? LogLine;
 
@@ -107,13 +104,6 @@ public sealed class TorRuntimeManager : IAsyncDisposable
             throw;
         }
     }
-
-    public static ValueTask StopPortableAsync(
-        TorRuntimeManager? manager,
-        CancellationToken cancellationToken = default) =>
-        manager is null
-            ? ValueTask.CompletedTask
-            : manager.StopAsync(cancellationToken);
 
     public async ValueTask<string> EnsureInstalledAsync(
         CancellationToken cancellationToken = default)
@@ -1197,12 +1187,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
 
     private static HttpClient CreateHttpClient()
     {
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = true,
-            AutomaticDecompression = DecompressionMethods.None,
-            ConnectTimeout = TimeSpan.FromSeconds(20)
-        };
+        var handler = SecureNetwork.CreateHandler(redirect: true);
         var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(5)

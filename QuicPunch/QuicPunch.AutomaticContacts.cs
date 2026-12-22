@@ -43,13 +43,13 @@ public partial class QuicPunch
     internal static readonly TimeSpan AutomaticContactActivityWindow = TimeSpan.FromDays(2);
 
     // Eligibility is anchored to this boot. A contact does not age out mid-run.
-    internal bool IsAutomaticContactEligible(PeerStore.SavedPeer contact) => contact.AutoConnect &&
+    internal bool IsAutomaticContactEligible(PeerStore.SavedPeer contact) => !contact.ConnectionPaused && contact.AutoConnect &&
         (_reactivatedAutomaticContacts.ContainsKey(Convert.ToHexString(contact.CertHash)) ||
          HasRecentAuthenticatedActivity(contact, _automaticContactsStartedUtc));
 
     private bool ShouldProbeSavedWanContact(PeerStore.SavedPeer contact) =>
         contact.NetworkType != NetworkType.Tor && contact.Addresses.Length > 0 &&
-        contact.AutoConnect && (contact.ContinuousWanSearch || IsAutomaticContactEligible(contact));
+        !contact.ConnectionPaused && contact.AutoConnect && (contact.ContinuousWanSearch || IsAutomaticContactEligible(contact));
 
     internal static bool HasRecentAuthenticatedActivity(PeerStore.SavedPeer contact, DateTime startupUtc)
     {
@@ -67,7 +67,7 @@ public partial class QuicPunch
     {
         if (!peer.IsCertVerified || !peer.TryGetCertificateHash(out var hash) ||
             PeerStore?.TryGet(hash, out var saved) != true || saved == null) return false;
-        if (saved.AutoConnect)
+        if (saved.AutoConnect && !saved.ConnectionPaused)
         {
             string key = Convert.ToHexString(hash);
             _reactivatedAutomaticContacts[key] = 0;

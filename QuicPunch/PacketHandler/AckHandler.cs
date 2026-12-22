@@ -32,6 +32,7 @@ namespace QuicPunch.PacketHandler
                     }
 
                     var peersCount = r.ReadUInt16();
+                    if (peersCount != 0 || ackPeer.DeviceScope != (transport == TransportType.Tor ? 2 : 1)) return;
                     if (peersCount > MaxSharedPeersPerAck)
                         throw new InvalidDataException($"ACK shared-peer count exceeds maximum allowed ({peersCount} > {MaxSharedPeersPerAck}).");
 

@@ -41,6 +41,22 @@ internal sealed class AppPreferencesStore
         return store;
     }
 
+    /// <summary>Starts a new profile with the user's name and settings. Identities and contacts are never copied.</summary>
+    internal static void ImportPrevious(string directory, string previousDirectory)
+    {
+        string source = Path.Combine(previousDirectory, FileName);
+        if (!File.Exists(source)) return;
+        var store = new AppPreferencesStore(Path.Combine(directory, FileName));
+        // Until the user has seen the notice, the previous settings remain the best starting point.
+        if (File.Exists(store._path) && (store._current.OnboardingCompleted || store._current.PreviousProfileReviewed)) return;
+        var imported = new AppPreferencesStore(source).Snapshot();
+        imported.OnboardingCompleted = imported.PreviousProfileReviewed = false;
+        imported.ReviewedUntrustedPeers = [];
+        Normalize(imported);
+        store._current = imported;
+        store.SaveLocked();
+    }
+
     internal string StorageDirectory => Path.GetDirectoryName(Path.GetFullPath(_path))!;
 
     internal string GetTorDisplayName()
@@ -108,7 +124,7 @@ internal sealed class AppPreferencesStore
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Preferences not readable, using defaults", ex); }
 
         return new AppPreferences();
     }
@@ -116,6 +132,7 @@ internal sealed class AppPreferencesStore
     private static AppPreferences Clone(AppPreferences value) => new()
     {
         OnboardingCompleted = value.OnboardingCompleted,
+        PreviousProfileReviewed = value.PreviousProfileReviewed,
         PrivacyNoticeVersionSeen = value.PrivacyNoticeVersionSeen,
         StartWithSystem = value.StartWithSystem,
         ElevatedStartup = value.ElevatedStartup,
@@ -133,6 +150,7 @@ internal sealed class AppPreferencesStore
         TorDiscoveryChoiceMade = value.TorDiscoveryChoiceMade,
         WanEnabled = value.WanEnabled,
         RouterPortMappingMode = value.RouterPortMappingMode,
+        VoiceBitrate = value.VoiceBitrate,
         ReputationBlockingEnabled = value.ReputationBlockingEnabled,
         SendErrorReports = value.SendErrorReports,
         ErrorReportingNoticeVersion = value.ErrorReportingNoticeVersion,
@@ -149,6 +167,8 @@ internal sealed class AppPreferencesStore
 
     private static void Normalize(AppPreferences value)
     {
+        if (value.VoiceBitrate is < QuicPunch.Helpers.OpusVoiceCodec.MinimumBitrate or > QuicPunch.Helpers.OpusVoiceCodec.MaximumBitrate)
+            value.VoiceBitrate = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
         if (!value.StartWithSystem || !value.OnboardingCompleted) value.ElevatedStartup = false;
         if (!Enum.IsDefined(value.RouterPortMappingMode)) value.RouterPortMappingMode = RouterPortMappingMode.Automatic;
         if (value.SendErrorReports == true &&
@@ -189,6 +209,7 @@ internal sealed class AppPreferences
 {
     // Preferences written before onboarding was introduced belong to an existing installation.
     public bool OnboardingCompleted { get; set; } = true;
+    public bool PreviousProfileReviewed { get; set; }
     public int PrivacyNoticeVersionSeen { get; set; }
     public bool StartWithSystem { get; set; } = true;
     public bool ElevatedStartup { get; set; }
@@ -211,6 +232,7 @@ internal sealed class AppPreferences
         set => WanNostrDiscoveryEnabled = value;
     }
     public bool WanEnabled { get; set; } = true;
+    public int VoiceBitrate { get; set; } = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
     public bool ReputationBlockingEnabled { get; set; } = true;
     public RouterPortMappingMode RouterPortMappingMode { get; set; }
     public bool? SendErrorReports { get; set; }

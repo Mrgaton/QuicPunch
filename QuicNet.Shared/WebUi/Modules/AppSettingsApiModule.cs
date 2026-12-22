@@ -68,7 +68,7 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
         }
         if (path == "/api/notifications/test" && request.HttpMethod == "POST")
         {
-            await WebUiContext.WriteJsonAsync(response, notifications.TestNotification()); return true;
+            await WebUiContext.WriteJsonAsync(response, await notifications.TestNotificationAsync().ConfigureAwait(false)); return true;
         }
         if (path == "/api/local-network/firewall" && request.HttpMethod == "GET")
         {
@@ -125,7 +125,8 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
             int volume = preferences.Snapshot().Notifications.Volume;
             if (request.QueryString["volume"] is { } value && (!int.TryParse(value, out volume) || volume is < 0 or > 100))
                 throw new InvalidDataException("El volumen debe estar entre 0 y 100.");
-            byte[] wave = NotificationAudio.Ringtone(volume);
+            byte[] wave = request.QueryString["tone"] is { } tone
+                ? NotificationAudio.Wave(tone, volume) : NotificationAudio.Ringtone(volume);
             response.ContentType = "audio/wav"; response.ContentLength64 = wave.Length;
             response.Headers["Cache-Control"] = "no-store";
             await response.OutputStream.WriteAsync(wave); return true;

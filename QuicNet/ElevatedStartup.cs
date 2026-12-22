@@ -34,7 +34,9 @@ internal static partial class ElevatedStartup
 
     // The local API may only toggle this installation for the current account.
     // No executable, account, task XML or unit definition comes from the web client.
-    internal static async Task RegisterAsync(bool enabled)
+    internal static Task RegisterAsync(bool enabled) => ConfigureAsync(enabled ? "enable" : "disable");
+
+    private static async Task ConfigureAsync(string operation)
     {
         if (Help == null) throw new InvalidDataException("No se puede configurar el inicio con permisos adicionales en este equipo.");
         string exe = Environment.ProcessPath!;
@@ -42,7 +44,7 @@ internal static partial class ElevatedStartup
             ? new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" }
             : new ProcessStartInfo(Polkit) { UseShellExecute = false, ArgumentList = { "--disable-internal-agent", exe } };
         start.ArgumentList.Add(Configure);
-        start.ArgumentList.Add(enabled ? "enable" : "disable");
+        start.ArgumentList.Add(operation);
         start.ArgumentList.Add(Account());
         try
         {
@@ -61,7 +63,7 @@ internal static partial class ElevatedStartup
     // Run before native extraction, profile access or any normal desktop initialization.
     internal static int ConfigureSystem(string[] args)
     {
-        if (DesktopIntegration.IsDevelopmentBuild || args is not [Configure, "enable" or "disable", var account]
+        if (DesktopIntegration.IsDevelopmentBuild || args is not [Configure, "enable" or "disable" or "remove", var account]
             || !LanApiModule.IsRunningAsAdmin()) return 2;
         try
         {
@@ -69,9 +71,10 @@ internal static partial class ElevatedStartup
             if (OperatingSystem.IsWindows())
             {
                 if (Account() != account) return 3;
-                ConfigureWindows(account, enable);
+                if (args[1] == "remove") RemoveWindowsCopy(account);
+                else ConfigureWindows(account, enable);
             }
-            else if (OperatingSystem.IsLinux() && getuid() == 0 && account == Environment.GetEnvironmentVariable("PKEXEC_UID")
+            else if (args[1] != "remove" && OperatingSystem.IsLinux() && getuid() == 0 && account == Environment.GetEnvironmentVariable("PKEXEC_UID")
                 && uint.TryParse(account, out uint uid) && uid != 0 && account == uid.ToString())
                 ConfigureLinux(uid, enable);
             else return 2;
@@ -120,6 +123,32 @@ internal static partial class ElevatedStartup
     }
 
     internal static string NormalWindowsExecutable(string current) => NormalWindowsExecutable(current, TaskDirectory(Account()));
+
+    internal static string ManagedWindowsExecutable => Path.Combine(TaskDirectory(Account()), "QuicNet.exe");
+
+    internal static Task RemoveWindowsCopyAsync()
+    {
+        if (!LanApiModule.IsRunningAsAdmin()) return ConfigureAsync("remove");
+        RemoveWindowsCopy(Account());
+        return Task.CompletedTask;
+    }
+
+    private static void RemoveWindowsCopy(string sid)
+    {
+        string directory = TaskDirectory(sid);
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) throw new IOException(directory);
+        string managed = ManagedWindowsExecutable;
+        if (!string.Equals(NormalWindowsExecutable(managed), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("La copia de inicio pertenece a otra instalación.");
+
+        // Disabling elevated startup leaves the copy behind, even when the task is already gone.
+        string task = Path.Combine(Environment.SystemDirectory, "Tasks", "QuicNet-" + sid);
+        if (File.Exists(task)) ConfigureWindows(sid, false);
+        // When the original is gone the uninstaller itself runs from this directory.
+        if (!string.Equals(managed, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) File.Delete(managed);
+        File.Delete(Path.Combine(directory, "original-path.txt"));
+        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+    }
 
     private static void ConfigureWindows(string sid, bool enable)
     {

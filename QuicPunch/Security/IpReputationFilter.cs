@@ -32,7 +32,7 @@ namespace QuicPunch.Security
     /// </summary>
     public sealed class IpReputationFilter : IIpFilter, IDisposable, IAsyncDisposable
     {
-        private static readonly HttpClient SharedHttpClient = new()
+        private static readonly HttpClient SharedHttpClient = new(SecureNetwork.CreateHandler())
         {
             Timeout = TimeSpan.FromSeconds(20)
         };

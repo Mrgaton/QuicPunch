@@ -210,8 +210,9 @@ namespace QuicPunch
 
                 return true;
             }
-            catch
+            catch (Exception swallowed)
             {
+                QuicPunchLog.Recovered("STUN request not prepared or sent", swallowed);
                 return false;
             }
         }
@@ -239,10 +240,7 @@ namespace QuicPunch
 
                 await _udp.SendAsync(reqBytes, remote, ct);
             }
-            catch
-            {
-
-            }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("STUN request not sent", swallowed); }
         }
 
         private void CleanupTimeouts()
@@ -389,7 +387,7 @@ namespace QuicPunch
                     if (localIp.Equals(address)) return true;
                 }
             }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Local address check failed", swallowed); }
             return false;
         }
 
@@ -417,16 +415,13 @@ namespace QuicPunch
                     }
                 }
             }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Local candidate collection failed", swallowed); }
 
             try
             {
                 var stunServers = (servers != null && servers.Count > 0)
                     ? servers
-                    : (IReadOnlyList<IPEndPoint>)StunGatherer.BuiltInStunHosts
-                        .SelectMany(h => Utilities.ResolveEndpoint(h) ?? Enumerable.Empty<IPEndPoint>())
-                        .Distinct()
-                        .ToList();
+                    : (await StunGatherer.ResolveBuiltInsAsync(cancellationToken).ConfigureAwait(false)).ToArray();
                 if (translate != null)
                     stunServers = stunServers.Select(translate).Distinct().ToArray();
                 if (stunServers.Count > 0)
@@ -459,7 +454,7 @@ namespace QuicPunch
                                 await client.SendRequest(cts.Token, count).ConfigureAwait(false);
                             }
                         }
-                        catch { }
+                        catch (Exception swallowed) { QuicPunchLog.Recovered("STUN retransmission failed", swallowed); }
                     }, cts.Token);
 
                     try

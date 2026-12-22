@@ -152,5 +152,9 @@ namespace QuicPunch.Helpers
         ushort? Port,
         CancellationToken? Ct,
         IReadOnlyList<CandidateEndpoint>? Candidates = null,
-        string? FailureReason = null);
+        string? FailureReason = null)
+    {
+        internal RouteOffer? Offer { get; init; }
+        internal RouteAgreement? Agreement { get; init; }
+    }
 }

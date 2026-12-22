@@ -427,7 +427,7 @@ namespace QuicPunch.Discovery
 
             await StopWanNostrDiscoveryCoreAsync().ConfigureAwait(false);
 
-            byte[]? poolId = _context.PoolId is { Length: 20 } p ? p : null;
+            byte[]? poolId = DiscoveryGroup.ForAnnouncement(_context.PoolId);
             _wanPresenceNonce = Guid.NewGuid().ToString("N");
             var discovery = new NostrDiscovery(
                 poolId,
@@ -517,7 +517,7 @@ namespace QuicPunch.Discovery
 
             await StopTorNostrDiscoveryCoreAsync().ConfigureAwait(false);
 
-            byte[]? poolId = _context.PoolId is { Length: 20 } p ? p : null;
+            byte[]? poolId = DiscoveryGroup.ForAnnouncement(_context.PoolId);
             _torPresenceNonce = Guid.NewGuid().ToString("N");
             var discovery = new NostrDiscovery(
                 poolId,
@@ -583,13 +583,6 @@ namespace QuicPunch.Discovery
             }
         }
 
-        public async Task StartNostrDiscoveryAsync(CancellationToken token)
-        {
-            await StartWanNostrDiscoveryAsync(token).ConfigureAwait(false);
-            if (_context.IsTorStarted)
-                await StartTorNostrDiscoveryAsync(token).ConfigureAwait(false);
-        }
-
         public async Task StopNostrDiscoveryAsync()
         {
             await StopWanNostrDiscoveryAsync().ConfigureAwait(false);
@@ -602,19 +595,12 @@ namespace QuicPunch.Discovery
             try { await StopLanDiscoveryAsync().ConfigureAwait(false); } catch { }
         }
 
-        public async Task RestartNostrDiscoveryAsync(CancellationToken token)
-        {
-            await RestartWanNostrDiscoveryAsync(token).ConfigureAwait(false);
-            if (_context.IsTorStarted)
-                await RestartTorNostrDiscoveryAsync(token).ConfigureAwait(false);
-        }
-
         public async Task PublishNostrDiscoveryAsync(CancellationToken token)
         {
             var wanDiscovery = WanNostrDiscovery;
             if (wanDiscovery != null && wanDiscovery.IsRunning && !token.IsCancellationRequested)
             {
-                try { await wanDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch { }
+                try { await wanDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("WAN announcement not published", swallowed); }
             }
 
             var torDiscovery = TorNostrDiscovery;
@@ -625,7 +611,7 @@ namespace QuicPunch.Discovery
                     int delayMs = RandomNumberGenerator.GetInt32(500, 3000);
                     try { await Task.Delay(delayMs, token).ConfigureAwait(false); } catch { }
                 }
-                try { await torDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch { }
+                try { await torDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Tor announcement not published", swallowed); }
             }
         }
 
@@ -642,9 +628,8 @@ namespace QuicPunch.Discovery
                     var (token, candidates) = _context.GetWanAnnouncementSnapshot();
                     if (string.IsNullOrEmpty(token)) return null;
                     byte[]? certPubKey = _context.WanCertPublicKey;
-                    var cert = _context.WanCertificate;
-                    return certPubKey is { Length: > 0 } && cert != null
-                        ? SerializeWanAnnouncement(token, candidates, certPubKey, cert)
+                    return certPubKey is { Length: > 0 }
+                        ? SerializeWanAnnouncement(token, candidates, certPubKey)
                         : token;
                 }
             }
@@ -669,10 +654,12 @@ namespace QuicPunch.Discovery
                 if (certPubKey == null || certPubKey.Length == 0)
                     return token;
 
-                byte[] sig = Utilities.SignToken(token, torCert);
+                string name = CertManager.TorDisplayName(torCert);
+                long issued = DateTime.UtcNow.Ticks;
+                byte[] sig = _context.SignDiscovery(true, Utilities.DiscoveryStatement(token, _context.TorNostrPublicKeyHex, _torPresenceNonce, name, true, issued));
 
                 return JsonSerializer.Serialize(new TorAnnouncement(token, CertManager.TorDisplayName(torCert),
-                    Convert.ToBase64String(certPubKey), Convert.ToBase64String(sig), _torPresenceNonce),
+                    Convert.ToBase64String(certPubKey), Convert.ToBase64String(sig), _torPresenceNonce, issued),
                     AnnouncementJsonContext.Default.TorAnnouncement);
             }
             catch (Exception ex)
@@ -728,7 +715,7 @@ namespace QuicPunch.Discovery
                         string? cpkStr = cpkEl.GetString();
                         if (!string.IsNullOrWhiteSpace(cpkStr))
                         {
-                            try { certPubKeyBytes = Convert.FromBase64String(cpkStr); } catch { }
+                            try { certPubKeyBytes = Convert.FromBase64String(cpkStr); } catch (Exception swallowed) { QuicPunchLog.Recovered("Announcement ignored: malformed certificate", swallowed); }
                         }
                     }
 
@@ -737,7 +724,7 @@ namespace QuicPunch.Discovery
                         string? sigStr = sigEl.GetString();
                         if (!string.IsNullOrWhiteSpace(sigStr))
                         {
-                            try { sigBytes = Convert.FromBase64String(sigStr); } catch { }
+                            try { sigBytes = Convert.FromBase64String(sigStr); } catch (Exception swallowed) { QuicPunchLog.Recovered("Announcement ignored: malformed signature", swallowed); }
                         }
                     }
 
@@ -756,7 +743,8 @@ namespace QuicPunch.Discovery
                                 if (route == null) return;
                             }
                             ProcessNostrEndpointTokenCore(wan, nostrPubKeyHex, certPubKeyBytes, sigBytes, isTor: false,
-                                advertisedName: name, presenceNonce: presenceNonce, announcedAtUtc: announcedAtUtc, wanRoute: route);
+                                advertisedName: name, presenceNonce: presenceNonce, announcedAtUtc: announcedAtUtc, wanRoute: route,
+                                mail: document.RootElement.TryGetProperty("mail", out var mail) && mail.ValueKind == JsonValueKind.String ? mail.GetString() : null);
                             return;
                         }
                     }
@@ -798,7 +786,7 @@ namespace QuicPunch.Discovery
                         string? cpkStr = cpkEl.GetString();
                         if (!string.IsNullOrWhiteSpace(cpkStr))
                         {
-                            try { certPubKeyBytes = Convert.FromBase64String(cpkStr); } catch { }
+                            try { certPubKeyBytes = Convert.FromBase64String(cpkStr); } catch (Exception swallowed) { QuicPunchLog.Recovered("Announcement ignored: malformed certificate", swallowed); }
                         }
                     }
 
@@ -807,7 +795,7 @@ namespace QuicPunch.Discovery
                         string? sigStr = sigEl.GetString();
                         if (!string.IsNullOrWhiteSpace(sigStr))
                         {
-                            try { sigBytes = Convert.FromBase64String(sigStr); } catch { }
+                            try { sigBytes = Convert.FromBase64String(sigStr); } catch (Exception swallowed) { QuicPunchLog.Recovered("Announcement ignored: malformed signature", swallowed); }
                         }
                     }
 
@@ -816,7 +804,8 @@ namespace QuicPunch.Discovery
                         string? tor = torEl.GetString();
                         if (!string.IsNullOrWhiteSpace(tor))
                         {
-                            ProcessNostrEndpointTokenCore(tor, nostrPubKeyHex, certPubKeyBytes, sigBytes, isTor: true, advertisedName: name, presenceNonce: document.RootElement.TryGetProperty("presence", out var presence) && presence.ValueKind == JsonValueKind.String ? presence.GetString() : null, announcedAtUtc: announcedAtUtc);
+                            ProcessNostrEndpointTokenCore(tor, nostrPubKeyHex, certPubKeyBytes, sigBytes, isTor: true, advertisedName: name, presenceNonce: document.RootElement.TryGetProperty("presence", out var presence) && presence.ValueKind == JsonValueKind.String ? presence.GetString() : null, announcedAtUtc: announcedAtUtc,
+                                issued: document.RootElement.TryGetProperty("issued",out var stamp) && stamp.ValueKind == JsonValueKind.Number && stamp.TryGetInt64(out long value) ? value : 0);
                             return;
                         }
                     }
@@ -827,7 +816,7 @@ namespace QuicPunch.Discovery
             ProcessNostrEndpointTokenCore(trimmed, nostrPubKeyHex, null, null, isTor: true, announcedAtUtc: announcedAtUtc);
         }
 
-        private void ProcessNostrEndpointTokenCore(string token, string? nostrPubKeyHex, byte[]? certPubKey, byte[]? signature, bool isTor, string? advertisedName = null, string? presenceNonce = null, DateTime? announcedAtUtc = null, WanRouteAnnouncement? wanRoute = null)
+        private void ProcessNostrEndpointTokenCore(string token, string? nostrPubKeyHex, byte[]? certPubKey, byte[]? signature, bool isTor, string? advertisedName = null, string? presenceNonce = null, DateTime? announcedAtUtc = null, WanRouteAnnouncement? wanRoute = null, string? mail = null, long issued = 0)
         {
             string tag = isTor ? "[NOSTR-TOR]" : "[NOSTR-WAN]";
             try
@@ -857,8 +846,11 @@ namespace QuicPunch.Discovery
 
                 if (certPubKey != null && certPubKey.Length > 0 && signature != null && signature.Length > 0)
                 {
-                    if (Utilities.TryVerifyTokenCertificate(token, certPubKey, signature, out var verifiedHash) &&
-                        verifiedHash != null && CryptographicOperations.FixedTimeEquals(verifiedHash, peerHash))
+                    if (!isTor) issued = wanRoute?.revision ?? 0;
+                    bool timely = issued >= DateTime.UtcNow.AddMinutes(-5).Ticks && issued <= DateTime.UtcNow.AddMinutes(2).Ticks;
+                    if ((timely || (issued==0 && announcedAtUtc==null && presenceNonce==null)) &&
+                        _context.AcceptDevice(isTor,peerHash,certPubKey) &&
+                        PqIdentity.Verify(certPubKey, Utilities.DiscoveryStatement(token, nostrPubKeyHex, presenceNonce, advertisedName, isTor, issued, mail), signature))
                     {
                         peer.IsCertVerified = true;
                         peer.CertPublicKey = certPubKey;
@@ -918,6 +910,12 @@ namespace QuicPunch.Discovery
                     {
                         peer.Dispose();
                         return;
+                    }
+                    if (wanRoute != null && certPubKey != null && nostrPubKeyHex is { Length: 64 } && mail is { Length: > 0 and < 12000 })
+                    {
+                        byte[] recipient = Convert.FromBase64String(mail);
+                        if (PqNative.CheckMail(certPubKey,certPubKey.Length,recipient,recipient.Length) == 1)
+                            _context.ObserveMailCredential(nostrPubKeyHex,peerHash,certPubKey,recipient,peer.WanRouteRevision);
                     }
                     repeatedWanRevision = latestRevision > 0 && latestRevision == peer.WanRouteRevision;
                 }
@@ -1113,7 +1111,7 @@ namespace QuicPunch.Discovery
                     QuicPunchLog.Info($"[WAN RECOVERY] Accepted announcement {peer.WanRouteRevision} ({peer.WanCandidates?.Length ?? 0} public candidates).");
                 if (!peer.IsCertVerified || existingDp == null)
                     RecordDiscoveredPeer(peer, token, isTor ? "Nostr (Tor)" : "Nostr (WAN)", announcedAtUtc);
-                if (shouldReconnect && _context.IsStarted && !savedContactHandled)
+                if (shouldReconnect && _context.IsStarted && !savedContactHandled && _context.PeerStore?.IsConnectionPaused(peer.Id) != true)
                 {
                     if (!isTor)
                     {

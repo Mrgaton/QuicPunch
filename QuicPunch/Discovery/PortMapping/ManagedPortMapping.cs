@@ -128,7 +128,7 @@ internal sealed class ManagedPortMapping : IAsyncDisposable
         if (_lastGrant is not { } grant ||
             (grant.Lease.ExpiresAt is { } expiresAt && expiresAt <= DateTimeOffset.UtcNow)) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        try { await grant.Provider.TryUnmapPortAsync(grant.Lease.ExternalPort, ct: timeout.Token).ConfigureAwait(false); } catch { }
+        try { await grant.Provider.TryUnmapPortAsync(grant.Lease.ExternalPort, ct: timeout.Token).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Port mapping release failed", swallowed); }
     }
 
     private void NotifyChanged(PortMappingResult? result)

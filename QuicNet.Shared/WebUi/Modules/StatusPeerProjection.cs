@@ -74,6 +74,8 @@ internal sealed class StatusPeerProjection(
             return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected && lanHandler != null ? mux?.GetRemoteProtocolAvailability(lanHandler.ProtocolId) : null, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, savedPeer?.AutomaticPermissions ?? [], savedPeer?.Profile == PeerProfile.Administrator ? "administrator" : "friend", lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
             {
                 activeTransport = isQuicConnected ? peer.ActiveTransport.ToString().ToLowerInvariant() : null,
+                connectionPaused = node.IsConnectionPaused(peer.Id),
+                identityVerified = peer.HasCertificate && peer.IsSessionReady,
                 reviewEligible = !trusted && contactReviews.IsEligible(peer),
                 discoveryAvailableUntilUtc = GetDiscoveryAvailableUntilUtc(hash),
                 lastConnectedUtc = savedPeer?.LastConnectedUtc,
@@ -91,8 +93,10 @@ internal sealed class StatusPeerProjection(
         return saved.Select(item => new SavedPeerStatus(new Guid(System.IO.Hashing.XxHash128.Hash(item.CertHash)).ToString(), Utilities.ToCanonicalPeerId(item.CertHash), item.Name ?? "", Convert.ToBase64String(item.CertHash), item.NostrPubKey ?? "", !string.IsNullOrEmpty(item.NostrPubKey), item.AutoConnect, item.AutomaticPermissions, item.Profile == PeerProfile.Administrator ? "administrator" : "friend", item.OnionAddress ?? "", item.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.PortArray ?? Array.Empty<ushort>(), item.ConnectionFlags?.PortMode.ToString() ?? "Single", item.NetworkType.ToString())
         {
             continuousWanSearch = item.ContinuousWanSearch,
+            connectionPaused = item.ConnectionPaused,
             lockEndpoints = item.LockEndpoints,
             discoveryAvailableUntilUtc = GetDiscoveryAvailableUntilUtc(item.CertHash),
+            needsNewInvitation = item.NeedsNewInvitation,
             isTrusted = node.IsTrustedPeer(item.CertHash),
             lastConnectedUtc = item.LastConnectedUtc,
             lastUsedUtc = item.LastUsedUtc,

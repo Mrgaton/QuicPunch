@@ -24,9 +24,11 @@ public sealed class NativeAudioService : IDisposable
     private volatile bool _isDeafened;
     private volatile float _masterVolume = 1.0f;
     private volatile bool _isTestLoopback;
-    private string? _currentInputDeviceId;
-    private string? _currentOutputDeviceId;
+    private volatile string? _currentInputDeviceId;
+    private volatile string? _currentOutputDeviceId;
     private int _disposed;
+    private long _outputRevision;
+    private long _captureRevision, _lifetimeRevision;
 
     public bool IsMuted
     {
@@ -57,7 +59,16 @@ public sealed class NativeAudioService : IDisposable
     public bool IsTestLoopback
     {
         get => _isTestLoopback;
-        set => _isTestLoopback = value;
+        set
+        {
+            lock (_captureLock)
+            {
+                if (_isTestLoopback == value) return;
+                _capturedSamples = 0;
+                _lastCaptureAt = 0;
+                _isTestLoopback = value;
+            }
+        }
     }
 
     public string? CurrentInputDeviceId => _currentInputDeviceId;
@@ -75,13 +86,15 @@ public sealed class NativeAudioService : IDisposable
         try
         {
             lock (_captureLock) { _capturedSamples = 0; _lastCaptureAt = 0; }
-            IsCaptureRunning = _backend.StartCapture(OnMicrophoneCaptured, deviceId);
+            long revision = Interlocked.Increment(ref _captureRevision);
+            IsCaptureRunning = _backend.StartCapture(samples => OnMicrophoneCaptured(samples, revision), deviceId);
             _captureError = IsCaptureRunning ? null : _backend.CaptureError ?? "No se pudo abrir el micrófono. Comprueba los permisos y el dispositivo.";
         }
         catch (Exception ex) { IsCaptureRunning = false; _captureError = ex.Message; }
     }
     private void StartOutput(string? deviceId)
     {
+        _outputRevision++;
         try
         {
             IsPlaybackRunning = _backend.StartPlayback(deviceId);
@@ -143,9 +156,6 @@ public sealed class NativeAudioService : IDisposable
             ? context.Statistics.BufferedMs
             : 0;
 
-    public AudioBufferStatistics? GetPeerAudioStatistics(Guid peerId) =>
-        _peerAudioContexts.TryGetValue(peerId, out var context) ? context.Statistics : null;
-
     public void SetPeerMuted(Guid peerId, bool muted)
     {
         _peerMutes[peerId] = muted;
@@ -156,19 +166,25 @@ public sealed class NativeAudioService : IDisposable
         return _peerMutes.TryGetValue(peerId, out bool m) && m;
     }
 
-    public void Start(string? inputDeviceId = null, string? outputDeviceId = null)
+    public void Start(string? inputDeviceId = null, string? outputDeviceId = null) =>
+        StartWhen(inputDeviceId, outputDeviceId, () => true);
+
+    internal void StartWhen(string? inputDeviceId, string? outputDeviceId, Func<bool> requested)
     {
         lock (_stateLock)
         {
+            if (_disposed != 0 || !requested()) return;
+            Interlocked.Increment(ref _lifetimeRevision);
             Stop();
+            if (!requested()) return;
 
             _currentInputDeviceId = inputDeviceId;
             _currentOutputDeviceId = outputDeviceId;
 
             StartOutput(outputDeviceId);
+            if (!requested()) { Stop(); return; }
             StartInput(inputDeviceId);
-            OnDeviceStateChanged?.Invoke();
-
+            if (!requested()) { Stop(); return; }
             _mixerCts = new CancellationTokenSource();
             CancellationToken ct = _mixerCts.Token;
             _mixerTask = OperatingSystem.IsWindows()
@@ -177,12 +193,30 @@ public sealed class NativeAudioService : IDisposable
 
             QuicPunchLog.Info($"[NATIVE AUDIO] Native audio service started on {_backend.Name} (10ms frames, adaptive playout)");
         }
+        OnDeviceStateChanged?.Invoke();
+    }
+
+    // Do not make hangup wait for a driver. A new call may already own the
+    // service when a queued stop finally obtains the transition lock.
+    internal Task StopIfIdleAsync(Func<bool> idle)
+    {
+        long revision = Interlocked.Read(ref _lifetimeRevision);
+        return Task.Run(() =>
+        {
+            lock (_stateLock)
+            {
+                if (_disposed != 0 || revision != _lifetimeRevision || IsTestLoopback || !idle()) return;
+                Stop();
+            }
+            OnDeviceStateChanged?.Invoke();
+        });
     }
 
     public void Stop()
     {
         lock (_stateLock)
         {
+            Interlocked.Increment(ref _captureRevision);
             try { _mixerCts?.Cancel(); } catch { }
             try { _mixerTask?.Wait(500); } catch { }
             _mixerCts?.Dispose();
@@ -190,6 +224,7 @@ public sealed class NativeAudioService : IDisposable
             _mixerTask = null;
 
             _backend.StopCapture();
+            _outputRevision++;
             _backend.StopPlayback();
             IsCaptureRunning = IsPlaybackRunning = false;
             foreach (var ctx in _peerAudioContexts.Values) ctx.Dispose();
@@ -199,52 +234,101 @@ public sealed class NativeAudioService : IDisposable
 
     public string? SetInputDevice(string deviceId, bool open = true)
     {
+        string? error;
         lock (_stateLock)
         {
             string? previous = _currentInputDeviceId;
-            _currentInputDeviceId = deviceId;
-            if (!open) return null;
+            if (!open) { _currentInputDeviceId = deviceId; return null; }
             bool wasRunning = IsCaptureRunning && CaptureError == null;
             StartInput(deviceId);
-            string? error = CaptureError;
-            if (error != null && wasRunning && previous != deviceId)
+            error = CaptureError;
+            if (error == null) _currentInputDeviceId = deviceId;
+            else if (wasRunning && previous != deviceId)
             {
-                _currentInputDeviceId = previous;
                 StartInput(previous);
-                if (CaptureError == null) error += " Se ha restaurado el micrófono anterior.";
+                error += CaptureError == null ? " Se ha restaurado el micrófono anterior."
+                    : " Tampoco se pudo restaurar el micrófono anterior. " + CaptureError;
             }
-            OnDeviceStateChanged?.Invoke();
-            return error;
+        }
+        OnDeviceStateChanged?.Invoke();
+        return error;
+    }
+
+    public async Task<string?> TestOutputAsync()
+    {
+        long revision;
+        lock (_stateLock)
+        {
+            if (_disposed != 0 || _mixerCts != null || IsPlaybackRunning)
+                return "Termina la llamada o la prueba del micrófono antes de probar la salida.";
+            StartOutput(_currentOutputDeviceId);
+            if (!IsPlaybackRunning) return PlaybackError ?? "No se pudo abrir la salida.";
+            revision = _outputRevision;
+        }
+        try
+        {
+            // 10 ms frames. Keep the test local and never open the microphone.
+            for (int frame = 0; frame < 36; frame++)
+            {
+                short[] samples = new short[480];
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    double t = (frame * 480 + i) / 48000d;
+                    samples[i] = (short)(4200 * Math.Sin(Math.PI * t / .36) * Math.Sin(Math.Tau * 523.25 * t));
+                }
+                lock (_stateLock)
+                {
+                    if (_outputRevision != revision) return "La salida ha cambiado durante la prueba.";
+                    _backend.PlaySamples(samples);
+                    if (PlaybackError != null) return PlaybackError;
+                }
+                await Task.Delay(10).ConfigureAwait(false);
+            }
+            await Task.Delay(120).ConfigureAwait(false);
+            return null;
+        }
+        finally
+        {
+            lock (_stateLock)
+            {
+                if (_outputRevision == revision)
+                {
+                    _backend.StopPlayback();
+                    IsPlaybackRunning = false;
+                }
+            }
         }
     }
 
     public string? SetOutputDevice(string deviceId, bool open = true)
     {
+        string? error;
         lock (_stateLock)
         {
             string? previous = _currentOutputDeviceId;
-            _currentOutputDeviceId = deviceId;
-            if (!open) return null;
+            if (!open) { _currentOutputDeviceId = deviceId; return null; }
             bool wasRunning = IsPlaybackRunning && PlaybackError == null;
             StartOutput(deviceId);
-            string? error = PlaybackError;
-            if (error != null && wasRunning && previous != deviceId)
+            error = PlaybackError;
+            if (error == null) _currentOutputDeviceId = deviceId;
+            else if (wasRunning && previous != deviceId)
             {
-                _currentOutputDeviceId = previous;
                 StartOutput(previous);
-                if (PlaybackError == null) error += " Se ha restaurado el dispositivo de salida anterior.";
+                error += PlaybackError == null ? " Se ha restaurado la salida anterior."
+                    : " Tampoco se pudo restaurar la salida anterior. " + PlaybackError;
             }
-            OnDeviceStateChanged?.Invoke();
-            return error;
         }
+        OnDeviceStateChanged?.Invoke();
+        return error;
     }
 
-    private void OnMicrophoneCaptured(short[] pcmSamples)
+    private void OnMicrophoneCaptured(short[] pcmSamples, long revision)
     {
         // Driver callbacks can be partial or batched. Packetize by sample count,
         // never truncate a callback to the first 10ms or encode an incomplete frame.
         lock (_captureLock)
         {
+            if (revision != Interlocked.Read(ref _captureRevision)) return;
             long now = Environment.TickCount64;
             if (_lastCaptureAt == 0 || now - _lastCaptureAt > 100)
             { _capturedSamples = 0; _captureTimestamp = now; }
@@ -283,6 +367,7 @@ public sealed class NativeAudioService : IDisposable
         {
             // Local loopback for microphone testing
             _backend.PlaySamples(pcmSamples);
+            return;
         }
 
         if (_isMuted)

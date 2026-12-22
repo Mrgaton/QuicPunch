@@ -164,8 +164,11 @@ public sealed class VirtualDiskService : IDisposable
                     return new(true, CanExplore: true, Entries: Documents.GetRoots());
                 if (string.IsNullOrEmpty(r.Path))
                     return new(true, CanExplore: true, Entries: DriveInfo.GetDrives()
-                        .Select(d => new DiskEntry(d.Name, d.RootDirectory.FullName, true)).ToArray());
-                return List(CheckedAbsolute(r.Path), true, r.Skip);
+                        .Select(DriveEntry).ToArray());
+                string location = CheckedAbsolute(r.Path);
+                string? identity = WindowsDiskVolume.Identify(System.IO.Path.GetPathRoot(location)!);
+                if (r.Version != null && r.Version != VolumeVersion(identity)) throw new VolumeUnavailableException();
+                return List(location, true, r.Skip) with { Version = VolumeVersion(identity) };
             case "outbox":
             case "inbox":
             case "deposit-inbox":
@@ -212,6 +215,7 @@ public sealed class VirtualDiskService : IDisposable
                 {
                     string drive = System.IO.Path.GetPathRoot(root)!;
                     volume = WindowsDiskVolume.Identify(drive);
+                    if (r.Version != null && r.Version != VolumeVersion(volume)) throw new VolumeUnavailableException();
                     if (volume == null && (string.Equals(root, drive, PathComparison) || new DriveInfo(drive).DriveType == DriveType.Removable))
                         throw new IOException("No se pudo identificar el disco de forma segura.");
                 }
@@ -376,6 +380,7 @@ public sealed class VirtualDiskService : IDisposable
                     }
                     else if (transfer.Version == null) File.Move(transfer.Temporary!, target);
                     else File.Replace(transfer.Temporary!, target, destinationBackupFileName: null);
+                    if (actor != null && !IsDocumentRoot(target)) ReceivedFileSafety.MarkFromInternet(target);
                     if (transfer.LeaseId != Guid.Empty && _leases.TryGetValue(transfer.LeaseId, out var held))
                         _leases[transfer.LeaseId] = held with { Version = hash };
                     // Notification delivery cannot turn a successful publication into a failed upload.
@@ -532,6 +537,26 @@ public sealed class VirtualDiskService : IDisposable
         return System.IO.Path.TrimEndingDirectorySeparator(full);
     }
 
+    // Bind a Windows selection to the observed volume across the confirmation dialog.
+    // Older clients omit Version. Avoid disclosing raw volume GUIDs in listings.
+    private static string? VolumeVersion(string? identity) => identity == null ? null :
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
+
+    private static DiskEntry DriveEntry(DriveInfo drive)
+    {
+        string label = drive.Name;
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if (drive.DriveType is DriveType.Fixed or DriveType.Removable && drive.IsReady &&
+                    drive.VolumeLabel is { Length: > 0 } name) label = $"{name} ({drive.Name})";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return new DiskEntry(label, drive.RootDirectory.FullName, true);
+    }
+
     private static DiskReply List(string absolute, bool exploration, int skip, string relative = "")
     {
         if (skip < 0 || skip > 1_000_000) throw new ArgumentException("Página inválida.");
@@ -642,7 +667,8 @@ public sealed class VirtualDiskService : IDisposable
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        try { SaveJournal(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        try { SaveJournal(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { global::QuicPunch.QuicPunchLog.Recovered("Drive journal not saved", ex); }
     }
     private void SaveJournal()
     {
@@ -661,7 +687,7 @@ public sealed class VirtualDiskService : IDisposable
     private static string CurrentRoot(StoredDiskShare share) => share.Volume == null ? share.Root
         : WindowsDiskVolume.Resolve(share.Root, share.Volume) ?? throw new VolumeUnavailableException();
 
-    private sealed class VolumeUnavailableException() : IOException("El disco original está desconectado. El acceso sigue guardado.");
+    private sealed class VolumeUnavailableException() : IOException("El disco original está desconectado. Vuelve a conectarlo para continuar.");
 
     private DiskShare View(StoredDiskShare s, bool owner)
     {

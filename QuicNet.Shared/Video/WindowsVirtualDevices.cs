@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using QuicNet.Protocols;
 using QuicPunch.Audio;
@@ -15,12 +16,67 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
     private Process? _decoder;
     private Task? _pump;
     private long _lastPicture;
+    private int _peak;
+    private byte[]? _preview;
+    private long _lastPreviewRead;
+    private int _previewRequested;
+
+    // Sample one pixel per 8x8 NV12 block. Only the local session owner
+    // can read this thumbnail. Never retain a second full decoded frame.
+    internal static byte[] Thumbnail(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length != ObsCamera.FrameBytes) throw new InvalidDataException();
+        var pixels = new byte[160 * 90 * 4];
+        int i = 0;
+        static byte Channel(int value) => (byte)Math.Clamp((value + 128) >> 8, 0, 255);
+        for (int y = 0; y < 720; y += 8)
+        for (int x = 0; x < 1280; x += 8)
+        {
+            int luma = 298 * (frame[y * 1280 + x] - 16);
+            int uv = 1280 * (720 + y / 2) + x;
+            int u = frame[uv] - 128, v = frame[uv + 1] - 128;
+            pixels[i++] = Channel(luma + 409 * v);
+            pixels[i++] = Channel(luma - 100 * u - 208 * v);
+            pixels[i++] = Channel(luma + 516 * u);
+            pixels[i++] = 255;
+        }
+        return pixels;
+    }
+
+    internal byte[] Preview()
+    {
+        // The local view polls at 4 Hz. Discard samples from before a hidden
+        // or suspended view resumed and request only one fresh thumbnail.
+        long now = Environment.TickCount64;
+        long previous = Interlocked.Exchange(ref _lastPreviewRead, now);
+        var image = Interlocked.Exchange(ref _preview, null);
+        int peak = Interlocked.Exchange(ref _peak, 0);
+        Volatile.Write(ref _previewRequested, 1);
+        if (previous == 0 || now - previous > 1000) return [0];
+        var data = new byte[1 + (image?.Length ?? 0)];
+        data[0] = (byte)peak;
+        image?.CopyTo(data, 1);
+        return data;
+    }
     internal long LastPicture => Interlocked.Read(ref _lastPicture);
 
-    internal static string? CableId(INativeAudioBackend backend) =>
-        backend.GetOutputDevices().FirstOrDefault(d => !d.IsDefault && !d.IsInput &&
-            int.TryParse(d.Id, out int id) && id >= 0 &&
-            d.Name.StartsWith("CABLE Input (VB-Audio", StringComparison.OrdinalIgnoreCase))?.Id;
+    internal static string? CableId(INativeAudioBackend backend, bool input = false)
+    {
+        var devices = input ? backend.GetInputDevices() : backend.GetOutputDevices();
+        var prefix = input ? "CABLE Output (VB-Audio" : "CABLE Input (VB-Audio";
+        var matches = devices.Where(d => !d.IsDefault && d.IsInput == input &&
+            int.TryParse(d.Id, out int index) && index >= 0 &&
+            d.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0].Id : null;
+    }
+
+    private const int SM_REMOTESESSION = 0x1000;
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+
+    // WinMM adds a synthetic default entry even when there are no endpoints.
+    internal static bool OnlyRemotePlayback(INativeAudioBackend audio, bool remoteSession) =>
+        remoteSession && audio.GetOutputDevices().Count(d => !d.IsDefault && !d.IsInput) == 1 &&
+        !audio.GetInputDevices().Any(d => !d.IsDefault && d.IsInput);
 
     internal static VirtualDeviceSupport Support()
     {
@@ -45,13 +101,20 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
             camera = "No se pudo comprobar el acceso a OBS o FFmpeg.";
         }
         using var audio = new WindowsWaveAudioBackend();
-        if (CableId(audio) != null) return new(true, camera, null, cameraInstall);
+        if (CableId(audio) != null && CableId(audio, input: true) != null) return new(true, camera, null, cameraInstall);
+        if (CableId(audio) != null || CableId(audio, input: true) != null)
+            return new(true, camera, "Comprueba que haya un solo par CABLE Input y CABLE Output habilitado en Sonido de Windows.", cameraInstall);
         // The vendor's installer offers removal when the driver is already present.
         try
         {
             using var driver = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\VBAudioVACMME");
             if (driver != null)
-                return new(true, camera, "Reinicia Windows y comprueba que CABLE Input esté habilitado.", cameraInstall);
+            {
+                if (OnlyRemotePlayback(audio, GetSystemMetrics(SM_REMOTESESSION) != 0))
+                    return new(true, camera, "RDP solo muestra una salida y ningún micrófono. Para conservar VB-CABLE, elige «Reproducir en el PC remoto» al conectar.",
+                        cameraInstall, canTestRdpAudio: WindowsRdpAudioTrial.CanStart());
+                return new(true, camera, "VB-CABLE está instalado. Comprueba que CABLE Input esté habilitado en Sonido de Windows y pulsa «Volver a detectar».", cameraInstall);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -67,7 +130,8 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
         {
             _cable = new WindowsWaveAudioBackend();
             var id = CableId(_cable);
-            if (id == null || !_cable.StartPlayback(id) || CableId(_cable) != id) throw new IOException("VB-CABLE no disponible.");
+            var mic = CableId(_cable, input: true);
+            if (id == null || mic == null || !_cable.StartPlayback(id) || CableId(_cable) != id || CableId(_cable, input: true) != mic) throw new IOException("VB-CABLE no disponible.");
             _opus = new OpusVoiceCodec();
         }
         if (!video) return;
@@ -94,6 +158,8 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
             {
                 await frames.ReadExactlyAsync(frame, lifetime.Token);
                 camera.Publish(frame);
+                if (Interlocked.Exchange(ref _previewRequested, 0) != 0)
+                    Volatile.Write(ref _preview, Thumbnail(frame));
                 Interlocked.Exchange(ref _lastPicture, Environment.TickCount64);
             }
         }
@@ -106,6 +172,10 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
             throw new InvalidDataException();
         var samples = _opus.Decode(packet);
         if (samples.Length != OpusVoiceCodec.DefaultFrameSize) throw new InvalidDataException();
+        int peak = 0;
+        foreach (short sample in samples) peak = Math.Max(peak, Math.Abs((int)sample));
+        int level = peak * 100 / 32768;
+        if (level > Volatile.Read(ref _peak)) Interlocked.Exchange(ref _peak, level);
         _cable.PlaySamples(samples);
         if (_cable.PlaybackError != null) throw new IOException(_cable.PlaybackError);
     }

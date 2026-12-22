@@ -6,9 +6,13 @@ namespace QuicPunch.Audio;
 
 internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
 {
+    internal static Func<int?, int>? ResolveLocalMicrophone;
+
     private const string Winmm = "winmm.dll";
 
     private const int MMSYSERR_NOERROR = 0;
+    private const int MMSYSERR_ALLOCATED = 4;
+    internal bool PlaybackBusy { get; private set; }
     private const int WAVE_MAPPER = -1;
     private const int CALLBACK_FUNCTION = 0x00030000;
     private const int WIM_DATA = 0x3C0;
@@ -128,6 +132,7 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     private static extern int WaveOutClose(IntPtr hwo);
 
     public string? PlaybackError { get; private set; }
+    public string? CaptureError { get; private set; }
     private long _submittedPlaybackFrames, _completedPlaybackFrames;
     private long _playbackRefills, _droppedPlaybackFrames;
     private int _peakPlaybackBuffers, _failedPlaybackWrites;
@@ -148,8 +153,8 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     private WaveInProc? _waveInProc;
     private readonly IntPtr[] _inHeaders = new IntPtr[BufferCount];
     private readonly IntPtr[] _inBuffers = new IntPtr[BufferCount];
-    private Action<short[]>? _onSamplesCaptured;
-    private System.Threading.Channels.Channel<short[]>? _captureChannel;
+    private readonly object _captureBuffers = new();
+    private System.Threading.Channels.Channel<IntPtr>? _captureChannel;
     private CancellationTokenSource? _captureCts;
     private Task? _captureWorkerTask;
 
@@ -164,6 +169,30 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     private int _nextOutIndex;
     private readonly object _outLock = new();
     private int _disposed;
+    private GCHandle _pendingInput, _pendingOutput;
+
+    // A failed close can leave native code holding both the callback and its
+    // buffers. Keep them alive and retry on the next stop before opening again.
+    private static bool CloseWave(IntPtr handle, IntPtr[] headers, IntPtr[] buffers, bool capture)
+    {
+        if (handle == IntPtr.Zero) return true;
+        if (capture) WaveInReset(handle); else WaveOutReset(handle);
+        uint size = (uint)Marshal.SizeOf<WaveHdr>();
+        foreach (var header in headers)
+        {
+            if (header == IntPtr.Zero) continue;
+            if (capture) WaveInUnprepareHeader(handle, header, size);
+            else WaveOutUnprepareHeader(handle, header, size);
+        }
+        if ((capture ? WaveInClose(handle) : WaveOutClose(handle)) != MMSYSERR_NOERROR) return false;
+        for (int i = 0; i < headers.Length; i++)
+        {
+            Marshal.FreeHGlobal(headers[i]);
+            Marshal.FreeHGlobal(buffers[i]);
+            headers[i] = buffers[i] = IntPtr.Zero;
+        }
+        return true;
+    }
 
     public IReadOnlyList<AudioDeviceInfo> GetInputDevices()
     {
@@ -219,11 +248,24 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     {
         if (!IsSupported) return false;
         StopCapture();
-
-        _onSamplesCaptured = onPcmSamples;
-        int devIndex = WAVE_MAPPER;
-        if (!string.IsNullOrWhiteSpace(deviceId) && int.TryParse(deviceId, out int parsed))
-            devIndex = parsed;
+        if (_pendingInput.IsAllocated || _disposed != 0) return false;
+        CaptureError = null;
+        int? requested = null;
+        if (deviceId is not (null or "" or "default"))
+        {
+            if (!int.TryParse(deviceId, out int index) || index < 0) return false;
+            requested = index;
+        }
+        int devIndex = requested ?? WAVE_MAPPER;
+        if (Volatile.Read(ref ResolveLocalMicrophone) is { } resolve)
+        {
+            devIndex = resolve(requested);
+            if (devIndex < 0)
+            {
+                CaptureError = "Elige un micrófono local para evitar devolver el audio recibido.";
+                return false;
+            }
+        }
 
         var wfx = new WaveFormatEx
         {
@@ -254,97 +296,77 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
             };
             _inHeaders[i] = Marshal.AllocHGlobal(Marshal.SizeOf<WaveHdr>());
             Marshal.StructureToPtr(hdr, _inHeaders[i], false);
-            WaveInPrepareHeader(_waveInHandle, _inHeaders[i], (uint)Marshal.SizeOf<WaveHdr>());
-            WaveInAddBuffer(_waveInHandle, _inHeaders[i], (uint)Marshal.SizeOf<WaveHdr>());
+            uint size = (uint)Marshal.SizeOf<WaveHdr>();
+            if (WaveInPrepareHeader(_waveInHandle, _inHeaders[i], size) != MMSYSERR_NOERROR ||
+                WaveInAddBuffer(_waveInHandle, _inHeaders[i], size) != MMSYSERR_NOERROR)
+            {
+                StopCapture();
+                return false;
+            }
         }
 
-        _captureCts = new CancellationTokenSource();
-        _captureChannel = System.Threading.Channels.Channel.CreateBounded<short[]>(new System.Threading.Channels.BoundedChannelOptions(6)
-        {
-            FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-            SingleWriter = false
-        });
-
-        CancellationToken ct = _captureCts.Token;
-        var reader = _captureChannel.Reader;
+        // WinMM can deadlock on reset/close if a callback re-enters waveInAddBuffer.
+        // Each header is outstanding exactly once. Never drop a returned header.
+        var queue = System.Threading.Channels.Channel.CreateBounded<IntPtr>(BufferCount);
+        _captureChannel = queue;
+        _captureCts = new();
+        var ct = _captureCts.Token;
         _captureWorkerTask = Task.Run(async () =>
         {
-            while (!ct.IsCancellationRequested)
+            try
             {
-                try
+                await foreach (var pointer in queue.Reader.ReadAllAsync(ct))
                 {
-                    if (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+                    short[] samples;
+                    lock (_captureBuffers)
                     {
-                        while (reader.TryRead(out var samples))
+                        if (ct.IsCancellationRequested || queue != _captureChannel) return;
+                        var hdr = Marshal.PtrToStructure<WaveHdr>(pointer);
+                        samples = new short[Math.Min(hdr.dwBytesRecorded, hdr.dwBufferLength) / sizeof(short)];
+                        Marshal.Copy(hdr.lpData, samples, 0, samples.Length);
+                        if (WaveInAddBuffer(_waveInHandle, pointer, (uint)Marshal.SizeOf<WaveHdr>()) != MMSYSERR_NOERROR)
                         {
-                            _onSamplesCaptured?.Invoke(samples);
+                            CaptureError = "Se interrumpió el micrófono. Vuelve a conectarlo o elige otro.";
+                            QuicPunchLog.Info("[AUDIO-WIN] No se pudo reanudar la captura.");
+                            return;
                         }
                     }
+                    if (samples.Length != 0 && !ct.IsCancellationRequested)
+                    {
+                        try { onPcmSamples(samples); } catch (Exception ex) { QuicPunchLog.Info($"[AUDIO-WIN] {ex.Message}"); }
+                    }
                 }
-                catch (OperationCanceledException) { break; }
-                catch { }
             }
-        }, ct);
-
-        WaveInStart(_waveInHandle);
-        QuicPunchLog.Info("[AUDIO-WIN] WaveIn capture started.");
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        });
+        if (WaveInStart(_waveInHandle) != MMSYSERR_NOERROR) { StopCapture(); return false; }
         return true;
     }
 
     private void OnWaveInMessage(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
     {
-        if (uMsg != WIM_DATA || _waveInHandle == IntPtr.Zero || dwParam1 == IntPtr.Zero) return;
-
-        try
-        {
-            var hdr = Marshal.PtrToStructure<WaveHdr>(dwParam1);
-            if (hdr.dwBytesRecorded > 0)
-            {
-                short[] samples = new short[hdr.dwBytesRecorded / sizeof(short)];
-                Marshal.Copy(hdr.lpData, samples, 0, samples.Length);
-                _captureChannel?.Writer.TryWrite(samples);
-            }
-
-            if (_waveInHandle != IntPtr.Zero)
-            {
-                WaveInAddBuffer(_waveInHandle, dwParam1, (uint)Marshal.SizeOf<WaveHdr>());
-            }
-        }
-        catch { }
+        if (uMsg == WIM_DATA && hwi == _waveInHandle && dwParam1 != IntPtr.Zero)
+            Volatile.Read(ref _captureChannel)?.Writer.TryWrite(dwParam1);
     }
 
     public void StopCapture()
     {
+        lock (_captureBuffers) Interlocked.Exchange(ref _captureChannel, null)?.Writer.TryComplete();
         try { _captureCts?.Cancel(); } catch { }
         try { _captureWorkerTask?.Wait(250); } catch { }
         try { _captureCts?.Dispose(); } catch { }
         _captureCts = null;
         _captureWorkerTask = null;
-        _captureChannel = null;
 
-        if (_waveInHandle != IntPtr.Zero)
+
+        if (!CloseWave(_waveInHandle, _inHeaders, _inBuffers, capture: true))
         {
-            IntPtr h = _waveInHandle;
-            _waveInHandle = IntPtr.Zero;
-            WaveInReset(h);
-            for (int i = 0; i < BufferCount; i++)
-            {
-                if (_inHeaders[i] != IntPtr.Zero)
-                {
-                    WaveInUnprepareHeader(h, _inHeaders[i], (uint)Marshal.SizeOf<WaveHdr>());
-                    Marshal.FreeHGlobal(_inHeaders[i]);
-                    _inHeaders[i] = IntPtr.Zero;
-                }
-                if (_inBuffers[i] != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(_inBuffers[i]);
-                    _inBuffers[i] = IntPtr.Zero;
-                }
-            }
-            WaveInClose(h);
+            if (!_pendingInput.IsAllocated) _pendingInput = GCHandle.Alloc(this);
+            CaptureError = "Windows todavía está cerrando el micrófono. Vuelve a intentarlo.";
+            return;
         }
-        _onSamplesCaptured = null;
+        if (_pendingInput.IsAllocated) _pendingInput.Free();
+        _waveInHandle = IntPtr.Zero;
     }
 
     public bool StartPlayback(string? deviceId = null)
@@ -352,7 +374,9 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
         if (!IsSupported) return false;
         lock (_outLock)
         {
+            PlaybackBusy = false;
             StopPlayback();
+            if (_pendingOutput.IsAllocated || _disposed != 0) return false;
 
             int devIndex = WAVE_MAPPER;
             if (!string.IsNullOrWhiteSpace(deviceId) && int.TryParse(deviceId, out int parsed))
@@ -379,10 +403,22 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
             _lastPlaybackDelivery = 0;
             _longestPlaybackInterval = 0;
             _waveOutProc = OnWaveOutMessage;
-            int res = WaveOutOpen(out _waveOutHandle, devIndex, ref wfx, _waveOutProc, IntPtr.Zero, CALLBACK_FUNCTION);
+            int res;
+            // Some drivers expose several endpoints of one device and briefly
+            // report it as allocated immediately after a successful close.
+            for (int attempt = 0; ; attempt++)
+            {
+                res = WaveOutOpen(out _waveOutHandle, devIndex, ref wfx, _waveOutProc, IntPtr.Zero, CALLBACK_FUNCTION);
+                if (res != MMSYSERR_ALLOCATED || attempt >= 2) break;
+                Thread.Sleep(100 * (attempt + 1));
+            }
             if (res != MMSYSERR_NOERROR)
             {
-                PlaybackError = $"No se pudo abrir la salida de audio (Windows: {res}).";
+                _waveOutHandle = IntPtr.Zero;
+                PlaybackBusy = res == MMSYSERR_ALLOCATED;
+                PlaybackError = PlaybackBusy
+                    ? "La salida está ocupada. Cierra la aplicación que la utiliza o elige otra salida (Windows: 4)."
+                    : $"No se pudo abrir la salida de audio (Windows: {res}).";
                 QuicPunchLog.Info($"[AUDIO-WIN] {PlaybackError}");
                 return false;
             }
@@ -427,7 +463,7 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
         if (!IsSupported || pcmSamples == null || pcmSamples.Length == 0) return;
         lock (_outLock)
         {
-            if (_waveOutHandle == IntPtr.Zero && !StartPlayback()) return;
+            if (_waveOutHandle == IntPtr.Zero || _pendingOutput.IsAllocated) return;
             long now = Stopwatch.GetTimestamp();
             if (_lastPlaybackDelivery != 0) _longestPlaybackInterval = Math.Max(_longestPlaybackInterval, now - _lastPlaybackDelivery);
             _lastPlaybackDelivery = now;
@@ -447,10 +483,7 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
         if (!IsSupported || pcmSamples == null || pcmSamples.Length == 0) return;
         lock (_outLock)
         {
-            if (_waveOutHandle == IntPtr.Zero)
-            {
-                if (!StartPlayback()) return;
-            }
+            if (_waveOutHandle == IntPtr.Zero || _pendingOutput.IsAllocated) return;
 
             int byteCount = pcmSamples.Length * sizeof(short);
             if (byteCount > MaxPlaybackFrameBytes) return;
@@ -515,27 +548,14 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     {
         lock (_outLock)
         {
-            if (_waveOutHandle != IntPtr.Zero)
+            if (!CloseWave(_waveOutHandle, _outHeaders, _outBuffers, capture: false))
             {
-                IntPtr h = _waveOutHandle;
-                _waveOutHandle = IntPtr.Zero;
-                WaveOutReset(h);
-                for (int i = 0; i < PlaybackBufferCount; i++)
-                {
-                    if (_outHeaders[i] != IntPtr.Zero)
-                    {
-                        WaveOutUnprepareHeader(h, _outHeaders[i], (uint)Marshal.SizeOf<WaveHdr>());
-                        Marshal.FreeHGlobal(_outHeaders[i]);
-                        _outHeaders[i] = IntPtr.Zero;
-                    }
-                    if (_outBuffers[i] != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(_outBuffers[i]);
-                        _outBuffers[i] = IntPtr.Zero;
-                    }
-                }
-                WaveOutClose(h);
+                if (!_pendingOutput.IsAllocated) _pendingOutput = GCHandle.Alloc(this);
+                PlaybackError = "Windows todavía está cerrando la salida. Vuelve a intentarlo.";
+                return;
             }
+            if (_pendingOutput.IsAllocated) _pendingOutput.Free();
+            _waveOutHandle = IntPtr.Zero;
         }
     }
 

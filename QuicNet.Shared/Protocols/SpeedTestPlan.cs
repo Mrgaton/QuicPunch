@@ -38,6 +38,25 @@ public sealed partial class SpeedTestHandler
     public event Action<PeerInfo, SummaryPayload>? OnPhaseCompleted;
     public event Action<PeerInfo, string>? OnPhaseStarted;
 
+    // Use the owning plan, even when a test fails before the first transfer.
+    // Keep names, addresses and free-form exception text out of the archive.
+    private static void LogOutcome(TestPlanState plan, Exception? failure = null)
+    {
+        string outcome = failure switch
+        {
+            null => "[SPEEDTEST] Prueba completada",
+            OperationCanceledException => "[SPEEDTEST] Prueba cancelada",
+            _ => $"[ERROR] [SPEEDTEST] Prueba interrumpida en {plan.Phase} ({failure.GetType().Name})"
+        };
+        var rates = plan.Results.Select(stage => stage.Mode switch
+        {
+            "Download" => $"Bajada {stage.DownloadMbps:F1} Mbps",
+            "Upload" => $"Subida {stage.UploadMbps:F1} Mbps",
+            _ => $"Simultánea {stage.DownloadMbps:F1} Mbps de bajada y {stage.UploadMbps:F1} Mbps de subida"
+        });
+        QuicPunchLog.Info(string.Join(" · ", new[] { outcome, plan.TestId.ToString() }.Concat(rates)));
+    }
+
     public async Task<ActiveRunState> StartTestAsync(PeerInfo peer, TestMode mode, int durationSeconds, CancellationToken ct = default)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
@@ -73,6 +92,7 @@ public sealed partial class SpeedTestHandler
             plan.Clock.Stop();
             _plans.TryRemove(new KeyValuePair<Guid, TestPlanState>(peer.Id, plan));
             plan.Cts.Dispose();
+            LogOutcome(plan, ex);
             throw;
         }
     }
@@ -105,6 +125,7 @@ public sealed partial class SpeedTestHandler
             plan.IsCompleted = true;
             plan.Clock.Stop();
             _plans.TryRemove(new KeyValuePair<Guid, TestPlanState>(peer.Id, plan));
+            LogOutcome(plan);
             OnCompleted?.Invoke(peer, plan.Summary);
         }
         catch (Exception ex)
@@ -113,6 +134,7 @@ public sealed partial class SpeedTestHandler
             plan.IsCompleted = true;
             plan.Clock.Stop();
             if (_activeRuns.TryGetValue(peer.Id, out var run)) run.Cts.Cancel();
+            LogOutcome(plan, ex);
             OnError?.Invoke(peer, plan.Error);
         }
         finally

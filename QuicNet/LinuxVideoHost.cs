@@ -10,9 +10,11 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
     private readonly object _gate = new();
     private bool _disposed;
 
+    // The viewer draws on an X11 child window. In a Wayland session GTK can use XWayland for it.
+    internal static void PreferX11() => SetAllowedBackends("x11,*");
+
     internal static LinuxVideoHost? FindForWindow(string title)
     {
-        if (!X11RemoteInput.IsSession) return null;
         var windows = GtkWindowList();
         try
         {
@@ -21,7 +23,7 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
                 nint widget = Marshal.ReadIntPtr(node);
                 if (!string.Equals(Marshal.PtrToStringUTF8(GtkWindowTitle(widget)), title, StringComparison.Ordinal)) continue;
                 nint window = GtkWidgetWindow(widget);
-                if (window == 0) continue;
+                if (window == 0 || Marshal.PtrToStringUTF8(TypeName(window)) != "GdkX11Window") continue;
                 nuint xid = X11WindowId(window);
                 if (xid != 0) return new((nint)xid);
             }
@@ -85,5 +87,7 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_window_get_title")] private static extern nint GtkWindowTitle(nint widget);
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_widget_get_window")] private static extern nint GtkWidgetWindow(nint widget);
     [DllImport("libgdk-3.so.0", EntryPoint = "gdk_x11_window_get_xid")] private static extern nuint X11WindowId(nint window);
+    [DllImport("libgdk-3.so.0", EntryPoint = "gdk_set_allowed_backends")] private static extern void SetAllowedBackends([MarshalAs(UnmanagedType.LPUTF8Str)] string backends);
+    [DllImport("libgobject-2.0.so.0", EntryPoint = "g_type_name_from_instance")] private static extern nint TypeName(nint instance);
     [DllImport("libglib-2.0.so.0", EntryPoint = "g_list_free")] private static extern void FreeList(nint list);
 }

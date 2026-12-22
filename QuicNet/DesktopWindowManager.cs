@@ -42,7 +42,7 @@ public static class DesktopWindowManager
         }
     }
 
-    public static void ShowWindow(string url, string nodeAppDataPath, CancellationTokenSource cts, WatchWebServer? watchWeb = null,
+    public static void ShowWindow(Func<string?, string> launchUrl, string nodeAppDataPath, CancellationTokenSource cts, WatchWebServer? watchWeb = null,
         Func<bool>? keepRunning = null, bool startMinimized = false, Action<Action<string?>>? registerOpen = null,
         Action<Func<Task<string?>>?>? setFfmpegPicker = null, bool temporary = false)
     {
@@ -54,6 +54,7 @@ public static class DesktopWindowManager
                 {
                     if (QuicPunch.Helpers.NativeAssetBundle.Prepare() is { } native)
                         NativeLibrary.Load(Path.Combine(native, "Photino.Native.so"));
+                    LinuxVideoHost.PreferX11();
                     if (GtkInitCheck(0, 0) == 0) throw new InvalidOperationException("GTK no pudo abrir la sesión gráfica.");
                 }
                 var window = new PhotinoWindow()
@@ -132,7 +133,7 @@ public static class DesktopWindowManager
                     }
                     else if (message == "quicnet:navigation:loading") navigationReady = false;
                 });
-                window.Load(startMinimized ? url + (url.Contains('?') ? "&" : "?") + "background=1" : url);
+                window.Load(launchUrl(startMinimized ? "/?background=1" : null));
 
                 window.WindowClosing += (_, _) =>
                 {
@@ -174,8 +175,8 @@ public static class DesktopWindowManager
                     return;
                 }
                 WebUi.WebUiServer.LogEvent($"[WebUI] Ventana nativa no disponible. Se usará el navegador. {ex.Message}");
-                registerOpen?.Invoke(route => OpenBrowser(route == null ? url : new Uri(new Uri(url), route).AbsoluteUri));
-                if (!startMinimized) OpenBrowser(url);
+                registerOpen?.Invoke(route => OpenBrowser(launchUrl(route)));
+                if (!startMinimized) OpenBrowser(launchUrl(null));
             }
         });
 

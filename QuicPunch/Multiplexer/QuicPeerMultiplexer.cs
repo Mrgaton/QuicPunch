@@ -19,9 +19,8 @@ namespace QuicPunch.Multiplexer
     /// all application protocols (virtual QuicConnections), datagrams, and control signaling.
     /// Uses high-performance zero-allocation binary framing for Stream 0 control messages.
     /// </summary>
-    public sealed class QuicPeerMultiplexer : IAsyncDisposable
+    public sealed partial class QuicPeerMultiplexer : IAsyncDisposable
     {
-        public const ushort ControlSessionId = 0;
 
         private readonly QuicConnection _physicalConnection;
         private readonly PeerInfo _peer;
@@ -88,7 +87,9 @@ namespace QuicPunch.Multiplexer
             lock (_usedSessionIds)
             {
                 if (!_usedSessionIds.Add(msg.SessionShortId)) throw new InvalidDataException("Reused remote session ID.");
-                if (IsDisposed || !CanAccess(msg.ProtocolId) || _sessionReservations.Count >= MaxVirtualSessions) return false;
+                if (IsDisposed || _frozen || _drainingProtocols.Contains(msg.ProtocolId) ||
+                    !CanAccess(msg.ProtocolId) || _sessionReservations.Count >= MaxVirtualSessions ||
+                    ((msg.Flags&8)==0 && !_openedOperations.Add(msg.SessionGuid))) return false;
                 return _sessionReservations.Add(msg.SessionShortId);
             }
         }
@@ -119,6 +120,12 @@ namespace QuicPunch.Multiplexer
         {
             _physicalConnection = physicalConnection ?? throw new ArgumentNullException(nameof(physicalConnection));
             _peer = peer ?? throw new ArgumentNullException(nameof(peer));
+            if (peer.DeviceCertificate is { } credential &&
+                (physicalConnection.Authorization is not { PolicyVersion: 2 } auth ||
+                 auth.IsServer != isServer || auth.Scope != peer.DeviceScope ||
+                 auth.RootPin != Convert.ToHexString(peer.CertHash) ||
+                 auth.DeviceDigest != Convert.ToHexString(global::QuicPunch.Helpers.Sha3Crypto.Hash384(credential))))
+                throw new AuthenticationException("A verified channel for this exact device is required.");
             _isServer = isServer;
             _protocolLookup = protocolLookup ?? throw new ArgumentNullException(nameof(protocolLookup));
             _accessCheck = accessCheck ?? throw new ArgumentNullException(nameof(accessCheck));
@@ -193,7 +200,7 @@ namespace QuicPunch.Multiplexer
                 await SendControlMessageAsync(new ControlMessage { Type = ControlMessageType.ProtocolAvailabilityRequest,
                     ProtocolId = protocolId, SessionGuid = nonce }, timeout.Token).ConfigureAwait(false);
             }
-            catch (Exception) when (IsDisposed || _cts.IsCancellationRequested) { }
+            catch (Exception swallowed) when (IsDisposed || _cts.IsCancellationRequested) { QuicPunchLog.Recovered("Peer not told that the transport is closing", swallowed); }
             catch (Exception ex) { QuicPunchLog.Info($"[MULTIPLEXER] Capability probe failed: {ex.Message}"); }
         }
         private long _lastApplicationActivityTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -318,11 +325,13 @@ namespace QuicPunch.Multiplexer
 
         internal int MaxDatagramPayloadLength => Math.Max(0, (_physicalConnection.DatagramChannel?.MaxSendDatagramLength ?? 0) - 2);
 
-        private ushort AllocateSessionId()
+        private ushort AllocateSessionId(Guid protocol, Guid operation, bool resume)
         {
             lock (_usedSessionIds)
             {
                 if (IsDisposed) throw new ObjectDisposedException(nameof(QuicPeerMultiplexer));
+                if (_frozen || _drainingProtocols.Contains(protocol)) throw new IOException("Transporte en relevo.");
+                if (!resume && !_openedOperations.Add(operation)) throw new InvalidDataException("Repeated operation.");
                 if (_sessionReservations.Count >= MaxVirtualSessions) throw new InvalidOperationException("Too many active or pending virtual sessions.");
                 // Never reuse IDs on a physical connection: late datagrams must not reach a new session.
                 while (_nextSessionIdCounter <= ushort.MaxValue)
@@ -358,7 +367,7 @@ namespace QuicPunch.Multiplexer
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
             // Give human consent time to finish; recovery needs no fresh consent.
             linked.CancelAfter(resume ? TimeSpan.FromSeconds(35) : QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(5));
-            ushort sessionId = AllocateSessionId();
+            ushort sessionId = AllocateSessionId(protocolId,sessionGuid,resume);
             MultiplexedQuicConnectionTransport? transport = null;
             bool pendingConfirmed = false;
             var pendingGate = new object();
@@ -565,7 +574,7 @@ namespace QuicPunch.Multiplexer
             {
                 QuicPunchLog.Info($"[MULTIPLEXER] Incomplete control frame from {_peer.Name} ({RemoteEndPoint}): payload deadline {_transportOptions.HeartbeatTimeout.TotalSeconds:F1}s expired.");
             }
-            catch (EndOfStreamException) { }
+            catch (EndOfStreamException swallowed) { QuicPunchLog.Recovered("Peer closed the control stream", swallowed); }
             catch (Exception ex)
             {
                 QuicPunchLog.Info($"[MULTIPLEXER] ControlStreamLoop terminated with {_peer.Name} ({RemoteEndPoint}): {DescribeTransportError(ex)}");
@@ -622,6 +631,23 @@ namespace QuicPunch.Multiplexer
                         availability.Available = msg.Accepted;
                         availability.AnsweredAt = System.Diagnostics.Stopwatch.GetTimestamp();
                         availability.Request = Guid.Empty;
+                    }
+                    break;
+                case ControlMessageType.PathChallenge:
+                    if (msg.SessionGuid!=Guid.Empty && msg.ErrorCode==Revision)
+                        await SendControlMessageAsync(new ControlMessage { Type=ControlMessageType.PathResponse,
+                            SessionGuid=msg.SessionGuid,ErrorCode=Revision },ct).ConfigureAwait(false);
+                    break;
+                case ControlMessageType.PathResponse:
+                    if (msg.ErrorCode==Revision && _routeChecks.TryGetValue(msg.SessionGuid,out var path))
+                        path.TrySetResult(true);
+                    break;
+                case ControlMessageType.ReplacementHint:
+                    if (!_frozen && msg.ErrorCode==Revision && _accessCheck(_peer) &&
+                        (_lastSuggestion==0 || Environment.TickCount64-_lastSuggestion>15000))
+                    {
+                        _lastSuggestion=Environment.TickCount64;
+                        ReplacementSuggested?.Invoke();
                     }
                     break;
                 case ControlMessageType.Ping:
@@ -910,6 +936,7 @@ namespace QuicPunch.Multiplexer
         {
             _activeSessions.TryRemove(sessionId, out _);
             ReleaseSessionReservation(sessionId);
+            lock (_usedSessionIds) if (_retiredIds.Remove(sessionId)) return;
             try
             {
                 if (_controlStream != null && !_cts.IsCancellationRequested)
@@ -922,7 +949,7 @@ namespace QuicPunch.Multiplexer
                     }, ct).ConfigureAwait(false);
                 }
             }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Peer not told that the session ended", swallowed); }
         }
 
         internal async Task RevokeApplicationSessionsAsync()
@@ -947,7 +974,7 @@ namespace QuicPunch.Multiplexer
             if (HasApplicationSessions || IsDisposed) return;
             Interlocked.Exchange(ref _idleCloseRequested, 1);
             try { await SendControlMessageAsync(new ControlMessage { Type = ControlMessageType.TransportIdle }, ct).ConfigureAwait(false); }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Peer not told that the transport is idle", swallowed); }
             await DisposeAsync().ConfigureAwait(false);
         }
 
@@ -1075,7 +1102,8 @@ namespace QuicPunch.Multiplexer
             ProtocolAvailabilityRequest = 7,
             ProtocolAvailabilityResponse = 8,
             UserPresence = 9,
-            SessionPending = 10
+            SessionPending = 10,
+            PathChallenge = 11, PathResponse = 12, ReplacementHint = 13
         }
 
         /// <summary>

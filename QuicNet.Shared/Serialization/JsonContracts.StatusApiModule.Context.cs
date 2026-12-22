@@ -24,6 +24,7 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage25))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage26))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage27))]
+[JsonSerializable(typeof(global::QuicPunch.MobilityStatus))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage28))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage29))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.SavedPeerStatus))]

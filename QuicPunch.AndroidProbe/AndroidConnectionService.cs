@@ -13,6 +13,8 @@ namespace QuicPunch.AndroidProbe;
 public sealed class AndroidConnectionService : Service
 {
     internal static Uri? WebUiOrigin { get; private set; }
+    // Other apps can reach the loopback port; only our WebView gets this cookie.
+    internal static string? WebUiSessionCookie { get; private set; }
     internal static event Action? WebUiChanged;
     private static readonly bool HasProductionUpdater = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
         System.Runtime.InteropServices.Architecture.Arm64;
@@ -75,12 +77,24 @@ public sealed class AndroidConnectionService : Service
                 .Select(r => r.ToString()).Order(StringComparer.Ordinal);
             return properties.InterfaceName + "|" + string.Join(",", addresses) + "|" + string.Join(",", routes) + "|" + Nat64Prefix(properties);
         }
+        private bool _metered=true, _vpn=true;
+        public override void OnCapabilitiesChanged(Android.Net.Network network, Android.Net.NetworkCapabilities capabilities)
+        {
+            _metered=!capabilities.HasCapability(Android.Net.NetCapability.NotMetered);
+            _vpn=capabilities.HasTransport(Android.Net.TransportType.Vpn);
+            _owner._qcc?.SetMobilePathPolicy(_metered,_vpn);
+        }
+        public override void OnAvailable(Android.Net.Network network)
+        {
+            _metered=true; _vpn=true;
+            _owner._qcc?.SetMobilePathPolicy(true,true);
+        }
         private void Changed(Android.Net.Network network, Android.Net.LinkProperties? properties)
         {
             if (!_lifetime.IsCancellationRequested && _path.Update(network.ToString(), Fingerprint(properties)))
             {
                 _owner._qcc?.SetWanNat64Prefix(Nat64Prefix(properties));
-                _ = _owner.RefreshNetworkAsync(_lifetime);
+                _ = _owner.RefreshNetworkAsync(_lifetime,global::QuicPunch.PathNotice.Preferred,_metered,_vpn);
                 _ = _owner.RefreshTorNetworkAsync(Interlocked.Increment(ref _owner._torNetworkGeneration), _lifetime);
             }
         }
@@ -93,7 +107,7 @@ public sealed class AndroidConnectionService : Service
             {
                 _owner._qcc?.SetWanNat64Prefix(null);
                 Interlocked.Increment(ref _owner._torNetworkGeneration);
-                _ = _owner.RefreshNetworkAsync(_lifetime);
+                _ = _owner.RefreshNetworkAsync(_lifetime,global::QuicPunch.PathNotice.Lost,true,true);
             }
         }
         public override void OnLinkPropertiesChanged(Android.Net.Network network, Android.Net.LinkProperties properties) =>
@@ -129,9 +143,9 @@ public sealed class AndroidConnectionService : Service
         catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[LAN CHANGE] {ex.Message}"); }
     }
 
-    private async Task RefreshNetworkAsync(CancellationToken lifetime)
+    private async Task RefreshNetworkAsync(CancellationToken lifetime,global::QuicPunch.PathNotice notice,bool metered,bool vpn)
     {
-        try { if (!lifetime.IsCancellationRequested && _qcc != null) await _qcc.NotifyNetworkChangedAsync(lifetime).ConfigureAwait(false); }
+        try { if (!lifetime.IsCancellationRequested && _qcc != null) await _qcc.ReportPathAsync(notice,metered,vpn,lifetime).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[NETWORK CHANGE] {ex.Message}"); }
     }
@@ -206,6 +220,7 @@ public sealed class AndroidConnectionService : Service
             {
                 InitializeNode();
                 WebUiOrigin = new Uri(_server?.ListeningUrl ?? throw new IOException("El servidor local de QuicNet no pudo iniciarse."));
+                WebUiSessionCookie = _server.SessionCookie;
                 _started = true;
                 WebUiChanged?.Invoke();
             }
@@ -228,8 +243,10 @@ public sealed class AndroidConnectionService : Service
     {
         QuicProbe.LoadNative(ApplicationInfo?.NativeLibraryDir);
 
-        string appDataDir = FilesDir?.AbsolutePath ?? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.Personal), "QuicPunchV17");
+        var profile = AppProfile.Resolve(AndroidAppPlatform.DataRoot(this));
+        string appDataDir = profile.Directory;
         Directory.CreateDirectory(appDataDir);
+        profile.ImportUser();
         var preferencesStore = AppPreferencesStore.OpenForApp(appDataDir);
         QuicNet.Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
@@ -237,7 +254,7 @@ public sealed class AndroidConnectionService : Service
 
         _cts = new CancellationTokenSource();
         _chatHandler = new ChatHandler();
-        _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, updateIpReputationOnlyWithWan: true)
+        _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, updateIpReputationOnlyWithWan: true, requireIdentityConsent: true)
         {
             SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled,
@@ -275,8 +292,9 @@ public sealed class AndroidConnectionService : Service
         {
             try
             {
+                using var probe = global::QuicPunch.Helpers.PqIdentity.Ephemeral();
                 string result = await global::QuicPunch.QuicPunchConnection.RunAndroidNativeSelfTestAsync(
-                    _qcc.CertManager.PeerCertificate, _cts.Token).ConfigureAwait(false);
+                    probe, _cts.Token).ConfigureAwait(false);
                 Android.Util.Log.Info("QuicPunch", $"[ANDROID QUIC SELFTEST] {result}");
             }
             catch (Exception ex)
@@ -324,7 +342,8 @@ public sealed class AndroidConnectionService : Service
             watchWeb: _watch.Web,
             port: WebPort,
             capabilities: NodeCapabilities.CreateAndroid(),
-            startAfterOnboarding: StartNodeAsync
+            startAfterOnboarding: StartNodeAsync,
+            previousProfile: profile.PreviousDirectory
         )
         {
             ProbePingHandler = MainActivity.NativePing,
@@ -336,7 +355,8 @@ public sealed class AndroidConnectionService : Service
         if (HasProductionUpdater)
         {
             var lifetime = _cts.Token;
-            _updater = new QuicNet.Updates.AutoUpdateService(appDataDir, "android-arm64",
+            profile.SeparateUpdates();
+            _updater = new QuicNet.Updates.AutoUpdateService(profile.Directory, "android-arm64",
                 (path, artifact, automatic) => AndroidAutoUpdate.InstallAsync(this, path, artifact, automatic,
                     commit => _updater!.TryCommitAutomaticInstallation(commit), lifetime), getIdleTime: () => _deviceIdle?.GetIdleTime(),
                 canStartAutomaticInstallation: artifact => AndroidAutoUpdate.CanInstallAutomatically(this, artifact));
@@ -345,7 +365,7 @@ public sealed class AndroidConnectionService : Service
         _server.Start();
         _updater?.Start(_cts.Token);
 
-        if (!preferences.OnboardingCompleted) return;
+        if (!preferences.OnboardingCompleted || _qcc.IdentityPending) return;
         _ = Task.Run(async () =>
         {
             try
@@ -502,6 +522,7 @@ public sealed class AndroidConnectionService : Service
     {
         bool wasReady = WebUiOrigin != null;
         WebUiOrigin = null;
+        WebUiSessionCookie = null;
         if (wasReady) WebUiChanged?.Invoke();
         StopService(new Intent(this, typeof(AndroidScreenCaptureService)));
         _cts?.Cancel();

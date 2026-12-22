@@ -47,7 +47,11 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
     public bool StartupSupported => true;
     public bool SupportsBatteryUsageSettings => true;
     public string Description => "Para recibir llamadas tras reiniciar, activa ambas opciones y permite las notificaciones. QuicNet se conecta tras desbloquear el móvil. Abre la app para usar el micrófono. Si los avisos se retrasan, revisa las restricciones de batería.";
-    internal static AppPreferences Preferences(Context context) => new AppPreferencesStore(Path.Combine(context.FilesDir!.AbsolutePath, "ui-settings.json")).Snapshot();
+    internal static string DataRoot(Context context) => context.FilesDir?.AbsolutePath ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Personal), "QuicPunchV17");
+
+    internal static AppPreferences Preferences(Context context) =>
+        new AppPreferencesStore(Path.Combine(AppProfile.Resolve(DataRoot(context)).Directory, AppPreferencesStore.FileName)).Snapshot();
     public void SetStartWithSystem(bool enabled) { /* The boot receiver reads the saved preference before starting. */ }
     private NotificationManager Manager => (NotificationManager)context.GetSystemService(Context.NotificationService)!;
     private AudioManager Audio => (AudioManager)context.GetSystemService(Context.AudioService)!;

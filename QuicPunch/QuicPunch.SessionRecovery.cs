@@ -144,6 +144,9 @@ public partial class QuicPunch
 
     private void RevokeRecovery(Guid peerId)
     {
+        Multiplexer.QuicPeerMultiplexer? retired;
+        lock (HandshakeCoordinationLock) _overlaps.TryGetValue(peerId,out retired);
+        if (retired!=null) _=retired.DisposeAsync();
         _sessionRecovery.Revoke(peerId);
         foreach (var entry in _sessionIntents.Where(x => x.Key.Peer == peerId)) entry.Value.Cancel();
     }
@@ -213,6 +216,7 @@ public partial class QuicPunch
                     failures = 0;
                     if (connected.TrySetResult(null)) established?.Invoke();
                     RaiseSessionState(new(peer.Id, handler.ProtocolId, intent.Id, recovering ? SessionState.Recovered : SessionState.Connected));
+                    if (recovering && peer.ActiveTransport==TransportType.Wan) MobilityLog.Record("recovered",mux.Revision);
                     recovering = false;
                     intent.Recovering = false;
                     using var session = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, connection.ApplicationSessionToken);
@@ -261,7 +265,7 @@ public partial class QuicPunch
     private void OnNetworkAddressChanged(object? sender, EventArgs args) => _ = ObserveNetworkChangeAsync();
     private async Task ObserveNetworkChangeAsync()
     {
-        try { await NotifyNetworkChangedAsync().ConfigureAwait(false); }
+        try { await ReportPathAsync(PathNotice.Preferred,false,false,LifecycleToken).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { QuicPunchLog.Info($"[NETWORK CHANGE] Refresh failed: {ex.Message}"); }
     }
@@ -275,6 +279,7 @@ public partial class QuicPunch
         lock (_networkPathGate)
         {
             generation = Interlocked.Increment(ref _networkGeneration);
+            Volatile.Write(ref _routeSince,Environment.TickCount64);
             if (IsWanStarted)
             {
                 _advertisedMapping = null;
@@ -293,7 +298,11 @@ public partial class QuicPunch
                 try { flight.Cts.Cancel(); } catch (ObjectDisposedException) { }
             }
         foreach (var mux in _peerMultiplexers.Values)
-            if (mux.Peer.ActiveTransport == TransportType.Wan) mux.TrySendTransportPing();
+            if (mux.Peer.ActiveTransport == TransportType.Wan)
+            {
+                mux.TrySendTransportPing();
+                _=Task.Run(()=>ReactToRouteAsync(mux,generation,wanToken));
+            }
         WakeAutomaticContacts();
         if (!IsWanStarted) return;
 

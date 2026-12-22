@@ -6,6 +6,8 @@ namespace QuicNet;
 
 internal static class WindowsAutoUpdate
 {
+    private const string BackupSuffix = ".previous";
+
     // Separate helper process runs a COPY of the current EXE, never a new/unverified executable.
     public static Task<bool> InstallAsync(string package, UpdateArtifact artifact, bool automatic)
         => InstallAsync(package, artifact, forUser: false, automatic);
@@ -29,12 +31,17 @@ internal static class WindowsAutoUpdate
         }
     }
 
+    // ApplyAsync keeps the replaced executable so the previous profile can still be opened.
+    internal static string? PreviousVersionPath =>
+        Environment.ProcessPath is { } current && File.Exists(current + BackupSuffix) ? current + BackupSuffix : null;
+
     internal static bool CanInstallForUser => UserInstallPath is { } destination &&
         destination != Environment.ProcessPath &&
         !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported;
 
     private static Task<bool> InstallAsync(string package, UpdateArtifact artifact, bool forUser, bool automatic)
     {
+        if (artifact.Sha3_384 is not { Length: 96 }) throw new InvalidDataException("Falta el SHA3-384 de la actualización.");
         if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) || QuicNet.Protocols.VoiceCallHandler.ActiveCalls.Count != 0)
             return Task.FromResult(false);
         string current = Environment.ProcessPath ?? throw new InvalidOperationException("No se encuentra el ejecutable.");
@@ -55,7 +62,7 @@ internal static class WindowsAutoUpdate
             var start = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true };
             foreach (string argument in new[] { "--apply-update", Environment.ProcessId.ToString(CultureInfo.InvariantCulture),
                 Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
-                target, package, artifact.Sha256, artifact.Size.ToString(CultureInfo.InvariantCulture), current })
+                target, package, artifact.Sha256 + "." + artifact.Sha3_384, artifact.Size.ToString(CultureInfo.InvariantCulture), current })
                 start.ArgumentList.Add(argument);
             if (Environment.GetCommandLineArgs().Contains("--browser", StringComparer.Ordinal)) start.ArgumentList.Add("--browser");
             using var installer = Process.Start(start) ?? throw new IOException("No se pudo iniciar el instalador.");
@@ -95,7 +102,7 @@ internal static class WindowsAutoUpdate
         bool browser = args.Length == 9 && args[8] == "--browser";
         string log = Path.Combine(Path.GetDirectoryName(package)!, "install.log");
         string result = Path.Combine(Path.GetDirectoryName(package)!, "install-result.txt");
-        string replacement = target + "." + Guid.NewGuid().ToString("N") + ".update-new", backup = target + ".previous";
+        string replacement = target + "." + Guid.NewGuid().ToString("N") + ".update-new", backup = target + BackupSuffix;
         string health = Path.Combine(Path.GetDirectoryName(package)!, Guid.NewGuid().ToString("N") + ".healthy");
         bool replaced = false;
         try
@@ -113,7 +120,10 @@ internal static class WindowsAutoUpdate
                 await parent.WaitForExitAsync(timeout.Token);
             }
             catch (ArgumentException) { /* The original process has already stopped. */ }
-            var artifact = new UpdateArtifact("", 1, new Uri(ReleaseIdentity.FeedUrl), args[5], long.Parse(args[6], CultureInfo.InvariantCulture));
+            string[] hashes = args[5].Split('.');
+            if (hashes.Length != 2 || hashes[0].Length != 64 || hashes[1].Length != 96) return 2;
+            var artifact = new UpdateArtifact("", 1, new Uri(ReleaseIdentity.FeedUrl), hashes[0], long.Parse(args[6], CultureInfo.InvariantCulture),
+                Sha3_384: hashes[1]);
             await UpdateManifest.VerifyFileAsync(package, artifact);
             File.Copy(package, replacement);
             await UpdateManifest.VerifyFileAsync(replacement, artifact);

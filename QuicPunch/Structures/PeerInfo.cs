@@ -29,8 +29,43 @@ namespace QuicPunch
         }
 
         private byte[]? _certHash;
-        public bool HasCertificate => _certificate != null;
-        public bool HasIdentity => _certHash != null || _certificate != null;
+        internal byte[]? DeviceCertificate { get; private set; }
+        internal byte[]? ProbePublicKey { get; set; }
+        internal byte DeviceScope { get; private set; }
+        private int _deviceGeneration;
+        internal void SetDevice(byte[] der, byte[] pin, byte scope)
+        {
+            if (!PqIdentity.Validate(der, scope, pin, out int generation))
+                throw new CryptographicException("Invalid device delegation.");
+            SetCertificateHash(pin);
+            DeviceScope = scope;
+            _deviceGeneration = generation;
+            DeviceCertificate = der.ToArray();
+        }
+
+        // A renewed delegation can be seen while this peer remains cached.
+        // Couple the clock update and the generation check so parallel IPv4
+        // and IPv6 arrivals cannot roll back either value.
+        internal bool AdmitVerifiedHello(byte[] der, byte[] pin, byte scope, long timestamp, bool freshChallenge)
+        {
+            lock (_sessionLock)
+            {
+                if (_isDisposed || DeviceCertificate is not { } current || scope != DeviceScope ||
+                    !CryptographicOperations.FixedTimeEquals(CertHash, pin) ||
+                    (!freshChallenge && timestamp <= LastSeenHelloTicks)) return false;
+                if (!current.AsSpan().SequenceEqual(der))
+                {
+                    if (!PqIdentity.Validate(der, scope, pin, out int next) || next <= _deviceGeneration ||
+                        !CryptographicOperations.FixedTimeEquals(PqIdentity.DeviceId(der), PqIdentity.DeviceId(current)))
+                        return false;
+                    DeviceCertificate = der.ToArray();
+                    _deviceGeneration = next;
+                }
+                Volatile.Write(ref LastSeenHelloTicks, timestamp);
+                return true;
+            }
+        }
+        public bool HasCertificate => DeviceCertificate != null || _certificate != null;
 
         public bool TryGetCertificateHash(out byte[] certHash)
         {
@@ -97,14 +132,11 @@ namespace QuicPunch
         {
             lock (_sessionLock)
             {
-                if (_isDisposed || _certificate == null) return false;
-                try
-                {
-                    _curve ??= _certificate.GetECDsaPublicKey();
-                    return _curve != null && Sha3Crypto.VerifyData(_curve, payload, signature);
-                }
-                catch (CryptographicException) { return false; }
-                catch (ObjectDisposedException) { return false; }
+                if (_isDisposed) return false;
+                if (DeviceCertificate is { } device)
+                    return PqIdentity.Validate(device,DeviceScope,CertHash,out _) &&
+                        PqIdentity.Verify(device,payload.ToArray(),signature.ToArray());
+                return false;
             }
         }
 
@@ -168,6 +200,9 @@ namespace QuicPunch
         }
 
         public TransportType ActiveTransport { get; set; } = TransportType.Wan;
+        // Saved contacts and invitations may not have an active transport yet.
+        internal bool UsesTor => ActiveTransport == TransportType.Tor || NetworkType == QuicPunch.NetworkType.Tor ||
+            !string.IsNullOrWhiteSpace(OnionAddress);
         internal long WanRouteRevision { get; set; }
         internal IPEndPoint[]? WanCandidates { get; set; }
         public TorQuicConnectionManager? TorChannel { get; set; }
@@ -180,10 +215,12 @@ namespace QuicPunch
         public DateTime? LastQuicConnectionAttemptUtc { get; internal set; }
 
         // Discovery liveness says nothing about an established QUIC tunnel.
-        /// <summary>Compatibility alias for discovery availability; does not indicate QUIC connectivity.</summary>
-        public bool IsConnectedAndResponsive(TimeSpan? timeout = null) => IsAvailableAndResponsive(timeout);
 
-        public bool IsAvailableAndResponsive(TimeSpan? timeout = null)
+        public bool IsAvailableAndResponsive(TimeSpan? timeout = null) =>
+            (ActiveTransport != TransportType.Tor || TorChannel is not { IsClosed: true }) && HasRecentActivity(timeout);
+
+        // Keep a recently lost Tor route long enough for a new authenticated Hello.
+        internal bool HasRecentActivity(TimeSpan? timeout = null)
         {
             var maxAge = timeout ?? TimeSpan.FromMinutes(1);
             var now = DateTime.UtcNow;
@@ -203,9 +240,7 @@ namespace QuicPunch
         public byte[]? EcdhPublicKey;
         public byte[]? SessionNonce;
         public byte[]? EphemeralEcdhPublicKey;
-        public byte[]? TokenSignature;
         public string? NostrPubKey;
-        public byte[]? NostrPublicKeyBytes;
         public bool IsCertVerified { get; set; }
         public byte[]? CertPublicKey { get; set; }
 
@@ -237,7 +272,18 @@ namespace QuicPunch
         public byte[]? TxSalt { get; private set; }
         public byte[]? RxSalt { get; private set; }
 
-        public bool IsSessionReady => TxCipher != null && RxCipher != null && TxSalt != null && RxSalt != null;
+        public bool IsSessionReady => DeviceCertificate != null
+            ? !_isDisposed && ActiveRemoteSessionNonce is { Length: 32 } && ActiveLocalSessionNonce is { Length: 32 }
+            : TxCipher != null && RxCipher != null && TxSalt != null && RxSalt != null;
+
+        internal byte[] ControlNonce()
+        {
+            lock (_sessionLock)
+            {
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+                return LocalSessionNonce ??= RandomNumberGenerator.GetBytes(32);
+            }
+        }
         public AesGcm? PeerCipher => TxCipher;
 
         private ulong _outboundSequence;
@@ -247,7 +293,6 @@ namespace QuicPunch
         internal QuicPunch.LanRoutes? LocalRoutes;
         public long LastSeenAckTicks;
         public long LastSeenPingTimestamp;
-        public readonly HashSet<Guid> ProcessedHandshakeGuids = new();
 
         public ulong GetNextOutboundSequence() => Interlocked.Increment(ref _outboundSequence);
 
@@ -357,11 +402,6 @@ namespace QuicPunch
             EcdhPublicKey = ecdhPublicKey;
         }
 
-        public PeerInfo SetCertificate(X509Certificate2 certificate)
-        {
-            Certificate = certificate;
-            return this;
-        }
         public PeerInfo SetECDHPublicKey(byte[] ecdhPublicKey)
         {
             EcdhPublicKey = ecdhPublicKey;
@@ -388,6 +428,14 @@ namespace QuicPunch
                 if (_isDisposed)
                     throw new ObjectDisposedException(nameof(PeerInfo));
 
+                if (DeviceCertificate != null)
+                {
+                    if (DeviceScope != (transport == TransportType.Tor ? 2 : 1) || SessionNonce is not { Length: 32 })
+                        throw new CryptographicException("Invalid v2 control scope or nonce.");
+                    ActiveLocalSessionNonce = ControlNonce().ToArray();
+                    ActiveRemoteSessionNonce = SessionNonce.ToArray();
+                    return this; // No application keys or ciphers before TLS.
+                }
                 var certMgr = qp.GetCertManager(transport);
 
                 if (EcdhPublicKey == null)

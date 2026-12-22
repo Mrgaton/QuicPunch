@@ -1,4 +1,5 @@
 using System.Globalization;
+using QuicPunch.Helpers;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -6,8 +7,8 @@ using System.Text.Json.Serialization;
 
 namespace QuicNet.Updates;
 
-public sealed record CompressedUpdate(Uri Url, string Sha256, long Size, int WindowLog);
-public sealed record UpdateArtifact(string Version, long Build, Uri Url, string Sha256, long Size, string Channel = "stable", CompressedUpdate? Compressed = null);
+public sealed record CompressedUpdate(Uri Url, string Sha256, long Size, int WindowLog, string? Sha3_384 = null);
+public sealed record UpdateArtifact(string Version, long Build, Uri Url, string Sha256, long Size, string Channel = "stable", CompressedUpdate? Compressed = null, string? Sha3_384 = null);
 public sealed record UpdateStatus(string CurrentVersion, long CurrentBuild, string Platform, bool Automatic,
     string Stage = "idle", string? LatestVersion = null, long? LatestBuild = null,
     long Downloaded = 0, long Total = 0, string? Message = null, DateTimeOffset? LastCheck = null,
@@ -18,20 +19,21 @@ public sealed record UpdateStatus(string CurrentVersion, long CurrentBuild, stri
     public bool ConfirmEndCalls { get; init; }
     public string? ExecutablePath { get; init; }
     public bool CanInstallForUser { get; init; }
+    public string? ErrorKind { get; init; }
     public string? LastInstallResult { get; init; }
     internal bool FeedCheckComplete { get; init; }
 }
 
 public static class ReleaseIdentity
 {
-    public const string FeedUrl = "https://cdn.gato.ovh/QuicNet/latest.json";
+    public const string FeedUrl = "https://cdn.gato.ovh/QuicNet/latest-v2.json";
     public static string Channel => typeof(ReleaseIdentity).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .FirstOrDefault(a => a.Key == "ReleaseChannel")?.Value == "beta" ? "beta" : "stable";
     public static bool IsValidChannel(string? channel) => channel is "stable" or "beta";
     public static string GetFeedUrl(string channel) => channel switch
     {
         "stable" => FeedUrl,
-        "beta" => "https://cdn.gato.ovh/QuicNet/latest-beta.json",
+        "beta" => "https://cdn.gato.ovh/QuicNet/latest-v2-beta.json",
         _ => throw new ArgumentException("Canal de actualización desconocido.", nameof(channel))
     };
     public static string Version => typeof(ReleaseIdentity).Assembly
@@ -53,8 +55,33 @@ public static class UpdateManifest
         return reader.ReadToEnd();
     }
 
+    // A missing anchor must fail the build or the reader, never select RSA-only mode.
+    internal static readonly byte[] ReleaseAnchor = ReadAnchor();
+    private static byte[] ReadAnchor()
+    {
+        using var stream = typeof(UpdateManifest).Assembly.GetManifestResourceStream("QuicNet.Updates.release-mldsa65.der")
+            ?? throw new InvalidDataException("Falta el ancla ML-DSA-65 de publicación.");
+        if (stream.Length != 1974) throw new InvalidDataException("Ancla ML-DSA-65 no válida.");
+        byte[] key = new byte[(int)stream.Length];
+        stream.ReadExactly(key);
+        if (!key.AsSpan().StartsWith(Convert.FromHexString("308207B2300B0609608648016503040312038207A100")))
+            throw new InvalidDataException("El ancla de publicación no es ML-DSA-65.");
+        return key;
+    }
+
+    private static string Digest(JsonElement artifact)
+    {
+        if (!artifact.TryGetProperty("sha3_384", out var field) || field.GetString() is not { Length: 96 } hash ||
+            !hash.All(Uri.IsHexDigit)) throw new InvalidDataException("Falta un SHA3-384 válido.");
+        return hash;
+    }
+
     // The signature covers the EXACT payload bytes. No JSON reserialization/canonicalization.
     public static UpdateArtifact Parse(ReadOnlyMemory<byte> envelope, Uri feed, string platform, string publicKey, string expectedChannel = "stable")
+        => ParseWithAnchor(envelope,feed,platform,publicKey,expectedChannel,ReleaseAnchor);
+
+    internal static UpdateArtifact ParseWithAnchor(ReadOnlyMemory<byte> envelope, Uri feed, string platform, string publicKey,
+        string expectedChannel, byte[]? anchor)
     {
         if (envelope.Length > MaximumManifestBytes) throw new InvalidDataException("Manifiesto demasiado grande.");
         using var document = JsonDocument.Parse(envelope);
@@ -66,7 +93,11 @@ public static class UpdateManifest
             throw new InvalidDataException("La firma de la actualización no es válida.");
         using var manifest = JsonDocument.Parse(payload);
         var root = manifest.RootElement;
-        string? channel = root.TryGetProperty("channel", out var channelElement) ? channelElement.GetString() : "stable";
+        if (anchor == null || !root.TryGetProperty("signaturePolicy", out var policy) || policy.GetString() != "rsa+mldsa65-v2" ||
+            !document.RootElement.TryGetProperty("mlDsa65", out var field) || !field.TryGetBytesFromBase64(out var pq) ||
+            pq.Length != PqIdentity.SignatureBytes || PqNative.VerifySpki(anchor, anchor.Length, payload, payload.Length, pq, pq.Length) != 1)
+            throw new InvalidDataException("Falta una firma ML-DSA-65 de publicación válida.");
+        string? channel = root.TryGetProperty("channel", out var channelElement) ? channelElement.GetString() : null;
         if (!ReleaseIdentity.IsValidChannel(expectedChannel) || !ReleaseIdentity.IsValidChannel(channel) || channel != expectedChannel)
             throw new InvalidDataException("El manifiesto no pertenece al canal seleccionado.");
         if (root.GetProperty("schema").GetInt32() != 1) throw new InvalidDataException("Versión de manifiesto desconocida.");
@@ -94,9 +125,9 @@ public static class UpdateManifest
             if (zstd.GetProperty("algorithm").GetString() != "zstd" || !compressedUrl.AbsolutePath.EndsWith(extension + ".zst", StringComparison.OrdinalIgnoreCase) ||
                 compressedSize <= 0 || compressedSize > MaximumArtifactBytes || compressedHash.Length != 64 || !compressedHash.All(Uri.IsHexDigit) || windowLog is < 10 or > 27)
                 throw new InvalidDataException("Metadatos Zstandard inválidos.");
-            compressed = new(compressedUrl, compressedHash, compressedSize, windowLog);
+            compressed = new(compressedUrl, compressedHash, compressedSize, windowLog, Digest(zstd));
         }
-        return new(version, build, url, hash, size, channel!, compressed);
+        return new(version, build, url, hash, size, channel!, compressed, Digest(artifact));
     }
 
     public static string PlatformExtension(string platform) => platform switch
@@ -121,6 +152,14 @@ public static class UpdateManifest
         if (file.Length != artifact.Size) throw new InvalidDataException("Tamaño de actualización incorrecto.");
         byte[] actual = await SHA256.HashDataAsync(file, token);
         VerifyHash(actual, artifact.Sha256);
+        if (artifact.Sha3_384 != null)
+        {
+            file.Position = 0;
+            byte[] digest = await Sha3Crypto.Hash384Async(file,token).ConfigureAwait(false);
+            if (!CryptographicOperations.FixedTimeEquals(digest,Convert.FromHexString(artifact.Sha3_384)))
+                throw new InvalidDataException("El SHA3-384 de la actualización no coincide.");
+        }
+        else throw new InvalidDataException("Falta el SHA3-384 de la actualización.");
     }
 
     internal static void VerifyHash(ReadOnlySpan<byte> actual, string expected)

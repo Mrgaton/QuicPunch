@@ -7,6 +7,7 @@
   <Project Path="QuicPunch.AndroidProbe.Desktop/QuicPunch.AndroidProbe.Desktop.csproj" />
   <Project Path="QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj" />
   <Project Path="QuicPunch.NativeBuilder/QuicPunch.NativeBuilder.csproj" />
+  <Project Path="QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj" />
   <Project Path="QuicPunch.Vpn/QuicPunch.Vpn.csproj" />
   <Project Path="QuicPunch.Vpn.Tests/QuicPunch.Vpn.Tests.csproj" />
 </Solution>

@@ -10,11 +10,14 @@ internal static class LinuxFfmpegPackage
     internal const string Platform = "ffmpeg-linux-x64";
     private const long MaximumPackageBytes = 64 * 1024 * 1024;
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private static readonly HttpClient Http = new(global::QuicPunch.SecureNetwork.CreateHandler());
 
     [System.Runtime.Versioning.SupportedOSPlatformGuard("linux")]
     internal static bool IsSupported => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() &&
         RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    /// <summary>FFmpeg embedded in the release: static, so it runs without any system package.</summary>
+    internal static string? Bundled => IsSupported ? QuicPunch.Helpers.NativeAssetBundle.Find("ffmpeg") : null;
 
     private static string DirectoryPath => Path.Combine(QuicPunch.QuicPunch.AppDataPath, "media");
     internal static string Executable => Path.Combine(DirectoryPath, "ffmpeg");

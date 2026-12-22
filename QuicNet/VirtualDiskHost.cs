@@ -20,12 +20,13 @@ internal static class VirtualDiskHost
             throw new InvalidOperationException("Completa la configuración de QuicNet con este usuario antes de iniciar el servidor de disco virtual.");
         File.Delete(Path.Combine(profile, "desktop-url.txt"));
 
-        await using var node = new QuicPunch.QuicPunch(cancellationToken, updateIpReputationOnlyWithWan: true, appDataPath: profile)
+        await using var node = new QuicPunch.QuicPunch(cancellationToken, updateIpReputationOnlyWithWan: true, appDataPath: profile, requireIdentityConsent: true)
         {
             WanEnabled = preferences.WanEnabled,
             RunNostrMailbox = preferences.WanEnabled || preferences.TorEnabled,
             PortMappingMode = preferences.RouterPortMappingMode
         };
+        if (node.IdentityPending) throw new InvalidOperationException("Autoriza primero la migración en QuicNet.");
         node.ReputationFilter!.ReputationBlockingEnabled = preferences.ReputationBlockingEnabled;
         node.Discovery.WanNostrDiscoveryEnabled = preferences.WanNostrDiscoveryEnabled;
         node.Discovery.TorNostrDiscoveryEnabled = preferences.TorNostrDiscoveryEnabled;

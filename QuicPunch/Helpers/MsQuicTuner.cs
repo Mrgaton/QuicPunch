@@ -8,7 +8,19 @@ namespace QuicPunch.Helpers;
 public static class MsQuicTuner
 {
     private const ushort AfInet = 2, AfInet6Windows = 23, AfInet6Linux = 10;
-    internal static ulong[] ConfigurationPolicy = [1248, 1500, 16777216, 4194304, 19000, 600000000, 3, 10, 0, 1, 1, 1, 1];
+    internal static QuicPolicy ConfigurationPolicy = new();
+    public static QuicPolicy DefaultPolicy => Volatile.Read(ref ConfigurationPolicy);
+    public static bool SetDefaultPolicy(QuicPolicy policy)
+    {
+        if (policy is not { Valid:true } || !IsSupported) return false;
+        Volatile.Write(ref ConfigurationPolicy,policy);
+        return true;
+    }
+
+    public static IReadOnlyList<QuicSettingResult> ApplyPolicy(global::QuicPunch.QuicConnection connection, QuicPolicy policy) =>
+        connection.BridgeTransport?.ApplyPolicy(policy) ?? policy.Native.Values()
+            .Select(f => new QuicSettingResult(f.Field,f.Value,null,SettingOutcome.Unsupported)).ToArray();
+
     public static bool IsSupported => MsQuicNativeLoader.IsCustomLibraryLoaded;
     public static bool IsXdpRequested { get; }
     static MsQuicTuner()
@@ -16,36 +28,14 @@ public static class MsQuicTuner
         IsXdpRequested = MsQuicBridgeNative.Initialize(
             OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("QUICNET_XDP") != "0" ? 1 : 0) != 0;
     }
-    public static bool IsPathMtuDiscoveryActive => IsSupported;
     public const uint QuicParamGlobalPerfCounters = 0x01000003;
     public const uint QuicParamGlobalLibraryVersion = 0x01000004;
     public const uint QuicParamGlobalLibraryGitHash = 0x01000008;
-    public const uint QuicParamGlobalSettings = 0x01000005;
-    public const uint QuicParamConfigSettings = 0x03000000;
-    public const uint QuicParamConnSettings = 0x05000004;
-    public const uint QuicParamConnLocalAddress = 0x05000001;
-    public const uint QuicParamConnRemoteAddress = 0x05000002;
     public const uint QuicParamConnIdealProcessor = 0x05000003;
     public const uint QuicParamConnStreamSchedulingScheme = 0x0500000C;
     public const uint QuicParamConnStatisticsV2 = 0x05000016;
     public const uint QuicParamConnSendDscp = 0x05000019;
     public const uint QuicParamConnNetworkStatistics = 0x05000020;
-    public const uint QuicParamStreamPriority = 0x08000003;
-    public const uint QuicParamStreamStatistics = 0x08000004;
-    public const uint QuicParamConnResumptionTicket = 0x05000010;
-    public const uint QuicParamConnTlsSecrets = 0x05000013;
-    public const int QuicSettingsSize = 144;
-    public const int CongestionAlgorithmOffset = 92;
-    public const ulong CongestionAlgorithmIsSetBit = 1UL << 17; // Bit 17 in IsSetFlags
-    public static unsafe bool TryGetXdpEnabled(System.Net.Quic.QuicConnection connection, out bool enabled)
-    {
-        enabled = default!; return false;
-    }
-
-    public static bool TrySetCongestionControl(System.Net.Quic.QuicConnection connection, QuicCongestionAlgorithm algorithm)
-    {
-        return false;
-    }
 
     public static bool TrySetCongestionControl(global::QuicPunch.QuicConnection connection, QuicCongestionAlgorithm algorithm)
     {
@@ -57,34 +47,9 @@ public static class MsQuicTuner
         algorithm = default; if (!connection.TryGetTelemetry(out var t) || t.CongestionAlgorithm is not {} a) return false; algorithm = a; return true;
     }
 
-    public static bool TryGetCongestionControl(System.Net.Quic.QuicConnection connection, out QuicCongestionAlgorithm algorithm)
-    {
-        algorithm = default!; return false;
-    }
-
-    public static bool TrySetDscp(System.Net.Quic.QuicConnection connection, QuicDscpPriority priority)
-    {
-        return false;
-    }
-
-    public static bool TrySetDscp(System.Net.Quic.QuicConnection connection, byte dscpValue)
-    {
-        return false;
-    }
-
-    public static bool TrySetStreamSchedulingScheme(System.Net.Quic.QuicConnection connection, QuicStreamSchedulingScheme scheme)
-    {
-        return false;
-    }
-
     public static bool TrySetStreamSchedulingScheme(global::QuicPunch.QuicConnection connection, QuicStreamSchedulingScheme scheme)
     {
         return scheme <= QuicStreamSchedulingScheme.RoundRobin && (connection.BridgeTransport?.TrySetNative(QuicParamConnStreamSchedulingScheme, (uint)scheme) ?? false);
-    }
-
-    public static bool TryGetStreamSchedulingScheme(System.Net.Quic.QuicConnection connection, out QuicStreamSchedulingScheme scheme)
-    {
-        scheme = default!; return false;
     }
 
     public static bool TryGetStreamSchedulingScheme(global::QuicPunch.QuicConnection connection, out QuicStreamSchedulingScheme scheme)
@@ -92,34 +57,9 @@ public static class MsQuicTuner
         scheme = default; if (connection.BridgeTransport is not {} b || !b.TryGetNative<uint>(QuicParamConnStreamSchedulingScheme, out var v)) return false; scheme = (QuicStreamSchedulingScheme)v; return true;
     }
 
-    public static bool TryGetTelemetry(System.Net.Quic.QuicConnection connection, out QuicConnectionTelemetry telemetry)
-    {
-        telemetry = default!; return false;
-    }
-
-    public static bool TryGetLocalAddress(System.Net.Quic.QuicConnection connection, out System.Net.IPEndPoint? endpoint)
-    {
-        endpoint = connection.LocalEndPoint; return true;
-    }
-
-    public static bool TryGetRemoteAddress(System.Net.Quic.QuicConnection connection, out System.Net.IPEndPoint? endpoint)
-    {
-        endpoint = connection.RemoteEndPoint; return true;
-    }
-
-    public static bool TryGetNetworkStatistics(System.Net.Quic.QuicConnection connection, out QuicNetworkStatistics netStats)
-    {
-        netStats = default!; return false;
-    }
-
     public static bool TryGetNetworkStatistics(global::QuicPunch.QuicConnection connection, out QuicNetworkStatistics netStats)
     {
         netStats = default; return connection.BridgeTransport?.TryGetNative(QuicParamConnNetworkStatistics, out netStats) ?? false;
-    }
-
-    public static bool TryGetIdealProcessor(System.Net.Quic.QuicConnection connection, out ushort processor)
-    {
-        processor = default!; return false;
     }
 
     public static bool TryGetIdealProcessor(global::QuicPunch.QuicConnection connection, out ushort processor)
@@ -135,37 +75,23 @@ public static class MsQuicTuner
     public static bool TryGetLibraryVersion(out string version, out string gitHash)
     {
         version = gitHash = string.Empty;
-        unsafe { uint[] v = new uint[4]; uint length = 16; fixed (uint* ptr = v) { if (MsQuicBridgeNative.GlobalGetParam(QuicParamGlobalLibraryVersion, ref length, (nint)ptr) == 0) return false; } version = string.Join(".", v); }
+        unsafe { uint[] v = new uint[4]; uint length = 16; fixed (uint* ptr = v) { if (MsQuicBridgeNative.GlobalGetParam(QuicParamGlobalLibraryVersion, ref length, (nint)ptr) == 0) return false; } version = string.Join(".", v);
+            byte[] hash = new byte[64]; length = 64;
+            fixed (byte* ptr = hash)
+                if (MsQuicBridgeNative.GlobalGetParam(QuicParamGlobalLibraryGitHash,ref length,(nint)ptr)!=0 && length<=64)
+                    gitHash = System.Text.Encoding.ASCII.GetString(hash,0,(int)length).TrimEnd('\0');
+        }
         return true;
-    }
-
-    public static System.Net.IPEndPoint? ParseQuicAddr(ReadOnlySpan<byte> buffer)
-    {
-        if (buffer.Length < 4) return null;
-        short family = BinaryPrimitives.ReadInt16LittleEndian(buffer[..2]);
-        ushort port = BinaryPrimitives.ReadUInt16BigEndian(buffer.Slice(2, 2));
-
-        if (family == AfInet && buffer.Length >= 8)
-        {
-            var ip = new System.Net.IPAddress(buffer.Slice(4, 4));
-            return new System.Net.IPEndPoint(ip, port);
-        }
-        else if ((family == AfInet6Windows || family == AfInet6Linux) && buffer.Length >= 24)
-        {
-            var ip = new System.Net.IPAddress(buffer.Slice(8, 16));
-            return new System.Net.IPEndPoint(ip, port);
-        }
-        return null;
     }
 
     public static bool TrySetStreamPriority(System.IO.Stream stream, ushort priority)
     {
-        if (stream is global::QuicPunch.QuicStream q) { q.Priority16 = (ushort)priority; return true; } if (stream is IQuicStreamTransport s) { s.Priority16 = (ushort)priority; return true; } return false;
+        if (stream is global::QuicPunch.QuicStream q) { q.Priority16 = (ushort)priority; return q.Priority16 == (ushort)priority; } if (stream is IQuicStreamTransport s) { s.Priority16 = (ushort)priority; return s.Priority16 == (ushort)priority; } return false;
     }
 
     public static bool TrySetStreamPriority(System.IO.Stream stream, QuicStreamPriority priority)
     {
-        if (stream is global::QuicPunch.QuicStream q) { q.Priority16 = (ushort)priority; return true; } if (stream is IQuicStreamTransport s) { s.Priority16 = (ushort)priority; return true; } return false;
+        if (stream is global::QuicPunch.QuicStream q) { q.Priority16 = (ushort)priority; return q.Priority16 == (ushort)priority; } if (stream is IQuicStreamTransport s) { s.Priority16 = (ushort)priority; return s.Priority16 == (ushort)priority; } return false;
     }
 
     public static bool TryGetStreamPriority(System.IO.Stream stream, out ushort priority)
@@ -183,11 +109,6 @@ public static class MsQuicTuner
         stats = default;
         var bridge = stream as MsQuicBridgeStream ?? (stream as global::QuicPunch.QuicStream)?.Transport as MsQuicBridgeStream;
         return bridge?.TryGetStatistics(out stats) ?? false;
-    }
-
-    public static bool TryGetPathMtu(System.Net.Quic.QuicConnection connection, out ushort pathMtu)
-    {
-        pathMtu = default!; return false;
     }
 
     public static bool TryGetPathMtu(global::QuicPunch.QuicConnection connection, out ushort pathMtu)
@@ -217,32 +138,11 @@ public static class MsQuicTuner
         bool enableZeroRtt = false,
         bool pacing = true,
         bool ecn = true,
-        bool hyStart = true, QuicCongestionAlgorithm congestionAlgorithm = QuicCongestionAlgorithm.Bbr)
+        bool hyStart = false, QuicCongestionAlgorithm congestionAlgorithm = QuicCongestionAlgorithm.Bbr)
     {
-        if (minMtu < 1248 || maxMtu < minMtu || maxMtu > 65527 || connFlowControlWindow == 0 || streamRecvWindow == 0 || enableZeroRtt || mtuDiscoveryMissingProbeCount == 0 || congestionAlgorithm > QuicCongestionAlgorithm.Bbr) return false;
-        Volatile.Write(ref ConfigurationPolicy, [minMtu, maxMtu, connFlowControlWindow, streamRecvWindow, keepAliveIntervalMs, mtuDiscoveryTimeoutUs, mtuDiscoveryMissingProbeCount, initialWindowPackets, 0, pacing ? 1UL : 0, ecn ? 1UL : 0, hyStart ? 1UL : 0, (ulong)congestionAlgorithm]); return IsSupported;
-    }
-
-    public static bool TryApplyOptimalTuning(
-        System.Net.Quic.QuicConnection connection,
-        QuicCongestionAlgorithm congestionAlgorithm = QuicCongestionAlgorithm.Bbr,
-        uint connFlowControlWindow = 16 * 1024 * 1024,
-        uint streamRecvWindow = 4 * 1024 * 1024,
-        uint keepAliveIntervalMs = 19000,
-        ulong mtuDiscoveryTimeoutUs = 600_000_000UL,
-        byte mtuDiscoveryMissingProbeCount = 3,
-        uint initialWindowPackets = 10,
-        bool pacing = true,
-        bool datagrams = true,
-        bool migration = true,
-        bool sendBuffering = true,
-        bool greaseQuicBit = true,
-        bool hyStart = true,
-        bool ecn = true,
-        QuicStreamSchedulingScheme streamSchedulingScheme = QuicStreamSchedulingScheme.RoundRobin,
-        QuicDscpPriority? dscp = null)
-    {
-        return false;
+        return !enableZeroRtt && SetDefaultPolicy(new QuicPolicy(minMtu,maxMtu,connFlowControlWindow,
+            streamRecvWindow,keepAliveIntervalMs,mtuDiscoveryMissingProbeCount,initialWindowPackets,pacing,ecn,
+            hyStart,congestionAlgorithm,MtuDiscoverySearchCompleteTimeoutUs:mtuDiscoveryTimeoutUs));
     }
 
     public static bool TryApplyOptimalTuning(
@@ -259,22 +159,16 @@ public static class MsQuicTuner
         bool migration = true,
         bool sendBuffering = true,
         bool greaseQuicBit = true,
-        bool hyStart = true,
+        bool hyStart = false,
         bool ecn = true,
         QuicStreamSchedulingScheme streamSchedulingScheme = QuicStreamSchedulingScheme.RoundRobin,
         QuicDscpPriority? dscp = null)
     {
-        return connection.BridgeTransport is {} b && b.TrySetCongestionControl(congestionAlgorithm) && b.Tune(0, keepAliveIntervalMs) && b.Tune(1, connFlowControlWindow, streamRecvWindow) && TrySetStreamSchedulingScheme(connection, streamSchedulingScheme) && (dscp == null || b.TrySetDscp(dscp.Value));
-    }
-
-    public static bool TrySetPathMtuDiscovery(
-        System.Net.Quic.QuicConnection connection,
-        ushort minMtu = 1248,
-        ushort maxMtu = 1500,
-        ulong timeoutUs = 600_000_000UL,
-        byte missingProbeCount = 3)
-    {
-        return false;
+        if (connection.BridgeTransport is not {} bridge) return false;
+        return bridge.ApplyPolicy(new QuicPolicy(bridge.InitialPolicy.MinimumMtu,bridge.InitialPolicy.MaximumMtu,
+            connFlowControlWindow,streamRecvWindow,keepAliveIntervalMs,mtuDiscoveryMissingProbeCount,initialWindowPackets,
+            pacing,ecn,hyStart,congestionAlgorithm,migration,datagrams,sendBuffering,greaseQuicBit,mtuDiscoveryTimeoutUs,
+            streamSchedulingScheme,(byte?)dscp)).All(field => field.Satisfied);
     }
 
     public static bool TrySetPathMtuDiscovery(
@@ -288,24 +182,11 @@ public static class MsQuicTuner
     }
 
     public static bool TrySetFlowControlWindows(
-        System.Net.Quic.QuicConnection connection,
-        uint connectionWindowBytes = 16 * 1024 * 1024,
-        uint streamWindowBytes = 4 * 1024 * 1024)
-    {
-        return false;
-    }
-
-    public static bool TrySetFlowControlWindows(
         global::QuicPunch.QuicConnection connection,
         uint connectionWindowBytes = 16 * 1024 * 1024,
         uint streamWindowBytes = 4 * 1024 * 1024)
     {
         return connection.BridgeTransport?.Tune(1, connectionWindowBytes, streamWindowBytes) ?? false;
-    }
-
-    public static bool TrySetKeepAliveInterval(System.Net.Quic.QuicConnection connection, uint intervalMs)
-    {
-        return false;
     }
 
     public static bool TrySetKeepAliveInterval(global::QuicPunch.QuicConnection connection, uint intervalMs)
@@ -318,27 +199,12 @@ public static class MsQuicTuner
         return connection.SendDatagram(new byte[] { 0xff });
     }
 
-    public static bool TryGetResumptionTicket(System.Net.Quic.QuicConnection connection, out byte[] ticket)
-    {
-        ticket = default!; return false;
-    }
-
     public static bool TryGetResumptionTicket(global::QuicPunch.QuicConnection connection, out byte[] ticket)
     {
         ticket = default!; return false;
     }
 
-    public static bool TrySetResumptionTicket(System.Net.Quic.QuicConnection connection, ReadOnlySpan<byte> ticket)
-    {
-        return false;
-    }
-
     public static bool TrySetResumptionTicket(global::QuicPunch.QuicConnection connection, ReadOnlySpan<byte> ticket)
-    {
-        return false;
-    }
-
-    public static bool TryDumpSslKeyLog(System.Net.Quic.QuicConnection connection)
     {
         return false;
     }
@@ -653,94 +519,4 @@ public static class QuicStreamExtensions
     /// </summary>
     public static bool GetStreamStatistics(this System.IO.Stream stream, out QuicStreamStatistics stats) =>
         MsQuicTuner.TryGetStreamStatistics(stream, out stats);
-}
-
-/// <summary>
-/// Extension methods for applying optimal MsQuic native tunings directly on QuicConnection instances.
-/// </summary>
-public static class QuicConnectionExtensions
-{
-    /// <summary>
-    /// Atomically applies BBR congestion control, Pacing, HyStart, PMTUD, 16MB/4MB flow control windows, and keepalive to this connection.
-    /// </summary>
-    public static bool ApplyOptimalTuning(this System.Net.Quic.QuicConnection connection, QuicDscpPriority? dscp = null) =>
-        MsQuicTuner.TryApplyOptimalTuning(connection, dscp: dscp);
-
-    /// <summary>
-    /// Atomically applies BBR congestion control, Pacing, HyStart, PMTUD, 16MB/4MB flow control windows, and keepalive to this connection.
-    /// </summary>
-    public static bool ApplyOptimalTuning(this global::QuicPunch.QuicConnection connection, QuicDscpPriority? dscp = null) =>
-        MsQuicTuner.TryApplyOptimalTuning(connection, dscp: dscp);
-
-    /// <summary>
-    /// Queries real-time network and congestion control statistics from this native QUIC connection.
-    /// </summary>
-    public static bool TryGetNetworkStatistics(this System.Net.Quic.QuicConnection connection, out QuicNetworkStatistics stats) =>
-        MsQuicTuner.TryGetNetworkStatistics(connection, out stats);
-
-    /// <summary>
-    /// Queries real-time network and congestion control statistics from this QuicPunch QUIC connection.
-    /// </summary>
-    public static bool TryGetNetworkStatistics(this global::QuicPunch.QuicConnection connection, out QuicNetworkStatistics stats) =>
-        MsQuicTuner.TryGetNetworkStatistics(connection, out stats);
-
-    /// <summary>
-    /// Queries the ideal CPU processor core assigned by MsQuic to process packets for this connection.
-    /// </summary>
-    public static bool TryGetIdealProcessor(this System.Net.Quic.QuicConnection connection, out ushort processor) =>
-        MsQuicTuner.TryGetIdealProcessor(connection, out processor);
-
-    /// <summary>
-    /// Queries the ideal CPU processor core assigned by MsQuic to process packets for this QuicPunch QUIC connection.
-    /// </summary>
-    public static bool TryGetIdealProcessor(this global::QuicPunch.QuicConnection connection, out ushort processor) =>
-        MsQuicTuner.TryGetIdealProcessor(connection, out processor);
-
-    /// <summary>
-    /// Queries the active congestion control algorithm of this native QUIC connection.
-    /// </summary>
-    public static bool TryGetCongestionControl(this System.Net.Quic.QuicConnection connection, out QuicCongestionAlgorithm algorithm) =>
-        MsQuicTuner.TryGetCongestionControl(connection, out algorithm);
-
-    /// <summary>
-    /// Queries the active congestion control algorithm of this QuicPunch QUIC connection.
-    /// </summary>
-    public static bool TryGetCongestionControl(this global::QuicPunch.QuicConnection connection, out QuicCongestionAlgorithm algorithm) =>
-        MsQuicTuner.TryGetCongestionControl(connection, out algorithm);
-
-    /// <summary>
-    /// Configures Path MTU Discovery parameters on an active native QUIC connection.
-    /// </summary>
-    public static bool TrySetPathMtuDiscovery(this System.Net.Quic.QuicConnection connection, ushort minMtu = 1248, ushort maxMtu = 1500, ulong timeoutUs = 600_000_000UL, byte missingProbeCount = 3) =>
-        MsQuicTuner.TrySetPathMtuDiscovery(connection, minMtu, maxMtu, timeoutUs, missingProbeCount);
-
-    /// <summary>
-    /// Configures Path MTU Discovery parameters on an active QuicPunch QUIC connection.
-    /// </summary>
-    public static bool TrySetPathMtuDiscovery(this global::QuicPunch.QuicConnection connection, ushort minMtu = 1248, ushort maxMtu = 1500, ulong timeoutUs = 600_000_000UL, byte missingProbeCount = 3) =>
-        MsQuicTuner.TrySetPathMtuDiscovery(connection, minMtu, maxMtu, timeoutUs, missingProbeCount);
-
-    /// <summary>
-    /// Sets the stream scheduling scheme on an active native QUIC connection (FIFO or RoundRobin).
-    /// </summary>
-    public static bool TrySetStreamSchedulingScheme(this System.Net.Quic.QuicConnection connection, QuicStreamSchedulingScheme scheme) =>
-        MsQuicTuner.TrySetStreamSchedulingScheme(connection, scheme);
-
-    /// <summary>
-    /// Sets the stream scheduling scheme on an active QuicPunch QUIC connection (FIFO or RoundRobin).
-    /// </summary>
-    public static bool TrySetStreamSchedulingScheme(this global::QuicPunch.QuicConnection connection, QuicStreamSchedulingScheme scheme) =>
-        MsQuicTuner.TrySetStreamSchedulingScheme(connection, scheme);
-
-    /// <summary>
-    /// Queries the stream scheduling scheme of an active native QUIC connection.
-    /// </summary>
-    public static bool TryGetStreamSchedulingScheme(this System.Net.Quic.QuicConnection connection, out QuicStreamSchedulingScheme scheme) =>
-        MsQuicTuner.TryGetStreamSchedulingScheme(connection, out scheme);
-
-    /// <summary>
-    /// Queries the stream scheduling scheme of an active QuicPunch QUIC connection.
-    /// </summary>
-    public static bool TryGetStreamSchedulingScheme(this global::QuicPunch.QuicConnection connection, out QuicStreamSchedulingScheme scheme) =>
-        MsQuicTuner.TryGetStreamSchedulingScheme(connection, out scheme);
 }

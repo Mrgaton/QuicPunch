@@ -25,7 +25,7 @@
     <EmbeddedResource Include="Video/Probes.json" LogicalName="QuicNet.NativeVideo.Probes.json" />
     <None Include="runtimes/win-x64/native/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))" />
     <None Include="$(QuicNetLinuxMediaPath)" Link="libnettt_media.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('$(QuicNetLinuxMediaPath)') and ('$(RuntimeIdentifier)' == 'linux-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Linux'))))" />
-    <None Include="$(MSBuildProjectDirectory)/bin/native/linux-x64/libav*.so.*;$(MSBuildProjectDirectory)/bin/native/linux-x64/libswscale.so.*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' == 'linux-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Linux')))" />
+    <None Include="$(MSBuildProjectDirectory)/bin/native/linux-x64/libav*.so.*;$(MSBuildProjectDirectory)/bin/native/linux-x64/libswscale.so.*;$(MSBuildProjectDirectory)/bin/native/linux-x64/libnuma.so.*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' == 'linux-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Linux')))" />
     <None Include="$(MSBuildProjectDirectory)/bin/native/linux-x64/quicnet-screencast" Link="quicnet-screencast" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('$(MSBuildProjectDirectory)/bin/native/linux-x64/quicnet-screencast') and ('$(RuntimeIdentifier)' == 'linux-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Linux'))))" />
   </ItemGroup>
 
@@ -34,5 +34,8 @@
     <InternalsVisibleTo Include="QuicPunchTests" />
     <InternalsVisibleTo Include="QuicPunch.AndroidProbe" />
   </ItemGroup>
-<ItemGroup><EmbeddedResource Include="Updates/release-public.pem" LogicalName="QuicNet.Updates.release-public.pem" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Updates/release-mldsa65.der" LogicalName="QuicNet.Updates.release-mldsa65.der" />
+  </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Updates/release-public.pem" LogicalName="QuicNet.Updates.release-public.pem" /></ItemGroup>
 </Project>

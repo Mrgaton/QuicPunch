@@ -31,7 +31,8 @@ public static class PreciseTime
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             socket.ReceiveTimeout = 3000;
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await socket.ConnectAsync("pool.ntp.org", 123, cts.Token).ConfigureAwait(false);
+            var addresses = await SecureNetwork.ResolveAsync("pool.ntp.org", cts.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(addresses.First(ip => ip.AddressFamily == AddressFamily.InterNetwork), 123, cts.Token).ConfigureAwait(false);
 
             var sw = Stopwatch.StartNew();
 
@@ -60,7 +61,7 @@ public static class PreciseTime
 
     public static async Task<bool> SyncWithHttpsAsync()
     {
-        using var client = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        using var client = new System.Net.Http.HttpClient(SecureNetwork.CreateHandler()) { Timeout = TimeSpan.FromSeconds(3) };
         foreach (var url in HttpsTimeServers)
         {
             try

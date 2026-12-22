@@ -13,7 +13,7 @@ internal static class TemporaryDesktopSession
     internal static async Task<int> RunAsync()
     {
         string executable = Environment.ProcessPath ?? throw new InvalidOperationException("QuicNet executable path is unavailable.");
-        DirectoryInfo directory = Directory.CreateTempSubdirectory("QuicNet-session-");
+        DirectoryInfo directory = CreateDirectory();
         try
         {
             var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = directory.FullName };
@@ -96,6 +96,42 @@ internal static class TemporaryDesktopSession
                 }
             }
         }
+    }
+
+    // The session unpacks libraries and programs, which a /tmp mounted with noexec refuses to run.
+    private static DirectoryInfo CreateDirectory()
+    {
+        if (!OperatingSystem.IsLinux()) return Directory.CreateTempSubdirectory("QuicNet-session-");
+        string[] roots = [Path.GetTempPath(), "/dev/shm", Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") ?? "", "/var/tmp"];
+        foreach (string root in roots.Where(Directory.Exists))
+        {
+            DirectoryInfo? directory = null;
+            try
+            {
+                directory = Directory.CreateDirectory(Path.Combine(root, "QuicNet-session-" + Guid.NewGuid().ToString("N")),
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                if (CanExecute(directory.FullName)) return directory;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            try { directory?.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        throw new IOException("No hay una carpeta temporal que permita ejecutar programas.");
+    }
+
+    private static bool CanExecute(string directory)
+    {
+        string probe = Path.Combine(directory, "probe");
+        File.WriteAllText(probe, "#!/bin/sh\n");
+        File.SetUnixFileMode(probe, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(probe) { UseShellExecute = false });
+            process!.WaitForExit();
+            return process.ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        finally { File.Delete(probe); }
     }
 
     [DllImport("libc", EntryPoint = "kill")]

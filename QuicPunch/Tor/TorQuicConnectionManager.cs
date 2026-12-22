@@ -5,6 +5,8 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
+using QuicPunch.Helpers;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Channels;
@@ -32,7 +34,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
     private int _closed;
     private int _disposed;
 
-    private TorQuicConnectionManager(
+    internal TorQuicConnectionManager(
         TorManager tor,
         TorPeerTransportHub hub,
         TorPeerTransportHub.RouteState route,
@@ -65,11 +67,20 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
         _messagePump = Task.Run(MessagePumpAsync);
     }
 
+    // Both endpoints must select the same physical lane when their onion dials cross.
+    internal static bool PreferCandidate(Guid local, Guid remote, QuicConnectionRole currentRole, Guid currentId,
+        QuicConnectionRole candidateRole, Guid candidateId)
+    {
+        if (currentRole == candidateRole) return candidateId.CompareTo(currentId) > 0;
+        return candidateRole == (local.CompareTo(remote) > 0 ? QuicConnectionRole.Client : QuicConnectionRole.Server);
+    }
+
+    internal bool HasSecureTunnel => !_secure.IsEmpty;
     public Guid ConnectionId { get; }
     public QuicConnectionRole Role { get; }
     public string RemoteOnion => _route.RemoteOnion;
     public int RemoteVirtualPort => _route.RemotePort;
-    public bool IsClosed => Volatile.Read(ref _closed) != 0;
+    public bool IsClosed => Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _closed) != 0;
     public long RemoteCloseErrorCode => Interlocked.Read(ref _remoteCloseErrorCode);
 
     public EndPoint? LocalEndPoint => new DnsEndPoint(_hub.OnionAddress, _hub.VirtualPort);
@@ -183,6 +194,88 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
             incoming.Route,
             QuicConnectionRole.Server,
             maxMessageBytes);
+    }
+
+    private readonly ConcurrentDictionary<Guid, SecureTunnel> _secure = new();
+
+    // Application streams and datagrams share the same end-to-end TLS session.
+    // The local loopback endpoint never appears in Tor control messages.
+    internal async Task<QuicConnection> OpenSecureAsync(QuicPunch node, PeerInfo peer, Guid attempt, CancellationToken token)
+    {
+        if (attempt == Guid.Empty || peer.DeviceScope != 2 || peer.DeviceCertificate == null ||
+            !ReferenceEquals(peer.TorChannel,this)) throw new CryptographicException("Invalid Tor session scope.");
+        bool server = QuicPunchConnection.AmIServer(node.TorCurrentPeer,peer);
+        var auth = new PeerAuthentication(attempt,node.PasswordHash,node.PoolId,peer.DeviceCertificate,
+            () => !IsClosed && !node.IsConnectionPaused(peer.Id) && !node.AccessController.IsExplicitlyDenied(peer.CertHash));
+        var tunnel = new SecureTunnel(this,attempt);
+        MsQuicBridgeTransport? native = null;
+        try
+        {
+            native = MsQuicBridgeTransport.Create(node.TorCertManager.Device,peer.CertHash,server ? null : tunnel.Local,
+                "localhost",auth);
+            native.Tunnel = tunnel;
+            if (server) native.Listen(0);
+            else native.Connect(tunnel.Local,0);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token,_shutdown.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            while (native.LocalEndPoint is not IPEndPoint { Port: > 0 })
+                await Task.Delay(10,timeout.Token).ConfigureAwait(false);
+            tunnel.Start((IPEndPoint)native.LocalEndPoint!);
+            await native.WaitConnectedAsync(timeout.Token).ConfigureAwait(false);
+            return QuicConnection.FromTransport(native);
+        }
+        catch
+        {
+            if (native != null) await native.DisposeAsync().ConfigureAwait(false);
+            else await tunnel.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private sealed class SecureTunnel(TorQuicConnectionManager owner, Guid attempt) : IAsyncDisposable
+    {
+        private readonly UdpClient _socket = new(new IPEndPoint(IPAddress.Loopback,0));
+        private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(owner._shutdown.Token);
+        private Task? _pump;
+        internal IPEndPoint Local => (IPEndPoint)_socket.Client.LocalEndPoint!;
+        internal void Start(IPEndPoint target)
+        {
+            if (!target.Address.Equals(IPAddress.Loopback) || target.Port <= 0)
+                throw new CryptographicException("Tor must stay on loopback.");
+            _socket.Connect(target);
+            if (!owner._secure.TryAdd(attempt,this)) throw new IOException("Duplicate Tor connection.");
+            _pump = PumpAsync();
+        }
+
+        internal async ValueTask DeliverAsync(ReadOnlyMemory<byte> packet)
+        {
+            try { await _socket.SendAsync(packet,_stop.Token).ConfigureAwait(false); }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException or OperationCanceledException) { QuicPunchLog.Recovered("Tor datagram not sent", e); }
+        }
+
+        private async Task PumpAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var udp = await _socket.ReceiveAsync(_stop.Token).ConfigureAwait(false);
+                    if (udp.Buffer.Length > 2032) continue;
+                    byte[] message = [.. attempt.ToByteArray(), .. udp.Buffer];
+                    await owner.SendFrameAsync(TorMessageFrameType.SecureQuic,message,_stop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { QuicPunchLog.Recovered("Tor datagram receive stopped", e); }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            owner._secure.TryRemove(new KeyValuePair<Guid,SecureTunnel>(attempt,this));
+            _stop.Cancel();
+            _socket.Dispose();
+            if (_pump != null) await _pump.ConfigureAwait(false);
+            _stop.Dispose();
+        }
     }
 
     public QuicConnection CreateQuicConnection(bool leaveOpen = true) =>
@@ -379,7 +472,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
         {
             _shutdown.Cancel();
             _datagramChannel.Dispose();
-            try { await _messagePump.ConfigureAwait(false); } catch { }
+            try { await _messagePump.ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Tor message pump failed", swallowed); }
             _messages.Writer.TryComplete();
             _messageWriteLock.Dispose();
             _shutdown.Dispose();
@@ -459,6 +552,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
                 {
                     (byte)TorMessageFrameType.Message => TorMessageFrameType.Message,
                     (byte)TorMessageFrameType.ConnectionClose => TorMessageFrameType.ConnectionClose,
+                    (byte)TorMessageFrameType.SecureQuic => TorMessageFrameType.SecureQuic,
                     (byte)TorMessageFrameType.Datagram => TorMessageFrameType.Datagram,
                     _ => throw new InvalidDataException("Unknown Tor message-lane frame type.")
                 };
@@ -466,7 +560,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
                 int length = checked((int)BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(1, 4)));
                 int maxPayloadBytes = type == TorMessageFrameType.Datagram
                     ? DefaultMaxDatagramBytes
-                    : _maxMessageBytes;
+                    : type == TorMessageFrameType.SecureQuic ? 2048 : _maxMessageBytes;
                 if (length < 0 || length > maxPayloadBytes)
                     throw new InvalidDataException("Tor message-lane frame exceeds configured maximum.");
 
@@ -483,6 +577,13 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
                         BinaryPrimitives.ReadInt64BigEndian(payload));
                     CloseFromRemoteOrFailure(error: null);
                     break;
+                }
+
+                if (type == TorMessageFrameType.SecureQuic)
+                {
+                    if (payload.Length > 16 && _secure.TryGetValue(new Guid(payload.AsSpan(0,16)),out var tunnel))
+                        await tunnel.DeliverAsync(payload.AsMemory(16)).ConfigureAwait(false);
+                    continue;
                 }
 
                 if (type == TorMessageFrameType.Datagram)
@@ -557,12 +658,12 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
             BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1, 4), checked((uint)payload.Length));
             payload.Span.CopyTo(frame.AsSpan(5));
 
-            // Header + payload are one Stream.WriteAsync operation. A cancellation or
-            // transport failure therefore cannot leave a reusable lane parked between
-            // the two logical halves of a frame; the catch below closes the route on
-            // any partial/failed write.
-            await stream.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            // Once admitted to the shared lane, finish the frame even if the caller yields
+            // its handshake. Aborting a partial write would also kill the winning tunnel.
+            using var write = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+            write.CancelAfter(TimeSpan.FromSeconds(20));
+            await stream.WriteAsync(frame, write.Token).ConfigureAwait(false);
+            await stream.FlushAsync(write.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -600,6 +701,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
     {
         Message = 1,
         ConnectionClose = 2,
-        Datagram = 3
+        Datagram = 3,
+        SecureQuic = 4
     }
 }

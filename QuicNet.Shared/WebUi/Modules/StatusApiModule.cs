@@ -96,7 +96,7 @@ internal sealed class StatusApiModule
                     pName = sp.Name;
             }
 
-            return new global::QuicNet.Serialization.StatusApiModuleMessage7(item.Id, item.Id, canonId, item.Peer.Id != Guid.Empty ? item.Peer.Id.ToString() : canonId, certHashB64, !string.IsNullOrWhiteSpace(pName) ? pName : "Unknown", item.Peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.Peer.PortArray ?? Array.Empty<ushort>(), item.Peer.ConnectionFlags?.PortMode.ToString() ?? "Single", item.StartTime.ToString("HH:mm:ss"));
+            return new global::QuicNet.Serialization.StatusApiModuleMessage7(item.Id, item.Id, canonId, item.Peer.Id != Guid.Empty ? item.Peer.Id.ToString() : canonId, certHashB64, !string.IsNullOrWhiteSpace(pName) ? pName : "Unknown", item.Peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.Peer.PortArray ?? Array.Empty<ushort>(), item.Peer.ConnectionFlags?.PortMode.ToString() ?? "Single", item.StartTime.ToString("HH:mm:ss")) { probeRounds = item.ProbeRounds };
         }).ToList();
 
         var discovery = new global::QuicNet.Serialization.StatusApiModuleMessage8(_qcc.Discovery.WanNostrDiscoveryEnabled, prefs.WanNostrDiscoveryEnabled, _qcc.Discovery.WanNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.WanNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, new global::QuicNet.Serialization.StatusApiModuleMessage9(_qcc.Discovery.WanNostrDiscoveryEnabled, prefs.WanNostrDiscoveryEnabled, _qcc.Discovery.WanNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.WanNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, _qcc.IsWanStarted, prefs.WanEnabled) { lastAnnouncedUtc = _qcc.Discovery.WanNostrDiscovery?.LastAnnouncedUtc, lastAcknowledgedUtc = _qcc.Discovery.WanNostrDiscovery?.LastAcknowledgedUtc }, new global::QuicNet.Serialization.StatusApiModuleMessage9(_qcc.Discovery.TorNostrDiscoveryEnabled, prefs.TorNostrDiscoveryEnabled, _qcc.Discovery.TorNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.TorNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.TorNostrRelays?.Length ?? _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, _qcc.IsTorStarted, prefs.TorEnabled) { lastAnnouncedUtc = _qcc.Discovery.TorNostrDiscovery?.LastAnnouncedUtc, lastAcknowledgedUtc = _qcc.Discovery.TorNostrDiscovery?.LastAcknowledgedUtc });
@@ -117,7 +117,10 @@ internal sealed class StatusApiModule
         var exactMappingsList = new List<object>();
         if (stunHits.Count > 0)
         {
-            foreach (var kv in stunHits.OrderByDescending(k => k.Value).ThenBy(k => Utilities.IpToUint(k.Key.Address)).ThenBy(k => k.Key.Port))
+            foreach (var kv in stunHits.OrderByDescending(k => k.Value)
+                .ThenBy(k => Utilities.TryIpToUint(k.Key.Address, out var ipv4) ? ipv4 : long.MaxValue)
+                .ThenBy(k => k.Key.Address.ToString(), StringComparer.Ordinal)
+                .ThenBy(k => k.Key.Port))
             {
                 exactMappingsList.Add(new global::QuicNet.Serialization.StatusApiModuleMessage16(kv.Key.Address.ToString(), kv.Key.Port, kv.Key.ToString(), kv.Value));
             }
@@ -190,6 +193,8 @@ internal sealed class StatusApiModule
             VoiceCallHandler.ActiveCalls.Values.Select(s => new global::QuicNet.Serialization.StatusApiModuleMessage24(s.Peer.Id.ToString(), s.Peer.Name ?? "")).ToList(),
             _qcc.ProtocolHandlers.Select(pair => new global::QuicNet.Serialization.StatusApiModuleMessage25(pair.Key.ToString(), pair.Value.ProtocolName)).ToList())
         {
+            verifiedContacts = _peerModule.GetVerifiedContacts(peers, saved),
+            mobility = _qcc.GetMobilityStatus(),
             presence = _presence.Snapshot(),
             peerPresence = _presence.RemoteSnapshot(),
             geolocation = _geolocation.Status,
@@ -245,7 +250,7 @@ internal sealed class StatusApiModule
                 .Where(p => p.LastTelemetry != null)
                 .Select(p => new global::QuicNet.Serialization.StatusApiModuleMessage27(p.Id.ToString(), p.Name ?? "Peer", p.ActiveEndPoint?.ToString() ?? "", MapTelemetry(p.LastTelemetry))).ToList();
 
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.StatusApiModuleMessage28(true, DateTime.UtcNow.ToString("o"), telemetryList.Count, telemetryList, peerTelemetry)).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.StatusApiModuleMessage28(true, DateTime.UtcNow.ToString("o"), telemetryList.Count, telemetryList, peerTelemetry) { mobility = _qcc.GetMobilityStatus() }).ConfigureAwait(false);
             return true;
         }
 

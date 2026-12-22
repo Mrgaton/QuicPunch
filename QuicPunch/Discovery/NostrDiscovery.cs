@@ -24,7 +24,7 @@ namespace QuicPunch
         public static TimeSpan AnnouncementMaxAge => EventMaxAge;
         private static readonly TimeSpan EventFutureTolerance = TimeSpan.FromMinutes(1);
         private const int MaxEventBytes = 64 * 1024;
-        private const int MaxTokenLength = 16 * 1024;
+        private const int MaxTokenLength = 32 * 1024;
 
         public static readonly string[] DefaultRelays =
         {
@@ -130,7 +130,7 @@ namespace QuicPunch
                 Task[] tasks = _relayTasks;
                 _relayTasks = Array.Empty<Task>();
 
-                try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { }
+                try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Nostr relay worker failed", swallowed); }
 
                 foreach (var connection in _connections.Values)
                     connection.Dispose();
@@ -155,8 +155,9 @@ namespace QuicPunch
             {
                 token = _tokenProvider();
             }
-            catch
+            catch (Exception swallowed)
             {
+                QuicPunchLog.Recovered("Nostr announcement skipped: local token unavailable", swallowed);
                 return;
             }
 
@@ -171,16 +172,15 @@ namespace QuicPunch
             if (tasks.Length == 0)
                 return;
 
-            try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { }
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Nostr publish failed", swallowed); }
         }
 
-        internal static void ConfigureRelayProxy(ClientWebSocket socket, string? scope, IWebProxy? proxy, Uri relay)
+        internal static HttpMessageInvoker CreateRelayTransport(string? scope, IWebProxy? proxy, Uri relay)
         {
             if (string.Equals(scope?.Trim(), "tor", StringComparison.OrdinalIgnoreCase) &&
                 (proxy == null || proxy.IsBypassed(relay) || proxy.GetProxy(relay) == relay))
                 throw new InvalidOperationException("Tor discovery requires a working proxy; direct relay connections are forbidden.");
-            // A rejected proxy configuration must not silently become a direct connection.
-            if (proxy != null) socket.Options.Proxy = proxy;
+            return new HttpMessageInvoker(SecureNetwork.CreateRelayHandler(proxy));
         }
 
         private async Task RelayLoopAsync(string relay, CancellationToken token)
@@ -198,11 +198,12 @@ namespace QuicPunch
                     pendingSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
                     try { pendingSocket.Options.SetRequestHeader("User-Agent", "QuicPunch-Discovery/1.0"); } catch { }
 
-                    ConfigureRelayProxy(pendingSocket, _scope, Proxy ?? _proxyProvider?.Invoke(), new Uri(relay));
+                    var proxy = Proxy ?? _proxyProvider?.Invoke();
+                    using var transport = CreateRelayTransport(_scope, proxy, new Uri(relay));
 
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     connectCts.CancelAfter(TimeSpan.FromSeconds(10));
-                    await pendingSocket.ConnectAsync(new Uri(relay), connectCts.Token).ConfigureAwait(false);
+                    await pendingSocket.ConnectAsync(new Uri(relay), transport, connectCts.Token).ConfigureAwait(false);
 
                     connection = new RelayConnection(relay, pendingSocket);
                     pendingSocket = null;
@@ -257,7 +258,7 @@ namespace QuicPunch
                     {
                         pendingSocket?.Dispose();
                     }
-                    if (receiver != null) { try { await receiver.ConfigureAwait(false); } catch { } }
+                    if (receiver != null) { try { await receiver.ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Nostr relay receiver failed", swallowed); } }
                 }
 
                 if (token.IsCancellationRequested)
@@ -558,13 +559,13 @@ namespace QuicPunch
         public static string CreateChannelTag(byte[]? poolId, string? scope = null)
         {
             string prefixString = string.IsNullOrWhiteSpace(scope)
-                ? "QuicPunch-Nostr-Discovery-v1"
-                : $"QuicPunch-Nostr-Discovery-{scope.Trim().ToLowerInvariant()}-v1";
+                ? "QuicNet-Nostr-Discovery-v2"
+                : $"QuicNet-Nostr-Discovery-{scope.Trim().ToLowerInvariant()}-v2";
             byte[] prefix = Encoding.UTF8.GetBytes(prefixString);
             byte[] seed = poolId is { Length: > 0 }
-                ? prefix.Concat(poolId).ToArray()
+                ? prefix.Concat(DiscoveryGroup.Require(poolId)).ToArray()
                 : prefix.Concat(Encoding.UTF8.GetBytes("-public")).ToArray();
-            return Convert.ToHexString(SHA256.HashData(seed)).ToLowerInvariant();
+            return Convert.ToHexString(Sha3Crypto.Hash384(seed)).ToLowerInvariant();
         }
 
         private void ThrowIfDisposed()

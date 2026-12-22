@@ -35,7 +35,6 @@ public sealed class PortMappingCoordinator : IPortMapper
         UpnpPortMapper => RouterPortMappingMode.Upnp,
         _ => null
     };
-    public PortMappingResult? LastResult => _lastResult;
     public UpnpPortMapper UpnpMapper => _upnp;
 
     public PortMappingCoordinator(IPAddress? gatewayAddress = null, IPAddress? localClientAddress = null)
@@ -226,14 +225,14 @@ public sealed class PortMappingCoordinator : IPortMapper
             {
                 return await _activeMapper.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false);
             }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Port mapping not removed", swallowed); }
         }
 
         // Attempt best-effort unmapping across all providers if no single active mapper was tracked
         bool pcpOk = false, natPmpOk = false, upnpOk = false;
-        try { pcpOk = await _pcp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch { }
-        try { natPmpOk = await _natPmp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch { }
-        try { upnpOk = await _upnp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch { }
+        try { pcpOk = await _pcp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("PCP port mapping not removed", swallowed); }
+        try { natPmpOk = await _natPmp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("NAT-PMP port mapping not removed", swallowed); }
+        try { upnpOk = await _upnp.TryUnmapPortAsync(externalPort, protocol, ct).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("UPnP port mapping not removed", swallowed); }
 
         return pcpOk || natPmpOk || upnpOk;
     }

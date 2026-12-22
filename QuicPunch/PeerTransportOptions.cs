@@ -3,6 +3,14 @@ namespace QuicPunch;
 /// <summary>Controls authenticated peer transport independently of application trust.</summary>
 public sealed record PeerTransportOptions
 {
+    // Enable separately only after validating the target platform and network policy.
+    public bool EnableActiveMigration { get; init; }
+    public bool EnableParallelReplacement { get; init; }
+    // Only gates the parallel replacement, which keeps two connections open. Moving the
+    // existing one costs less data than the reconnection that would otherwise follow.
+    public bool AllowMeteredMobility { get; init; }
+    public int MaxParallelReplacements { get; init; } = 2;
+    public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(30);
     public bool AutoConnectDiscoveredPeers { get; init; } = true;
     public int MaxConnectedPeers { get; init; } = 64;
     public int MaxConcurrentAttempts { get; init; } = 4;
@@ -19,7 +27,7 @@ public sealed record PeerTransportOptions
 
     internal void Validate()
     {
-        if (MaxConnectedPeers < 1 || MaxConcurrentAttempts < 1 ||
+        if (MaxParallelReplacements is < 1 or > 16 || DrainTimeout <= TimeSpan.Zero || DrainTimeout>TimeSpan.FromMinutes(5) || MaxConnectedPeers < 1 || MaxConcurrentAttempts < 1 ||
             AttemptTimeout <= TimeSpan.Zero || IdleTimeout <= TimeSpan.Zero ||
             InitialRetryDelay <= TimeSpan.Zero || MaxRetryDelay < InitialRetryDelay ||
             HeartbeatInterval <= TimeSpan.Zero || HeartbeatTimeout <= HeartbeatInterval ||

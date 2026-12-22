@@ -49,7 +49,7 @@ internal static class QuicProbe
         if (expected.Length != 32)
             throw new ArgumentException("The certificate SHA-256 fingerprint must contain 64 hex digits.");
 
-        IPAddress address = (await Dns.GetHostAddressesAsync(host, cancellationToken))
+        IPAddress address = (await SecureNetwork.ResolveAsync(host, cancellationToken))
             .FirstOrDefault(ip => ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException("No IPv4 address found for the desktop peer.");
 

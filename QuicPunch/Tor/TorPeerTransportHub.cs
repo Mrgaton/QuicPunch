@@ -25,7 +25,7 @@ public sealed class TorPeerTransportHub : IAsyncDisposable
     private readonly ConcurrentDictionary<long, Task> _incomingWorkers = new();
     private long _nextWorker;
 
-    private TorPeerTransportHub(TorManager tor, TorOnionService service)
+    internal TorPeerTransportHub(TorManager tor, TorOnionService service)
     {
         _tor = tor;
         _service = service;
@@ -100,9 +100,6 @@ public sealed class TorPeerTransportHub : IAsyncDisposable
         return route;
     }
 
-    internal bool TryGetRoute(Guid connectionId, out RouteState? route) =>
-        _routes.TryGetValue(connectionId, out route);
-
     internal void Unregister(RouteState route)
     {
         if (_routes.TryRemove(new System.Collections.Generic.KeyValuePair<Guid, RouteState>(route.ConnectionId, route)))
@@ -115,7 +112,7 @@ public sealed class TorPeerTransportHub : IAsyncDisposable
             return;
 
         _shutdown.Cancel();
-        try { await _acceptLoop.ConfigureAwait(false); } catch { }
+        try { await _acceptLoop.ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Tor accept loop failed", swallowed); }
 
         try { await Task.WhenAll(_incomingWorkers.Values).ConfigureAwait(false); } catch { }
         _incomingConnections.Writer.TryComplete();

@@ -11,7 +11,7 @@ internal sealed record FfmpegInstallationStatus(string platform, string system, 
     bool incompatibleExecutable = false);
 internal sealed record FfmpegInstallResult(bool success, string message);
 
-/// <summary>Detects external FFmpeg and installs the supported Windows package through WinGet.</summary>
+/// <summary>Finds FFmpeg: chosen by the user, installed in the system or, on Linux, embedded in the release. Installs it on Windows through WinGet.</summary>
 internal static class FfmpegInstallation
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -35,7 +35,7 @@ internal static class FfmpegInstallation
                     try { if (File.Exists(file)) { release = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false); break; } }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
-            _cached = await DetectAsync(platform, release, platform == "android" ? [] : Candidates(), ProbeAsync, ct,
+            _cached = await DetectAsync(platform, release, platform == "android" ? [] : Candidates(), ProbeCandidateAsync, ct,
                 linuxX11: X11RemoteInput.IsSession).ConfigureAwait(false);
             if (!_cached.installed && FindWinGet() != null) _cached = _cached with { canInstallWithWinGet = true };
             _checkedAt = DateTimeOffset.UtcNow;
@@ -105,20 +105,45 @@ internal static class FfmpegInstallation
     internal static string ResolveExecutable()
     {
         if (_cached is { installed: true, executable: { } executable } && File.Exists(executable)) return executable;
-        return Candidates().FirstOrDefault(File.Exists) ?? "ffmpeg";
+        return ChosenCandidates().FirstOrDefault(File.Exists) ?? LinuxFfmpegPackage.Bundled ?? Candidates().FirstOrDefault() ?? "ffmpeg";
     }
 
-    private static string[] Candidates()
+    /// <summary>Programs the user chose or installed from QuicNet. They are never second-guessed.</summary>
+    private static List<string> ChosenCandidates()
     {
         var candidates = new List<string>();
         if (Environment.GetEnvironmentVariable("QUICNET_FFMPEG_PATH") is { Length: > 0 } configured) candidates.Add(configured);
-        string name = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
         if (LinuxFfmpegPackage.IsSupported)
         {
             if (LinuxFfmpegPackage.ReadSelection() is { } selection && Path.IsPathFullyQualified(selection)) candidates.Add(selection);
             candidates.Add(LinuxFfmpegPackage.Executable);
         }
-        // Explicit adjacent installations are supported, but the release does not ship one.
+        return candidates;
+    }
+
+    // A system FFmpeg can add GPU encoders, but many distributions omit H.264 or X11 capture.
+    // With a bundled copy available, only a complete one is worth preferring.
+    private static async Task<string?> ProbeCandidateAsync(string executable, CancellationToken ct)
+    {
+        string? version = await ProbeAsync(executable, ct).ConfigureAwait(false);
+        if (version == null || LinuxFfmpegPackage.Bundled is not { } bundled || executable == bundled ||
+            ChosenCandidates().Contains(executable)) return version;
+        string? devices = await QueryAsync(executable, "-devices", ct).ConfigureAwait(false);
+        string? encoders = await QueryAsync(executable, "-encoders", ct).ConfigureAwait(false);
+        return SupportsLinuxCapture(devices, encoders) ? version : null;
+    }
+
+    internal static bool SupportsLinuxCapture(string? devices, string? encoders)
+    {
+        static bool Lists(string? listing, string name) => listing != null &&
+            listing.Split('\n').Any(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) == name);
+        return Lists(devices, "x11grab") && Lists(encoders, "libx264") && Lists(encoders, "mjpeg");
+    }
+
+    private static string[] Candidates()
+    {
+        var candidates = ChosenCandidates();
+        string name = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
         candidates.Add(Path.Combine(AppContext.BaseDirectory, name));
         if (OperatingSystem.IsWindows())
         {
@@ -154,6 +179,7 @@ internal static class FfmpegInstallation
         }
         if (LinuxFfmpegPackage.IsSupported && Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home)
             candidates.Add(Path.Combine(home, ".local", "bin", name));
+        if (LinuxFfmpegPackage.Bundled is { } bundled) candidates.Add(bundled);
         return candidates.Where(File.Exists).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
     }
 
@@ -172,7 +198,7 @@ internal static class FfmpegInstallation
             string? version = await probe(candidate, ct).ConfigureAwait(false);
             if (version != null) return new(platform, system, true, native, candidate, version,
                 native ? "FFmpeg instalado. Los codificadores se comprueban por separado." :
-                "FFmpeg instalado. En Linux la captura nativa para llamadas requiere una sesión X11.", []);
+                "FFmpeg instalado. En Wayland la pantalla se elige en el selector del escritorio.", []);
         }
         return new(platform, system, false, native, null, null,
             native ? "Instala FFmpeg para habilitar la captura nativa y las vistas previas." :
@@ -226,22 +252,24 @@ internal static class FfmpegInstallation
         return [new("Instalación de FFmpeg", "", "https://ffmpeg.org/download.html", "Consulta las instrucciones para tu sistema y añade ffmpeg al PATH.")];
     }
 
-    internal static async Task<string?> ProbeAsync(string executable, CancellationToken ct)
+    internal static async Task<string?> ProbeAsync(string executable, CancellationToken ct) =>
+        (await QueryAsync(executable, "-version", ct).ConfigureAwait(false))?.Split('\n')
+            .Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith("ffmpeg version ", StringComparison.Ordinal));
+
+    private static async Task<string?> QueryAsync(string executable, string argument, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(4));
         using var process = new Process { StartInfo = new ProcessStartInfo(executable) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };
-        process.StartInfo.ArgumentList.Add("-version");
+        process.StartInfo.ArgumentList.Add(argument);
         try
         {
             if (!process.Start()) return null;
             var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
             var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
-            string? version = (stdout.Result + "\n" + stderr.Result).Split('\n')
-                .Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith("ffmpeg version ", StringComparison.Ordinal));
-            return process.ExitCode == 0 ? version : null;
+            return process.ExitCode == 0 ? stdout.Result + "\n" + stderr.Result : null;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
         catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException) { return null; }

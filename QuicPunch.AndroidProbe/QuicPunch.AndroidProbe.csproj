@@ -24,6 +24,7 @@
     <AndroidNativeLibrary Include="bin/native-tests/arm64-v8a/libnettt_test_pattern.so" Condition="'$(RuntimeIdentifier)' == 'android-arm64' and '$(Configuration)' == 'Debug' and Exists('bin/native-tests/arm64-v8a/libnettt_test_pattern.so')" Link="lib/arm64-v8a/libnettt_test_pattern.so" />
     <Compile Include="../QuicPunch.AndroidProbe.Shared/QuicProbe.cs" Link="QuicProbe.cs" />
     <ProjectReference Include="..\QuicNet.Shared\QuicNet.Shared.csproj" />
+    <AndroidAsset Include="../QuicNet.Shared/Updates/release-mldsa65.der" LogicalName="release-mldsa65.der" />
     <AndroidAsset Include="../QuicNet.Geolocation/Data/NOTICE.txt" Link="Assets/GEOLOCATION-NOTICE.txt" />
     <AndroidNativeLibrary Include="../QuicPunch/runtimes/android-arm64/native/libmsquic.so" Condition="'$(RuntimeIdentifier)' == 'android-arm64'"
                           Link="lib/arm64-v8a/libmsquic.so" />

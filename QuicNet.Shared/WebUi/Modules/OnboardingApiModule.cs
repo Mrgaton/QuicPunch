@@ -8,20 +8,23 @@ namespace QuicNet.WebUi.Modules;
 internal sealed record OnboardingState(bool required, bool saved, string? mode, string displayName,
     string deviceName, string torName, bool startupSupported, bool startWithSystem, bool runInBackground,
     bool? sendErrorReports, string? reportingDestination, bool soloTor, int privacyVersion, int privacyVersionSeen,
-    bool reportsPending, bool wanDiscoveryPending, bool torDiscoveryPending);
+    bool reportsPending, bool wanDiscoveryPending, bool torDiscoveryPending, bool identityPending = false,
+    string? previousProfile = null, string? previousVersion = null);
 
 internal sealed record OnboardingChoices(string? mode, string? displayName, bool? startWithSystem, bool? runInBackground,
-    int? privacyVersion, bool? sendErrorReports, bool? wanDiscovery, bool? torDiscovery, bool? acknowledgeTorPrivacyRisk);
+    int? privacyVersion, bool? sendErrorReports, bool? wanDiscovery, bool? torDiscovery, bool? acknowledgeTorPrivacyRisk,
+    bool? approveIdentity = null, bool? reviewPreviousProfile = null);
 
 internal sealed class OnboardingApiModule(
     AppPreferencesStore preferences,
     Func<IAppPlatform?> getPlatform,
     Func<AppPreferences, Task>? startNode,
     Func<string, bool, bool, Task> setDiscovery,
-    string torName)
+    string torName, bool identityPending = false, string? previousProfile = null,
+    string? previousVersion = null)
 {
     private readonly SemaphoreSlim _completion = new(1, 1);
-    private volatile bool _required = startNode != null && !preferences.Snapshot().OnboardingCompleted;
+    private volatile bool _required = startNode != null && (identityPending || !preferences.Snapshot().OnboardingCompleted);
 
     internal bool Required => _required;
     internal bool PrivacyPending => startNode != null && HasPendingPrivacy(preferences.Snapshot(), CoreErrorReporter.Destination);
@@ -40,9 +43,16 @@ internal sealed class OnboardingApiModule(
             await _completion.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_required)
+                var current = preferences.Snapshot();
+                if (_required && previousProfile != null && !current.PreviousProfileReviewed)
                 {
-                    var current = preferences.Snapshot();
+                    if (choices?.reviewPreviousProfile != true)
+                        throw new InvalidDataException("Revisa el aviso sobre tus datos anteriores antes de configurar QuicNet.");
+                    preferences.Update(p => p.PreviousProfileReviewed = true);
+                }
+                else if (_required && choices?.reviewPreviousProfile != true)
+                {
+                    if (identityPending && choices?.approveIdentity != true) throw new InvalidDataException("Confirma la creación de tus identidades v2.");
                     if (!current.OnboardingCompleted)
                         SaveChoices(current, choices);
 
@@ -68,11 +78,13 @@ internal sealed class OnboardingApiModule(
         string? destination = CoreErrorReporter.Destination;
         bool? reports = saved.ErrorReportingChoice(destination);
         await WebUiContext.WriteJsonAsync(response, new OnboardingState(_required, saved.OnboardingCompleted,
-            saved.OnboardingCompleted ? (saved.TorEnabled ? "tor" : "wan") : null,
+            saved.OnboardingCompleted ? (saved.TorEnabled ? "tor" : "wan") : saved.WanEnabled ? "wan" : saved.TorEnabled ? "tor" : null,
             saved.DisplayName, LocalUserProfile.DeviceName, torName, getPlatform()?.StartupSupported == true,
             saved.StartWithSystem, saved.RunInBackground, reports, destination, saved.TorEnabled && !saved.WanEnabled,
             AppPreferencesStore.PrivacyNoticeVersion, saved.PrivacyNoticeVersionSeen,
-            reports == null, WanPending(saved), TorPending(saved))).ConfigureAwait(false);
+            reports == null, WanPending(saved), TorPending(saved), _required && identityPending,
+            _required && !saved.PreviousProfileReviewed ? previousProfile : null,
+            _required && !saved.PreviousProfileReviewed && previousProfile != null ? previousVersion : null)).ConfigureAwait(false);
     }
 
     private async Task SavePrivacyChoiceAsync(OnboardingChoices choices)
@@ -126,7 +138,8 @@ internal sealed class OnboardingApiModule(
                 p.RunInBackground = background;
                 p.DisplayName = LocalUserProfile.Normalize(choices.displayName);
                 p.WanEnabled = choices.mode == "wan";
-                p.TorEnabled = choices.mode == "tor";
+                // Imported settings may use Tor alongside WAN.
+                p.TorEnabled = choices.mode == "tor" || current.WanEnabled && current.TorEnabled;
                 p.OnboardingCompleted = true;
             });
         }

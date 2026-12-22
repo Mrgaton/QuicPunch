@@ -255,7 +255,6 @@ public sealed partial class SpeedTestHandler : QuicPunch.QuicPunch.IProtocolHand
     public event Action<PeerInfo, string>? OnError;
 
     public ActiveRunState? CurrentRun => _activeRuns.Values.FirstOrDefault(r => !r.IsCompleted);
-    public ActiveRunState? LastRun => _activeRuns.Values.OrderByDescending(r => r.StartedAtUtc).FirstOrDefault();
 
     public SpeedTestHandler()
     {

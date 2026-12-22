@@ -26,7 +26,7 @@ public partial class QuicPunch
         }).ToArray();
     }
 
-    private async Task FindPeerFromLocalInvitationAsync(string token, CancellationToken cancellationToken)
+    private async Task<byte[]> FindPeerFromLocalInvitationAsync(string token, CancellationToken cancellationToken)
     {
         EnsureStarted();
         if (!IsWanStarted) throw new InvalidOperationException("Activa la conexión directa para usar una invitación local.");
@@ -60,7 +60,7 @@ public partial class QuicPunch
                 foreach (var target in routes)
                 {
                     if (peer != null && Equals(peer.ActiveEndPoint, target) && ReadLanClock(peer, target) != null)
-                        return;
+                        return hash;
                     ProbeLanControl(peerId, hash, target, peer?.HasCertificate == true ? peer : null);
                 }
                 await Task.Delay(100, deadline.Token).ConfigureAwait(false);

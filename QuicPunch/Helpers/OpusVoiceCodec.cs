@@ -59,27 +59,11 @@ public sealed class OpusVoiceCodec : IDisposable
     }
 
     /// <summary>
-    /// Checks if a voice payload is flagged as an Opus-encoded frame (legacy 0x01 or framed 0x02).
-    /// </summary>
-    public static bool IsOpusPacket(ReadOnlySpan<byte> data)
-    {
-        return data.Length > 1 && (data[0] == CodecOpus || data[0] == CodecOpusFramed);
-    }
-
-    /// <summary>
     /// Checks if a voice payload is flagged as a sequenced, framed Opus packet (0x02).
     /// </summary>
     public static bool IsFramedOpusPacket(ReadOnlySpan<byte> data)
     {
         return data.Length >= FramedHeaderSize && data[0] == CodecOpusFramed;
-    }
-
-    /// <summary>
-    /// Checks if a voice payload is flagged as uncompressed raw PCM.
-    /// </summary>
-    public static bool IsPcmPacket(ReadOnlySpan<byte> data)
-    {
-        return data.Length > 1 && data[0] == CodecPcm;
     }
 
     /// <summary>

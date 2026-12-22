@@ -126,7 +126,7 @@ internal sealed class AppNotificationService : IDisposable
         finally { lock (_outgoingGate) _outgoingTone = null; }
 
         bool CanPlay() => _ringingCalls.IsEmpty && QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty &&
-            (preview || OutgoingToneEnabled);
+            (preview || (OutgoingToneEnabled && !_preferences.Snapshot().Notifications.IsQuiet(DateTimeOffset.Now)));
     }
 
     internal void RingIncomingCall(Guid request, string hash, Task decision)
@@ -236,7 +236,7 @@ internal sealed class AppNotificationService : IDisposable
         return settings.InApp && Decide(settings, category, "", "", "/", certHash, focused, DateTimeOffset.Now, "")?.Popup == true;
     }
 
-    internal NotificationTestResult TestNotification()
+    internal async Task<NotificationTestResult> TestNotificationAsync()
     {
         var settings = _preferences.Snapshot().Notifications;
         var now = DateTimeOffset.Now;
@@ -247,15 +247,45 @@ internal sealed class AppNotificationService : IDisposable
         if (!settings.Enabled) return Blocked("disabled", "Las notificaciones están desactivadas. Actívalas para enviar la prueba.");
         if (settings.IsQuiet(now)) return Blocked("quiet_hours", "Estás dentro del horario silencioso. Desactívalo para probar una notificación.");
         if (focused && !settings.WhileFocused) return Blocked("focused", "Los avisos están silenciados mientras usas QuicNet. Activa «Avisar mientras uso la aplicación» para probarlos aquí.");
-        if (Platform?.GetNotificationStatus() is { Enabled: false } blocked && (settings.Desktop || settings.Sound))
+        var platform = Platform;
+        var system = platform?.GetNotificationStatus();
+        if (system is { Enabled: false } blocked && (settings.Desktop || settings.Sound))
             return Blocked("system_blocked", blocked.Message);
         var notice = Decide(settings, "system", "QuicNet", "Así recibirás tus notificaciones.", "/settings.html", null, focused, now, "test");
         if (notice == null) return Blocked("feature_disabled", "Los avisos de la aplicación están desactivados en «Por función».");
-        if (!(settings.InApp && notice.Popup) && !(Platform != null && ((settings.Desktop && notice.Popup) || notice.Sound)))
-            return Blocked("no_delivery", "La prueba no tiene ninguna salida activa. Revisa las ventanas, el sonido y el volumen de las notificaciones.");
-        Publish("system", "QuicNet", "Así recibirás tus notificaciones.", "/settings.html");
-        return new(true, true, null, "Prueba enviada.");
+        bool local = settings.InApp && notice.Popup;
+        bool desktop = settings.Desktop && notice.Popup && platform != null;
+        bool sound = notice.Sound && platform != null && system?.SoundEnabled != false;
+        string whySilent = settings.Volume == 0 ? "El volumen está a cero." :
+            !settings.Sound ? "El sonido está desactivado." :
+            !notice.Sound ? "La regla de avisos de la aplicación silencia el sonido." :
+            platform == null ? "No hay salida de sonido del sistema." :
+            "El sistema ha silenciado este canal.";
+        if (!local && !desktop && !sound)
+            return Blocked("no_delivery", "No hay ventanas activas. " + whySilent);
+        notice = notice with { Id = Guid.NewGuid().ToString("N"), Sound = sound };
+        if (local) _broadcast(notice);
+        string popup = local ? "Aviso enviado a QuicNet." : "Sin ventana en QuicNet.";
+        if (desktop || sound)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            timeout.CancelAfter(QueueTimeout);
+            try
+            {
+                await platform!.NotifyAsync(notice, desktop, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                string failure = ex is OperationCanceledException ? "El sistema no confirmó la entrega a tiempo."
+                    : "Falló el envío al sistema. Comprueba los permisos y la salida de sonido.";
+                return new(true, false, "delivery_failed", popup + " " + failure);
+            }
+        }
+        string window = desktop ? "Aviso enviado al sistema." : "Sin ventana del sistema.";
+        return new(true, true, null, $"{popup} {window} " +
+            (sound ? "Sonido solicitado al sistema." : "Sin sonido. " + whySilent));
     }
+
     internal static AppNotice? Decide(NotificationPreferences settings, string category, string title,
         string message, string url, string? certHash, bool focused, DateTimeOffset now, string id)
     {

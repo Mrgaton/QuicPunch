@@ -2,6 +2,9 @@
 # Set default behavior to automatically normalize line endings.
 ###############################################################################
 * text=auto
+# Detached CT signature covers the exact bytes, including line endings.
+/QuicPunch/Security/log_list.json -text
+/QuicPunch/Security/log_list.sig binary
 
 ###############################################################################
 # Set default behavior for command prompt diff.

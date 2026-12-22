@@ -48,6 +48,12 @@ public sealed class TorManager : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        return await ConnectSocksAsync(SocksPort, host, port, isolationKey, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async ValueTask<TorTcpConnection> ConnectSocksAsync(
+        int socksPort, string host, int port, string? isolationKey, CancellationToken cancellationToken)
+    {
         host = NormalizeHost(host);
         ValidatePort(port, nameof(port));
 
@@ -62,7 +68,7 @@ public sealed class TorManager : IAsyncDisposable
 
         try
         {
-            await client.ConnectAsync(IPAddress.Loopback, SocksPort, cancellationToken).ConfigureAwait(false);
+            await client.ConnectAsync(IPAddress.Loopback, socksPort, cancellationToken).ConfigureAwait(false);
             client.NoDelay = true;
             NetworkStream stream = client.GetStream();
 
@@ -150,56 +156,6 @@ public sealed class TorManager : IAsyncDisposable
     {
         string host = NormalizeOnion(onionAddress);
         return ConnectAsync(host, port, isolationKey, cancellationToken);
-    }
-
-    public TorIdentity CreateRandomIdentity() => TorIdentity.CreateRandom();
-
-    public TorIdentity CreateDeterministicIdentity(
-        string secret,
-        string context = "QuicPunch/default",
-        int iterations = 600_000) =>
-        TorIdentity.CreateDeterministic(secret, context, iterations);
-
-    public async ValueTask<TorIdentity> GenerateIdentityWithTorAsync(
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try
-        {
-            int localPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            TorAddOnionResult result = await _runtime.ControlClient
-                .AddOnionAsync(
-                    "NEW:ED25519-V3",
-                    virtualPort: 1,
-                    new IPEndPoint(IPAddress.Loopback, localPort),
-                    detach: true,
-                    discardPrivateKey: false,
-                    cancellationToken)
-                .ConfigureAwait(false);
-
-            try
-            {
-                if (string.IsNullOrWhiteSpace(result.PrivateKeySpec))
-                    throw new InvalidOperationException("Tor did not return the generated ED25519-V3 private key.");
-
-                TorIdentity identity = TorIdentity.ParseTorPrivateKey(result.PrivateKeySpec);
-                if (!string.Equals(identity.ServiceId, result.ServiceId, StringComparison.OrdinalIgnoreCase))
-                    throw new CryptographicException("Tor-generated private key does not match returned ServiceID.");
-
-                return identity;
-            }
-            finally
-            {
-                await DeleteOnionAsync(result.ServiceId, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            listener.Stop();
-        }
     }
 
     public async ValueTask<TorOnionService> CreateOnionServiceAsync(

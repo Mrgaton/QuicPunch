@@ -328,6 +328,8 @@ public class MainActivity : Activity
             DestroyWebView();
         if (_webView == null) CreateWebView(_content);
         _loadedWebOrigin = origin;
+        Android.Webkit.CookieManager.Instance?.SetCookie(origin.AbsoluteUri,
+            AndroidConnectionService.WebUiSessionCookie + "; Path=/; HttpOnly; SameSite=Strict");
         _webView!.LoadUrl(origin.AbsoluteUri.TrimEnd('/') + _webRoute);
     }
 
@@ -400,7 +402,6 @@ public class MainActivity : Activity
 
     private void HandleBack()
     {
-        if (_chromeClient?.HideFullscreen() == true) return;
         if (OperatingSystem.IsAndroidVersionAtLeast(30) && Window is { InsetsController: { } controller } window &&
             window.DecorView.RootWindowInsets?.IsVisible(Android.Views.WindowInsets.Type.Ime()) == true)
         {
@@ -412,17 +413,17 @@ public class MainActivity : Activity
         var webView = _webView;
         if (webView == null || !IsWebUiUrl(webView.Url))
         {
-            NavigateBack(webView);
+            if (_chromeClient?.HideFullscreen() != true) NavigateBack(webView);
             return;
         }
 
         _checkingWebBack = true;
         webView.EvaluateJavascript(
-            "window.QP?.dismissChatImage?.() || window.QP?.dismissMobileTools?.() || window.QP?.backToChatList?.()",
+            "window.QP?.dismissRemoteViewer?.() || window.QP?.dismissWorkflowDialog?.() || window.QP?.dismissChatImage?.() || window.QP?.dismissMobileTools?.() || window.QP?.backToChatList?.()",
             new WebBackResult(handled =>
             {
                 _checkingWebBack = false;
-                if (!handled && !IsFinishing && !IsDestroyed && _webView == webView) NavigateBack(webView);
+                if (!handled && !IsFinishing && !IsDestroyed && _webView == webView && _chromeClient?.HideFullscreen() != true) NavigateBack(webView);
             }));
     }
 
@@ -670,7 +671,7 @@ public class MainActivity : Activity
                     Android.Views.ViewGroup.LayoutParams.MatchParent, Android.Views.ViewGroup.LayoutParams.MatchParent));
                 if (OperatingSystem.IsAndroidVersionAtLeast(33) && activity.OnBackInvokedDispatcher is { } dispatcher)
                 {
-                    _fullscreenBack = new FullscreenBackCallback(this);
+                    _fullscreenBack = new FullscreenBackCallback(activity);
                     dispatcher.RegisterOnBackInvokedCallback(Android.Window.IOnBackInvokedDispatcher.PriorityDefault, _fullscreenBack);
                 }
                 content.RequestApplyInsets();
@@ -714,9 +715,9 @@ public class MainActivity : Activity
             return true;
         }
 
-        private sealed class FullscreenBackCallback(MobileChromeClient client) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+        private sealed class FullscreenBackCallback(MainActivity owner) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
         {
-            public void OnBackInvoked() => client.HideFullscreen();
+            public void OnBackInvoked() => owner.HandleBack();
         }
 
         private IValueCallback? _fileCallback;

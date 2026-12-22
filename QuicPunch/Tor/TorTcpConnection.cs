@@ -32,9 +32,6 @@ public sealed class TorTcpConnection : Stream, IAsyncDisposable
     public int RemoteVirtualPort { get; }
     public bool IsInbound { get; }
 
-    public EndPoint? LocalSocketEndPoint => _client.Client.LocalEndPoint;
-    public EndPoint? TorProxySocketEndPoint => _client.Client.RemoteEndPoint;
-
     public NetworkStream NetworkStream => _stream;
     internal Socket Socket => _client.Client;
 
@@ -42,13 +39,6 @@ public sealed class TorTcpConnection : Stream, IAsyncDisposable
     {
         ThrowIfDisposed();
         try { _client.Client.Shutdown(SocketShutdown.Send); }
-        catch (SocketException) { }
-    }
-
-    public void ShutdownReceive()
-    {
-        ThrowIfDisposed();
-        try { _client.Client.Shutdown(SocketShutdown.Receive); }
         catch (SocketException) { }
     }
 

@@ -10,9 +10,9 @@ namespace QuicPunch.Discovery;
 public sealed partial class PeerDiscoveryManager
 {
     internal sealed record WanAnnouncement(string wan, string? name, string certPubKey, string sig, string presence,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WanRouteAnnouncement? route);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WanRouteAnnouncement? route, string? mail = null);
     internal sealed record WanRouteAnnouncement(long revision, string[] endpoints, string sig);
-    internal sealed record TorAnnouncement(string tor, string? name, string certPubKey, string sig, string presence);
+    internal sealed record TorAnnouncement(string tor, string? name, string certPubKey, string sig, string presence, long issued);
 
     private readonly object _wanAnnouncementWriter = new();
     private readonly object _wanAnnouncementReader = new();
@@ -23,7 +23,7 @@ public sealed partial class PeerDiscoveryManager
     private int _wanAnnouncementPublishing;
 
     private static string SignedWanRoute(string token, string author, string presence, long revision, string[] endpoints) =>
-        string.Join('\n', new[] { "QuicNet WAN routes v1", token, author.ToLowerInvariant(), presence,
+        string.Join('\n', new[] { "QuicNet WAN routes v2", token, author.ToLowerInvariant(), presence,
             revision.ToString(CultureInfo.InvariantCulture) }.Concat(endpoints));
 
     private long NextWanAnnouncementRevision()
@@ -63,25 +63,27 @@ public sealed partial class PeerDiscoveryManager
     }
 
     private string SerializeWanAnnouncement(string token, IPEndPoint[] candidates,
-        byte[] publicKey, System.Security.Cryptography.X509Certificates.X509Certificate2 cert)
+        byte[] publicKey)
     {
         string author = _context.WanNostrPublicKeyHex ?? "";
         string presence = _wanPresenceNonce;
         string? name = _context.LocalWanPeer?.Name;
         string[] endpoints = candidates.Select(ep => ep.ToString()).ToArray();
+        string? mail = _context.WanMailCertificate is { Length: > 0 } der ? Convert.ToBase64String(der) : null;
         string content = SignedWanRoute(token, author, presence, 0, endpoints) + "\n" + name;
-        if (string.Equals(content, _lastWanAnnouncementContent, StringComparison.Ordinal))
+        if (string.Equals(content, _lastWanAnnouncementContent, StringComparison.Ordinal) &&
+            DateTime.UtcNow.Ticks - _wanAnnouncementRevision < TimeSpan.TicksPerMinute)
             return _lastWanAnnouncementPayload!;
 
         WanRouteAnnouncement? route = null;
         if (author.Length != 0)
         {
             long revision = NextWanAnnouncementRevision();
-            byte[] signature = Utilities.SignToken(SignedWanRoute(token, author, presence, revision, endpoints), cert);
+            byte[] signature = _context.SignDiscovery(false, Encoding.UTF8.GetBytes(SignedWanRoute(token, author, presence, revision, endpoints)));
             route = new(revision, endpoints, Convert.ToBase64String(signature));
         }
         string payload = System.Text.Json.JsonSerializer.Serialize(new WanAnnouncement(token, name, Convert.ToBase64String(publicKey),
-            Convert.ToBase64String(Utilities.SignToken(token, cert)), presence, route), AnnouncementJsonContext.Default.WanAnnouncement);
+            Convert.ToBase64String(_context.SignDiscovery(false, Utilities.DiscoveryStatement(token, author, presence, name, false, route?.revision ?? 0, mail))), presence, route, mail), AnnouncementJsonContext.Default.WanAnnouncement);
         _lastWanAnnouncementContent = content;
         if (route != null)
             QuicPunchLog.Info($"[WAN RECOVERY] Prepared announcement {route.revision} ({route.endpoints.Length} public candidates).");
@@ -91,17 +93,13 @@ public sealed partial class PeerDiscoveryManager
     private static bool TryApplyWanRoute(PeerInfo peer, string token, string? author, string? presence,
         byte[] certPublicKey, WanRouteAnnouncement route)
     {
-        if (route.revision <= 0 || route.endpoints == null || route.endpoints.Length > EndpointAddressCodec.MaxWanCandidates ||
+        if (route.revision < DateTime.UtcNow.AddMinutes(-5).Ticks || route.revision > DateTime.UtcNow.AddMinutes(2).Ticks || route.endpoints == null || route.endpoints.Length > EndpointAddressCodec.MaxWanCandidates ||
             string.IsNullOrWhiteSpace(author) || string.IsNullOrWhiteSpace(presence) || string.IsNullOrWhiteSpace(route.sig) ||
-            route.endpoints.Any(value => value == null || value.Length is < 3 or > 64) ||
-            !Utilities.TryCreateECDsaFromPublicKey(certPublicKey, out var key) || key == null)
+            route.endpoints.Any(value => value == null || value.Length is < 3 or > 64))
             return false;
-        using (key)
-        {
-            byte[] signature = Convert.FromBase64String(route.sig);
-            byte[] message = Encoding.UTF8.GetBytes(SignedWanRoute(token, author, presence, route.revision, route.endpoints));
-            if (!key.VerifyData(message, signature, HashAlgorithmName.SHA256)) return false;
-        }
+        byte[] signature = Convert.FromBase64String(route.sig);
+        byte[] message = Encoding.UTF8.GetBytes(SignedWanRoute(token, author, presence, route.revision, route.endpoints));
+        if (!PqIdentity.Verify(certPublicKey, message, signature)) return false;
 
         var candidates = EndpointAddressCodec.ParseWanCandidates(route.endpoints);
         if (!candidates.Select(ep => ep.ToString()).SequenceEqual(route.endpoints)) return false;

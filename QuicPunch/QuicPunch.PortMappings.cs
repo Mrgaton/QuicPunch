@@ -161,6 +161,9 @@ public partial class QuicPunch
             while (!token.IsCancellationRequested && !lease.IsDisposed && generation == Volatile.Read(ref _networkGeneration))
             {
                 bool active = _peerMultiplexers.Values.Any(m => !m.IsDisposed && m.LocalEndPoint is IPEndPoint ep && ep.Port == port);
+                if (!active)
+                    lock (HandshakeCoordinationLock)
+                        active = _overlaps.Values.Any(m=>!m.IsDisposed && m.LocalEndPoint is IPEndPoint ep && ep.Port==port);
                 if (active) connected = true;
                 else if (connected || Environment.TickCount64 - started > 90000) break;
                 await Task.Delay(1000, token).ConfigureAwait(false);

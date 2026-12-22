@@ -53,6 +53,7 @@ public sealed class QuicConnection : IAsyncDisposable
     public TlsCipherSuite NegotiatedCipherSuite =>
         _transport.NegotiatedCipherSuite;
 
+    internal AuthorizedPeer? Authorization => (_transport as MsQuicBridgeTransport)?.Authorization;
     public X509Certificate? RemoteCertificate =>
         _transport.RemoteCertificate;
 
@@ -128,57 +129,20 @@ public sealed class QuicConnection : IAsyncDisposable
     /// </summary>
     /// <param name="telemetry">When this method returns, contains the populated <see cref="Helpers.QuicConnectionTelemetry"/>, or <c>null</c> if the query failed.</param>
     /// <returns><c>true</c> if telemetry was successfully retrieved; otherwise, <c>false</c>.</returns>
-    public bool TryGetTelemetry(out Helpers.QuicConnectionTelemetry telemetry)
-    {
-        if (_transport.TryGetTelemetry(out telemetry))
-            return true;
-
-        telemetry = null!;
-        if (NativeConnection != null && Helpers.MsQuicTuner.TryGetTelemetry(NativeConnection, out telemetry))
-        {
-            string? alpnStr = null;
-            try
-            {
-                if (!NegotiatedApplicationProtocol.Protocol.IsEmpty)
-                {
-                    alpnStr = System.Text.Encoding.UTF8.GetString(NegotiatedApplicationProtocol.Protocol.Span);
-                }
-            }
-            catch { }
-
-            telemetry = telemetry with
-            {
-                CipherSuite = NegotiatedCipherSuite != 0 ? NegotiatedCipherSuite.ToString() : telemetry.CipherSuite,
-                Alpn = alpnStr ?? telemetry.Alpn,
-                SslProtocol = SslProtocol != SslProtocols.None ? SslProtocol.ToString() : telemetry.SslProtocol,
-                TargetHostName = !string.IsNullOrEmpty(TargetHostName) ? TargetHostName : telemetry.TargetHostName,
-                NativeLocalEndPoint = telemetry.NativeLocalEndPoint ?? (LocalEndPoint as System.Net.IPEndPoint),
-                NativeRemoteEndPoint = telemetry.NativeRemoteEndPoint ?? (RemoteEndPoint as System.Net.IPEndPoint)
-            };
-            return true;
-        }
-        return false;
-    }
+    public bool TryGetTelemetry(out Helpers.QuicConnectionTelemetry telemetry) =>
+        _transport.TryGetTelemetry(out telemetry);
 
     /// <summary>
     /// Sets the DSCP QoS prioritization byte on the underlying socket (Voice = EF/46, Video = AF41/34).
     /// </summary>
-    public bool TrySetDscp(Helpers.QuicDscpPriority priority)
-    {
-        if (_transport.TrySetDscp(priority))
-            return true;
-        return NativeConnection != null && Helpers.MsQuicTuner.TrySetDscp(NativeConnection, priority);
-    }
+    public bool TrySetDscp(Helpers.QuicDscpPriority priority) =>
+        _transport.TrySetDscp(priority);
 
     /// <summary>
     /// Dynamically switches congestion control algorithm (e.g. to BBR).
     /// </summary>
-    public bool TrySetCongestionControl(Helpers.QuicCongestionAlgorithm algorithm)
-    {
-        if (_transport.TrySetCongestionControl(algorithm))
-            return true;
-        return NativeConnection != null && Helpers.MsQuicTuner.TrySetCongestionControl(NativeConnection, algorithm);
-    }
+    public bool TrySetCongestionControl(Helpers.QuicCongestionAlgorithm algorithm) =>
+        _transport.TrySetCongestionControl(algorithm);
 
     /// <summary>
     /// Queries the active congestion control algorithm of this connection.
@@ -621,11 +585,6 @@ public sealed class NativeQuicConnectionFactory :
         ArgumentNullException.ThrowIfNull(options);
 
         Helpers.MsQuicTuner.EnsureOptimalConfiguration();
-
-        if (Helpers.MsQuicDatagramChannel.IsSupported)
-        {
-            Helpers.MsQuicDatagramChannel.EnsureClientConfigurationPatched(options);
-        }
 
         System.Net.Quic.QuicConnection connection =
             await System.Net.Quic.QuicConnection

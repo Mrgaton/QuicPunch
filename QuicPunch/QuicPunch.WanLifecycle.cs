@@ -31,7 +31,7 @@ namespace QuicPunch
             client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             if (!OperatingSystem.IsWindows())
             {
-                try { client.Client.SetSocketOption(SocketOptionLevel.Socket, (SocketOptionName)15, true); } catch { }
+                try { client.Client.SetSocketOption(SocketOptionLevel.Socket, (SocketOptionName)15, true); } catch (Exception swallowed) { QuicPunchLog.Recovered("UDP socket option not applied", swallowed); }
             }
             if (OperatingSystem.IsWindows())
             {
@@ -215,7 +215,7 @@ namespace QuicPunch
             int bindPort = port > 0 ? port : (LocalPort > 0 ? LocalPort : 0);
             if (bindPort > 0)
             {
-                try { newUdp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true); } catch { }
+                try { newUdp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true); } catch (Exception swallowed) { QuicPunchLog.Recovered("UDP address reuse not enabled", swallowed); }
             }
 
             try
@@ -356,7 +356,7 @@ namespace QuicPunch
                 catch (OperationCanceledException) { }
             }
 
-            if (_upnpMappingTask != null) { try { await _upnpMappingTask.ConfigureAwait(false); } catch { } }
+            if (_upnpMappingTask != null) { try { await _upnpMappingTask.ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("UPnP mapping task failed", swallowed); } }
             await StopPortMappingsAsync().ConfigureAwait(false);
             try { oldUdp?.Close(); oldUdp?.Dispose(); } catch { }
 

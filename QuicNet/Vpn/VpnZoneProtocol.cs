@@ -18,9 +18,9 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
     private static readonly System.Diagnostics.Metrics.Counter<long> LocalDrops = TrafficMeter.CreateCounter<long>("quicnet.vpn.local_drops");
     private static void CountDrop(string kind, string reason) =>
         LocalDrops.Add(1, new KeyValuePair<string, object?>("kind", kind), new KeyValuePair<string, object?>("reason", reason));
-    private const int ZoneIdLength = 16;
+    private const int ZoneIdLength = SignedVpnZone.ZoneIdLength;
     private const int MaximumFrame = 9000 + ZoneIdLength;
-    private const int RevisionHeader = 1 + ZoneIdLength + sizeof(ushort) * 2;
+    private const int RevisionHeader = SignedVpnZone.RevisionHeader;
     private const byte ManifestMessage = 1;
     private const byte RevisionMessage = 2;
     private const byte MtuAnnouncement = 0x23;
@@ -154,7 +154,10 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 StopTunnel(id);
                 if (!_hasAdapterPermission() || (_adapterFailures.TryGetValue(id, out var retry) && retry.Revision == item.Zone.Revision &&
                     Environment.TickCount64 < retry.RetryAt)) continue;
-                _tunnels[id] = new VpnZoneTunnel(item, identity, _adapterFactory(id), SendCaptured, bypass, CanUseExternalAddress);
+                var tunnel = new VpnZoneTunnel(item, identity, _adapterFactory(id), bypass, CanUseExternalAddress);
+                _tunnels[id] = tunnel;
+                // SendCaptured checks the registered instance even for the first queued packet.
+                tunnel.StartCapture(SendCaptured);
                 _adapterFailures.TryRemove(id, out _);
             }
             catch (Exception ex)
@@ -343,7 +346,10 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 await WriteFrameAsync(stream, header, EncodeRevision(zone.Id, signed), token).ConfigureAwait(false);
                 sentRevisions[zone.Id] = zone.Revision;
             }
-            Guid[] zones = _tunnels.Values.Where(tunnel => Authorizes(tunnel, link.Identity)).Select(tunnel => tunnel.Id).Order().ToArray();
+            // Replacing an adapter for a route change must not advertise a transient withdrawal.
+            Guid[] zones;
+            lock (_reconcileGate)
+                zones = _tunnels.Values.Where(tunnel => Authorizes(tunnel, link.Identity)).Select(tunnel => tunnel.Id).Order().ToArray();
             byte[] manifest = new byte[ZoneIdLength + 1 + zones.Length * ZoneIdLength];
             manifest[ZoneIdLength] = ManifestMessage;
             for (int index = 0; index < zones.Length; index++) zones[index].TryWriteBytes(manifest.AsSpan(ZoneIdLength + 1 + index * ZoneIdLength, ZoneIdLength));
@@ -382,17 +388,16 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
     {
         if (!_node.WanEnabled || ExplicitlyDenied(link.Peer) || data.IsEmpty) return;
         if (data[0] == ManifestMessage) { link.UpdateManifest(data[1..]); return; }
-        if (data[0] != RevisionMessage || data.Length < RevisionHeader + 64)
+        if (data[0] != RevisionMessage || data.Length < RevisionHeader)
             throw new InvalidDataException("Mensaje de control VPN inválido.");
         Guid id = new(data.Slice(1, ZoneIdLength));
         int payloadSize = BinaryPrimitives.ReadUInt16LittleEndian(data[(1 + ZoneIdLength)..]);
         int certificateSize = BinaryPrimitives.ReadUInt16LittleEndian(data[(RevisionHeader - sizeof(ushort))..]);
-        if (payloadSize is < 1 or > SignedVpnZone.MaximumPayloadLength || certificateSize is < 1 or > 4096 ||
-            data.Length != RevisionHeader + payloadSize + certificateSize + 64)
-            throw new InvalidDataException("Revisión VPN de tamaño inválido.");
+        int signatureOffset = RevisionHeader + payloadSize + certificateSize;
+        SignedVpnZone.ValidateFrameSize(payloadSize, certificateSize, data.Length - signatureOffset);
         try
         {
-            var signed = new SignedVpnZone(data.Slice(RevisionHeader, payloadSize).ToArray(), data[^64..].ToArray(),
+            var signed = new SignedVpnZone(data.Slice(RevisionHeader, payloadSize).ToArray(), data[signatureOffset..].ToArray(),
                 data.Slice(RevisionHeader + payloadSize, certificateSize).ToArray());
             _workspace.ReceiveRevision(id, link.Identity, signed);
         }
@@ -402,6 +407,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
 
     private static byte[] EncodeRevision(Guid id, SignedVpnZone signed)
     {
+        SignedVpnZone.ValidateFrameSize(signed.Payload.Length, signed.OwnerCertificate.Length, signed.Signature.Length);
         byte[] frame = new byte[ZoneIdLength + RevisionHeader + signed.Payload.Length + signed.OwnerCertificate.Length + signed.Signature.Length];
         var data = frame.AsSpan(ZoneIdLength);
         data[0] = RevisionMessage;
@@ -416,7 +422,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
 
     private static async Task WriteFrameAsync(Stream stream, byte[] header, byte[] frame, CancellationToken token)
     {
-        BinaryPrimitives.WriteUInt16LittleEndian(header, (ushort)frame.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(header, checked((ushort)frame.Length));
         await stream.WriteAsync(header, token).ConfigureAwait(false);
         await stream.WriteAsync(frame, token).ConfigureAwait(false);
         await stream.FlushAsync(token).ConfigureAwait(false);

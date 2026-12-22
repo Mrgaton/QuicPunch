@@ -24,7 +24,7 @@ internal static class ReleaseSmokeTest
             if (OperatingSystem.IsLinux() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
             {
                 var resources = typeof(NativeAssetBundle).Assembly.GetManifestResourceNames();
-                foreach (string media in new[] { "libnettt_media.so", "libavcodec.so.62", "libavutil.so.60", "libswscale.so.9", "quicnet-screencast" })
+                foreach (string media in new[] { "libnettt_media.so", "libavcodec.so.62", "libavutil.so.60", "libswscale.so.9", "libnuma.so.1", "quicnet-screencast", "ffmpeg" })
                     if (!resources.Contains("QuicNet.Native." + media))
                         throw new InvalidDataException("Falta un componente multimedia en el BIN: " + media);
             }
@@ -93,6 +93,9 @@ internal static class ReleaseSmokeTest
                 if (typeof(NativeAssetBundle).Assembly.GetManifestResourceNames()
                     .Any(name => name.Equals("QuicNet.Native.ffmpeg.exe", StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("FFmpeg debe instalarse por separado, no incluirse en el EXE AOT.");
+                if (OperatingSystem.IsLinux() && (QuicNet.Video.LinuxFfmpegPackage.Bundled is not { } bundled ||
+                    await QuicNet.Video.FfmpegInstallation.ProbeAsync(bundled, CancellationToken.None) == null))
+                    throw new InvalidOperationException("El FFmpeg incluido en el BIN no se puede ejecutar.");
                 var installation = await QuicNet.Video.FfmpegInstallation.GetStatusAsync(true, CancellationToken.None);
                 Console.WriteLine(installation.installed ? "Verified external FFmpeg detection." : "Verified optional FFmpeg: installation guidance available.");
             }
@@ -108,12 +111,13 @@ internal static class ReleaseSmokeTest
             try
             {
                 using var http = new HttpClient();
+                http.DefaultRequestHeaders.Add(WebUiServer.AccessHeader, server.AccessKey);
                 using (var startup = JsonDocument.Parse(await http.GetStringAsync(server.Url + "api/app/preferences", cts.Token)))
                 {
                     if (startup.RootElement.GetProperty("settings").GetProperty("elevatedStartup").GetBoolean())
                         throw new InvalidDataException("El inicio con permisos adicionales debe ser opcional.");
                 }
-                foreach (string route in new[] { "", "api/status", "api/capabilities", "api/updates", "api/profile", "api/voice/state", "api/voice/devices", "api/speedtest/status", "updates-help.html", "api/onboarding", "onboarding.html?privacy=embedded", "privacy.html" })
+                foreach (string route in new[] { "", "api/status", "api/capabilities", "api/updates", "api/profile", "api/voice/state", "api/voice/devices", "api/speedtest/status", "api/onboarding", "onboarding.html?privacy=embedded", "privacy.html" })
                 {
                     string body = await http.GetStringAsync(server.Url + route, cts.Token);
                     if (route.StartsWith("api/")) { if (body.Length == 0) throw new InvalidDataException(route + " returned no JSON: " + string.Join(" | ", WebUiServer.EventLogs)); using var document = JsonDocument.Parse(body); }
@@ -136,6 +140,16 @@ internal static class ReleaseSmokeTest
                     if (ffmpeg.GetProperty("platform").GetString() != (OperatingSystem.IsLinux() ? "linux" : "windows") ||
                         (!ffmpeg.GetProperty("installed").GetBoolean() && ffmpeg.GetProperty("options").GetArrayLength() == 0))
                         throw new InvalidDataException("AOT media API must expose external FFmpeg detection or installation guidance.");
+                    if (OperatingSystem.IsLinux() && !ffmpeg.GetProperty("installed").GetBoolean())
+                        throw new InvalidDataException("La distribución de Linux debe compartir pantalla sin instalar FFmpeg.");
+                    if (OperatingSystem.IsLinux() && QuicNet.Video.FfmpegScreenEncoder.CaptureAvailable)
+                    {
+                        if (!media.RootElement.GetProperty("nativeCaptureAvailable").GetBoolean())
+                            throw new InvalidDataException("FFmpeg está disponible, pero ningún codificador funciona.");
+                        byte[] preview = await http.GetByteArrayAsync(server.Url + "api/voice/screen-share/preview?source=desktop", cts.Token);
+                        if (preview is not [0xFF, 0xD8, ..]) throw new InvalidDataException("La captura X11 no produjo una imagen.");
+                        Console.WriteLine($"Verified X11 screen capture with {ffmpeg.GetProperty("executable").GetString()}.");
+                    }
                 }
                 Console.WriteLine("Verified AOT FFmpeg installation API.");
                 string html = await http.GetStringAsync(server.Url, cts.Token);
@@ -179,6 +193,7 @@ internal static class ReleaseSmokeTest
                 if (!avatarWorker.Contains("speed: animated ? 6 : 5", StringComparison.Ordinal)) throw new InvalidDataException("AVIF must retain the configured encoding speeds (6 for animations, 5 for stills).");
                 Console.WriteLine("Verified AOT profile API and offline AVIF encoder assets.");
                 using var socket = new System.Net.WebSockets.ClientWebSocket();
+                socket.Options.SetRequestHeader(WebUiServer.AccessHeader, server.AccessKey);
                 await socket.ConnectAsync(new Uri(server.Url.Replace("http://", "ws://") + "ws?csrf=" + csrf), cts.Token);
                 ReadOnlyMemory<byte> liveRequest = """{"type":"live_request","id":1,"refresh":true}"""u8.ToArray();
                 await socket.SendAsync(liveRequest, System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
@@ -218,7 +233,9 @@ internal static class ReleaseSmokeTest
         string[] expected = OperatingSystem.IsWindows() ? ["msquic.dll", "qp_transport.dll"] : ["libmsquic.so", "libqp_transport.so"];
         var files = metadata.GetProperty("files").EnumerateArray()
             .ToDictionary(file => file.GetProperty("name").GetString()!, file => file.GetProperty("sha256").GetString());
-        if (metadata.GetProperty("rid").GetString() != rid || !expected.ToHashSet().SetEquals(files.Keys))
+        if (metadata.GetProperty("abi").GetInt32() != 2 ||
+            metadata.GetProperty("tlsGroups").GetString() != "X25519MLKEM768" ||
+            metadata.GetProperty("rid").GetString() != rid || !expected.ToHashSet().SetEquals(files.Keys))
             throw new InvalidDataException("Native QUIC provenance does not describe the expected libraries for " + rid);
 
         foreach (var (name, sha256) in files)
@@ -233,14 +250,8 @@ internal static class ReleaseSmokeTest
     internal static async Task VerifyQuicConfigurationAsync()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=release-quic-test", key,
-            System.Security.Cryptography.HashAlgorithmName.SHA256);
-        using var original = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        using var certificate = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
-            original.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx), null,
-            System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.Exportable);
-        byte[] pin = Sha3Crypto.Hash256(certificate.GetPublicKey());
+        using var certificate = PqIdentity.Ephemeral();
+        byte[] pin = certificate.Pin;
         using var reservation = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         ushort port = (ushort)((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
         reservation.Dispose();

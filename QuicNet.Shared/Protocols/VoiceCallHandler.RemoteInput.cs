@@ -434,7 +434,7 @@ internal sealed partial class VoiceCallHandler
         bool Permitted() { lock (_remoteInputGate) return ClipboardSessionCurrent(session); }
         bool written = false;
         try { written = await clipboard.WriteAsync(text, Permitted).ConfigureAwait(false); }
-        catch (Exception) { }
+        catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Remote clipboard not written", ex); }
         lock (_remoteInputGate)
         {
             session.ClipboardWriteInProgress = false;

@@ -240,6 +240,11 @@ namespace QuicPunch.Multiplexer
                 return;
 
             try { _sessionLifetime.Cancel(); } catch (AggregateException ex) { QuicPunchLog.Info($"[SESSION] Cancellation observer failed: {ex.Message}"); }
+            // The final read may finish before the mux observes connection
+            // shutdown. An explicit peer SessionClose still takes precedence.
+            if (Recoverable && Volatile.Read(ref _remoteClosing) == 0 &&
+                !_multiplexer.IdleCloseRequested && _multiplexer.PhysicalConnection.IsTransportClosed)
+                TransportLost = true;
             _multiplexer.FinishRecovery(this);
 
             _datagramChannel.Dispose();

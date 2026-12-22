@@ -168,7 +168,7 @@ namespace QuicNet.Protocols
             OnPeerConnected?.Invoke(peer);
 
             try { await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage1("chat_sync_req"), ct).ConfigureAwait(false); }
-            catch { }
+            catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Chat history request not sent", ex); }
 
             _ = SynchronizeAvatarAsync(session, ct);
             byte[] header = new byte[4];

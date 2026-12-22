@@ -140,8 +140,9 @@ public sealed class NatPmpPortMapper : IPortMapper
         {
             throw;
         }
-        catch
+        catch (Exception swallowed)
         {
+            QuicPunchLog.Recovered("NAT-PMP port mapping removal failed", swallowed);
             return false;
         }
     }
@@ -168,7 +169,7 @@ public sealed class NatPmpPortMapper : IPortMapper
                 return new IPAddress(ipBytes);
             }
         }
-        catch { }
+        catch (Exception swallowed) { QuicPunchLog.Recovered("NAT-PMP external address request failed", swallowed); }
 
         return null;
     }
@@ -199,7 +200,7 @@ public sealed class NatPmpPortMapper : IPortMapper
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-        catch (SocketException) { }
+        catch (SocketException swallowed) { QuicPunchLog.Recovered("NAT-PMP gateway did not answer", swallowed); }
 
         return null;
     }
@@ -215,8 +216,9 @@ public sealed class NatPmpPortMapper : IPortMapper
                 .Select(g => g.Address)
                 .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(ip));
         }
-        catch
+        catch (Exception swallowed)
         {
+            QuicPunchLog.Recovered("NAT-PMP default gateway not found", swallowed);
             return null;
         }
     }

@@ -32,17 +32,21 @@ namespace QuicPunch.Discovery
         /// <summary>The local Tor peer identity info, if available.</summary>
         PeerInfo? LocalTorPeer { get; }
 
-        /// <summary>20-byte pool identification key used for scoped discovery, or empty/null.</summary>
+        /// <summary>48-byte v2 pool identification key used for scoped discovery, or empty/null.</summary>
         byte[] PoolId { get; }
 
-        /// <summary>SHA-256 certificate hash of the local WAN node identity.</summary>
+        /// <summary>SHA3-256 root pin of the local WAN node identity.</summary>
         byte[]? LocalWanCertHash { get; }
 
-        /// <summary>SHA-256 certificate hash of the local Tor node identity, if available.</summary>
+        /// <summary>SHA3-256 root pin of the local Tor node identity, if available.</summary>
         byte[]? LocalTorCertHash { get; }
 
         /// <summary>Public key bytes of the local WAN certificate.</summary>
         byte[]? WanCertPublicKey { get; }
+        bool AcceptDevice(bool tor, byte[] pin, byte[] device) => PqIdentity.Validate(device,tor ? 2 : 1,pin,out _);
+        byte[]? WanMailCertificate => null;
+        void ObserveMailCredential(string author, byte[] pin, byte[] device, byte[] recipient, long revision) { }
+        byte[] SignDiscovery(bool tor, byte[] payload) => throw new NotSupportedException("A v2 signing provider is required.");
 
         /// <summary>Public key bytes of the local Tor certificate, if available.</summary>
         byte[]? TorCertPublicKey { get; }

@@ -77,6 +77,7 @@ internal sealed partial class ChatApiModule
             1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (stream.Length != saved.Size || !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false)), saved.Sha256, StringComparison.OrdinalIgnoreCase))
             return null;
+        ReceivedFileSafety.MarkFromInternet(saved.FinalPath);
         _transferStore.Save(saved with { Completed = true, Received = saved.Size });
         _completedDownloads[(peerId, fileId)] = saved.FinalPath;
         return saved.FinalPath;

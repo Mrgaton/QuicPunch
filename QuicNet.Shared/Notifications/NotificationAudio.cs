@@ -4,6 +4,16 @@ public static class NotificationAudio
 {
     public const int OutgoingCallToneDurationMs = 700;
 
+    // A soft mallet with short, detuned partials and a fading resonant tail.
+    private static double Note(double t, double hz, double duration)
+    {
+        if (t <= 0 || t >= duration) return 0;
+        double phase = Math.Tau * hz * t;
+        double envelope = Math.Min(1, t / .018) * Math.Min(1, (duration - t) / .07) * Math.Exp(-1.6 * t);
+        return envelope * (Math.Sin(phase) + .28 * Math.Sin(phase * 2.003) * Math.Exp(-4 * t)
+            + .12 * Math.Sin(phase * 3.97) * Math.Exp(-9 * t) + .15 * Math.Sin(phase * 1.005));
+    }
+
     public static byte[] OutgoingCallTone()
     {
         const int rate = 22050, samples = rate * OutgoingCallToneDurationMs / 1000;
@@ -15,11 +25,8 @@ public static class NotificationAudio
         for (int i = 0; i < samples; i++)
         {
             double time = (double)i / rate;
-            bool second = time >= 0.35;
-            double phase = (time - (second ? 0.35 : 0.03)) / (second ? 0.30 : 0.25);
-            double envelope = phase is > 0 and < 1 ? Math.Pow(Math.Sin(Math.PI * phase), 2) : 0;
-            double pitch = second ? 392 : 329.63;
-            writer.Write((short)(3400 * envelope * Math.Sin(2 * Math.PI * pitch * time)));
+            var sound = Note(time, 293.66, .55) + .72 * Note(time - .13, 440, .55) + .34 * Note(time - .26, 554.37, .42);
+            writer.Write((short)(3900 * sound));
         }
         return stream.ToArray();
     }
@@ -34,11 +41,10 @@ public static class NotificationAudio
         for (int i = 0; i < samples; i++)
         {
             double time = (double)i / rate;
-            double pulse = time < 0.46 ? time : time >= 0.68 && time < 1.14 ? time - 0.68 : -1;
-            double envelope = pulse < 0 ? 0 : Math.Min(1, pulse / 0.015) * Math.Min(1, (0.46 - pulse) / 0.04);
-            double tremolo = 0.8 + 0.2 * Math.Cos(2 * Math.PI * 12 * time);
-            double chord = 0.6 * Math.Sin(2 * Math.PI * 440 * time) + 0.4 * Math.Sin(2 * Math.PI * 660 * time);
-            writer.Write((short)(chord * envelope * tremolo * 18000 * Math.Clamp(volume, 0, 100) / 100));
+            double t = time < .68 ? time : time - .68;
+            var chime = Note(t, 523.25, .48) + .7 * Note(t - .105, 659.25, .37)
+                + .6 * Note(t - .21, time < .68 ? 783.99 : 880, .27);
+            writer.Write((short)(Math.Tanh(chime * .88) * 19100 * Math.Clamp(volume, 0, 100) / 100));
         }
         return stream.ToArray();
     }

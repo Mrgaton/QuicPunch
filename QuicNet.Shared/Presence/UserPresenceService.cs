@@ -76,7 +76,7 @@ internal sealed class UserPresenceService : IDisposable
                             await mux.SendUserPresenceAsync(current.isAfk, current.acceptsNotifications, deadline.Token).ConfigureAwait(false);
                             _sent[mux] = (current.isAfk, current.acceptsNotifications, Stopwatch.GetTimestamp());
                         }
-                        catch (Exception) when (!_stop.IsCancellationRequested) { /* Retry on the next poll/reconnection. */ }
+                        catch (Exception ex) when (!_stop.IsCancellationRequested) { /* Retry on the next poll/reconnection. */ global::QuicPunch.QuicPunchLog.Recovered("Presence not sent", ex); }
                     }
                 }
                 catch (Exception error) when (!_stop.IsCancellationRequested) { WebUi.WebUiServer.LogEvent("[PRESENCE] " + error.Message); }

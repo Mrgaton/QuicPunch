@@ -58,7 +58,7 @@ internal sealed class CoreErrorReporter
                     Path.Combine(dataDirectory, "core-logs.json"));
                 if (publication == null) return;
 
-                var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+                var http = new HttpClient(global::QuicPunch.SecureNetwork.CreateHandler())
                 {
                     Timeout = TimeSpan.FromSeconds(30)
                 };
@@ -163,12 +163,7 @@ internal sealed class CoreErrorReporter
 
     internal async Task<HttpStatusCode> SendFeedbackAsync(string message, UpdateStatus? update, CancellationToken token, IWebProxy? proxy = null)
     {
-        using var torClient = proxy == null ? null : new HttpClient(new HttpClientHandler
-        {
-            Proxy = proxy,
-            AllowAutoRedirect = false,
-            UseCookies = false
-        }) { Timeout = _http.Timeout };
+        using var torClient = proxy == null ? null : new HttpClient(global::QuicPunch.SecureNetwork.CreateRelayHandler(proxy)) { Timeout = _http.Timeout };
         var client = torClient ?? _http;
         string body = PrepareBody($"{BuildMetadata(update)}\n\n{message}");
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));

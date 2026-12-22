@@ -15,6 +15,7 @@
     <NoWarn>$(NoWarn);CA1416</NoWarn>
     <RootNamespace>QuicNet</RootNamespace>
     <ApplicationIcon>Assets/quicnet.ico</ApplicationIcon>
+    <ApplicationManifest Condition="'$(OutputType)' == 'WinExe'">app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>

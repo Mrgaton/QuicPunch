@@ -17,7 +17,7 @@ internal sealed class VpnZoneTunnel : IDisposable
     private readonly Func<uint, bool>? _allowForwarded;
     private readonly string[] _bypass;
     private readonly CancellationTokenSource _stop = new();
-    private readonly Task _reader;
+    private Task? _reader;
     private readonly uint _directedBroadcast;
     private readonly bool _discovery;
     private VpnZoneSnapshot _settings;
@@ -25,10 +25,10 @@ internal sealed class VpnZoneTunnel : IDisposable
 
     public Guid Id => _settings.Zone.Id;
     public VpnZoneSnapshot Settings => Volatile.Read(ref _settings);
-    public bool IsActive => !_stop.IsCancellationRequested && _session.IsHealthy && !_reader.IsCompleted;
+    public bool IsActive => !_stop.IsCancellationRequested && _session.IsHealthy && Volatile.Read(ref _reader) is { IsCompleted: false };
     public VpnPolicy Policy => Volatile.Read(ref _policy);
 
-    public VpnZoneTunnel(VpnZoneSnapshot settings, string local, IVpnAdapter adapter, Action<VpnZoneTunnel, byte[], int> send,
+    public VpnZoneTunnel(VpnZoneSnapshot settings, string local, IVpnAdapter adapter,
         string[]? bypass = null, Func<uint, bool>? allowForwarded = null)
     {
         _settings = settings;
@@ -65,7 +65,6 @@ internal sealed class VpnZoneTunnel : IDisposable
                 _routes!.Install(routes);
             }
             _session = adapter.StartSession();
-            _reader = Task.Run(() => Capture(send));
         }
         catch
         {
@@ -75,6 +74,12 @@ internal sealed class VpnZoneTunnel : IDisposable
             _stop.Dispose();
             throw;
         }
+    }
+
+    public void StartCapture(Action<VpnZoneTunnel, byte[], int> send)
+    {
+        if (_reader != null) throw new InvalidOperationException("La captura de esta zona ya está iniciada.");
+        Volatile.Write(ref _reader, Task.Run(() => Capture(send)));
     }
 
     public bool CanApply(VpnZoneSnapshot next, string local, string[] bypass)
@@ -165,7 +170,7 @@ internal sealed class VpnZoneTunnel : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
-        try { _reader.GetAwaiter().GetResult(); }
+        try { _reader?.GetAwaiter().GetResult(); }
         finally { _session.Dispose(); _forwarding?.Dispose(); _routes?.Dispose(); _adapter.Dispose(); _stop.Dispose(); }
     }
 }

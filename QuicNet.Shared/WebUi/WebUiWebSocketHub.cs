@@ -286,7 +286,6 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
     private CancellationTokenSource? _shutdownCts;
     private readonly object _shutdownLock = new();
 
-    public int ConnectedClientsCount => _clients.Count;
     public Func<object>? GetStatusSnapshot { get; set; }
     public Func<QuicNet.Updates.UpdateStatus?>? GetUpdateSnapshot { get; set; }
     public Func<string, JsonElement, Task<object>>? ExecuteCommand { get; set; }
@@ -339,7 +338,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
                     client.ScheduleLiveUpdate(statusVersion, status, compactStatus, updateVersion, update, WakeLiveUpdates, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
-            catch { }
+            catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Live update not broadcast", ex); }
         }
     }
 
@@ -538,19 +537,6 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
             await client.DisposeAsync().ConfigureAwait(false);
             CheckAutoShutdown();
         }
-    }
-
-    public Task BroadcastBinaryVideoAsync(Guid peerId, byte codecId, byte[] videoChunk)
-    {
-        if (_clients.IsEmpty || videoChunk == null || videoChunk.Length == 0) return Task.CompletedTask;
-        // Format: [Tag 0x02 (1B)][PeerId (16B)][CodecId (1B)][Video Data]
-        byte[] packet = new byte[18 + videoChunk.Length];
-        packet[0] = 0x02;
-        peerId.TryWriteBytes(packet.AsSpan(1, 16));
-        packet[17] = codecId;
-        Buffer.BlockCopy(videoChunk, 0, packet, 18, videoChunk.Length);
-        var tasks = _clients.Values.Select(client => client.SendBinaryAsync(packet, _cts.Token));
-        return Task.WhenAll(tasks);
     }
 
     public void BroadcastBinaryScreenAudio(Guid peerId, byte[] audioData)

@@ -70,12 +70,14 @@ internal sealed class SpeedTestApiModule
         {
             _hub.DiscardMetrics("speedtest_progress", peer.Id.ToString());
             _hub.Broadcast("speedtest_completed", ResultView(peer, summary, _speedTestHandler.FindPlan(peer.Id)));
-            WebUiServer.LogEvent($"[SPEEDTEST] {summary.Mode} completed with {peer.Name}: Up {summary.UploadMbps}, Down {summary.DownloadMbps} Mbps");
         };
         _speedTestHandler.OnError += (peer, err) =>
         {
             _hub.DiscardMetrics("speedtest_progress", peer.Id.ToString());
-            _hub.Broadcast("speedtest_error", new global::QuicNet.Serialization.SpeedTestApiModuleMessage4(peer.Id.ToString(), err, _speedTestHandler.FindPlan(peer.Id) is { } failed ? PlanView(failed) : null));
+            // A rejected connection can arrive after an older test with the same peer.
+            var failed = _speedTestHandler.FindPlan(peer.Id);
+            if (failed?.Error != err) failed = null;
+            _hub.Broadcast("speedtest_error", new global::QuicNet.Serialization.SpeedTestApiModuleMessage4(peer.Id.ToString(), err, failed == null ? null : PlanView(failed)));
         };
     }
 
@@ -121,6 +123,7 @@ internal sealed class SpeedTestApiModule
                 }
                 if (!SpeedTestHandler.ActiveSessions.ContainsKey(peerId))
                 {
+                    QuicPunchLog.Info("[ERROR] [SPEEDTEST] No se pudo establecer la sesión de prueba.");
                     await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.SpeedTestApiModuleMessage5(false, "No se pudo establecer la sesión de prueba."), 409).ConfigureAwait(false);
                     return true;
                 }

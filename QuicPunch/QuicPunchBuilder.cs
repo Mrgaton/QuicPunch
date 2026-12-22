@@ -53,24 +53,21 @@ namespace QuicPunch
                 throw new ArgumentException("Pool identifier cannot be null or empty.", nameof(poolNameOrHash));
 
             if (poolNameOrHash.Length == 40 && IsHexString(poolNameOrHash))
-            {
-                _poolId = Convert.FromHexString(poolNameOrHash);
-            }
-            else
-            {
-                var bytes = Encoding.UTF8.GetBytes(poolNameOrHash);
-                _poolId = SHA1.HashData(bytes);
-            }
-
+                throw new ArgumentException("A legacy SHA-1 group needs its original name.", nameof(poolNameOrHash));
+            _poolId = DiscoveryGroup.FromName(Encoding.UTF8.GetBytes(poolNameOrHash));
             return this;
         }
 
         public QuicPunchBuilder UsePool(byte[] poolId)
         {
-            if (poolId == null || poolId.Length == 0)
-                throw new ArgumentException("Pool ID cannot be null or empty.", nameof(poolId));
+            ArgumentNullException.ThrowIfNull(poolId);
+            _poolId = DiscoveryGroup.Parse(poolId);
+            return this;
+        }
 
-            _poolId = poolId.Length == 20 ? poolId : SHA1.HashData(poolId);
+        public QuicPunchBuilder UsePoolIdV2(ReadOnlySpan<byte> identifier)
+        {
+            _poolId = DiscoveryGroup.Require(identifier);
             return this;
         }
 

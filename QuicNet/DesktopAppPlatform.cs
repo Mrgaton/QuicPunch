@@ -46,6 +46,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
             _icon = new(directory, route => _ = OpenWindowAsync(route, lifetime.Token), () => lifetime.Cancel());
     }
     internal void SetWindowOpener(Action<string?> open) => _windowOpener.TrySetResult(open);
+    internal void Open(string? route) => _ = OpenWindowAsync(route, CancellationToken.None);
 
     private async Task OpenWindowAsync(string? route, CancellationToken ct)
     {
@@ -130,14 +131,16 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
         Directory.CreateDirectory(_sounds);
         string audio = Path.Combine(_sounds, $"v2-{notice.Category}-{notice.Tone}-{notice.Volume}.wav");
         if (!File.Exists(audio)) await File.WriteAllBytesAsync(audio, NotificationAudio.Wave(notice.Tone, notice.Volume, notice.Category), ct);
-        if (OperatingSystem.IsWindows()) PlaySound(audio, 0, 0x00020001);
-        else if (OperatingSystem.IsLinux() && !await RunAsync("paplay", [audio], ct)) await RunAsync("aplay", ["-q", audio], ct);
+        if (OperatingSystem.IsWindows() && !PlaySound(audio, 0, 0x00020003))
+            throw new IOException("Windows no pudo reproducir el aviso.");
+        if (OperatingSystem.IsLinux() && !await RunAsync("paplay", [audio], ct) && !await RunAsync("aplay", ["-q", audio], ct))
+            throw new IOException("No se pudo reproducir el aviso.");
     }
     public async Task PlayRingtoneAsync(int volume, CancellationToken ct)
     {
-        await PlayCallSoundAsync($"ring-v1-{volume}.wav", () => NotificationAudio.Ringtone(volume), 1300, ct);
+        await PlayCallSoundAsync($"ring-v2-{volume}.wav", () => NotificationAudio.Ringtone(volume), 1300, ct);
     }
-    public Task PlayOutgoingCallToneAsync(CancellationToken ct) => PlayCallSoundAsync("outgoing-v1.wav",
+    public Task PlayOutgoingCallToneAsync(CancellationToken ct) => PlayCallSoundAsync("outgoing-v2.wav",
         NotificationAudio.OutgoingCallTone, NotificationAudio.OutgoingCallToneDurationMs, ct);
 
     private async Task PlayCallSoundAsync(string filename, Func<byte[]> wave, int durationMs, CancellationToken ct)

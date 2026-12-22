@@ -10,10 +10,14 @@ namespace QuicNet.Video;
 
 internal sealed record NativePlaybackOptions(int bufferMs = 80, int maxQueueFrames = 16, string decoder = "auto")
 {
+    // Network pacing stays capped at 500 ms. The film delay is a local compressed queue.
     internal const int MaxBufferMs = 500;
-    internal void Validate() { if (bufferMs is < 0 or > MaxBufferMs || maxQueueFrames is < 2 or > 96 || decoder is not ("auto" or "hardware" or "software")) throw new ArgumentException("Opciones de recepción inválidas."); }
+    internal int QueueLimit => bufferMs > MaxBufferMs ? Math.Max(maxQueueFrames, 32 + bufferMs * 120 / 1000) : maxQueueFrames;
+    internal void Validate() { if ((bufferMs is < 0 or > MaxBufferMs && bufferMs != 5000) || maxQueueFrames is < 2 or > 96 || decoder is not ("auto" or "hardware" or "software")) throw new ArgumentException("Opciones de recepción inválidas."); }
 }
-internal sealed record NativeVideoLayout(string peerId, double x, double y, double width, double height, bool visible, double scale = 1, double clipX = 0, double clipY = 0, double clipWidth = -1, double clipHeight = -1, double zoom = 1, bool fullScreen = false, bool keepDecoding = false)
+// Local presentation geometry only. Overlays never travel to a peer.
+internal readonly record struct NativeVideoOverlay(double x, double y, double width, double height, bool cursor, bool outside);
+internal sealed record NativeVideoLayout(string peerId, double x, double y, double width, double height, bool visible, double scale = 1, double clipX = 0, double clipY = 0, double clipWidth = -1, double clipHeight = -1, double zoom = 1, bool fullScreen = false, bool keepDecoding = false, NativeVideoOverlay[]? overlays = null, bool camera = false)
 {
     internal NativeVideoViewport Viewport()
     {
@@ -36,7 +40,7 @@ internal sealed record NativeVideoCapabilities(bool available, string engine, ui
 internal sealed record VideoReceiverView(int width, int height, bool fullScreen);
 internal sealed record NativeVideoState(string peerId, string mode, int width, int height, long decoded, long presented,
     long dropped, double decodeMs, string? error, byte codecId = 0, double fps = 0, long bitrate = 0,
-    ScreenReceiveStatistics? timing = null, long generation = 0, VideoReceiverView? view = null);
+    ScreenReceiveStatistics? timing = null, long generation = 0, VideoReceiverView? view = null, bool bufferLimited = false, double? playoutDelayMs = null);
 internal sealed record NativeVideoFixture(int codecId, string codec, int width, int height, string? description, string[] packets);
 
 internal interface INativeVideoHost
@@ -126,6 +130,9 @@ internal static unsafe class NativeMedia
 internal sealed class NativeVideoRuntime : IDisposable
 {
     internal static NativeVideoRuntime Instance { get; } = new();
+    // All packet producers are serialized by _streamGate. Decoders release memory independently.
+    private const int CompressedBudget = 64 * 1024 * 1024;
+    private int _queuedBytes;
     private readonly ConcurrentDictionary<string, Receiver> _receivers = new();
     private readonly SemaphoreSlim _probeGate = new(1);
     private readonly object _capabilityGate = new();
@@ -141,9 +148,17 @@ internal sealed class NativeVideoRuntime : IDisposable
         value.Validate();
         var previous = Interlocked.Exchange(ref _playback, value);
         if (previous != value)
-            foreach (var receiver in _receivers.Values) receiver.Wake();
+            foreach (var receiver in _receivers.Values) receiver.DefaultChanged(previous, value);
         return previous.bufferMs != value.bufferMs;
     }
+    internal bool ConfigureStream(string peer, NativePlaybackOptions? options)
+    {
+        options?.Validate();
+        if (!_receivers.TryGetValue(peer, out var receiver)) return false;
+        receiver.ConfigureStream(options);
+        return true;
+    }
+
     internal void Detach() { Dispose(); _host = null; }
     internal async Task DetachAsync()
     {
@@ -253,6 +268,10 @@ internal sealed class NativeVideoRuntime : IDisposable
             layout.width < 0 || layout.height < 0 || layout.width > 1e12 || layout.height > 1e12 ||
             Math.Abs(layout.x) > 1e12 || Math.Abs(layout.y) > 1e12 || layout.scale is < .25 or > 8 || layout.zoom < 1)
             throw new ArgumentException("Geometría inválida.");
+        if (layout.overlays is { } overlays && (overlays.Length > 8 || overlays.Any(o =>
+            !double.IsFinite(o.x + o.y + o.width + o.height) || Math.Abs(o.x) > 32768 || Math.Abs(o.y) > 32768 ||
+            o.width is <= 0 or > 32768 || o.height is <= 0 or > 32768)))
+            throw new ArgumentException("Superposición de vídeo inválida.");
         if (layout.visible)
         {
             double clipWidth = layout.clipWidth < 0 ? layout.width : layout.clipWidth;
@@ -408,13 +427,64 @@ internal sealed class NativeVideoRuntime : IDisposable
         private long _bitrate;
         private volatile bool _visible, _decoding;
         private volatile VideoReceiverView? _view;
-        internal NativeVideoState State {get;private set;}
+        private volatile bool _bufferLimited, _camera;
+        private long _queuedGeneration = -1;
+        private double? _playoutDelayMs;
+        private NativeVideoState _state = null!;
+        internal NativeVideoState State
+        {
+            get => _state with { bufferLimited = _bufferLimited, playoutDelayMs = _playoutDelayMs };
+            private set => _state = value.bufferLimited ? value with { bufferLimited = false } : value;
+        }
+
+        private void ClearQueue()
+        {
+            _packets.Clear();
+            Interlocked.Add(ref _owner._queuedBytes, -_bytes);
+            _bytes = 0;
+        }
         internal Receiver(NativeVideoRuntime owner,string peer,nint surface)
         {
             _owner=owner;_peer=peer;_surface=surface;State=new(peer,"pending",0,0,0,0,0,0,null);
             _worker=new Thread(Run){IsBackground=true,Name="NetTT decode "+peer};_worker.Start();
         }
-        internal void Wake() { lock(_gate) { if(!_stopped)_ready.Set(); } }
+        private NativePlaybackOptions? _override;
+        private static readonly NativePlaybackOptions Live = new();
+        private NativePlaybackOptions Playback
+        {
+            get
+            {
+                var value = Volatile.Read(ref _override) ?? _owner.Playback;
+                return _camera && value.bufferMs == 5000 ? Live : value;
+            }
+        }
+        internal void ConfigureStream(NativePlaybackOptions? value)
+        {
+            lock (_gate)
+            {
+                _bufferLimited = false;
+                var before = Playback;
+                Volatile.Write(ref _override, value);
+                Wake(before, Playback);
+            }
+        }
+        internal void DefaultChanged(NativePlaybackOptions before, NativePlaybackOptions after)
+        {
+            lock (_gate) if (_override == null) Wake(before, after);
+        }
+        private void Wake(NativePlaybackOptions before, NativePlaybackOptions after)
+        {
+            lock (_gate)
+            {
+                if (_stopped) return;
+                if (before.bufferMs != after.bufferMs && Math.Max(before.bufferMs, after.bufferMs) > NativePlaybackOptions.MaxBufferMs && _peer != "local")
+                {
+                    ClearQueue();
+                    _needsKey = _resetDecoder = true;
+                }
+                _ready.Set();
+            }
+        }
         internal void SetLayout(NativeVideoLayout layout)
         {
             bool visible = layout.visible;
@@ -424,6 +494,13 @@ internal sealed class NativeVideoRuntime : IDisposable
             lock (_gate)
             {
                 if (_stopped) return;
+                if (_camera != layout.camera)
+                {
+                    _camera = layout.camera;
+                    ClearQueue();
+                    _needsKey = _resetDecoder = true;
+                    _ready.Set();
+                }
                 if (_visible != visible)
                 {
                     _visible = visible;
@@ -434,8 +511,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                 resume = decoding;
                 if (!decoding)
                 {
-                    _packets.Clear();
-                    _bytes = 0;
+                    ClearQueue();
                     _needsKey = _resetDecoder = true;
                 }
                 _ready.Set();
@@ -448,12 +524,23 @@ internal sealed class NativeVideoRuntime : IDisposable
         {
             lock (_gate)
             {
-                int count = Math.Min(pending.Packets.Count, _owner.Playback.maxQueueFrames - 1);
+                int count = Math.Min(pending.Packets.Count, Playback.maxQueueFrames - 1);
                 long now = Stopwatch.GetTimestamp();
                 _lastIngress = now;
                 for (int i = 0; i < count; i++)
                 {
                     var packet = pending.Packets[i];
+                    if (i == 0 && Playback.bufferMs == 5000)
+                    {
+                        try { _queuedGeneration = Parse(packet).Generation; }
+                        catch (Exception) { _needsKey = true; return; }
+                    }
+                    if (_stopped || Volatile.Read(ref _owner._queuedBytes) + packet.Length > CompressedBudget)
+                    {
+                        count = i;
+                        break;
+                    }
+                    Interlocked.Add(ref _owner._queuedBytes, packet.Length);
                     _packets.Enqueue((pending.Codec, packet, now));
                     _bytes += packet.Length;
                 }
@@ -488,14 +575,46 @@ internal sealed class NativeVideoRuntime : IDisposable
                 }
                 bool key=bytes.Length>0&&(bytes[0]&1)!=0;
                 if(bytes.Length>2*1024*1024){Interlocked.Increment(ref _dropped);return;}
-                if(_packets.Count>=_owner.Playback.maxQueueFrames||_bytes+bytes.Length>16*1024*1024)
+                var playback = Playback;
+                if (key && playback.bufferMs == 5000 && _peer != "local")
+                {
+                    // A source switch must interrupt even a frame already waiting
+                    // for its presentation time. Do not drain five seconds of old video.
+                    long generation;
+                    try { generation = Parse(bytes).Generation; }
+                    catch (Exception ex) when (ex is InvalidDataException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+                    {
+                        Interlocked.Increment(ref _dropped);
+                        RequestKeyFrame();
+                        return;
+                    }
+                    if (generation < _queuedGeneration) return;
+                    if (generation > _queuedGeneration)
+                    {
+                        ClearQueue();
+                        _resetDecoder = true;
+                        _queuedGeneration = generation;
+                    }
+                }
+                if (_packets.Count >= playback.QueueLimit || _bytes + bytes.Length > 16 * 1024 * 1024 ||
+                    Volatile.Read(ref _owner._queuedBytes) + bytes.Length > CompressedBudget)
                 {
                     Interlocked.Add(ref _dropped, _packets.Count);
                     _overflow += _packets.Count;
-                    _packets.Clear();_bytes=0;_needsKey=true;
+                    ClearQueue();
+                    _needsKey = true;
+                    if (playback.bufferMs == 5000 && _peer != "local")
+                    {
+                        // Do not repeatedly refill a delay the available memory cannot hold.
+                        Volatile.Write(ref _override, new NativePlaybackOptions(350, 64));
+                        _bufferLimited = _resetDecoder = true;
+                        _ready.Set();
+                    }
+                    if (Volatile.Read(ref _owner._queuedBytes) + bytes.Length > CompressedBudget) return;
                 }
                 if(_needsKey&&!key){Interlocked.Increment(ref _dropped);Interlocked.Increment(ref _awaitingKey);RequestKeyFrame();return;}
                 if(key)_needsKey=false;
+                Interlocked.Add(ref _owner._queuedBytes, bytes.Length);
                 _packets.Enqueue((codec,bytes,now));_bytes+=bytes.Length;_ready.Set();
             }
         }
@@ -516,6 +635,8 @@ internal sealed class NativeVideoRuntime : IDisposable
             nint decoder=0;long generation=-1,lastReport=0;string signature="";bool hardware=false,hardwareFailed=false,awaitKey=true;long lastPacket=0;string decoderPreference="";long clockAnchor=0,ptsAnchor=0,clockGeneration=-1;
             bool pendingPresentation = false;
             int bufferMs = -1;
+            long lastDecodeProgress = 0;
+            int packetsWithoutProgress = 0;
             byte codec = 0;
             long decoded = 0, presented = 0, renderDrops = 0, decodedAtReport = 0, presentedAtReport = 0;
             NativeMedia.Statistics previous = default;
@@ -523,7 +644,7 @@ internal sealed class NativeVideoRuntime : IDisposable
             {
                 while(true)
                 {
-                    var playback=_owner.Playback;
+                    var playback=Playback;
                     if (bufferMs != playback.bufferMs)
                     {
                         bufferMs = playback.bufferMs;
@@ -539,7 +660,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                     double fps;
                     long bitrate;
                     bool reset;
-                    lock(_gate){if(_stopped)break;if(_packets.Count>0){item=_packets.Dequeue();_bytes-=item.Data.Length;}
+                    lock(_gate){if(_stopped)break;if(_packets.Count>0){item=_packets.Dequeue();_bytes-=item.Data.Length;Interlocked.Add(ref _owner._queuedBytes,-item.Data.Length);}
                         reset = _resetDecoder;
                         _resetDecoder = false;
                         bool idle = Stopwatch.GetElapsedTime(_lastIngress).TotalSeconds >= 2;
@@ -551,6 +672,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                         awaitKey = true;
                         pendingPresentation = false;
                         clockAnchor = 0;
+                        _playoutDelayMs = null;
                     }
                     if(item.Data==null)
                     {
@@ -582,8 +704,8 @@ internal sealed class NativeVideoRuntime : IDisposable
                             }
                             while(_decoding && (remaining=due-Stopwatch.GetElapsedTime(clockAnchor).TotalMilliseconds)>0)
                             {
-                                lock(_gate){if(_stopped)return;}
-                                if (_owner.Playback.bufferMs != bufferMs) break;
+                                lock(_gate){if(_stopped)return;if(_resetDecoder)break;}
+                                if (Playback.bufferMs != bufferMs) break;
                                 bool androidDrain = OperatingSystem.IsAndroid() && Stopwatch.GetElapsedTime(lastPacket).TotalMilliseconds < 100;
                                 bool drain = decoder != 0 && (pendingPresentation || androidDrain);
                                 if (drain) DrainReadyFrames(androidDrain, fps, bitrate);
@@ -591,7 +713,8 @@ internal sealed class NativeVideoRuntime : IDisposable
                             }
                         }
                         else if(Stopwatch.GetElapsedTime(item.Time).TotalMilliseconds>100){Expired();continue;}
-                        if (!_decoding) continue;
+                        lock (_gate) if (_resetDecoder || _stopped || !_decoding || Playback.bufferMs != bufferMs) continue;
+                        _playoutDelayMs = bufferMs == 5000 ? Stopwatch.GetElapsedTime(item.Time).TotalMilliseconds : null;
                         string next=p.Codec+":"+p.Width+":"+p.Height+":"+p.Generation+":"+Convert.ToBase64String(p.Extra??[]);
                         if(next!=signature||decoder==0)
                         {
@@ -605,8 +728,10 @@ internal sealed class NativeVideoRuntime : IDisposable
                             bool lowLatency = hardware && component != null && _owner._host?.SupportsLowLatency(component, item.Codec) == true;
                             if (lowLatency) decoder = NativeMedia.qpv_open(item.Codec, 2, p.Width, p.Height, p.Extra, p.Extra?.Length ?? 0, _surface, component);
                             if (decoder == 0) decoder=NativeMedia.qpv_open(item.Codec,hardware?1:0,p.Width,p.Height,p.Extra,p.Extra?.Length??0,_surface,component);
-                            if(decoder==0 && hardware && playback.decoder=="auto"){hardware=false;decoder=NativeMedia.qpv_open(item.Codec,0,p.Width,p.Height,p.Extra,p.Extra?.Length??0,_surface,null);}
+                            if(decoder==0 && hardware && playback.decoder=="auto"){hardwareFailed=true;hardware=false;decoder=NativeMedia.qpv_open(item.Codec,0,p.Width,p.Height,p.Extra,p.Extra?.Length??0,_surface,null);}
                             if(decoder==0)throw new InvalidOperationException(NativeMedia.Error);
+                            lastDecodeProgress = Stopwatch.GetTimestamp();
+                            packetsWithoutProgress = 0;
                             generation=p.Generation;signature=next;awaitKey=false;
                         }
                         if(awaitKey&&!p.Key){WaitForKey();continue;}if(p.Key)awaitKey=false;
@@ -650,9 +775,9 @@ internal sealed class NativeVideoRuntime : IDisposable
                 RequestKeyFrame();
             }
 
-            void DecoderFailed()
+            void DecoderFailed(string? reason = null)
             {
-                State = State with { error = NativeMedia.Error, generation = generation, view = _view };
+                State = State with { error = reason ?? NativeMedia.Error, generation = generation, view = _view };
                 if (hardware) hardwareFailed = true;
                 NativeMedia.qpv_close(decoder);
                 decoder = 0;
@@ -668,6 +793,17 @@ internal sealed class NativeVideoRuntime : IDisposable
                 NativeMedia.qpv_stats(decoder, out var stats);
                 long now = Stopwatch.GetTimestamp();
                 pendingPresentation = NativeMedia.PresentationState(decoder, out long presentUs);
+                if (stats.Decoded > previous.Decoded)
+                {
+                    lastDecodeProgress = now;
+                    packetsWithoutProgress = 0;
+                }
+                else if (decodeCall && hardware && decoderPreference == "auto" &&
+                    ++packetsWithoutProgress >= 24 && Stopwatch.GetElapsedTime(lastDecodeProgress, now).TotalSeconds > 2)
+                {
+                    DecoderFailed("La aceleración de vídeo dejó de responder. Recuperando la imagen…");
+                    return;
+                }
                 if (decodeCall) _decodeTiming.Add(stats.DecodeUs);
                 if (presentUs >= 0 && stats.Presented > previous.Presented) _presentationTiming.Add(presentUs);
                 decoded += Math.Max(0, stats.Decoded - previous.Decoded);
@@ -693,7 +829,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                 _owner.StateChanged?.Invoke(State);
             }
         }
-        public void Dispose(){lock(_gate){if(_stopped)return;_stopped=true;_packets.Clear();_bytes=0;}_ready.Set();_worker.Join();_ready.Dispose();}
+        public void Dispose(){lock(_gate){if(_stopped)return;_stopped=true;ClearQueue();}_ready.Set();_worker.Join();_ready.Dispose();}
     }
 }
 

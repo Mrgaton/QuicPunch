@@ -97,6 +97,37 @@ namespace QuicPunch
             }
         }
 
+        private const long RepeatWindowMilliseconds = 30_000;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long At, int Skipped)> Recoveries = new();
+
+        /// <summary>
+        /// Records a failure that the caller survives, so that a connection that never completes still explains itself.
+        /// Logged as information: expected network failures must not reach automatic error reporting.
+        /// Repeats of the same failure are counted for 30 seconds, whatever their target; <paramref name="detail"/> names the first one.
+        /// </summary>
+        public static void Recovered(string context, Exception ex, object? detail = null)
+        {
+            if (!EnableLogging) return;
+            var cause = ex.GetBaseException();
+            string kind = cause is System.Net.Sockets.SocketException socket ? $"SocketException/{socket.SocketErrorCode}" : cause.GetType().Name;
+            string key = $"{context}|{kind}"; // Not per target: a port sweep would log hundreds of lines.
+            long now = Environment.TickCount64;
+            int skipped = 0;
+            if (Recoveries.TryGetValue(key, out var last))
+            {
+                if (now - last.At < RepeatWindowMilliseconds)
+                {
+                    Recoveries[key] = (last.At, last.Skipped + 1);
+                    return;
+                }
+                skipped = last.Skipped;
+            }
+            if (Recoveries.Count >= 512) Recoveries.Clear();
+            Recoveries[key] = (now, 0);
+            Info($"[RECOVERED] {context}{(detail == null ? "" : $" ({detail})")}: {kind}: {cause.Message}" +
+                (skipped == 0 ? "" : $" (+{skipped} repeats)"));
+        }
+
         public static void Flush()
         {
             _fileLogger?.Flush();

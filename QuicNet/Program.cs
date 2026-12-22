@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
-using System.Web;
 using Microsoft.Win32;
 using QuicPunch.Helpers;
 using QuicNet.Protocols;
@@ -20,6 +19,11 @@ internal static class Program
     [STAThread]
     private static async Task Main(string[] args)
     {
+        if (args.FirstOrDefault() == WindowsUninstall.Command)
+        {
+            Environment.ExitCode = args.Length == 1 ? await WindowsUninstall.RunAsync() : 2;
+            return;
+        }
         if (args.FirstOrDefault() == ElevatedStartup.Configure)
         {
             Environment.ExitCode = ElevatedStartup.ConfigureSystem(args);
@@ -33,6 +37,8 @@ internal static class Program
                 !OperatingSystem.IsWindows() || !WebUi.Modules.LanApiModule.IsRunningAsAdmin()) return;
             args = ["--startup"];
         }
+        var profile = AppProfile.Resolve(QuicPunch.QuicPunch.AppDataPath);
+        QuicPunch.QuicPunch.AppDataPath = profile.Directory;
         if (args is ["--startup"] && OperatingSystem.IsLinux() && !managed && !DesktopIntegration.IsDevelopmentBuild)
         {
             var saved = new AppPreferencesStore(Path.Combine(QuicPunch.QuicPunch.AppDataPath, AppPreferencesStore.FileName)).Snapshot();
@@ -100,6 +106,11 @@ internal static class Program
 
         if (args.FirstOrDefault() == "--apply-update") { Environment.ExitCode = await WindowsAutoUpdate.ApplyAsync(args); return; }
         if (args.FirstOrDefault() == "--release-smoke-test") { await ReleaseSmokeTest.RunAsync(); return; }
+        if (args.FirstOrDefault() == "--version" && args.Contains("--update-anchor"))
+        {
+            Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(QuicNet.Updates.UpdateManifest.ReleaseAnchor)));
+            return;
+        }
         if (args.FirstOrDefault() == "--version" && args.Contains("--channel")) { Console.WriteLine(QuicNet.Updates.ReleaseIdentity.Channel); return; }
         if (args.FirstOrDefault() == "--version") { Console.WriteLine($"{QuicNet.Updates.ReleaseIdentity.Version} ({QuicNet.Updates.ReleaseIdentity.Build}) AOT={!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported}"); return; }
         string? updateHealth = args.Length >= 2 && args[0] == "--update-health" ? args[1] : null;
@@ -116,15 +127,9 @@ internal static class Program
         bool startup = args.FirstOrDefault() == "--startup";
         if (startup) args = [];
 
-        if (args.Length > 0 && args[0].Contains("://"))
-            args = args[0].Split("/").Skip(2).Select(e => HttpUtility.UrlDecode(e)).ToArray();
-
-        if (args.Length > 0)
-        {
-            using var ps = new PeerStore(Path.Combine(QuicPunch.QuicPunch.AppDataPath, "peers.db"));
-            ps.AddOrUpdate(args[0]);
-            return;
-        }
+        // Any web page can open a qp:// link. It only fills in the invitation dialog;
+        // nothing is saved or trusted until the user acts there.
+        string? invitation = args.Length > 0 && !args[0].StartsWith('-') ? args[0] : null;
 
         Directory.CreateDirectory(QuicPunch.QuicPunch.AppDataPath);
         FileStream instance;
@@ -132,16 +137,12 @@ internal static class Program
         try { instance = new FileStream(Path.Combine(QuicPunch.QuicPunch.AppDataPath, "desktop.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (IOException)
         {
-            if (!startup && File.Exists(instanceUrl))
-            {
-                string target = File.ReadAllText(instanceUrl).Trim();
-                if (Uri.TryCreate(target, UriKind.Absolute, out var local) && local.Scheme == "http" && local.Host == "127.0.0.1")
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-            }
+            if (!startup) await RunningInstance.OpenAsync(instanceUrl, invitation);
             return;
         }
         using var instanceLock = instance;
 
+        if (!temporary) profile.ImportUser();
         var preferencesStore = AppPreferencesStore.OpenForApp(QuicPunch.QuicPunch.AppDataPath);
         if (temporary)
             preferencesStore.Update(p => p.RouterPortMappingMode = QuicPunch.Discovery.PortMapping.RouterPortMappingMode.Disabled);
@@ -152,12 +153,13 @@ internal static class Program
         if (!temporary) TryRegisterProtocolHandler();
 
         using var cts = new CancellationTokenSource();
+        using var uninstallSignal = temporary ? null : WindowsUninstall.Register(cts);
         ConsoleCancelEventHandler cancelSession = (_, e) => { e.Cancel = true; cts.Cancel(); };
         if (temporary) Console.CancelKeyPress += cancelSession;
         using var terminationRegistration = (temporary || managed) && OperatingSystem.IsLinux()
             ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; cts.Cancel(); })
             : null;
-        var qcc = new QuicPunch.QuicPunch(cts.Token, updateIpReputationOnlyWithWan: true)
+        var qcc = new QuicPunch.QuicPunch(cts.Token, updateIpReputationOnlyWithWan: true, requireIdentityConsent: !temporary)
         {
             SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled
@@ -185,7 +187,7 @@ internal static class Program
             qcc.Discovery.TorNostrDiscoveryEnabled = selected.TorNostrDiscoveryEnabled;
             return qcc.StartAsync(cts.Token);
         }
-        if (preferences.OnboardingCompleted) await StartNodeAsync(preferences);
+        if (preferences.OnboardingCompleted && !qcc.IdentityPending) await StartNodeAsync(preferences);
 
         var lanHandler = temporary ? null : new VirtualLanHandler();
         using var vpnStore = lanHandler == null ? null : ConfigureVpn(lanHandler, qcc, preferences);
@@ -193,6 +195,7 @@ internal static class Program
             : new VpnController(qcc, lanHandler, vpnStore, cts.Token, () => qcc.IsStarted);
 
         var chatHandler = new ChatHandler();
+        if (!temporary && OperatingSystem.IsWindows()) QuicNet.Video.WindowsAudioDefaults.Recover();
         using var voiceCallHandler = new VoiceCallHandler(qcc);
         using var speedTestHandler = new SpeedTestHandler();
 
@@ -206,7 +209,8 @@ internal static class Program
         var watchWeb = watch?.Web;
 
         var webUi = new WebUiServer(qcc, chatHandler, lanHandler, voiceCallHandler, speedTestHandler, preferencesStore, cts, watchWeb,
-            startAfterOnboarding: StartNodeAsync, temporary: temporary);
+            startAfterOnboarding: StartNodeAsync, temporary: temporary, previousProfile: temporary ? null : profile.PreviousDirectory,
+            previousVersion: temporary ? null : WindowsAutoUpdate.PreviousVersionPath);
         var zoneWorkspace = vpnController == null ? null : new VpnZoneWorkspace(qcc, () => vpnController.Configuration, vpnController.Compile,
             QuicPunch.Vpn.Routing.VpnRouteManager.ReadSystemPrefixes);
         await using var zoneProtocol = zoneWorkspace == null ? null : new VpnZoneProtocol(qcc, zoneWorkspace, cts.Token);
@@ -216,7 +220,8 @@ internal static class Program
             zoneWorkspace.EditPrimary = vpnController.EditPrimaryZone;
             webUi.SetVpnZones(zoneWorkspace);
         }
-        using var updater = temporary ? null : new QuicNet.Updates.AutoUpdateService(qcc.NodeAppDataPath, OperatingSystem.IsLinux() ? "linux-x64" : "win-x64",
+        if (!temporary) profile.SeparateUpdates();
+        using var updater = temporary ? null : new QuicNet.Updates.AutoUpdateService(profile.Directory, OperatingSystem.IsLinux() ? "linux-x64" : "win-x64",
             WindowsAutoUpdate.InstallAsync, getIdleTime: DesktopUpdateIdle.GetIdleTime,
             canStartAutomaticInstallation: System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? _ => false : null,
             manualInstallationMessage: "Esta compilación de desarrollo no se actualiza automáticamente. Descarga y abre la versión de escritorio desde https://cdn.gato.ovh/QuicNet/.",
@@ -224,6 +229,7 @@ internal static class Program
             userInstaller: WindowsAutoUpdate.CanInstallForUser ? WindowsAutoUpdate.InstallForUserAsync : null);
         webUi.Updates = updater;
         webUi.Start();
+        string initialRoute = WebUiServer.InvitationRoute(invitation);
         using var appPlatform = temporary ? null : new DesktopAppPlatform(qcc.NodeAppDataPath, cts);
         webUi.AppPlatform = appPlatform;
         try
@@ -232,7 +238,12 @@ internal static class Program
                 DesktopAppPlatform.SynchronizeStartup(preferences.StartWithSystem, preferences.ElevatedStartup);
         }
         catch (Exception ex) { WebUiServer.LogEvent("No se pudo aplicar el inicio automático: " + ex.Message); }
-        File.WriteAllText(instanceUrl, webUi.Url);
+        webUi.OpenRequested = route =>
+        {
+            if (appPlatform != null) appPlatform.Open(route == "/" ? null : route);
+            else DesktopWindowManager.OpenBrowser(webUi.CreateLaunchUrl(route));
+        };
+        RunningInstance.Publish(instanceUrl, webUi.Url, webUi.AccessKey);
         updater?.Start(cts.Token);
         if (updateHealth != null && updater != null) webUi.ArmUpdateStartup(() =>
         {
@@ -241,20 +252,22 @@ internal static class Program
         });
         if (browserMode)
         {
-            appPlatform?.SetWindowOpener(route => DesktopWindowManager.OpenBrowser(
-                route == null ? webUi.Url : new Uri(new Uri(webUi.Url), route).AbsoluteUri));
-            if (!startup || !preferences.RunInBackground) DesktopWindowManager.OpenBrowser(webUi.Url);
+            appPlatform?.SetWindowOpener(route => DesktopWindowManager.OpenBrowser(webUi.CreateLaunchUrl(route)));
+            if (!startup || !preferences.RunInBackground) DesktopWindowManager.OpenBrowser(webUi.CreateLaunchUrl(initialRoute));
         }
         else
-            DesktopWindowManager.ShowWindow(webUi.Url, qcc.NodeAppDataPath, cts, watchWeb,
+        {
+            DesktopWindowManager.ShowWindow(webUi.CreateLaunchUrl, qcc.NodeAppDataPath, cts, watchWeb,
                 () => !temporary && preferencesStore.Snapshot().RunInBackground, startup && preferences.RunInBackground,
                 appPlatform == null ? null : appPlatform.SetWindowOpener,
                 setFfmpegPicker: picker => webUi.FfmpegExecutablePicker = picker, temporary: temporary);
+            if (invitation != null) appPlatform?.Open(initialRoute);
+        }
 
-        if (preferences.OnboardingCompleted) _ = webUi.RestoreTorAsync();
+        if (preferences.OnboardingCompleted && !qcc.IdentityPending) _ = webUi.RestoreTorAsync();
 
 #if DEBUG
-        if (preferences.OnboardingCompleted)
+        if (preferences.OnboardingCompleted && !qcc.IdentityPending)
         {
             string myToken = qcc.GetToken();
             Console.WriteLine($"Your public endpoints: {string.Join(", ", qcc.CurrentPeer?.Addresses ?? [])}\n");
@@ -352,7 +365,7 @@ internal static class Program
     private static VpnConfigurationStore ConfigureVpn(VirtualLanHandler lanHandler, QuicPunch.QuicPunch qcc, AppPreferences preferences)
     {
         if (preferences.LanAutoAssign || !lanHandler.ConfigureManualAddress(preferences.LanIp, preferences.LanSubnetMask))
-            lanHandler.ConfigureAutoAssignment(qcc.CertManager.CertPublicHash, qcc.PoolId);
+            lanHandler.ConfigureAutoAssignment(qcc.CertManager.LocalAddressSeed, qcc.PoolId);
         lanHandler.SetMtu(preferences.LanMtu);
         return new VpnConfigurationStore(Path.Combine(qcc.NodeAppDataPath, "vpn.json"), new VpnConfiguration {
             Enabled = preferences.LanEnabled, AutoAssign = preferences.LanAutoAssign,
@@ -416,7 +429,7 @@ internal static class Program
                     Process.Start(new ProcessStartInfo("xdg-mime", "default quicpunch.desktop x-scheme-handler/qp") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit(1000);
                 }
             }
-            catch { }
+            catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Contact links not registered", ex); }
         }
     }
 }

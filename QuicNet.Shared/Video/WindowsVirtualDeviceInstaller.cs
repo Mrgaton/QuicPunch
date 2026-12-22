@@ -13,7 +13,7 @@ internal static class WindowsVirtualDeviceInstaller
     private const string CableUrl = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
     // Pin the entire vendor package, including every driver and DLL the elevated setup can load.
     private const string CableHash = "BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90";
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
+    private static readonly HttpClient Http = new(global::QuicPunch.SecureNetwork.CreateHandler())
     {
         MaxResponseContentBufferSize = 2 * 1024 * 1024,
         Timeout = TimeSpan.FromMinutes(1)
@@ -108,10 +108,21 @@ internal static class WindowsVirtualDeviceInstaller
         {
             var start = PrepareCable(package, directory.FullName);
             token.ThrowIfCancellationRequested();
+            using var defaults = WindowsAudioDefaults.Begin(install: true);
+            if (defaults == null) return new(false, "No se pudo guardar tu configuración de sonido. Revisa Sonido en Windows antes de instalar.");
             using var setup = Process.Start(start);
             if (setup == null) return new(false, "No se pudo abrir el instalador de VB-CABLE.");
             // Keep the extracted drivers available until the independent wizard closes.
             await setup.WaitForExitAsync().ConfigureAwait(false);
+            // The wizard may return before the audio service has enumerated both endpoints.
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                if (WindowsVirtualDevices.Support().microphoneError == null) break;
+            }
+            if (setup.ExitCode is 0 or 3010) defaults.CheckAfterRestart();
+            defaults.Dispose();
+            if (!defaults.Restored) return new(false, "Revisa el micrófono y los altavoces en Sonido de Windows. No se pudo restaurar la selección anterior.");
             if (WindowsVirtualDevices.Support().microphoneInstall == "vbcable")
                 return new(false, "No se detecta VB-CABLE. Si completaste la instalación, reinicia Windows.");
             return new(true, "VB-CABLE instalado. Reinicia Windows para finalizar.");

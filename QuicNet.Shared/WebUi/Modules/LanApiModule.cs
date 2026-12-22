@@ -224,7 +224,7 @@ exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
                         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
                         UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
                 }
-                catch { }
+                catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Elevation script not made executable", ex); }
 
                 var psi = new ProcessStartInfo
                 {

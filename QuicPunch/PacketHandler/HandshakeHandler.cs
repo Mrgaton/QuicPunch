@@ -1,4 +1,5 @@
 using QuicPunch.Helpers;
+using QuicPunch.Security;
 using System;
 using System.Collections.Generic;
 using System.IO.Hashing;
@@ -42,6 +43,14 @@ namespace QuicPunch.PacketHandler
             if (timestamp < now - TimeSpan.FromSeconds(25).Ticks || timestamp > now + TimeSpan.FromSeconds(5).Ticks)
                 return;
 
+            int kemSize = r.ReadUInt16();
+            if (guid == Guid.Empty || connectionType != Guid.Empty || !Enum.IsDefined(handShakeType)) return;
+            if (transport == TransportType.Wan && handShakeType == HandShakeType.Request
+                ? kemSize is not (1088 or 1136) : kemSize != 0) return;
+            byte[] encapsulation = r.ReadBytes(kemSize);
+            if (encapsulation.Length != kemSize) return;
+            var remoteOffer=RouteOffer.Read(r,remotePort);
+            if ((remoteOffer!=null) != (transport==TransportType.Wan && handShakeType is HandShakeType.Request or HandShakeType.Accept)) return;
             var remoteCandidates = new List<CandidateEndpoint>();
             int remainingBytes = (int)(r.BaseStream.Length - r.BaseStream.Position);
             if (remainingBytes > CertManager.SignatureLength)
@@ -79,7 +88,11 @@ namespace QuicPunch.PacketHandler
                 return;
             }
 
-            if (!handshakePeer.VerifySignature(buffer.AsSpan(0, (int)r.BaseStream.Position - signatureHandshake.Length), signatureHandshake))
+            if (handshakePeer.DeviceScope != (transport == TransportType.Tor ? 2 : 1) ||
+                handshakePeer.DeviceCertificate is not { } signedDevice ||
+                !qc.GetCertManager(transport).Device.Accepts(handshakePeer.CertHash,signedDevice) ||
+                (kemSize == 1136 && !qc.CertManager.Device.CheckReunion(handshakePeer.CertHash,signedDevice,guid,encapsulation)) ||
+                !handshakePeer.VerifySignature(buffer.AsSpan(0, (int)r.BaseStream.Position - signatureHandshake.Length), signatureHandshake))
             {
                 QuicPunchLog.Info("Received invalid signature from " + remoteEndPoint);
                 return;
@@ -93,11 +106,14 @@ namespace QuicPunch.PacketHandler
                 return;
             }
 
+            if (transport == TransportType.Tor && (torChannel == null || !ReferenceEquals(handshakePeer.TorChannel, torChannel)))
+                return;
             handshakePeer.MarkSeen();
 
             switch (handShakeType)
             {
                 case HandShakeType.Request:
+                    if (qc.IsConnectionPaused(peerId)) return;
                     lock (qc.HandshakeCoordinationLock)
                     {
                         var session = qc.GetOrAddIncomingHandshakeSession(guid, peerId, connectionType, transport);
@@ -180,12 +196,26 @@ namespace QuicPunch.PacketHandler
                             UdpClient? nudp = null;
                             CancellationTokenSource? decisionLinkedCts = null;
                             bool sessionHandedOff = false;
+                            Multiplexer.QuicPeerMultiplexer? predecessor=null;
                             try
                             {
                                 var token = handshakeCts.Token;
                                 token.ThrowIfCancellationRequested();
 
-                                if (connectionType == Guid.Empty && qc.TryGetPeerMultiplexer(peerId, out var existingMux) &&
+                                if (remoteOffer!=null && remoteOffer.Parent!=Guid.Empty)
+                                {
+                                    predecessor=qc.ReserveOverlap(peerId,remoteOffer.Parent,remoteOffer.Revision,false);
+                                    if (predecessor==null)
+                                    {
+                                        session.MarkRejected();
+                                        var decline=qc.GenerateHandshakePayload(HandShakeType.Decline,0,connectionType,guid,null,transport);
+                                        session.ResponsePayloadTcs.TrySetResult(decline);
+                                        await qc.SendResponseAsync(decline,remoteEndPoint,transport,torChannel).ConfigureAwait(false);
+                                        return;
+                                    }
+                                    handshakeCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(20000,qc.PeerTransport.SessionRecoveryWindow.TotalMilliseconds)));
+                                }
+                                if (predecessor==null && connectionType == Guid.Empty && qc.TryGetPeerMultiplexer(peerId, out var existingMux) &&
                                     existingMux != null && !existingMux.IsDisposed)
                                 {
                                     // The remote app may have restarted while our old QUIC
@@ -193,7 +223,7 @@ namespace QuicPunch.PacketHandler
                                     // justifies declining its replacement request.
                                     // Idle tunnels have no application state to preserve;
                                     // do not spend a full heartbeat window blocking restart.
-                                    TimeSpan? probeTimeout = existingMux.HasApplicationSessions ? null : TimeSpan.FromSeconds(1);
+                                    TimeSpan? probeTimeout = transport == TransportType.Tor || existingMux.HasApplicationSessions ? null : TimeSpan.FromSeconds(1);
                                     if (await existingMux.ProbeLivenessAsync(token, probeTimeout).ConfigureAwait(false))
                                     {
                                         QuicPunchLog.Info($"[Handshake] Existing tunnel with {peerId} answered its liveness probe; preserving active sessions.");
@@ -265,8 +295,11 @@ namespace QuicPunch.PacketHandler
 
                                 token.ThrowIfCancellationRequested();
 
+                                RouteOffer? offer = decidedResponse==HandShakeType.Accept && remoteOffer!=null
+                                    ? qc.OfferRoute(decidedPort,localCandidates,remoteOffer.Parent,remoteOffer.Revision,remoteOffer.Reverse) : null;
+                                var agreement = offer==null ? null : qc.AgreeRoute(guid,offer,remoteOffer!,handshakePeer);
                                 byte[] payload = qc.GenerateHandshakePayload(decidedResponse, decidedPort, connectionType, guid, localCandidates, transport,
-                                    qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint));
+                                    qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint),offer:offer);
                                 if (decidedResponse == HandShakeType.Accept)
                                 {
                                     session.MarkCompleted();
@@ -313,13 +346,14 @@ namespace QuicPunch.PacketHandler
 
                                     if (transport == TransportType.Wan && nudp != null)
                                     {
-                                        var connection = await QuicPunchConnection.InitQuicConnectionCore(qc, qc.GetCurrentPeer(transport), nudp, targetPeer, remoteCandidates, remotePort, guid, qc.GetCertManager(transport).PeerCertificate!, token).ConfigureAwait(false);
+                                        using var probeKey = new ProbeKey(qc.CertManager.Device.Decapsulate(encapsulation[..1088]));
+                                        var connection = await QuicPunchConnection.InitQuicConnectionCore(qc, qc.GetCurrentPeer(transport), nudp, targetPeer, remoteCandidates, remotePort, guid, qc.GetCertManager(transport).Device, token, probeKey.Bytes,agreement).ConfigureAwait(false);
 
                                         token.ThrowIfCancellationRequested();
 
                                         if (connection.Connection != null && connection.Stream != null)
                                         {
-                                            bool isServer = QuicPunchConnection.AmIServer(qc.GetCurrentPeer(transport), targetPeer);
+                                            bool isServer = agreement!.Server;
                                             var mux = new Multiplexer.QuicPeerMultiplexer(
                                                 connection.Connection,
                                                 targetPeer,
@@ -338,17 +372,24 @@ namespace QuicPunch.PacketHandler
                                                 recoveryHandlerFinished: qc.RecoveryHandlerFinished,
                                                 protocolAccessCheck: (p, id) => qc.CanAccessApplicationProtocol(p, id, TransportType.Wan));
 
-                                            await mux.StartAsync(token).ConfigureAwait(false);
-                                            qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
-
-                                            sessionHandedOff = true;
-                                            handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                                            if (predecessor!=null)
+                                            {
+                                                await qc.PromoteAsync(predecessor,mux,connection.Stream,token).ConfigureAwait(false);
+                                                predecessor=null;
+                                            }
+                                            else
+                                            {
+                                                await mux.StartAsync(token).ConfigureAwait(false);
+                                                qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
+                                                sessionHandedOff = true;
+                                                handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                                            }
                                         }
                                     }
                                     else if (transport == TransportType.Tor && (torChannel != null || handshakePeer.TorChannel != null))
                                     {
                                         var activeChannel = torChannel ?? handshakePeer.TorChannel!;
-                                        var dummyConn = activeChannel.CreateQuicConnection();
+                                        var dummyConn = await activeChannel.OpenSecureAsync(qc,targetPeer,guid,token).ConfigureAwait(false);
                                         try
                                         {
                                             // The handshake initiator is not necessarily the logical QUIC client.
@@ -373,8 +414,7 @@ namespace QuicPunch.PacketHandler
                                                 recoveryHandlerFinished: qc.RecoveryHandlerFinished,
                                                 protocolAccessCheck: (p, id) => qc.CanAccessApplicationProtocol(p, id, TransportType.Tor));
 
-                                            await mux.StartAsync(token).ConfigureAwait(false);
-                                            qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
+                                            await qc.StartTorMultiplexerAsync(targetPeer, mux, token).ConfigureAwait(false);
 
                                             sessionHandedOff = true;
                                             handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -413,6 +453,7 @@ namespace QuicPunch.PacketHandler
                             }
                             finally
                             {
+                                if (predecessor!=null) qc.ReleaseOverlap(predecessor);
                                 qc.UnregisterIncomingWorker(guid);
                                 if (transportReserved) qc.ReleasePeerTransport(peerId, transportGeneration);
                                 if (!sessionHandedOff)
@@ -428,7 +469,7 @@ namespace QuicPunch.PacketHandler
 
                 case HandShakeType.Accept:
                     if ((transport == TransportType.Tor || remotePort > 0) && qc._manager.CompleteRemote(guid, peerId, handshakePeer.CertHash, connectionType,
-                        transport, remoteEndPoint, new HandshakeDecision(true, remotePort, null, remoteCandidates)))
+                        transport, remoteEndPoint, new HandshakeDecision(true, remotePort, null, remoteCandidates) { Offer=remoteOffer }))
                     {
                         QuicPunchLog.Info($"Received handshake ACCEPT from {remoteEndPoint} (Candidates: {remoteCandidates.Count})");
                     }
@@ -460,7 +501,7 @@ namespace QuicPunch.PacketHandler
                         await qc.SendResponseAsync(cachedPayload, remoteEndPoint, transport, torChannel).ConfigureAwait(false);
                     }
                 }
-                catch { }
+                catch (Exception swallowed) { QuicPunchLog.Recovered("Cached handshake response not resent", swallowed); }
             });
         }
     }

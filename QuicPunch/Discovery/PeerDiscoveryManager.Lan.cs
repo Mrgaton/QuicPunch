@@ -139,7 +139,8 @@ public sealed partial class PeerDiscoveryManager
         bytes.Clear();
         bytes[0] = 0xff;
         bytes[1] = 0x12;
-        uint group = System.IO.Hashing.XxHash32.HashToUInt32(poolId) | 0x8000_0000;
+        uint group = BinaryPrimitives.ReadUInt32BigEndian(Helpers.Sha3Crypto.Hash384(
+            [.. "QuicNet/lan/v2"u8, .. poolId])) | 0x8000_0000;
         BinaryPrimitives.WriteUInt32BigEndian(bytes[12..], group);
         return new IPAddress(bytes);
     }
@@ -207,7 +208,7 @@ public sealed partial class PeerDiscoveryManager
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
-        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted) { }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted) { QuicPunchLog.Recovered("LAN discovery receive stopped", ex); }
         catch (Exception ex) { QuicPunchLog.Info($"[LAN DISCOVERY] Receive stopped: {ex.Message}"); }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
@@ -245,7 +246,7 @@ public sealed partial class PeerDiscoveryManager
                         var group = v6 ? new IPAddress(sockets.GroupV6.GetAddressBytes(), path.Index) : LanGroupV4;
                         await sender.SendAsync(payload, new IPEndPoint(group, sockets.Port)).ConfigureAwait(false);
                     }
-                    catch (SocketException) { /* The same IPv4 link may still support broadcast. */ }
+                    catch (SocketException swallowed) { /* The same IPv4 link may still support broadcast. */ QuicPunchLog.Recovered("LAN multicast not sent", swallowed); }
                 }
 
                 if (IPAddress.IsLoopback(path.Address))
@@ -253,7 +254,7 @@ public sealed partial class PeerDiscoveryManager
                 else if (!v6)
                     await sender.SendAsync(payload, new IPEndPoint(path.Broadcast ?? IPAddress.Broadcast, sockets.Port)).ConfigureAwait(false);
             }
-            catch (SocketException) { /* The address may have changed since this snapshot. */ }
+            catch (SocketException swallowed) { /* The address may have changed since this snapshot. */ QuicPunchLog.Recovered("LAN broadcast not sent", swallowed); }
         }
     }
 
@@ -285,7 +286,7 @@ public sealed partial class PeerDiscoveryManager
                         paths.Add(new LanInterface(indexV6, new IPAddress(address.GetAddressBytes(), indexV6), unicast.PrefixLength, true));
                 }
             }
-            catch (NetworkInformationException) { /* The interface went away while enumerating it. */ }
+            catch (NetworkInformationException swallowed) { /* The interface went away while enumerating it. */ QuicPunchLog.Recovered("LAN interface skipped", swallowed); }
         }
 
         return paths.Distinct().OrderBy(path => path.Index).ThenBy(path => path.Address.ToString(), StringComparer.Ordinal).ToArray();

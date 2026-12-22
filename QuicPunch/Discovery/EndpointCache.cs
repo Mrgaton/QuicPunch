@@ -178,7 +178,7 @@ namespace QuicPunch
                 File.WriteAllBytes(tempPath, buffer);
                 File.Move(tempPath, cachePath, overwrite: true);
             }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Endpoint cache not saved", swallowed); }
         }
 
         private static bool HasMagic(byte[] data) =>

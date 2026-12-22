@@ -14,6 +14,8 @@ public sealed class AutoUpdateService : IDisposable
     private static readonly TimeSpan RequiredIdleTime = TimeSpan.FromMinutes(15);
     private readonly HttpClient _http;
     private readonly string _directory, _settings, _channelSettings, _publicKey;
+    private readonly byte[] _anchor;
+    internal sealed record TrustedKeys(string RsaPem, byte[] MlDsa65);
     private readonly Func<string, UpdateArtifact, bool, Task<bool>> _installer;
     private readonly Func<string, UpdateArtifact, bool, Task<bool>>? _userInstaller;
     private readonly Func<TimeSpan?>? _getIdleTime;
@@ -34,6 +36,7 @@ public sealed class AutoUpdateService : IDisposable
         lock (_stateGate)
         {
             var next = update(_status);
+            if (next.Stage != "error" && next.ErrorKind != null) next = next with { ErrorKind = null };
             if (next.Stage != "downloading" && next.DownloadPhase != null) next = next with { DownloadPhase = null };
             if (next == _status) return;
             _status = next with { Revision = _status.Revision + 1 };
@@ -41,6 +44,21 @@ public sealed class AutoUpdateService : IDisposable
         foreach (Action observer in StatusChanged?.GetInvocationList() ?? [])
             try { observer(); } catch { /* A UI observer cannot interrupt an update. */ }
     }
+    private void ReportUpdateError(Exception error)
+    {
+        string kind = error switch
+        {
+            InvalidDataException or CryptographicException or JsonException => "verification",
+            UnauthorizedAccessException => "permission",
+            HttpRequestException or OperationCanceledException => "network",
+            _ when Status.Stage == "downloading" => "download",
+            _ => "installation"
+        };
+        if (kind == "verification") _readyPath = null;
+        Set(s => s with { Stage = "error", ErrorKind = kind, Message = error is OperationCanceledException
+            ? "El servidor no respondió a tiempo." : error.Message });
+    }
+
     public string? ReadyPath => _readyPath;
     public void ResetInstallAttempt()
     {
@@ -50,6 +68,14 @@ public sealed class AutoUpdateService : IDisposable
 
     public AutoUpdateService(string directory, string platform,
         Func<string, UpdateArtifact, bool, Task<bool>> installer, HttpMessageHandler? handler = null, string? publicKey = null,
+        Func<TimeSpan?>? getIdleTime = null, Func<UpdateArtifact, bool>? canStartAutomaticInstallation = null,
+        string? executablePath = null, Func<string, UpdateArtifact, bool, Task<bool>>? userInstaller = null,
+        string? manualInstallationMessage = null)
+        : this(directory, platform, installer, handler, new TrustedKeys(publicKey ?? UpdateManifest.ReadPublicKey(), UpdateManifest.ReleaseAnchor),
+            getIdleTime, canStartAutomaticInstallation, executablePath, userInstaller, manualInstallationMessage) { }
+
+    internal AutoUpdateService(string directory, string platform,
+        Func<string, UpdateArtifact, bool, Task<bool>> installer, HttpMessageHandler? handler, TrustedKeys keys,
         Func<TimeSpan?>? getIdleTime = null, Func<UpdateArtifact, bool>? canStartAutomaticInstallation = null,
         string? executablePath = null, Func<string, UpdateArtifact, bool, Task<bool>>? userInstaller = null,
         string? manualInstallationMessage = null)
@@ -76,8 +102,9 @@ public sealed class AutoUpdateService : IDisposable
         _getIdleTime = getIdleTime;
         _canStartAutomaticInstallation = canStartAutomaticInstallation;
         _manualInstallationMessage = manualInstallationMessage;
-        _publicKey = publicKey ?? UpdateManifest.ReadPublicKey();
-        _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
+        _publicKey = keys.RsaPem;
+        _anchor = keys.MlDsa65;
+        _http = new HttpClient(handler ?? global::QuicPunch.SecureNetwork.CreateHandler()) { Timeout = TimeSpan.FromMinutes(10) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("QuicNet/" + ReleaseIdentity.Version);
     }
 
@@ -144,7 +171,7 @@ public sealed class AutoUpdateService : IDisposable
             using var input = await response.Content.ReadAsStreamAsync(token);
             byte[] bytes = await ReadLimitedAsync(input, UpdateManifest.MaximumManifestBytes, token);
             // Each feed retains its own signed channel identity, even for beta subscribers.
-            return (UpdateManifest.Parse(bytes, new Uri(feedUrl), Status.Platform, _publicKey, channel), null);
+            return (UpdateManifest.ParseWithAnchor(bytes, new Uri(feedUrl), Status.Platform, _publicKey, channel, _anchor), null);
         }
         catch (Exception ex) { return (null, ex); }
     }
@@ -229,7 +256,7 @@ public sealed class AutoUpdateService : IDisposable
         catch (Exception ex)
         {
             Diagnostics.CoreErrorReporter.Report("Búsqueda de actualizaciones", ex);
-            Set(s => s with { Stage = "error", Message = ex is OperationCanceledException ? "El CDN no respondió a tiempo. Se reintentará automáticamente." : ex.Message });
+            ReportUpdateError(ex);
         }
         finally { _gate.Release(); }
     }
@@ -243,7 +270,7 @@ public sealed class AutoUpdateService : IDisposable
         catch (Exception ex)
         {
             Diagnostics.CoreErrorReporter.Report("Actualización automática", ex);
-            Set(s => s with { Stage = "error", Message = ex.Message });
+            ReportUpdateError(ex);
         }
         finally { _gate.Release(); }
     }
@@ -254,7 +281,7 @@ public sealed class AutoUpdateService : IDisposable
         string failed = Path.Combine(_directory, "release-" + _available.Build + UpdateManifest.PlatformExtension(Status.Platform) + ".failed");
         if (File.Exists(failed))
         {
-            Set(s => s with { Stage = "error", Message = "La instalación anterior falló. Se conserva la versión actual; espera otra publicación o pulsa Instalar para reintentar." });
+            Set(s => s with { Stage = "error", ErrorKind = "installation", Message = "La instalación anterior falló. Se conserva la versión actual; espera otra publicación o pulsa Instalar para reintentar." });
             return;
         }
         if (_readyPath == null)
@@ -318,7 +345,7 @@ public sealed class AutoUpdateService : IDisposable
         catch (Exception ex)
         {
             Diagnostics.CoreErrorReporter.Report("Instalación de actualización", ex);
-            Set(s => s with { Stage = "error", Message = ex.Message });
+            ReportUpdateError(ex);
         }
         finally { _gate.Release(); }
     }
@@ -329,7 +356,7 @@ public sealed class AutoUpdateService : IDisposable
         string destination = Path.Combine(_directory, "release-" + artifact.Build + UpdateManifest.PlatformExtension(Status.Platform));
         string temporary = destination + ".partial";
         string wirePath = artifact.Compressed == null ? temporary : temporary + ".zst";
-        var wire = artifact.Compressed is { } compressed ? artifact with { Url = compressed.Url, Sha256 = compressed.Sha256, Size = compressed.Size, Compressed = null } : artifact;
+        var wire = artifact.Compressed is { } compressed ? artifact with { Url = compressed.Url, Sha256 = compressed.Sha256, Sha3_384 = compressed.Sha3_384, Size = compressed.Size, Compressed = null } : artifact;
         Set(s => s with { Stage = "downloading", Downloaded = 0, Total = wire.Size, Message = "Descargando actualización…" });
         try
         {
@@ -371,11 +398,13 @@ public sealed class AutoUpdateService : IDisposable
                 UpdateManifest.VerifyHash(hash.GetHashAndReset(), wire.Sha256);
                 await output.FlushAsync(token);
             }
+            await UpdateManifest.VerifyFileAsync(wirePath, wire, token);
             if (artifact.Compressed != null)
             {
                 Set(s => s with { DownloadPhase = "verifying", Message = "Descomprimiendo y verificando en este dispositivo…" });
                 await UpdateCompression.DecompressAsync(wirePath, temporary, artifact.Size,
                     hash => UpdateManifest.VerifyHash(hash, artifact.Sha256), token);
+                await UpdateManifest.VerifyFileAsync(temporary, artifact, token);
             }
             token.ThrowIfCancellationRequested();
             File.Move(temporary, destination, true);

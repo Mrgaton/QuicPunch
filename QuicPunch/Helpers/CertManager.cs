@@ -14,14 +14,64 @@ namespace QuicPunch.Helpers
         private const byte BundleVersion = 0x02;
 
         public const string EcdhExtensionOid = "1.3.6.1.4.1.99999.1";
-        public const int SignatureLength = 64; // 32 bytes r + 32 bytes s for NIST P-256 curve
+        public const int SignatureLength = PqIdentity.SignatureBytes;
 
         private readonly object _lock = new();
         private readonly string _configPath;
         private readonly string _prefix;
 
         private X509Certificate2? _peerCertificate;
-        private byte[]? _peerCertPublicHash;
+        internal bool CreationPending { get; set; }
+        private PqIdentity? _device;
+        internal PqIdentity Device
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    EnsureLoadedLocked();
+                    if (CreationPending) throw new InvalidOperationException("Confirma la creación de la identidad v2.");
+                    if (_device != null) return _device;
+                    var nostr = File.Exists(IdentityPath+".v2") ? _nostrPrivateKey : NostrPrivateKey;
+                    using var lease = AcquireIdentityLock();
+                    return _device = PqIdentity.LoadOrCreate(IdentityPath + ".v2", IsTorIdentity ? (byte)2 : (byte)1, nostr);
+                }
+            }
+        }
+
+        public byte[] ExportPublicTlsCertificate() => Device.TlsCertificate.ToArray();
+        public byte[] ExportPublicDevice() => Device.Certificate.ToArray();
+        public byte[] ExportDeviceId() => PqIdentity.DeviceId(Device.Certificate);
+        public byte[] SignRevocationList(long revision, DateTimeOffset expires, IReadOnlyList<byte[]> revokedDeviceIds)
+        {
+            lock (_lock) return Device.SignRevocations(revision, expires, revokedDeviceIds);
+        }
+        public void PublishRevocationList(byte[] record) => Device.PublishRevocations(record);
+
+        public void ApplyRevocationList(byte[] trustedRootPin, byte[] signedDevice, byte[] list) =>
+            Device.ApplyRevocations(trustedRootPin,signedDevice,list);
+
+        public byte[] ExportEncryptedIdentity(ReadOnlySpan<byte> password)
+        {
+            lock (_lock) return Device.Backup(password);
+        }
+
+        public void ImportEncryptedIdentity(byte[] backup, ReadOnlySpan<byte> password) =>
+            ImportEncryptedIdentity(backup, password, null);
+
+        /// <summary>Restores into an empty profile, optionally checking a newer signed list from the root authority.</summary>
+        public void ImportEncryptedIdentity(byte[] backup, ReadOnlySpan<byte> password, byte[]? signedRevocations)
+        {
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_isDisposed,this);
+                if (_device != null || File.Exists(Path.Combine(_configPath,"identity-v2.approved")))
+                    throw new IOException("Restore to an empty staging profile.");
+                byte[]? nostr = File.Exists(IdentityPath) || File.Exists(CertPath) || File.Exists(EcdhKeyPath) ? NostrPrivateKey : null;
+                using var lease = AcquireIdentityLock();
+                PqIdentity.RestoreNew(IdentityPath + ".v2", IsTorIdentity ? (byte)2 : (byte)1, backup, password, nostr, signedRevocations);
+            }
+        }
         private ECDiffieHellman? _ecdhKey;
         private byte[]? _ecdhPublicKeyRaw;
         private ECDsa? _curve;
@@ -64,6 +114,7 @@ namespace QuicPunch.Helpers
             // Serialize first creation/migration across managers and processes sharing this identity.
             using var identityLock = AcquireIdentityLock();
 
+
             if (File.Exists(IdentityPath))
             {
                 if (TryLoadBundle(IdentityPath, out var loadedCert, out var loadedEcdh))
@@ -94,6 +145,8 @@ namespace QuicPunch.Helpers
             if (File.Exists(CertPath) || File.Exists(EcdhKeyPath))
                 throw new InvalidDataException("The legacy identity is incomplete. Restore its missing file before starting the node.");
 
+            if (!File.Exists(IdentityPath + ".v2") && File.Exists(IdentityPath + ".v2.restoring"))
+                throw new InvalidDataException("Reanuda la importación de la identidad antes de continuar.");
             GenerateAndSaveAtomicIdentity();
             _isLoaded = true;
         }
@@ -322,20 +375,9 @@ namespace QuicPunch.Helpers
             }
         }
 
-        public byte[] CertPublicHash
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_peerCertPublicHash != null)
-                        return _peerCertPublicHash;
-
-                    EnsureLoadedLocked();
-                    return _peerCertPublicHash = Sha3Crypto.Hash256(_peerCertificate!.GetPublicKey());
-                }
-            }
-        }
+        public byte[] CertPublicHash => Device.Pin.ToArray();
+        // A pre-consent LAN preview must not issue a credential or expose a legacy pin.
+        internal byte[] LocalAddressSeed => CreationPending ? Sha3Crypto.Hash256("QuicNet/preview/v2"u8) : CertPublicHash;
 
         public ECDiffieHellman EcdhKey
         {
@@ -427,6 +469,10 @@ namespace QuicPunch.Helpers
                         return _nostrPrivateKey;
 
                     EnsureLoadedLocked();
+                    // A standalone recovery carries the original relay identity.
+                    // Never derive a replacement from the local metadata certificate.
+                    if (File.Exists(IdentityPath+".v2") && !CreationPending)
+                        return _nostrPrivateKey = Device.NostrSecret.ToArray();
                     byte[] ecdhBytes = _ecdhKey!.ExportPkcs8PrivateKey();
                     try
                     {
@@ -700,6 +746,7 @@ namespace QuicPunch.Helpers
                     return;
 
                 _isDisposed = true;
+                _device?.Dispose();
                 if (_nostrPrivateKey != null)
                 {
                     CryptographicOperations.ZeroMemory(_nostrPrivateKey);

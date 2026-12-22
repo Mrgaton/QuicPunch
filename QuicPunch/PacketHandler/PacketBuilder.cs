@@ -27,7 +27,7 @@ namespace QuicPunch.PacketHandler
                 w.Write(PreciseTime.GetCorrectTime().Ticks);
 
                 payload = ms.ToArray();
-                var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
+                var signature = certMgr.Device.Sign(payload);
                 Array.Resize(ref payload, payload.Length + signature.Length);
                 Buffer.BlockCopy(signature, 0, payload, payload.Length - signature.Length, signature.Length);
             }
@@ -103,7 +103,7 @@ namespace QuicPunch.PacketHandler
 
                 payload = ms.ToArray();
 
-                var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
+                var signature = certMgr.Device.Sign(payload);
                 Array.Resize(ref payload, payload.Length + signature.Length);
                 Buffer.BlockCopy(signature, 0, payload, payload.Length - signature.Length, signature.Length);
             }
@@ -117,17 +117,7 @@ namespace QuicPunch.PacketHandler
             var currentPeer = qp.GetCurrentPeer(transport);
             var certMgr = qp.GetCertManager(transport);
 
-            using var genericEntropyPeer = targetPeer == null ? new PeerInfo() : null;
-            if (targetPeer != null)
-                targetPeer.EnsureLocalEntropy();
-            else
-                certMgr.CopySessionEntropyTo(genericEntropyPeer!);
-
-            PeerInfo entropyPeer = targetPeer ?? genericEntropyPeer!;
-            byte[] sessionNonce = entropyPeer.LocalSessionNonce!;
-            byte[] ephemeralEcdhRaw = entropyPeer.LocalEphemeralEcdhPublicKeyRaw;
-            ECDiffieHellman localEphemeralEcdh = entropyPeer.LocalEphemeralEcdh!;
-
+            var sessionNonce = (targetPeer ?? currentPeer).ControlNonce();
             byte[] effectiveChallengeNonce;
             if (challengeNonce != null && challengeNonce.Length == 24)
             {
@@ -138,7 +128,7 @@ namespace QuicPunch.PacketHandler
                 effectiveChallengeNonce = qp.CreatePendingChallenge(
                     targetPeer?.ActiveEndPoint,
                     sessionNonce,
-                    localEphemeralEcdh,
+                    null,
                     targetPeer != null && targetPeer.TryGetCertificateHash(out var expectedCertHash) ? expectedCertHash : null,
                     routeProbeId);
             }
@@ -190,7 +180,7 @@ namespace QuicPunch.PacketHandler
                 w.Write((byte)nameBytes.Length);
                 w.Write(nameBytes);
 
-                var cert = certMgr.PeerCertificate.Export(X509ContentType.Cert);
+                var cert = certMgr.Device.Certificate;
                 var certBytes = cert.Length;
                 w.Write((ushort)certBytes);
                 w.Write(cert);
@@ -200,24 +190,10 @@ namespace QuicPunch.PacketHandler
 
                 w.Write(effectiveChallengeNonce);
 
-                w.Write((byte)(qp.PasswordHash != null && passwordProof ? 255 : 0));
-
-                if (qp.PasswordHash != null && passwordProof)
-                {
-                    var nonce = RandomNumberGenerator.GetBytes(24);
-                    w.Write(nonce);
-
-                    var pop = Sha3Crypto.Hmac256(qp.PasswordHash, Utilities.Combine(effectiveChallengeNonce, nonce, currentPeer.CertHash));
-
-                    w.Write(pop);
-                }
-
+                // Password confirmation runs inside the channel-bound session only.
                 w.Write(sessionNonce);
-                w.Write((ushort)ephemeralEcdhRaw.Length);
-                if (ephemeralEcdhRaw.Length > 0)
-                {
-                    w.Write(ephemeralEcdhRaw);
-                }
+                w.Write((ushort)certMgr.Device.ProbePublicKey.Length);
+                w.Write(certMgr.Device.ProbePublicKey);
                 if (type == MessageType.LanChallenge)
                 {
                     if (lanTargetHash is not { Length: 32 }) throw new ArgumentException("LAN challenge requires a target certificate hash.", nameof(lanTargetHash));
@@ -226,7 +202,7 @@ namespace QuicPunch.PacketHandler
 
                 payload = ms.ToArray();
 
-                var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
+                var signature = certMgr.Device.Sign(payload);
                 Array.Resize(ref payload, payload.Length + signature.Length);
                 Buffer.BlockCopy(signature, 0, payload, payload.Length - signature.Length, signature.Length);
             }
@@ -249,7 +225,7 @@ namespace QuicPunch.PacketHandler
             return packet;
         }
 
-        public static byte[] GenerateHandshakePayload(QuicPunch qp, HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null)
+        public static byte[] GenerateHandshakePayload(QuicPunch qp, HandShakeType type, ushort port, Guid protocolId, Guid connectionGuid, IReadOnlyList<CandidateEndpoint>? candidates = null, TransportType transport = TransportType.Wan, long? timestamp = null, byte[]? encapsulation = null, RouteOffer? offer = null)
         {
             var currentPeer = qp.GetCurrentPeer(transport);
             var certMgr = qp.GetCertManager(transport);
@@ -267,6 +243,9 @@ namespace QuicPunch.PacketHandler
                 w.Write(connectionGuid.ToByteArray());
 
                 w.Write(timestamp ?? PreciseTime.GetCorrectTime().Ticks);
+                w.Write((ushort)(encapsulation?.Length ?? 0));
+                if (encapsulation != null) w.Write(encapsulation);
+                if (offer == null) w.Write((byte)0); else offer.Write(w);
 
                 var cList = (candidates ?? Array.Empty<CandidateEndpoint>())
                     .Where(c => EndpointAddressCodec.CanAdvertise(c.EndPoint.Address) && c.EndPoint.Port > 0)
@@ -283,7 +262,7 @@ namespace QuicPunch.PacketHandler
                 }
 
                 payload = ms.ToArray();
-                var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
+                var signature = certMgr.Device.Sign(payload);
                 Array.Resize(ref payload, payload.Length + signature.Length);
                 Buffer.BlockCopy(signature, 0, payload, payload.Length - signature.Length, signature.Length);
             }
@@ -308,7 +287,7 @@ namespace QuicPunch.PacketHandler
                 w.Write(timestamp ?? PreciseTime.GetCorrectTime().Ticks);
 
                 payload = ms.ToArray();
-                var signature = Sha3Crypto.SignData(certMgr.Curve, payload);
+                var signature = certMgr.Device.Sign(payload);
                 Array.Resize(ref payload, payload.Length + signature.Length);
                 Buffer.BlockCopy(signature, 0, payload, payload.Length - signature.Length, signature.Length);
             }

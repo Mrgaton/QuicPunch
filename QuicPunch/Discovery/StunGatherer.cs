@@ -49,7 +49,7 @@ namespace QuicPunch
                 return ToBag(fresh);
             }
 
-            var builtIns = ResolveBuiltIns(ct);
+            var builtIns = await ResolveBuiltInsAsync(ct).ConfigureAwait(false);
             if (!builtIns.IsEmpty)
             {
                 if (!File.Exists(StunEndpointsCachePath))
@@ -125,7 +125,7 @@ namespace QuicPunch
                 if (EndpointCache.TryRead(StunEndpointsCachePath, CacheTtl, out var stale, checkTtl: false) && stale.Count > 0)
                     return ToBag(stale);
 
-                var builtIns = ResolveBuiltIns(ct);
+                var builtIns = await ResolveBuiltInsAsync(ct).ConfigureAwait(false);
                 if (!builtIns.IsEmpty)
                     EndpointCache.Save(StunEndpointsCachePath, builtIns);
                 return builtIns;
@@ -141,37 +141,29 @@ namespace QuicPunch
             if (EndpointCache.TryRead(StunEndpointsCachePath, CacheTtl, out var fallbackCache, checkTtl: false) && fallbackCache.Count > 0)
                 return ToBag(fallbackCache);
 
-            var fallback = ResolveBuiltIns(ct);
+            var fallback = await ResolveBuiltInsAsync(ct).ConfigureAwait(false);
             if (!fallback.IsEmpty)
                 EndpointCache.Save(StunEndpointsCachePath, fallback);
             return fallback;
         }
 
-        public static ConcurrentBag<IPEndPoint> ResolveBuiltIns(CancellationToken ct = default)
+        internal static async Task<ConcurrentBag<IPEndPoint>> ResolveBuiltInsAsync(CancellationToken ct)
         {
             var result = new ConcurrentBag<IPEndPoint>();
-            foreach (string host in BuiltInStunHosts)
+            await Task.WhenAll(BuiltInStunHosts.Select(async host =>
             {
-                if (ct.IsCancellationRequested) break;
+                if (!TryParseStunEndpoint(host, out var h, out var port)) return;
                 try
                 {
-                    if (!TryParseStunEndpoint(host, out var h, out var port)) continue;
-                    if (IPAddress.TryParse(h, out var ip))
-                    {
-                        if (EndpointAddressCodec.CanAdvertise(ip) && !SimpleStunClient.IsBogonOrLocalhost(ip))
-                            result.Add(new IPEndPoint(ip, port));
-                        continue;
-                    }
-
-                    var addresses = Dns.GetHostAddresses(h);
+                    var addresses = await SecureNetwork.ResolveAsync(h, ct).ConfigureAwait(false);
                     foreach (var addr in addresses)
                     {
                         if (EndpointAddressCodec.CanAdvertise(addr) && !SimpleStunClient.IsBogonOrLocalhost(addr))
                             result.Add(new IPEndPoint(addr, port));
                     }
                 }
-                catch { }
-            }
+                catch (SocketException swallowed) { QuicPunchLog.Recovered("STUN server name not resolved", swallowed); }
+            })).ConfigureAwait(false);
             return Deduplicate(result);
         }
 
@@ -204,16 +196,16 @@ namespace QuicPunch
                                 parsed.Add(line);
                         }
                     }
-                    catch { }
+                    catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server list not downloaded", swallowed); }
                 }).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { throw; }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server list not downloaded", swallowed); }
 
             var uniqueRaw = parsed.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (uniqueRaw.Count == 0)
             {
-                var fallbackBuiltIns = ResolveBuiltIns(ct);
+                var fallbackBuiltIns = await ResolveBuiltInsAsync(ct).ConfigureAwait(false);
                 if (!fallbackBuiltIns.IsEmpty && onBatchDiscovered != null)
                 {
                     onBatchDiscovered(fallbackBuiltIns.ToList());
@@ -272,9 +264,9 @@ namespace QuicPunch
                     try
                     {
                         using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        dnsCts.CancelAfter(TimeSpan.FromMilliseconds(1800));
+                        dnsCts.CancelAfter(TimeSpan.FromSeconds(8));
 
-                        var addresses = await Dns.GetHostAddressesAsync(item.host, dnsCts.Token).ConfigureAwait(false);
+                        var addresses = await SecureNetwork.ResolveAsync(item.host, dnsCts.Token).ConfigureAwait(false);
                         foreach (var addr in addresses)
                         {
                             if (EndpointAddressCodec.CanAdvertise(addr) && !SimpleStunClient.IsBogonOrLocalhost(addr))
@@ -296,11 +288,11 @@ namespace QuicPunch
                             }
                         }
                     }
-                    catch { }
+                    catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server name not resolved", swallowed); }
                 }).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch { }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server name not resolved", swallowed); }
 
             // Flush remaining buffer
             if (onBatchDiscovered != null && !dnsBatchBuffer.IsEmpty)
@@ -317,7 +309,7 @@ namespace QuicPunch
             bool remoteCatalogLoaded = !result.IsEmpty;
 
             // 3. Include built-ins to guarantee reliable seeds are always retained
-            var builtIns = ResolveBuiltIns(ct);
+            var builtIns = await ResolveBuiltInsAsync(ct).ConfigureAwait(false);
             foreach (var b in builtIns)
                 result.Add(b);
 

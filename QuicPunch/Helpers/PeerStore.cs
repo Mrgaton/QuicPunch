@@ -13,6 +13,10 @@ public enum PeerProfile { Friend, Administrator }
 
 public sealed partial class PeerStore : IDisposable
 {
+    // Only roots explicitly trusted before the first save can start trusted.
+    // Updates always preserve the stored decision, including revocations.
+    internal Security.ExpectedPeerCertSet? ExplicitTrust { get; set; }
+
     public sealed record SavedPeer
     {
         public IPAddress[] Addresses { get; init; }
@@ -25,9 +29,13 @@ public sealed partial class PeerStore : IDisposable
         public string? Name { get; init; }
         public string? OnionAddress { get; init; }
         public bool AutoConnect { get; init; } = true;
+        public bool ConnectionPaused { get; init; }
+        internal Guid PeerId => new(System.IO.Hashing.XxHash128.Hash(CertHash));
         public bool ContinuousWanSearch { get; init; }
         public bool LockEndpoints { get; init; }
-        public bool Trusted { get; init; } = true;
+        public bool Trusted { get; init; }
+        public bool NeedsNewInvitation { get; init; }
+        public Guid? PreviousContactId { get; init; }
         public string[] AutomaticPermissions { get; init; } = [];
         public PeerProfile Profile { get; init; } = PeerProfile.Friend;
         public QuicPunch.NetworkType NetworkType { get; init; } = QuicPunch.NetworkType.Static;
@@ -97,8 +105,10 @@ public sealed partial class PeerStore : IDisposable
             Name == other.Name &&
             OnionAddress == other.OnionAddress &&
             AutoConnect == other.AutoConnect &&
+            ConnectionPaused == other.ConnectionPaused &&
             ContinuousWanSearch == other.ContinuousWanSearch &&
             LockEndpoints == other.LockEndpoints &&
+            NeedsNewInvitation == other.NeedsNewInvitation && PreviousContactId == other.PreviousContactId &&
             Trusted == other.Trusted &&
             Profile == other.Profile &&
             AutomaticPermissions.Order(StringComparer.Ordinal).SequenceEqual(other.AutomaticPermissions.Order(StringComparer.Ordinal), StringComparer.Ordinal) &&
@@ -145,10 +155,14 @@ public sealed partial class PeerStore : IDisposable
         public string? OnionAddress { get; set; }
 
         public bool AutoConnect { get; set; } = true;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ConnectionPaused { get; set; }
         public bool ContinuousWanSearch { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool LockEndpoints { get; set; }
         public bool Trusted { get; set; } = true;
+        public bool NeedsNewInvitation { get; set; }
+        public Guid? PreviousContactId { get; set; }
         public string[] AutomaticPermissions { get; set; } = [];
         public PeerProfile Profile { get; set; } = PeerProfile.Friend;
 
@@ -186,6 +200,8 @@ public sealed partial class PeerStore : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<string, SavedPeer> _peers = new(StringComparer.Ordinal);
     private IReadOnlyList<SavedPeer> _cachedPeers = [];
+    private readonly HashSet<Guid> _pausedSaved = [];
+    private readonly HashSet<Guid> _pausedUnsaved = [];
     private readonly JsonSerializerOptions _json = new()
     {
         WriteIndented = true,
@@ -204,6 +220,69 @@ public sealed partial class PeerStore : IDisposable
     public event Action<SavedPeer, bool>? PeerRemoved;
     public event Action<IReadOnlyList<SavedPeer>, bool>? PeersLoaded;
     public event Action<Exception>? Error;
+
+    public static PeerStore OpenProfile(string directory, bool watch = true)
+    {
+        Directory.CreateDirectory(directory);
+        string previous = Path.Combine(directory,"peers.db");
+        string path = Path.Combine(directory,"peers.v2.db");
+        string floor = path+".minimum";
+        using var migration = new FileStream(path+".migration",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        if (!File.Exists(path))
+        {
+            if (File.Exists(floor)) throw new InvalidDataException("Restore the missing v2 address book.");
+            using var staged = new PeerStore(path,autoLoad:false,watch:false);
+            using var old = new PeerStore(previous,watch:false);
+            foreach (var contact in old.SavedPeers)
+            {
+                staged._peers.Add(contact.Key, contact with {
+                    NeedsNewInvitation = true, Trusted = false, ConnectionPaused = true,
+                    AutoConnect = false, ContinuousWanSearch = false, AutomaticPermissions = [],
+                    Profile = PeerProfile.Friend, ResumptionTicket = null, EcdhPublicKey = null,
+                    WanCandidates = null, WanRouteRevision = 0, NostrPubKey = null
+                });
+            }
+            staged.SaveOverwrite();
+        }
+        if (!File.Exists(floor)) PqIdentity.WriteNew(floor,"QPA2"u8.ToArray());
+        return new PeerStore(path,watch:watch);
+    }
+
+    // Only the explicit invitation flow calls this. Keep the historical GUID
+    // for local lookup without attaching any old permissions to the new pin.
+    public SavedPeer ConfirmInvitation(byte[] previousPin, string invitation)
+    {
+        using var peer = Utilities.DecodeEndpointToken(invitation);
+        if (!peer.TryGetCertificateHash(out var pin) || pin.Length!=32 || pin.AsSpan().SequenceEqual(previousPin))
+            throw new InvalidDataException("Se necesita una invitación v2 con una raíz nueva.");
+        SavedPeer old, next;
+        using (FileLock())
+        {
+            lock (_sync)
+            {
+                var disk = ReadUnlocked();
+                if (!disk.TryGetValue(Key(previousPin),out old!) || !old.NeedsNewInvitation ||
+                    disk.ContainsKey(Key(pin)) || _peers.ContainsKey(Key(pin)) ||
+                    (old.NetworkType==QuicPunch.NetworkType.Tor) != (peer.NetworkType==QuicPunch.NetworkType.Tor))
+                    throw new InvalidDataException("El contacto ya existe o el ámbito no coincide.");
+                next = new SavedPeer(peer.Addresses ?? [],peer.PortArray,pin,name:old.Name,onionAddress:peer.OnionAddress,
+                    autoConnect:false,networkType:peer.NetworkType,connectionFlags:peer.ConnectionFlags)
+                {
+                    PreferredPort=peer.PreferredPort, PreviousContactId=old.PeerId, Trusted=true,
+                    Profile=PeerProfile.Friend, AutomaticPermissions=[]
+                };
+                disk.Remove(old.Key);
+                disk.Add(next.Key,next);
+                WriteUnlocked(disk);
+                _peers.Remove(old.Key);
+                _peers.Add(next.Key,next);
+                UpdateCacheLocked();
+            }
+        }
+        Safe(() => PeerRemoved?.Invoke(old.Copy(),false));
+        Safe(() => PeerAdded?.Invoke(next.Copy(),false));
+        return next.Copy();
+    }
 
     public PeerStore(string filePath, bool autoLoad = true, bool watch = true)
     {
@@ -228,8 +307,6 @@ public sealed partial class PeerStore : IDisposable
                 return _cachedPeers;
         }
     }
-
-    public IReadOnlyList<SavedPeer> GetAll() => SavedPeers;
 
     public static readonly IReadOnlySet<string> SupportedAutomaticPermissions = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -278,6 +355,7 @@ public sealed partial class PeerStore : IDisposable
         lock (_sync)
         {
             if (!_peers.TryGetValue(Key(certificate), out previous!)) return false;
+            if (previous.NeedsNewInvitation && trusted) return false;
             if (previous.Trusted == trusted) return true;
             updated = previous with { Trusted = trusted };
             _peers[updated.Key] = updated;
@@ -382,7 +460,7 @@ public sealed partial class PeerStore : IDisposable
     }
     public bool AddOrUpdate(string token, bool autoConnect = true, bool save = true)
     {
-        var decodedPeer = Utilities.DecodeEndpointToken(token);
+        using var decodedPeer = Utilities.DecodeEndpointToken(token);
         return AddOrUpdate(decodedPeer, autoConnect, save);
     }
 
@@ -489,7 +567,9 @@ public sealed partial class PeerStore : IDisposable
                 }
                 var peer = new SavedPeer(normalizedAddresses, portArray, certificate, ecdhPublicKey, name, onionAddress, autoConnect, networkType, nostrPubKey, resumptionTicket, connectionFlags)
                 {
+                    Trusted = ExplicitTrust?.Contains(certificate) == true,
                     ContinuousWanSearch = continuousWanSearch == true,
+                    ConnectionPaused = _pausedUnsaved.Contains(new Guid(System.IO.Hashing.XxHash128.Hash(certificate))),
                     LockEndpoints = lockEndpoints == true,
                     PreferredPort = preferredPort,
                     WanCandidates = wanCandidates,
@@ -585,6 +665,46 @@ public sealed partial class PeerStore : IDisposable
         if (save && !manualEdit) Save();
 
         return true;
+    }
+
+    public bool IsConnectionPaused(Guid peerId)
+    {
+        lock (_sync) return _pausedSaved.Contains(peerId) || _pausedUnsaved.Contains(peerId);
+    }
+
+    // Disconnect is independent of the contact's preferred automatic connection policy.
+    // Do not create a saved contact merely because a temporary peer was disconnected.
+    internal void SetConnectionPaused(Guid peerId, bool paused)
+    {
+        ThrowIfDisposed();
+        SavedPeer updated;
+        lock (_sync)
+        {
+            if ((_pausedSaved.Contains(peerId) || _pausedUnsaved.Contains(peerId)) == paused) return;
+            var contact = _peers.Values.FirstOrDefault(p => p.PeerId == peerId);
+            if (contact == null)
+            {
+                if (paused) _pausedUnsaved.Add(peerId);
+                else _pausedUnsaved.Remove(peerId);
+                return;
+            }
+            _pausedUnsaved.Remove(peerId);
+            updated = contact with { ConnectionPaused = paused };
+            _peers[updated.Key] = updated;
+            UpdateCacheLocked();
+        }
+        try { Save(); }
+        catch
+        {
+            lock (_sync)
+            {
+                if (_peers.TryGetValue(updated.Key, out var current) && current.ConnectionPaused == paused)
+                    _peers[updated.Key] = current with { ConnectionPaused = !paused };
+                UpdateCacheLocked();
+            }
+            throw;
+        }
+        Safe(() => PeerModified?.Invoke(updated.Copy(), false));
     }
 
     public bool ToggleAutoConnect(byte[] certificate, bool autoConnect, bool save = true, bool? continuousWanSearch = null)
@@ -773,6 +893,9 @@ public sealed partial class PeerStore : IDisposable
     private void UpdateCacheLocked()
     {
         _cachedPeers = _peers.Values.ToArray();
+        _pausedSaved.Clear();
+        foreach (var peer in _cachedPeers)
+            if (peer.ConnectionPaused) _pausedSaved.Add(peer.PeerId);
     }
 
     private Dictionary<string, SavedPeer> ReadUnlocked()
@@ -783,7 +906,7 @@ public sealed partial class PeerStore : IDisposable
         using var fs = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var db = JsonSerializer.Deserialize(fs, PeerStoreJsonContext.Default.Db) ?? new Db();
 
-        if (db.Version is < 1 or > 4)
+        if (_name == "peers.v2.db" ? db.Version != 5 : db.Version is < 1 or > 4)
             throw new InvalidDataException($"VersiÃ³n no soportada: {db.Version}");
 
         var result = new Dictionary<string, SavedPeer>(StringComparer.Ordinal);
@@ -794,7 +917,7 @@ public sealed partial class PeerStore : IDisposable
                 ? r.Ips
                 : !string.IsNullOrWhiteSpace(r.Ip)
                     ? new[] { r.Ip }
-                    : r.Ips is [] && db.Version == 4 ? [] : throw new InvalidDataException("Peer row does not contain any IP address.");
+                    : r.Ips is [] && db.Version >= 4 ? [] : throw new InvalidDataException("Peer row does not contain any IP address.");
 
             int minP = (r.Port is not null && r.Ips is not { Length: > 0 } ? r.Port.Value : r.MinPort).GetValueOrDefault();
             int maxP = (r.Port is not null && r.Ips is not { Length: > 0 } ? r.Port.Value : r.MaxPort).GetValueOrDefault(minP);
@@ -829,6 +952,7 @@ public sealed partial class PeerStore : IDisposable
             {
                 PreferredPort = r.PreferredPort,
                 ContinuousWanSearch = r.ContinuousWanSearch,
+                ConnectionPaused = r.ConnectionPaused,
                 LockEndpoints = r.LockEndpoints,
                 WanCandidates = r.WanCandidates == null ? null : EndpointAddressCodec.ParseWanCandidates(r.WanCandidates),
                 WanRouteRevision = Math.Max(0, r.WanRouteRevision),
@@ -837,7 +961,9 @@ public sealed partial class PeerStore : IDisposable
                 LastKnownIp = IPAddress.TryParse(r.LastKnownIp, out var lastIp) && EndpointAddressCodec.CanAdvertise(lastIp) ? lastIp.ToString() : null,
                 LastUsedUtc = r.LastUsedUtc,
                 UsageCount = Math.Max(0, r.UsageCount),
-                Trusted = r.Trusted,
+                Trusted = r.Trusted && !r.NeedsNewInvitation,
+                NeedsNewInvitation = r.NeedsNewInvitation,
+                PreviousContactId = r.PreviousContactId,
                 AutomaticPermissions = (r.AutomaticPermissions ?? []).Where(SupportedAutomaticPermissions.Contains).Distinct(StringComparer.Ordinal).ToArray(),
                 Profile = db.Version >= 3 && Enum.IsDefined(r.Profile) ? r.Profile : PeerProfile.Friend
             };
@@ -854,8 +980,9 @@ public sealed partial class PeerStore : IDisposable
 
         var db = new Db
         {
+            Version = _name == "peers.v2.db" ? 5 : 4,
             SavedPeers = peers.Values
-                .OrderBy(p => p.Addresses[0].ToString(), StringComparer.Ordinal)
+                .OrderBy(p => p.Addresses.FirstOrDefault()?.ToString(), StringComparer.Ordinal)
                 .ThenBy(p => p.PortArray.Length > 0 ? p.PortArray[0] : 0)
                 .ThenBy(p => Convert.ToBase64String(p.CertHash), StringComparer.Ordinal)
                 .Select(p => new Row
@@ -875,8 +1002,11 @@ public sealed partial class PeerStore : IDisposable
                     OnionAddress = p.OnionAddress,
                     AutoConnect = p.AutoConnect,
                     ContinuousWanSearch = p.ContinuousWanSearch,
+                    ConnectionPaused = p.ConnectionPaused,
                     LockEndpoints = p.LockEndpoints,
                     Trusted = p.Trusted,
+                    NeedsNewInvitation = p.NeedsNewInvitation,
+                    PreviousContactId = p.PreviousContactId,
                     AutomaticPermissions = p.AutomaticPermissions,
                     Profile = p.Profile,
                     EcdhPublicKey = p.EcdhPublicKey != null ? Convert.ToBase64String(p.EcdhPublicKey) : null,

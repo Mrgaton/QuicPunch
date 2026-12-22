@@ -54,9 +54,7 @@ internal static class LinuxScreenPortal
 
     private static Process Open(string argument)
     {
-        string? native = Path.GetDirectoryName(QuicPunch.Helpers.MsQuicNativeLoader.LoadedPath);
-        string path = Path.Combine(string.IsNullOrEmpty(native) || !File.Exists(Path.Combine(native, HelperName))
-            ? AppContext.BaseDirectory : Path.GetFullPath(native), HelperName);
+        string path = QuicPunch.Helpers.NativeAssetBundle.Find(HelperName) ?? throw new IOException("Falta el asistente de captura Wayland.");
         var start = new ProcessStartInfo(path) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         start.ArgumentList.Add(argument);
         return Process.Start(start) ?? throw new IOException("No se pudo abrir el portal de captura.");

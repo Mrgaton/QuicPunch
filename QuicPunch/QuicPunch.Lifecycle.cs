@@ -72,6 +72,7 @@ namespace QuicPunch
                 if (LifecycleState == QuicPunchLifecycleState.Disposed)
                     throw new ObjectDisposedException(nameof(QuicPunch));
 
+                if (IdentityPending) throw new InvalidOperationException("Confirma la identidad en QuicNet antes de conectar.");
                 if (LifecycleState == QuicPunchLifecycleState.Started)
                     return;
 
@@ -93,15 +94,11 @@ namespace QuicPunch
                 long lifecycleGeneration = _lifecycleGeneration;
 
                 Directory.CreateDirectory(NodeAppDataPath);
-                PeerStore = new PeerStore(Path.Combine(NodeAppDataPath, "peers.db"));
+                PeerStore = global::QuicPunch.Helpers.PeerStore.OpenProfile(NodeAppDataPath);
+                PeerStore.ExplicitTrust = ExpectedPeerCerts;
                 _automaticContactsStartedUtc = DateTime.UtcNow;
                 _reactivatedAutomaticContacts.Clear();
                 _pendingContactRouteProbes.Clear();
-
-                if (MsQuicDatagramChannel.IsSupported)
-                {
-                    MsQuicDatagramChannel.EnableDatagramsOnConfigurationCache();
-                }
 
                 LifecycleState = QuicPunchLifecycleState.Started;
                 System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
@@ -375,7 +372,7 @@ namespace QuicPunch
             try { NatCoordinator.Dispose(); } catch { }
             try { Discovery?.Dispose(); } catch { }
             try { Mailbox?.Dispose(); } catch { }
-            try { await MailboxStore.DisposeAsync().ConfigureAwait(false); } catch { }
+            try { if (_mailboxStore != null) await _mailboxStore.DisposeAsync().ConfigureAwait(false); } catch { }
             try { ReputationFilter?.Dispose(); } catch { }
             try { CancellationSource?.Dispose(); } catch { }
             try { CertManager?.Dispose(); } catch { }

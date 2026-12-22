@@ -17,7 +17,7 @@ namespace QuicPunch.PacketHandler
             try
             {
                 int payloadLength = QuicPunch.MagicHeader.Length + 1 + 16 + sizeof(long);
-                if (buffer.Length < payloadLength + CertManager.SignatureLength)
+                if (r.BaseStream.Length != payloadLength + CertManager.SignatureLength)
                 {
                     QuicPunch.WriteLine($"[DisconnectHandler] Packet from {remoteEndPoint} rejected: invalid length.");
                     return;
@@ -48,7 +48,7 @@ namespace QuicPunch.PacketHandler
                         (p.Addresses != null && remoteEndPoint is IPEndPoint ipEp && p.Addresses.Any(a => a.Equals(ipEp.Address))));
                 }
 
-                if (peer == null || peer.Certificate == null)
+                if (peer == null || peer.Id != peerId || peer.DeviceCertificate == null)
                 {
                     QuicPunch.WriteLine($"[DisconnectHandler] Unrecognized peer or missing certificate for {remoteEndPoint}.");
                     return;
@@ -59,8 +59,7 @@ namespace QuicPunch.PacketHandler
                 byte[] signature = new byte[CertManager.SignatureLength];
                 Buffer.BlockCopy(buffer, payloadLength, signature, 0, CertManager.SignatureLength);
 
-                using var ecdsa = peer.Certificate.GetECDsaPublicKey();
-                if (ecdsa == null || !Sha3Crypto.VerifyData(ecdsa, buffer.AsSpan(0, payloadLength), signature))
+                if (peer.DeviceScope != (transport == TransportType.Tor ? 2 : 1) || !peer.VerifySignature(buffer.AsSpan(0, payloadLength), signature))
                 {
                     QuicPunch.WriteLine($"[DisconnectHandler] Invalid disconnect signature from {remoteEndPoint}");
                     return;

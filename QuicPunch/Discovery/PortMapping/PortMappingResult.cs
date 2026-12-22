@@ -16,6 +16,13 @@ public sealed record PortMappingResult
     public TimeSpan Lifetime { get; init; }
     public string? ErrorMessage { get; init; }
 
+    /// <summary>
+    /// The router granted an exact port on a public IPv4 address. A private or CGNAT
+    /// external address (double NAT) does not prove that outsiders can reach the port.
+    /// </summary>
+    public bool IsPublic => Success && ExternalPort is > 0 and <= 65535 &&
+        ExternalIp is { AddressFamily: System.Net.Sockets.AddressFamily.InterNetwork } ip && !SimpleStunClient.IsBogonOrLocalhost(ip);
+
     public static PortMappingResult Failed(string protocolName, string error) => new()
     {
         Success = false,

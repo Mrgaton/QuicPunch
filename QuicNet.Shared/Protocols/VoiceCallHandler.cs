@@ -167,10 +167,7 @@ namespace QuicNet.Protocols
             {
                 AudioService.RemovePeer(peer.Id);
                 if (ActiveCalls.IsEmpty) _ = StopSystemAudioAsync();
-                if (ActiveCalls.IsEmpty && !AudioService.IsTestLoopback)
-                {
-                    AudioService.Stop();
-                }
+                if (ActiveCalls.IsEmpty) _ = AudioService.StopIfIdleAsync(() => ActiveCalls.IsEmpty);
             };
         }
 
@@ -362,7 +359,7 @@ namespace QuicNet.Protocols
             {
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(9, 4), hardware & decoderCodecMask);
                 payload[13] = 1; // Optional media recovery control frame.
-                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(14), (ushort)NativeVideoRuntime.Instance.Playback.bufferMs);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(14), (ushort)Math.Min(NativePlaybackOptions.MaxBufferMs, NativeVideoRuntime.Instance.Playback.bufferMs));
             }
             return payload;
         }
@@ -416,30 +413,12 @@ namespace QuicNet.Protocols
             await Task.WhenAll(sends).ConfigureAwait(false);
         }
 
-        public static async Task SendScreenFrameToPeerAsync(Guid peerId, byte[] videoChunk)
-        {
-            if (videoChunk == null || videoChunk.Length == 0) return;
-            if (ActiveCalls.TryGetValue(peerId, out var session) && CanReceiveLocalScreen(session) && session.IsScreenDecoderApproved)
-            {
-                await session.SendFrameAsync(FrameTypeScreenShareVideo, videoChunk).ConfigureAwait(false);
-            }
-        }
-
         public static async Task SendScreenAudioAsync(byte[] audioChunk)
         {
             if (audioChunk == null || audioChunk.Length == 0 || !IsLocalScreenSharing) return;
             foreach (var session in ActiveCalls.Values.ToArray())
             {
                 if (!CanReceiveLocalScreen(session)) continue;
-                await session.SendFrameAsync(FrameTypeScreenShareAudio, audioChunk).ConfigureAwait(false);
-            }
-        }
-
-        public static async Task SendScreenAudioToPeerAsync(Guid peerId, byte[] audioChunk)
-        {
-            if (audioChunk == null || audioChunk.Length == 0) return;
-            if (ActiveCalls.TryGetValue(peerId, out var session) && CanReceiveLocalScreen(session))
-            {
                 await session.SendFrameAsync(FrameTypeScreenShareAudio, audioChunk).ConfigureAwait(false);
             }
         }
@@ -461,26 +440,6 @@ namespace QuicNet.Protocols
             }
         }
 
-        public static Task<bool> RequestPeerScreenShareAsync(Guid peerId)
-        {
-            if (!ActiveCalls.TryGetValue(peerId, out var session)) return Task.FromResult(false);
-            return SendRequestAsync(session);
-
-            static async Task<bool> SendRequestAsync(VoiceCallSession target)
-            {
-                await target.SendFrameAsync(FrameTypeScreenShareRequest).ConfigureAwait(false);
-                return true;
-            }
-        }
-
-        public static void InjectScreenShareAudio(short[] samples)
-        {
-            if (samples == null || samples.Length == 0 || ActiveCalls.IsEmpty) return;
-            byte[] audioPayload = new byte[samples.Length * sizeof(short)];
-            Buffer.BlockCopy(samples, 0, audioPayload, 0, audioPayload.Length);
-            _ = SendScreenAudioAsync(audioPayload);
-        }
-
         public bool Hangup(Guid peerId)
         {
             bool pending = _qcc.HasLogicalProtocolSession(peerId, ProtocolId);
@@ -490,10 +449,6 @@ namespace QuicNet.Protocols
                 session.Dispose();
                 AudioService.RemovePeer(peerId);
                 OnCallEnded?.Invoke(session.Peer);
-                if (ActiveCalls.IsEmpty && !AudioService.IsTestLoopback)
-                {
-                    AudioService.Stop();
-                }
                 if (ActiveCalls.IsEmpty || LocalScreenTargetPeerId == peerId)
                 {
                     _ = ScreenEncoder.StopAsync();
@@ -571,6 +526,7 @@ namespace QuicNet.Protocols
             var session = new VoiceCallSession(this, peer, stream, connection);
             if (ActiveCalls.TryRemove(peer.Id, out var previousSession))
             {
+                EndRemoteInput(previousSession);
                 try { previousSession.Stream.Close(); } catch { }
                 try { await previousSession.Connection.DisposeAsync().ConfigureAwait(false); } catch { }
                 previousSession.Dispose();
@@ -597,13 +553,15 @@ namespace QuicNet.Protocols
             {
                 Action<byte[]> dgramHandler = (data) =>
                 {
-                    if (data.Length == 0 || data.Length > MaxVoiceFrameBytes) return;
+                    if (data.Length == 0 || data.Length > MaxVoiceFrameBytes || connection.TransportLost ||
+                        !ActiveCalls.TryGetValue(peer.Id,out var current) || !ReferenceEquals(current,session)) return;
                     OnAudioDatagramReceived?.Invoke(peer, data);
                 };
 
                 Action<IPEndPoint> roamHandler = (newEp) =>
                 {
-                    QuicPunchLog.Info($"[VOICE CALL] Peer {peer.Name} roamed to {newEp} during call. Session maintained!");
+                    if (connection.TransportLost || !ActiveCalls.TryGetValue(peer.Id,out var current) ||
+                        !ReferenceEquals(current,session)) return;
                     QuicPunchConnection.UpdateQuicEndPoint(peer, newEp);
                 };
 
@@ -617,6 +575,12 @@ namespace QuicNet.Protocols
                 });
             }
 
+            if (connection.IsRecoveredSession)
+            {
+                AudioService.RemovePeer(peer.Id);
+                RequestLocalVideoKeyFrame();
+                _ = session.RequestRemoteVideoKeyFrameAsync();
+            }
             OnCallEstablished?.Invoke(peer);
             _ = NotifySessionScreenCodecCapabilitiesAsync(session);
             _ = SendNativeCapabilitiesAsync(session);
@@ -642,7 +606,7 @@ namespace QuicNet.Protocols
                         }
                     }
                     catch (OperationCanceledException) { break; }
-                    catch { }
+                    catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Call telemetry not read", ex); }
                 }
             }, monitorCts.Token);
 
@@ -810,7 +774,9 @@ namespace QuicNet.Protocols
                             if (payload != null) ReceiveScreenControlReply(peer, payload);
                             break;
                         case FrameTypeRemoteInput:
-                            if (payload != null) await ReceiveRemoteInputAsync(session, payload).ConfigureAwait(false);
+                            if (payload != null && !connection.TransportLost &&
+                                ActiveCalls.TryGetValue(peer.Id,out var receiver) && ReferenceEquals(receiver,session))
+                                await ReceiveRemoteInputAsync(session, payload).ConfigureAwait(false);
                             break;
                         case FrameTypeVideoRecovery:
                             if (payload != null) session.ReceiveVideoRecovery(payload);
@@ -833,6 +799,7 @@ namespace QuicNet.Protocols
             }
             finally
             {
+                EndRemoteInput(session);
                 monitorCts.Cancel();
                 try { await heartbeatTask.ConfigureAwait(false); } catch { }
                 try { await telemetryTask.ConfigureAwait(false); } catch { }
@@ -850,10 +817,6 @@ namespace QuicNet.Protocols
                     }
                     AudioService.RemovePeer(peer.Id);
                     OnCallEnded?.Invoke(peer);
-                    if (ActiveCalls.IsEmpty && !AudioService.IsTestLoopback)
-                    {
-                        AudioService.Stop();
-                    }
                     Console.WriteLine($"\n[VOICE CALL] Voice call with {peer.Name} ended.");
                 }
             }

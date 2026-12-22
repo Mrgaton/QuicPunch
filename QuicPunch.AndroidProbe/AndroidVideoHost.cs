@@ -8,10 +8,68 @@ namespace QuicPunch.AndroidProbe;
 
 internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) : INativeVideoHost
 {
+    // TextureView is above the WebView. Cut out the individual controls instead
+    // of clipping the entire width of the video to the bottom of the toolbar.
+    private sealed class VideoLayer(MainActivity owner) : FrameLayout(owner)
+    {
+        private readonly Paint _ring = new(PaintFlags.AntiAlias);
+        private NativeVideoOverlay[]? _overlays;
+        private float _scale;
+        private int _left, _top;
+
+        internal void SetOverlays(NativeVideoOverlay[]? overlays, double scale, int left, int top)
+        {
+            if (_overlays == null && overlays == null) return;
+            _overlays = overlays;
+            _scale = (float)scale;
+            _left = left;
+            _top = top;
+            Invalidate();
+        }
+
+        protected override void DispatchDraw(Canvas canvas)
+        {
+            if (_overlays is not { Length: > 0 } overlays)
+            {
+                base.DispatchDraw(canvas);
+                return;
+            }
+            int saved = canvas.Save();
+            foreach (var o in overlays)
+            {
+                if (o.cursor) continue;
+                canvas.ClipOutRect((float)o.x * _scale - _left, (float)o.y * _scale - _top,
+                    (float)(o.x + o.width) * _scale - _left, (float)(o.y + o.height) * _scale - _top);
+            }
+            base.DispatchDraw(canvas);
+            foreach (var o in overlays)
+            {
+                if (!o.cursor) continue;
+                float x = (float)(o.x + o.width / 2) * _scale - _left;
+                float y = (float)(o.y + o.height / 2) * _scale - _top;
+                _ring.SetStyle(Paint.Style.Stroke!);
+                _ring.Color = Color.Black;
+                _ring.StrokeWidth = 4 * _scale;
+                canvas.DrawCircle(x, y, 8 * _scale, _ring);
+                _ring.Color = o.outside ? Color.Yellow : Color.White;
+                _ring.StrokeWidth = 2 * _scale;
+                canvas.DrawCircle(x, y, 8 * _scale, _ring);
+                canvas.DrawPoint(x, y, _ring);
+            }
+            canvas.RestoreToCount(saved);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _ring.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class Slot
     {
         internal TextureView? View;
-        internal FrameLayout? Container;
+        internal VideoLayer? Container;
         internal Surface? Surface;
         internal SurfaceTexture? Texture;
         internal Callback? Callback;
@@ -61,7 +119,7 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
                 item.View = new TextureView(activity) { PivotX = 0, PivotY = 0, Clickable = false, Focusable = false };
                 item.Callback = new Callback(peerId, item);
                 item.View.SurfaceTextureListener = item.Callback;
-                item.Container=new FrameLayout(activity);item.Container.SetClipChildren(true);item.Container.SetClipToPadding(true);
+                item.Container=new VideoLayer(activity);item.Container.SetClipChildren(true);item.Container.SetClipToPadding(true);
                 item.Container.AddView(item.View,new FrameLayout.LayoutParams(1,1));
                 root.AddView(item.Container,new FrameLayout.LayoutParams(1,1));
             }
@@ -84,6 +142,7 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
         int top = (int)Math.Round((layout.y + Math.Clamp(layout.clipY, 0, layout.height)) * scale);
         int cw = Math.Max(1, (int)Math.Round((layout.clipWidth < 0 ? layout.width : Math.Clamp(layout.clipWidth, 0, layout.width)) * scale));
         int ch = Math.Max(1, (int)Math.Round((layout.clipHeight < 0 ? layout.height : Math.Clamp(layout.clipHeight, 0, layout.height)) * scale));
+        container.SetOverlays(layout.overlays, scale, left, top);
         if (container.LayoutParameters is not FrameLayout.LayoutParams bounds ||
             bounds.Width != cw || bounds.Height != ch || bounds.LeftMargin != left || bounds.TopMargin != top)
             container.LayoutParameters = new FrameLayout.LayoutParams(cw, ch) { LeftMargin = left, TopMargin = top };

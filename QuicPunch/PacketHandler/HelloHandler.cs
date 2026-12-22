@@ -12,9 +12,16 @@ namespace QuicPunch.PacketHandler
 {
     internal class HelloHandler
     {
-        private const int MaxHelloAddresses = 32;
         private const int MaxCertificateBytes = 16 * 1024;
-        private const int MaxEphemeralKeyBytes = 1024;
+
+        private static async Task ReplyAsync(QuicPunch qc, byte[] payload, EndPoint endpoint,
+            TransportType transport, TorQuicConnectionManager? channel)
+        {
+            try { await qc.SendResponseAsync(payload, endpoint, transport, channel).ConfigureAwait(false); }
+            // A simultaneous Tor dial may retire this exact lane before its Hello or ACK is written.
+            catch (Exception ex) when (channel is { IsClosed: true } && ex is IOException or ObjectDisposedException or OperationCanceledException) { QuicPunchLog.Recovered("Hello response not sent", ex); }
+            catch (Exception ex) { QuicPunchLog.Error("[HELLO HANDLER] Could not send response", ex); }
+        }
 
         private static byte[] ReadRequiredBytes(BinaryReader reader, int count)
         {
@@ -41,7 +48,7 @@ namespace QuicPunch.PacketHandler
                 }
 
                 var peerId = new Guid(XxHash128.Hash(certHash));
-                bool isKnownPeer = qc.AvailablePeers.TryGetValue(peerId, out var peer) && peer?.Certificate != null;
+                bool isKnownPeer = qc.AvailablePeers.TryGetValue(peerId, out var peer) && peer?.DeviceCertificate != null;
 
                 var flags = new ConnectionFlags(r.ReadByte());
 
@@ -84,100 +91,28 @@ namespace QuicPunch.PacketHandler
                 if ((lanRequest || lanReply) && (remoteTicks <= DateTime.MinValue.Ticks || remoteTicks > DateTime.MaxValue.Ticks)) return;
 
                 var challengeNonce = ReadRequiredBytes(r, 24);
-                var passwordConnection = r.ReadByte() > 0;
-
-                byte[]? passwordNonce = null;
-                byte[]? remotePop = null;
-                if (passwordConnection && qc.PasswordHash == null)
-                {
-                    QuicPunchLog.Info("Peer has password connection but current instance doesn't");
-                    return;
-                }
-                else if (passwordConnection)
-                {
-                    passwordNonce = ReadRequiredBytes(r, 24);
-                    remotePop = ReadRequiredBytes(r, 256 / 8);
-                }
-                else if (qc.PasswordHash != null)
-                {
-                    if (lanRequest || lanReply) return;
-                    QuicPunchLog.Info("Instance requires password authentication, but peer didn't send proof. Requesting re-authentication from " + remoteEndPoint);
-                    var challengePayload = qc.GenerateHelloPayload(MessageType.Interrogation, true, transport: transport, targetPeer: peer);
-                    _ = qc.SendResponseAsync(challengePayload, targetControlEndPoint, transport, torChannel);
-                    return;
-                }
-
                 byte[] remoteSessionNonce = ReadRequiredBytes(r, 32);
-                ushort ephemeralKeyLen = r.ReadUInt16();
-                if (ephemeralKeyLen == 0 || ephemeralKeyLen > MaxEphemeralKeyBytes)
-                    throw new InvalidDataException($"Invalid ephemeral ECDH key size in Hello: {ephemeralKeyLen}.");
-                byte[] remoteEphemeralKey = ReadRequiredBytes(r, ephemeralKeyLen);
-
+                int kemLength = r.ReadUInt16();
+                if (kemLength is < 1 or > 2048) return;
+                byte[] kem = ReadRequiredBytes(r, kemLength);
                 if (lanRequest && (qc.CurrentPeer.CertHash is not { Length: > 0 } localHash ||
                     !CryptographicOperations.FixedTimeEquals(ReadRequiredBytes(r, localHash.Length), localHash)))
                     return;
-                if ((lanRequest || lanReply) && r.BaseStream.Length - r.BaseStream.Position != CertManager.SignatureLength)
+                if (r.BaseStream.Length - r.BaseStream.Position != CertManager.SignatureLength)
                     return;
 
                 int payloadLength = (int)r.BaseStream.Position;
                 byte[] signature = new byte[CertManager.SignatureLength];
                 r.ReadExactly(signature);
 
-                X509Certificate2? cert = null;
-                bool certTransferred = false;
-                try
+                byte scope = transport == TransportType.Tor ? (byte)2 : (byte)1;
+                if (!qc.GetCertManager(transport).Device.Accepts(certHash, certBytes) ||
+                    !PqIdentity.Verify(certBytes, buffer.AsSpan(0, payloadLength).ToArray(), signature))
+                    return;
+                if (isKnownPeer && (!CryptographicOperations.FixedTimeEquals(peer!.CertHash, certHash) ||
+                    peer.DeviceScope != scope)) return;
+
                 {
-                    byte[] ecdhKeyRaw;
-                    if (isKnownPeer)
-                    {
-                        ecdhKeyRaw = peer!.EcdhPublicKey ?? Array.Empty<byte>();
-                    }
-                    else
-                    {
-                        cert = X509CertificateLoader.LoadCertificate(certBytes);
-
-                        var ecdhExt = cert.Extensions[CertManager.EcdhExtensionOid];
-                        if (ecdhExt == null)
-                        {
-                            QuicPunchLog.Info("Certificate missing ECDH extension from " + remoteEndPoint);
-                            return;
-                        }
-                        ecdhKeyRaw = ecdhExt.RawData;
-
-                        var calculatedHash = Sha3Crypto.Hash256(cert.GetPublicKey());
-                        if (!CryptographicOperations.FixedTimeEquals(calculatedHash, certHash))
-                        {
-                            QuicPunchLog.Info("Corrupted cert hash from " + remoteEndPoint);
-                            return;
-                        }
-                    }
-
-                    var signingCert = isKnownPeer ? peer!.Certificate : cert;
-                    if (signingCert == null)
-                    {
-                        QuicPunchLog.Info("HELLO: Missing certificate for signature verification from " + remoteEndPoint);
-                        return;
-                    }
-
-                    using (var ecdsa = signingCert.GetECDsaPublicKey())
-                    {
-                        if (ecdsa == null || !Sha3Crypto.VerifyData(ecdsa, buffer.AsSpan(0, payloadLength), signature))
-                        {
-                            QuicPunchLog.Info("HELLO: Received invalid signature from " + remoteEndPoint);
-                            return;
-                        }
-                    }
-
-                    if (passwordConnection && qc.PasswordHash != null && passwordNonce != null && remotePop != null)
-                    {
-                        byte[] pop = Sha3Crypto.Hmac256(qc.PasswordHash!, Utilities.Combine(challengeNonce, passwordNonce, certHash));
-                        if (!CryptographicOperations.FixedTimeEquals(pop, remotePop))
-                        {
-                            QuicPunchLog.Info("Error: the peer could not prove password ownership.");
-                            return;
-                        }
-                    }
-
                     if (lanRequest)
                     {
                         qc.AnswerLanChallenge(peerId, certHash, challengeNonce, targetControlEndPoint, isKnownPeer ? peer : null);
@@ -203,38 +138,20 @@ namespace QuicPunch.PacketHandler
                         return;
                     }
 
-                    if (isKnownPeer)
-                    {
-                        // The IPv4 and IPv6 receive loops can deliver the same signed
-                        // beacon concurrently. Only a fresh one-use proof can reset the clock.
-                        long last;
-                        do
-                        {
-                            last = Volatile.Read(ref peer!.LastSeenHelloTicks);
-                            if (!isChallengeFresh && remoteTicks <= last)
-                            {
-                                if (remoteTicks < last)
-                                    QuicPunchLog.Info($"HELLO: Replay rejected from {remoteEndPoint}: timestamp {remoteTicks} < last seen {last}.");
-                                return;
-                            }
-                        } while (Interlocked.CompareExchange(ref peer.LastSeenHelloTicks, remoteTicks, last) != last);
-                    }
+                    if (isKnownPeer && !peer!.AdmitVerifiedHello(certBytes, certHash, scope, remoteTicks, isChallengeFresh))
+                        return;
                     QuicPunchLog.Info($"[HELLO HANDLER] Received {(MessageType)messageType} from {remoteEndPoint} over {transport}");
                     string? peerName = Encoding.UTF8.GetString(nameBytes);
                     if (transport == TransportType.Tor && string.IsNullOrWhiteSpace(peerName))
                     {
-                        string subject = signingCert.GetNameInfo(X509NameType.SimpleName, false);
-                        peerName = subject.Length == 20 && subject.StartsWith("tor-", StringComparison.Ordinal) &&
-                            subject.AsSpan(4).IndexOfAnyExcept("0123456789abcdef") < 0 ? CertManager.TorDisplayName(signingCert) : null;
+                        peerName = "tor-" + Convert.ToHexString(certHash.AsSpan(0,8)).ToLowerInvariant();
                     }
                     // A Tor ACK can advertise third-party certificate hashes. Share
                     // them only after trust and a fresh reply to our own challenge.
-                    bool sharePeers = qc.SharePeers && (transport != TransportType.Tor ||
-                        (isChallengeFresh && qc.IsTrustedPeer(certHash)));
-
+                    bool sharePeers = false; // No contact list before channel authorization.
                     if (!isKnownPeer)
                     {
-                        var peerInfo = new PeerInfo(cert!, ecdhKeyRaw)
+                        var peerInfo = new PeerInfo()
                         {
                             ActiveEndPoint = targetControlEndPoint,
                             ActiveTransport = transport,
@@ -247,14 +164,14 @@ namespace QuicPunch.PacketHandler
                             PortArray = portArray,
                             PreferredPort = hostPort,
                             LastSeenHelloTicks = remoteTicks,
-                            SessionNonce = remoteSessionNonce,
-                            EphemeralEcdhPublicKey = remoteEphemeralKey
+                            ProbePublicKey = kem,
+                            SessionNonce = remoteSessionNonce
                         };
 
+                        peerInfo.SetDevice(certBytes, certHash, scope);
+                        bool certTransferred = false;
                         try
                         {
-                            // If this Hello answers one of our interrogations, reuse the
-                            // exact local entropy that was sent in that challenge.
                             pendingChallenge?.ApplyLocalEntropy(peerInfo);
                             peerInfo.InitSession(qc, transport);
                             if (transport == TransportType.Wan)
@@ -274,8 +191,8 @@ namespace QuicPunch.PacketHandler
                                 if (!lanReply)
                                 {
                                     var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peerInfo);
-                                    _ = qc.SendResponseAsync(responseHello, targetControlEndPoint, transport, torChannel);
-                                    _ = qc.SendResponseAsync(qc.GenerateAck(sharePeers, transport), targetControlEndPoint, transport, torChannel);
+                                    _ = ReplyAsync(qc, responseHello, targetControlEndPoint, transport, torChannel);
+                                    _ = ReplyAsync(qc, qc.GenerateAck(sharePeers, transport), targetControlEndPoint, transport, torChannel);
                                 }
 
 
@@ -299,6 +216,28 @@ namespace QuicPunch.PacketHandler
                     }
                     else
                     {
+                        if (torChannel != null)
+                        {
+                            lock (qc.HandshakeCoordinationLock)
+                            {
+                                if (peer!.TorChannel is { IsClosed: false } current && !ReferenceEquals(current, torChannel))
+                                {
+                                    if (current.HasSecureTunnel ||
+                                        (qc.TryGetPeerMultiplexer(peer.Id, out var mux) && mux is { IsDisposed: false }) ||
+                                        !TorQuicConnectionManager.PreferCandidate(qc.GetCurrentPeer(transport).Id, peer.Id,
+                                            current.Role, current.ConnectionId, torChannel.Role, torChannel.ConnectionId))
+                                    {
+                                        torChannel.Dispose();
+                                        return;
+                                    }
+                                    peer.TorChannel = torChannel;
+                                    current.Dispose();
+                                }
+                                peer.TorChannel = torChannel;
+                                peer.OnionAddress = torChannel.RemoteOnion;
+                            }
+                        }
+
                         // A known peer may be answering a mobility/rebind challenge.
                         // Reuse the exact local entropy that was advertised with that
                         // challenge before deriving the replacement session keys.
@@ -324,33 +263,13 @@ namespace QuicPunch.PacketHandler
                         bool localChanged = peer.ActiveLocalSessionNonce == null || !CryptographicOperations.FixedTimeEquals(peer.ActiveLocalSessionNonce, peer.LocalSessionNonce);
                         bool sessionChanged = remoteChanged || localChanged;
 
+                        peer.ProbePublicKey = kem;
                         peer.SessionNonce = remoteSessionNonce;
-                        peer.EphemeralEcdhPublicKey = remoteEphemeralKey;
 
-                        if (torChannel != null)
-                        {
-                            bool hasActiveMux = qc.IsPeerMultiplexerActiveOrConnecting(peer.Id)
-                                || (qc.TryGetPeerMultiplexer(peer.Id, out var existingMux) && existingMux != null && !existingMux.IsDisposed);
-
-                            if (peer.TorChannel == null || peer.TorChannel.IsClosed)
-                            {
-                                peer.TorChannel = torChannel;
-                                peer.OnionAddress = torChannel.RemoteOnion;
-                            }
-                            else if (!ReferenceEquals(peer.TorChannel, torChannel))
-                            {
-                                if (sessionChanged && !hasActiveMux)
-                                {
-                                    try { peer.TorChannel.Dispose(); } catch { }
-                                    peer.TorChannel = torChannel;
-                                    peer.OnionAddress = torChannel.RemoteOnion;
-                                }
-                            }
-                        }
 
                         peer.Name = peerName;
 
-                        if ((!peer.IsSessionReady || sessionChanged) && peer.EcdhPublicKey != null)
+                        if (!peer.IsSessionReady || sessionChanged)
                         {
                             peer.InitSession(qc, transport);
                         }
@@ -363,7 +282,7 @@ namespace QuicPunch.PacketHandler
                         if (!lanReply && (messageType == (byte)MessageType.Interrogation || sessionChanged))
                         {
                             var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peer);
-                            _ = qc.SendResponseAsync(responseHello, targetControlEndPoint, transport, torChannel);
+                            _ = ReplyAsync(qc, responseHello, targetControlEndPoint, transport, torChannel);
                         }
 
                         // Either side can initiate the periodic availability check.
@@ -379,14 +298,7 @@ namespace QuicPunch.PacketHandler
                     }
 
                     if (!lanReply)
-                        _ = qc.SendResponseAsync(qc.GenerateAck(sharePeers, transport), remoteEndPoint, transport, torChannel);
-                }
-                finally
-                {
-                    if (!certTransferred && cert != null)
-                    {
-                        cert.Dispose();
-                    }
+                        _ = ReplyAsync(qc, qc.GenerateAck(sharePeers, transport), remoteEndPoint, transport, torChannel);
                 }
             }
             catch (ObjectDisposedException)

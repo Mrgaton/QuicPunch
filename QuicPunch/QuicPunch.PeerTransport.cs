@@ -20,6 +20,29 @@ public partial class QuicPunch
     }
 
     private readonly Dictionary<Guid, int> _transportAttempts = new();
+    public bool IsConnectionPaused(Guid peerId) => PeerStore?.IsConnectionPaused(peerId) == true;
+
+    public void DisconnectPeerManually(Guid peerId)
+    {
+        EnsureStarted();
+        var store = PeerStore ?? throw new InvalidOperationException("PeerStore is not initialized.");
+        if (!AvailablePeers.ContainsKey(peerId) && !store.SavedPeers.Any(p => p.PeerId == peerId))
+            throw new InvalidOperationException("El contacto ya no está disponible.");
+
+        // Publish the pause before closing sessions. A remote retry or recovery
+        // worker must never see a closed tunnel with permission to reopen it.
+        store.SetConnectionPaused(peerId, true);
+        DisconnectPeer(peerId);
+        WakeAutomaticContacts();
+    }
+
+    public void ResumePeerConnection(Guid peerId)
+    {
+        EnsureStarted();
+        if (!IsConnectionPaused(peerId)) return;
+        PeerStore?.SetConnectionPaused(peerId, false);
+        WakeAutomaticContacts();
+    }
     private Task? _peerTransportTask;
     internal Func<TimeSpan>? PeerMaintenanceInterval { get; init; }
     private TimeSpan PeerMaintenanceDelay => PeerMaintenanceInterval?.Invoke() ?? TimeSpan.FromMilliseconds(250);
@@ -34,7 +57,7 @@ public partial class QuicPunch
     {
         lock (HandshakeCoordinationLock)
         {
-            if (!IsStarted || generation != LifecycleGeneration || LifecycleToken.IsCancellationRequested) return false;
+            if (!IsStarted || generation != LifecycleGeneration || LifecycleToken.IsCancellationRequested || IsConnectionPaused(peerId)) return false;
             if (!_transportAttempts.ContainsKey(peerId) && !_peerMultiplexers.ContainsKey(peerId) &&
                 _transportAttempts.Keys.Union(_peerMultiplexers.Keys).Count() >= PeerTransport.MaxConnectedPeers)
                 return false;
@@ -100,6 +123,7 @@ public partial class QuicPunch
 
                 foreach (var peer in AvailablePeers.Values)
                 {
+                    if (IsConnectionPaused(peer.Id)) continue;
                     if (!retries.TryGetValue(peer.Id, out var retry) || !ReferenceEquals(retry.Peer, peer) ||
                         !(retry.SessionNonce ?? []).AsSpan().SequenceEqual(peer.SessionNonce ?? []) ||
                         !Equals(retry.ControlEndPoint, peer.ActiveEndPoint))
@@ -132,7 +156,7 @@ public partial class QuicPunch
                     bool selected = _sessionIntents.Keys.Any(x => x.Peer == peer.Id) || automaticSelected;
                     if (!selected || retry.Parked || attempts.ContainsKey(peer.Id) ||
                         IsPeerMultiplexerActiveOrConnecting(peer.Id) || !peer.HasCertificate || !peer.IsSessionReady ||
-                        peer.ActiveEndPoint == null || !peer.IsAvailableAndResponsive() ||
+                        peer.ActiveEndPoint == null || !peer.HasRecentActivity() ||
                         (peer.ActiveTransport == TransportType.Tor ? !IsTorStarted : !IsWanStarted || QuicPunchConnection.AndroidQuicUnavailableReason != null))
                         continue;
                     double delayMs = Math.Min(PeerTransport.MaxRetryDelay.TotalMilliseconds,
@@ -155,7 +179,8 @@ public partial class QuicPunch
     private async Task<Exception?> ConnectDiscoveredPeerAsync(PeerInfo peer, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(PeerTransport.AttemptTimeout);
+        deadline.CancelAfter(peer.ActiveTransport == TransportType.Tor && PeerTransport.AttemptTimeout < HandshakePendingTtl
+            ? HandshakePendingTtl : PeerTransport.AttemptTimeout);
         try
         {
             await EnsureMultiplexerConnectedAsync(peer, cancellationToken: deadline.Token).ConfigureAwait(false);

@@ -16,17 +16,6 @@ internal sealed class NativeConnectionTransport :
     {
         _connection = connection ??
                       throw new ArgumentNullException(nameof(connection));
-        // Apply connection defaults once, before exposing the transport to callers.
-        Helpers.MsQuicTuner.TryApplyOptimalTuning(_connection);
-        if (Helpers.MsQuicDatagramChannel.IsSupported)
-        {
-            try
-            {
-                _datagramChannel = Helpers.MsQuicDatagramChannel.Attach(_connection);
-                _datagramChannel.OnDatagramReceived += OnRawDatagramReceived;
-            }
-            catch { }
-        }
     }
 
     internal System.Net.Quic.QuicConnection InnerConnection =>
@@ -97,33 +86,14 @@ internal sealed class NativeConnectionTransport :
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        var channel = Interlocked.Exchange(ref _datagramChannel, null);
-        if (channel != null)
-        {
-            channel.OnDatagramReceived -= OnRawDatagramReceived;
-            channel.Dispose();
-        }
         _datagrams.Clear();
         await _connection.DisposeAsync().ConfigureAwait(false);
     }
 
-    private Helpers.IQuicDatagramChannel? _datagramChannel;
     private readonly Datagrams.CategorizedDatagramProtocol _datagrams = new();
 
-    public Helpers.IQuicDatagramChannel? DatagramChannel =>
-        Volatile.Read(ref _disposed) == 0 ? _datagramChannel : null;
-
-    private void OnRawDatagramReceived(byte[] data)
-    {
-        // The multiplexer consumes the raw channel. Only decode application envelopes
-        // here when the direct native datagram API actually has a receiver.
-        if (!_datagrams.HasReceivers) return;
-        var peer = new PeerInfo(_connection.RemoteCertificate is X509Certificate2 certificate ? certificate : null, Array.Empty<byte>())
-        {
-            ActiveEndPoint = _connection.RemoteEndPoint as IPEndPoint
-        };
-        _datagrams.Receive(data, peer);
-    }
+    // System.Net.Quic has no public datagram API. MsQuicBridgeTransport provides the native channel.
+    public Helpers.IQuicDatagramChannel? DatagramChannel => null;
 
     public bool SendDatagram(ReadOnlySpan<byte> datagram) => DatagramChannel?.Send(datagram) ?? false;
 

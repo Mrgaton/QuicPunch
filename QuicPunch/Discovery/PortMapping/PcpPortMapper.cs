@@ -188,8 +188,9 @@ public sealed class PcpPortMapper : IPortMapper
         {
             throw;
         }
-        catch
+        catch (Exception swallowed)
         {
+            QuicPunchLog.Recovered("PCP port mapping removal failed", swallowed);
             return false;
         }
     }
@@ -226,7 +227,7 @@ public sealed class PcpPortMapper : IPortMapper
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-        catch (SocketException) { }
+        catch (SocketException swallowed) { QuicPunchLog.Recovered("PCP gateway did not answer", swallowed); }
 
         return null;
     }
@@ -276,7 +277,7 @@ public sealed class PcpPortMapper : IPortMapper
                 return ep.Address;
             }
         }
-        catch { }
+        catch (Exception swallowed) { QuicPunchLog.Recovered("PCP local address toward the gateway not found", swallowed); }
         return null;
     }
 
