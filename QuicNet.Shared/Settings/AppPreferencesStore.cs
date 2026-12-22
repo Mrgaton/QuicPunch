@@ -151,7 +151,6 @@ internal sealed class AppPreferencesStore
         WanEnabled = value.WanEnabled,
         RouterPortMappingMode = value.RouterPortMappingMode,
         VoiceBitrate = value.VoiceBitrate,
-        ReputationBlockingEnabled = value.ReputationBlockingEnabled,
         SendErrorReports = value.SendErrorReports,
         ErrorReportingNoticeVersion = value.ErrorReportingNoticeVersion,
         ErrorReportingEndpoint = value.ErrorReportingEndpoint,
@@ -233,7 +232,6 @@ internal sealed class AppPreferences
     }
     public bool WanEnabled { get; set; } = true;
     public int VoiceBitrate { get; set; } = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
-    public bool ReputationBlockingEnabled { get; set; } = true;
     public RouterPortMappingMode RouterPortMappingMode { get; set; }
     public bool? SendErrorReports { get; set; }
     public int ErrorReportingNoticeVersion { get; set; }

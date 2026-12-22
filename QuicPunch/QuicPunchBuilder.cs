@@ -19,15 +19,6 @@ namespace QuicPunch
         private ushort _discoveryPort;
         private byte[]? _connectionPassword;
         private bool _enableUpnp = true;
-        private bool _enableIpReputation = true;
-        private int _ipReputationLevel = 2;
-
-        public QuicPunchBuilder WithIpReputation(bool enable = true, int level = 2)
-        {
-            _enableIpReputation = enable;
-            _ipReputationLevel = level;
-            return this;
-        }
 
         public QuicPunchBuilder WithUpnp(bool enable = true)
         {
@@ -191,16 +182,6 @@ namespace QuicPunch
 
             quicPunch.EnableUpnp = _enableUpnp;
             quicPunch.PeerTransport = _peerTransport;
-
-            if (!_enableIpReputation)
-            {
-                quicPunch.ReputationFilter?.Dispose();
-                quicPunch.ReputationFilter = null;
-            }
-            else if (quicPunch.ReputationFilter != null && quicPunch.ReputationFilter.Level != _ipReputationLevel)
-            {
-                quicPunch.ReputationFilter.Level = _ipReputationLevel;
-            }
 
             return quicPunch;
         }

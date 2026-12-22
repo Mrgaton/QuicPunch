@@ -49,32 +49,6 @@ internal sealed partial class PeerApiModule
             return true;
         }
 
-        if (path == "/api/wan/preferences")
-        {
-            if (req.HttpMethod != "POST")
-            {
-                resp.StatusCode = 405;
-                resp.Headers["Allow"] = "POST";
-                return true;
-            }
-
-            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            if (body.RootElement.ValueKind != JsonValueKind.Object ||
-                !body.RootElement.TryGetProperty("reputationBlockingEnabled", out var value) ||
-                value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new InvalidDataException("Indica si quieres activar el bloqueo por reputación.");
-
-            bool enabled = value.GetBoolean();
-            lock (_wanPreferencesGate)
-            {
-                _preferences.Update(p => p.ReputationBlockingEnabled = enabled);
-                if (_qcc.ReputationFilter is { } filter) filter.ReputationBlockingEnabled = enabled;
-            }
-            WebUiServer.BroadcastStatusUpdate();
-            resp.StatusCode = 204;
-            return true;
-        }
-
         if (path == "/api/discovery" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);

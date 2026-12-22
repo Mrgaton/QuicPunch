@@ -25,12 +25,6 @@ namespace QuicPunch
             if (buffer == null || length < MagicHeader.Length + 1)
                 return;
 
-            if (!isLanDiscovery && remoteEndPoint is IPEndPoint ipEp && ReputationFilter != null && ReputationFilter.IsBlocked(ipEp.Address))
-            {
-                ReputationFilter.RecordDrop();
-                return;
-            }
-
             if (length > buffer.Length || length > 16384) return;
             if (transport == TransportType.Wan && ControlExchange.IsFrame(buffer.AsSpan(0,length)))
             {
@@ -125,12 +119,6 @@ namespace QuicPunch
 
                         if (NatCoordinator.TryProcessIncoming(receiveBuffer.AsSpan(0, bytesRead), remoteEp))
                         {
-                            continue;
-                        }
-
-                        if (ReputationFilter != null && ReputationFilter.IsBlocked(remoteEp.Address))
-                        {
-                            ReputationFilter.RecordDrop();
                             continue;
                         }
 

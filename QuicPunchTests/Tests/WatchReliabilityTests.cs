@@ -42,7 +42,7 @@ internal static class WatchReliabilityTests
     private static async Task HostOwnsWatchProtocols(string root)
     {
         using var lifetime = new CancellationTokenSource();
-        await using var node = new QuicPunch.QuicPunch(lifetime.Token, updateIpReputationOnlyWithWan: true,
+        await using var node = new QuicPunch.QuicPunch(lifetime.Token, 
             appDataPath: Path.Combine(root, "host-watch"), listeningPort: 0);
         await using var watch = new QuicNet.Watch.WatchApplication(node, lifetime);
         var handlers = node.ProtocolHandlers.Values.ToArray();

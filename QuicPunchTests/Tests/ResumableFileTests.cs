@@ -337,8 +337,6 @@ internal static class ResumableFileTests
         using var peer = new QuicPunch.PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
         node.AvailablePeers[peer.Id] = peer;
         node.TrustPeer(peer.CertHash);
-        node.ReputationFilter?.Dispose();
-        node.ReputationFilter = null;
         byte[] data = RandomNumberGenerator.GetBytes(2 * ChatHandler.FileChunkBytes);
         var record = Manifest(root, data) with { PeerId = peer.Id };
         var store = new ChatTransferStore(Path.Combine(appData, "chat-transfers.db"));

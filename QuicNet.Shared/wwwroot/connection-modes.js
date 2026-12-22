@@ -2,7 +2,6 @@
   let snapshot = null, submission = null, accepted = null, requestError = '';
   let acknowledgement = Promise.resolve();
   let latestIntent = 0;
-  let savingWanPreference = false;
   let torTransportDraft = null, savingTorTransport = false, torTransportError = '';
   const torTransportLabels = {AutoCascade: 'Automático', Direct: 'Directa', Snowflake: 'Snowflake', Obfs4: 'obfs4'};
   const started = state => !!(state?.isStarted ?? state?.running);
@@ -35,7 +34,6 @@
     renderLocalNetworkPermission(next.localNetworkPermission, enabled(next.wan, wan));
     renderDirectNetwork(next.directNetwork);
     renderDirectNetworkSummary(next, wan);
-    renderWanPreferences(next.preferences);
     renderTorTransport(next.tor);
     const invitations = document.getElementById('localInvitationCodes');
     if (invitations) invitations.disabled = !wan || next.localNetworkPermission?.granted === false;
@@ -184,38 +182,6 @@
     summary.dataset.attention = String(wan && (mapping === 'unavailable' || status.localNetworkPermission?.granted === false));
   }
 
-  function renderWanPreferences(preferences) {
-    if (savingWanPreference) return;
-    const input = document.getElementById('reputationBlocking');
-    if (!input) return;
-    input.disabled = !preferences;
-    input.checked = preferences?.ReputationBlockingEnabled ?? true;
-  }
-
-  async function saveWanPreference(input) {
-    const feedback = document.getElementById('wanPreferencesFeedback');
-    const checked = input.checked;
-    savingWanPreference = true;
-    input.setAttribute('aria-disabled', 'true');
-    feedback.dataset.error = 'false';
-    feedback.textContent = 'Guardando…';
-    try {
-      await QP.api('/api/wan/preferences', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({reputationBlockingEnabled: checked})
-      });
-      feedback.textContent = 'Ajuste guardado.';
-      await QP.getStatus(true).catch(() => QP.requestSync());
-    } catch (error) {
-      feedback.dataset.error = 'true';
-      feedback.textContent = error.message;
-    } finally {
-      savingWanPreference = false;
-      input.removeAttribute('aria-disabled');
-      renderWanPreferences(snapshot?.preferences);
-    }
-  }
-
   async function submit(target) {
     latestIntent++;
     const previous = currentTransition();
@@ -329,9 +295,6 @@
     });
     document.getElementById('torTransportForm')?.addEventListener('submit', saveTorTransport);
     document.querySelectorAll('button[data-connection-mode]').forEach(button => button.addEventListener('click', () => select(button)));
-    const reputation = document.getElementById('reputationBlocking');
-    reputation?.addEventListener('click', event => { if (savingWanPreference) event.preventDefault(); });
-    reputation?.addEventListener('change', () => saveWanPreference(reputation));
     document.getElementById('requestLocalNetworkPermission')?.addEventListener('click', async event => {
       const button = event.currentTarget;
       button.disabled = true;

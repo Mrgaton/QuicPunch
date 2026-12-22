@@ -159,12 +159,11 @@ internal static class Program
         using var terminationRegistration = (temporary || managed) && OperatingSystem.IsLinux()
             ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; cts.Cancel(); })
             : null;
-        var qcc = new QuicPunch.QuicPunch(cts.Token, updateIpReputationOnlyWithWan: true, requireIdentityConsent: !temporary)
+        var qcc = new QuicPunch.QuicPunch(cts.Token, requireIdentityConsent: !temporary)
         {
             SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled
         };
-        qcc.ReputationFilter!.ReputationBlockingEnabled = preferences.ReputationBlockingEnabled;
         qcc.PortMappingMode = preferences.RouterPortMappingMode;
         if (temporary)
             qcc.DefaultTorRuntimeOptions = new()

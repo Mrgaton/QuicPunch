@@ -85,8 +85,6 @@ internal static class LanPortAdvertisementTests
                 { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
             await using var receiver = new QP(appDataPath: Path.Combine(root, "receiver"))
                 { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
-            sender.ReputationFilter?.Dispose(); receiver.ReputationFilter?.Dispose();
-            sender.ReputationFilter = null; receiver.ReputationFilter = null;
             sender.CurrentPeer.Addresses = [wan, lan];
             sender.CurrentPeer.PortArray = [7042, 10000, 20000, 30000, 40000, 50000, 60000, 65310];
             sender.CurrentPeer.PreferredPort = 49123;
@@ -159,7 +157,6 @@ internal static class LanPortAdvertisementTests
             node.StunServerEndpoints = [new IPEndPoint(IPAddress.Loopback, 9)];
             node.Discovery.LanDiscoveryPort = 0;
             node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
-            node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
             await node.StartAsync(deadline.Token);
             await node.Mailbox.StopAsync();
             node.CurrentPeer.Addresses = [IPAddress.Parse("93.184.216.34"), lan];

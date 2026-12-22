@@ -57,7 +57,6 @@ internal static class AutomaticContactReconnectTests
         node.Discovery.TorNostrDiscoveryEnabled = false;
         node.Discovery.LanDiscoveryPort = 0;
         node.StunServerEndpoints = [new IPEndPoint(IPAddress.Loopback, 9)];
-        node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
         return node;
     }
 

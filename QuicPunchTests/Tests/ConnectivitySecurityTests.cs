@@ -25,8 +25,6 @@ internal static class ConnectivitySecurityTests
         node.EnableUpnp = false;
         node.StunServerEndpoints = [];
         node.Discovery.NostrRelays = [];
-        node.ReputationFilter?.Dispose();
-        node.ReputationFilter = null;
         await node.StartAsync();
         return node;
     }

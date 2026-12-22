@@ -73,7 +73,6 @@ internal static class Program
         new("--benchmark-webui-status", _ => WebUiStatusTests.BenchmarkAsync(), Description: "Status projection and serialization with synthetic contacts"),
         new("--test-rotating-logger", _ => RotatingLoggerTests.RunAsync(), SupportsLoopback: true),
         new("--test-peer-acl", _ => PeerAccessControllerTests.RunAsync()),
-        new("--test-ip-filter", _ => IpReputationFilterTests.RunAsync(), Aliases: ["--test-ipsum"]),
         new("--test-nostr-mailbox", _ => NostrMailboxTests.RunAsync(), Aliases: ["--test-mailbox"]),
         new("--test-lan-discovery", _ => SecurityDiscoveryTests.TestLanDiscoveryWithDifferentControlPorts()),
         new("--test-birthday-punch", _ => BirthdayPunchTests.RunAsync(), SupportsLoopback: true),

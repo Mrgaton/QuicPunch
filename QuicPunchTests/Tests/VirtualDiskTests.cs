@@ -117,7 +117,7 @@ public static class VirtualDiskTests
             throw new Exception("The disk host did not require a local identity.");
         }
         catch (InvalidOperationException error) when (error.Message.Contains("migración")) { }
-        await using (var setup = new QuicPunch.QuicPunch(stop.Token, updateIpReputationOnlyWithWan: true, appDataPath: profile, requireIdentityConsent: true))
+        await using (var setup = new QuicPunch.QuicPunch(stop.Token, appDataPath: profile, requireIdentityConsent: true))
             setup.ApproveIdentity();
         Task host = QuicNet.VirtualDiskHost.RunAsync(profile, started.SetResult, stop.Token);
         try

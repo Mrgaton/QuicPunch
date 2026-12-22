@@ -74,7 +74,6 @@ internal sealed partial class PeerApiModule
         finally { _discoveryChanges.Release(); }
     }
 
-    private readonly object _wanPreferencesGate = new();
     private readonly SemaphoreSlim _routerPortChanges = new(1, 1);
 
     public ConcurrentDictionary<Guid, WebUiServer.PendingPetitionItem> PendingPetitions { get; } = new();

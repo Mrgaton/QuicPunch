@@ -38,7 +38,7 @@ internal static class WebUiStatusTests
                 "Automatic reporting must wait for a choice.");
         }
 
-        await CheckWanPreferencesAsync(fixture, client, deadline.Token);
+        await CheckErrorReportingAsync(fixture, client, deadline.Token);
         await CheckRouterPortsAsync(fixture, client, deadline.Token);
         await CheckSavedEndpointsAsync(fixture, client, deadline.Token);
         await CheckOutboxConcurrencyAsync(fixture, client, deadline.Token);
@@ -337,11 +337,9 @@ internal static class WebUiStatusTests
         }
     }
 
-    private static async Task CheckWanPreferencesAsync(StatusFixture fixture, HttpClient client, CancellationToken token)
+    private static async Task CheckErrorReportingAsync(StatusFixture fixture, HttpClient client, CancellationToken token)
     {
-        const string wan = "api/wan/preferences";
         const string reports = "api/app/error-reporting";
-        Check(fixture.ReputationBlockingEnabled, "Initial settings must block reputation IPs.");
 
         async Task<HttpStatusCode> SetAsync(string path, string json, bool authorized = true)
         {
@@ -354,13 +352,6 @@ internal static class WebUiStatusTests
             return response.StatusCode;
         }
 
-        Check(await SetAsync(wan, """{"reputationBlockingEnabled":false}""", authorized: false) == HttpStatusCode.Forbidden,
-            "WAN settings must require CSRF protection.");
-        Check(await SetAsync(wan, """{"continuousWanSearchEnabled":true}""") == HttpStatusCode.BadRequest &&
-            fixture.ReputationBlockingEnabled, "The former global search setting must leave reputation blocking intact.");
-        Check(await SetAsync(wan, """{"reputationBlockingEnabled":false}""") == HttpStatusCode.NoContent &&
-            !fixture.ReputationBlockingEnabled, "Reputation blocking must apply immediately.");
-
         Check(await SetAsync(reports, """{"enabled":false}""", authorized: false) == HttpStatusCode.Forbidden &&
             await SetAsync(reports, """{"enabled":"false"}""") == HttpStatusCode.BadRequest &&
             fixture.ReloadPreferences().SendErrorReports == null, "Invalid requests must leave the reporting choice pending.");
@@ -368,10 +359,9 @@ internal static class WebUiStatusTests
             "The reporting switch must accept an opt-out.");
         using var status = await GetAsync(client, "api/status", token);
         var settings = status.RootElement.GetProperty("preferences");
-        Check(!settings.GetProperty("ReputationBlockingEnabled").GetBoolean() &&
-            !settings.GetProperty("SendErrorReports").GetBoolean(), "The status must reflect the saved choices independently.");
+        Check(!settings.GetProperty("SendErrorReports").GetBoolean(), "The status must reflect the saved choice.");
         var saved = fixture.ReloadPreferences();
-        Check(!saved.ReputationBlockingEnabled && saved.SendErrorReports == false,
+        Check(saved.SendErrorReports == false,
             "The opt-out must survive reopening preferences.");
         Check(await SetAsync(reports, """{"enabled":true}""") == HttpStatusCode.BadRequest &&
             fixture.ReloadPreferences().SendErrorReports == false, "A test host without a reporting destination must preserve the opt-out.");
@@ -595,7 +585,6 @@ internal static class WebUiStatusTests
         public WebUiServer Server { get; }
         public string WanFingerprint => Convert.ToHexString(_node.LocalWanCertHash!);
         public string TorFingerprint => Convert.ToHexString(_node.LocalTorCertHash!);
-        public bool ReputationBlockingEnabled => _node.ReputationFilter!.ReputationBlockingEnabled;
         public AppPreferences ReloadPreferences() => new AppPreferencesStore(Path.Combine(_path, "preferences.json")).Snapshot();
 
         public PeerStore OpenPeerStore()
@@ -608,7 +597,7 @@ internal static class WebUiStatusTests
         public StatusFixture()
         {
             Fixtures.LoopbackOnlyNetwork.Configure();
-            _node = new QuicPunch.QuicPunch(_lifetime.Token, updateIpReputationOnlyWithWan: true, appDataPath: _path, listeningPort: 0);
+            _node = new QuicPunch.QuicPunch(_lifetime.Token, appDataPath: _path, listeningPort: 0);
             _voice = new VoiceCallHandler(_node);
             var preferences = new AppPreferencesStore(Path.Combine(_path, "preferences.json"));
             using var reservation = new TcpListener(IPAddress.Loopback, 0);

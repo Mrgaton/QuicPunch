@@ -115,10 +115,6 @@ const server=http.createServer(async(req,res)=>{
       sendErrorReports:state.preferences.SendErrorReports,reportsPending:state.preferences.SendErrorReports===null,
       wanDiscoveryPending:wanPrivacyPending,torDiscoveryPending:false,soloTor:!state.preferences.WanEnabled&&!!state.tor.desiredEnabled});
   }
-  if(path==='/api/wan/preferences'&&req.method==='POST'){
-    if(typeof body.reputationBlockingEnabled==='boolean') state.preferences.ReputationBlockingEnabled=body.reputationBlockingEnabled;
-    broadcast();res.writeHead(204);return res.end();
-  }
   if ((path === '/api/wan/router-ports' || path === '/api/wan/router-ports/retry') && req.method === 'POST') {
     if (path.endsWith('/retry')) routerPortRetrySucceeded = true;
     else {

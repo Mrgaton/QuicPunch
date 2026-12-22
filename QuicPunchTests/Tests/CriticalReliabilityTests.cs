@@ -240,8 +240,6 @@ internal static class CriticalReliabilityTests
             node.Discovery.LanDiscoveryPort = 0;
             node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
             node.PeerTransport = new() { AutoConnectDiscoveredPeers = false };
-            node.ReputationFilter?.Dispose();
-            node.ReputationFilter = null;
             await node.StartAsync(deadline.Token);
             await node.Mailbox.StopAsync();
             node.CurrentPeer.Addresses = [IPAddress.Loopback];

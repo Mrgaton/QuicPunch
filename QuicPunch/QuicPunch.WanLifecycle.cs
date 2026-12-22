@@ -129,7 +129,6 @@ namespace QuicPunch
         private Task? _rebindRefreshTask;
         private readonly SemaphoreSlim _wanLifecycleLock = new(1, 1);
         private CancellationTokenSource? _wanLoopCts;
-        private readonly bool _updateIpReputationOnlyWithWan;
         public bool IsWanStarted => udp != null && LifecycleState == QuicPunchLifecycleState.Started;
         public string? WanLastError { get; private set; }
         public bool WanEnabled { get; set; } = true;
@@ -232,7 +231,6 @@ namespace QuicPunch
             if (newUdp.Client.AddressFamily == AddressFamily.InterNetwork) newUdp.Client.DontFragment = true;
 
             udp = newUdp;
-            if (_updateIpReputationOnlyWithWan) ReputationFilter?.StartAutoUpdate();
             LocalDiscoveryPort = ((IPEndPoint)newUdp.Client.LocalEndPoint!).Port;
             LocalPort = LocalDiscoveryPort;
             ResetNatMapping();
@@ -338,7 +336,6 @@ namespace QuicPunch
 
         private async Task StopWanCoreAsync()
         {
-            if (_updateIpReputationOnlyWithWan) ReputationFilter?.StopAutoUpdate();
             var oldUdp = udp;
             udp = null;
             try { _wanLoopCts?.Cancel(); } catch { }

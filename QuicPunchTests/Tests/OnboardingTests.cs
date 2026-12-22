@@ -44,7 +44,7 @@ internal static class OnboardingTests
             Check(await File.ReadAllTextAsync(legacySettings) == legacyJson, "Legacy file rewritten on open");
 
             string identityOnly = Path.Combine(directory, "identity-only");
-            await using var node = new QuicPunch.QuicPunch(CancellationToken.None, true, appDataPath: identityOnly);
+            await using var node = new QuicPunch.QuicPunch(CancellationToken.None, appDataPath: identityOnly);
             Check(AppPreferencesStore.OpenForApp(identityOnly).Snapshot().OnboardingCompleted,
                 "An existing identity without a settings file was treated as a fresh install");
             await VerifyPrivacyMigrationAsync(legacySettings);
@@ -58,7 +58,7 @@ internal static class OnboardingTests
     {
         Check(AppProfile.Resolve(root).PreviousDirectory == null, "A fresh install reported previous data");
         // The same files the first bridge left in the original directory, v2 identity included.
-        await using (var bridged = new QuicPunch.QuicPunch(CancellationToken.None, true, appDataPath: root)) { }
+        await using (var bridged = new QuicPunch.QuicPunch(CancellationToken.None, appDataPath: root)) { }
         Check(File.Exists(Path.Combine(root, "identity-v2.approved")), "The bridge fixture has no v2 identity");
         string oldUpdates = Directory.CreateDirectory(Path.Combine(root, "updates")).FullName;
         await File.WriteAllTextAsync(Path.Combine(root, "chat-history.db"), "conversations");
@@ -93,7 +93,7 @@ internal static class OnboardingTests
         settings.Update(p => { p.PreviousProfileReviewed = true; p.DisplayName = "Grace"; });
         profile.ImportUser();
         Check(AppPreferencesStore.OpenForApp(profile.Directory).Snapshot().DisplayName == "Grace", "A later start overwrote the new profile");
-        await using (var node = new QuicPunch.QuicPunch(CancellationToken.None, true, appDataPath: profile.Directory)) { }
+        await using (var node = new QuicPunch.QuicPunch(CancellationToken.None, appDataPath: profile.Directory)) { }
         using (var updater = new QuicNet.Updates.AutoUpdateService(profile.Directory, "win-x64", (_, _, _) => Task.FromResult(false)))
         {
             Check(updater.Status.Automatic && updater.Status.Channel == "beta", "Update choices were not carried over");
@@ -134,7 +134,7 @@ internal static class OnboardingTests
         Check(!defaults.OnboardingCompleted && !defaults.WanEnabled, "Fresh install enabled WAN");
         Check(defaults.SendErrorReports == null && !defaults.WanNostrDiscoveryEnabled, "Optional features started before a decision");
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var node = new QuicPunch.QuicPunch(lifetime.Token, true, appDataPath: directory)
+        await using var node = new QuicPunch.QuicPunch(lifetime.Token, appDataPath: directory)
         {
             WanEnabled = false,
             EnableUpnp = false,
@@ -278,7 +278,7 @@ internal static class OnboardingTests
         Check(saved.OnboardingCompleted && saved.WanEnabled && saved.DisplayName == "Ada" &&
             saved.StartWithSystem && !saved.RunInBackground && saved.SendErrorReports == false && saved.WanDiscoveryChoice == false, "Preferences were not loaded after restarting");
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var node = new QuicPunch.QuicPunch(lifetime.Token, true, appDataPath: directory);
+        await using var node = new QuicPunch.QuicPunch(lifetime.Token, appDataPath: directory);
         using var voice = new VoiceCallHandler(node);
         using var speed = new SpeedTestHandler();
         var server = new WebUiServer(node, new ChatHandler(), null, voice, speed, preferences, lifetime,

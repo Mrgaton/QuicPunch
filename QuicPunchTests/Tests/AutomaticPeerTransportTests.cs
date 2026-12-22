@@ -53,8 +53,6 @@ internal static class AutomaticPeerTransportTests
         node.Discovery.WanNostrDiscoveryEnabled = false;
         node.Discovery.TorNostrDiscoveryEnabled = false;
         node.Discovery.LanDiscoveryPort = 0;
-        node.ReputationFilter?.Dispose();
-        node.ReputationFilter = null;
         await node.StartAsync();
         if (runNostrMailbox) await node.Mailbox.StopAsync();
         node.CurrentPeer.Addresses = [IPAddress.Loopback];

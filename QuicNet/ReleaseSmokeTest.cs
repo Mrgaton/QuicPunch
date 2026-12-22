@@ -69,7 +69,6 @@ internal static class ReleaseSmokeTest
                     throw new InvalidOperationException("WAN discovery announcement contains no endpoint token.");
             }
             Console.WriteLine("Verified generated WAN discovery announcement JSON.");
-            node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
             if (OperatingSystem.IsWindows()) using (var output = new QuicPunch.Audio.WindowsWaveAudioBackend())
             {
                 // Never route release tests to VR headsets or their virtual endpoints.

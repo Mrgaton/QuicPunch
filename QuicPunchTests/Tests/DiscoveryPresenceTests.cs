@@ -110,8 +110,6 @@ internal static class DiscoveryPresenceTests
             await using var a = new QP(appDataPath: Path.Combine(root, "a")) { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
             await using var b = new QP(appDataPath: Path.Combine(root, "b")) { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
             a.Discovery.NostrRelays = [relay.Url]; b.Discovery.NostrRelays = [relay.Url];
-            a.ReputationFilter?.Dispose(); b.ReputationFilter?.Dispose();
-            a.ReputationFilter = null; b.ReputationFilter = null;
             await a.StartAsync(); await b.StartAsync();
             a.CurrentPeer.Addresses = [IPAddress.Parse("198.51.100.31")]; a.CurrentPeer.PortArray = [45678];
             b.CurrentPeer.Addresses = [IPAddress.Parse("198.51.100.32")]; b.CurrentPeer.PortArray = [45679];

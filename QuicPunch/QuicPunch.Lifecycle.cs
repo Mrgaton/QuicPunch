@@ -373,7 +373,6 @@ namespace QuicPunch
             try { Discovery?.Dispose(); } catch { }
             try { Mailbox?.Dispose(); } catch { }
             try { if (_mailboxStore != null) await _mailboxStore.DisposeAsync().ConfigureAwait(false); } catch { }
-            try { ReputationFilter?.Dispose(); } catch { }
             try { CancellationSource?.Dispose(); } catch { }
             try { CertManager?.Dispose(); } catch { }
             try { TorCertManager?.Dispose(); } catch { }

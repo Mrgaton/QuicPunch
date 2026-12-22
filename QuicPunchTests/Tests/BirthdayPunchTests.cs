@@ -60,8 +60,6 @@ internal static class BirthdayPunchTests
         {
             await using var hard = new QP(appDataPath: Path.Combine(root, "hard")) { WanEnabled = false, EnableUpnp = false };
             await using var easy = new QP(appDataPath: Path.Combine(root, "easy")) { WanEnabled = false, EnableUpnp = false };
-            hard.ReputationFilter?.Dispose(); easy.ReputationFilter?.Dispose();
-            hard.ReputationFilter = easy.ReputationFilter = null;
             hard.CurrentPeer.ConnectionFlags.PortMode = PortMode.Range;
             easy.CurrentPeer.ConnectionFlags.PortMode = PortMode.Single;
             easy.CurrentPeer.Addresses = [IPAddress.Parse("93.184.216.34")];

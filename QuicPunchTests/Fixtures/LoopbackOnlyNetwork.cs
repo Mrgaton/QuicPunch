@@ -17,7 +17,7 @@ internal static class LoopbackOnlyNetwork
         Array.Fill(StunGatherer.BuiltInStunHosts, "127.0.0.1:9");
         Array.Fill(StunGatherer.RemoteStunUrls, "http://127.0.0.1:9/stun-fixture");
         StunGatherer.StunEndpointsCachePath = Path.Combine(Path.GetTempPath(), "qp-isolated-stun-" + Guid.NewGuid().ToString("N"));
-        // Block automatic reputation/catalog HTTP requests from ever leaving loopback.
+        // Block automatic catalog HTTP requests from ever leaving loopback.
         HttpClient.DefaultProxy = new LoopbackProxy();
         Console.WriteLine("Network fixtures: loopback relays/STUN, system clock, nonlocal HTTP blocked by a loopback proxy.");
     }

@@ -93,7 +93,6 @@ internal static class SessionRecoveryTests
         node.Discovery.WanNostrDiscoveryEnabled = false;
         node.PeerTransport = new() { AutoConnectDiscoveredPeers = false,
             HeartbeatInterval = TimeSpan.FromMilliseconds(100), HeartbeatTimeout = TimeSpan.FromSeconds(2) };
-        node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
         await node.StartAsync(); await node.Mailbox.StopAsync();
         node.CurrentPeer.Addresses = [address ?? IPAddress.Loopback];
         node.CurrentPeer.PortArray = [(ushort)node.LocalBoundPort];

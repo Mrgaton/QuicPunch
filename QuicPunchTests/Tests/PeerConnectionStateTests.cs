@@ -133,8 +133,6 @@ internal static class PeerConnectionStateTests
         qp.StunServerEndpoints = [];
         qp.Discovery.NostrRelays = [];
         qp.PeerTransport = new() { AutoConnectDiscoveredPeers = false };
-        qp.ReputationFilter?.Dispose();
-        qp.ReputationFilter = null;
         await qp.StartAsync();
         return qp;
     }

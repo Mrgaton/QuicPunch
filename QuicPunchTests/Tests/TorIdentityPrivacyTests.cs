@@ -104,7 +104,6 @@ internal static class TorIdentityPrivacyTests
     private static async Task TestTransportMetadataAsync(string path)
     {
         await using var node = new QP(appDataPath: path) { WanEnabled = false, EnableUpnp = false };
-        node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
         const string realName = "real-wan-user@real-desktop-8291";
         node.CurrentPeer.Name = realName;
         Check(node.TorCurrentPeer.Name != realName && node.CertManager.CertPublicHash.AsSpan().SequenceEqual(node.TorCertManager.CertPublicHash) == false &&

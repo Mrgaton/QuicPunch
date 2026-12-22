@@ -122,7 +122,6 @@ namespace QuicPunch
         public event Action<PeerInfo, Guid>? OnIncomingSessionRequested;
 
         private readonly IpRateLimiter _rateLimiter = new IpRateLimiter(500);
-        public IpReputationFilter? ReputationFilter { get; set; }
 
         public readonly ConcurrentDictionary<Guid, IProtocolHandler> ProtocolHandlers = new();
 
@@ -185,8 +184,8 @@ namespace QuicPunch
         {
         }
 
-        internal QuicPunch(CancellationToken cancellationToken, bool updateIpReputationOnlyWithWan, byte[]? discoveryId = null,
-            byte[]? connectionPassword = null, int listeningPort = 0, string? appDataPath = null, bool requireIdentityConsent = false)
+        internal QuicPunch(CancellationToken cancellationToken, bool requireIdentityConsent, byte[]? discoveryId = null,
+            byte[]? connectionPassword = null, int listeningPort = 0, string? appDataPath = null)
         {
             if (!MsQuicNativeLoader.IsCustomLibraryLoaded && !OperatingSystem.IsAndroid())
             {
@@ -245,13 +244,6 @@ namespace QuicPunch
             };
 
             if (!IdentityPending) ConfigureIdentity();
-            _updateIpReputationOnlyWithWan = updateIpReputationOnlyWithWan;
-            ReputationFilter = new IpReputationFilter(
-                level: 2,
-                cacheFilePath: Path.Combine(NodeAppDataPath, "ipsum.cache"),
-                autoUpdateInterval: TimeSpan.FromHours(24),
-                autoLoadCache: true,
-                autoStart: !updateIpReputationOnlyWithWan);
         }
 
         public PeerInfo TorCurrentPeer { get; private set; } = null!;

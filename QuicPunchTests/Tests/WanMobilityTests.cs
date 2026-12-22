@@ -468,8 +468,6 @@ internal static class WanMobilityTests
         };
         node.Discovery.LanDiscoveryPort = 0;
         node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
-        node.ReputationFilter?.Dispose();
-        node.ReputationFilter = null;
         return node;
     }
 }

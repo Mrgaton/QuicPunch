@@ -84,7 +84,6 @@ internal static class VpnOrchestrationTests
         node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
         node.Discovery.WanNostrDiscoveryEnabled = false; node.Discovery.TorNostrDiscoveryEnabled = false;
         node.Discovery.LanDiscoveryPort = 0;
-        node.ReputationFilter?.Dispose(); node.ReputationFilter = null;
         await node.StartAsync(); await node.Mailbox.StopAsync();
         node.CurrentPeer.Addresses = [IPAddress.Loopback]; node.CurrentPeer.PortArray = [(ushort)node.LocalBoundPort];
         return node;

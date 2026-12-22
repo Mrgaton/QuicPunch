@@ -254,7 +254,7 @@ public sealed class AndroidConnectionService : Service
 
         _cts = new CancellationTokenSource();
         _chatHandler = new ChatHandler();
-        _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, updateIpReputationOnlyWithWan: true, requireIdentityConsent: true)
+        _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, requireIdentityConsent: true)
         {
             SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled,
@@ -270,7 +270,6 @@ public sealed class AndroidConnectionService : Service
                 CustomBridges = ReadTorBridges()
             }
         };
-        _qcc.ReputationFilter!.ReputationBlockingEnabled = preferences.ReputationBlockingEnabled;
         _qcc.PortMappingMode = preferences.RouterPortMappingMode;
         _qcc.Discovery.NostrRelayKeepAliveInterval = TimeSpan.FromSeconds(30);
         _qcc.NatCoordinator.Clock = new AndroidElapsedRealtime();
