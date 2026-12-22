@@ -369,6 +369,7 @@ namespace QuicPunch
                 _lifecycleLock.Release();
             }
 
+            SecureNetwork.SetEgress(this, null);
             try { NatCoordinator.Dispose(); } catch { }
             try { Discovery?.Dispose(); } catch { }
             try { Mailbox?.Dispose(); } catch { }

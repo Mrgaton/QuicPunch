@@ -1187,7 +1187,8 @@ public sealed class TorRuntimeManager : IAsyncDisposable
 
     private static HttpClient CreateHttpClient()
     {
-        var handler = SecureNetwork.CreateHandler(redirect: true);
+        // Sin Tor instalado no hay por dónde descargarlo: es la única salida que ignora el modo solo Tor.
+        var handler = SecureNetwork.CreateHandler(redirect: true, direct: true);
         var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(5)

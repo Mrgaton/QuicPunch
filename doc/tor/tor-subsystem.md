@@ -59,3 +59,14 @@ sequenceDiagram
     Client->>Tor: AUTHENTICATE <ControllerHash_Hex>
     Tor-->>Client: 250 OK (Authenticated!)
 ```
+
+## Modo solo Tor: salida obligatoria
+
+Con la WAN desactivada, ninguna petición de la aplicación sale directamente. `QuicPunch.WanEnabled = false` registra el nodo en [`SecureNetwork.Egress`](../../QuicPunch/Tor/SecureNetwork.Egress.cs):
+
+- HTTPS, WebSocket y la resolución DoH de `SecureNetwork` pasan por el puerto SOCKS de Tor.
+- Mientras Tor no está listo, las peticiones fallan; no hay salida alternativa. Lo mismo con WAN y Tor desactivados.
+- La hora no usa NTP (UDP): sale de las cabeceras HTTPS a través de Tor.
+- Las conexiones directas que siguieran abiertas se cierran al activar la restricción.
+
+Excepción: la descarga del propio Tor, que solo ocurre si el paquete no lo trae, sale directamente. Los instaladores externos (`winget`, gestores de paquetes) y los enlaces que abre el navegador no pasan por aquí.

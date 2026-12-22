@@ -37,9 +37,14 @@ public static partial class SecureNetwork
 
     private delegate ValueTask<Stream> Tunnel(string host, int port, CancellationToken token);
 
-    internal static SocketsHttpHandler CreateHandler(bool redirect = false) => CreateHandler(null, redirect);
+    // Fijado por SecureNetwork.Egress cuando algún nodo tiene las conexiones directas desactivadas.
+    // QuicNet.ReleaseTools enlaza este archivo sin él y siempre sale directamente.
+    private static volatile Func<Tunnel?>? egress;
 
-    private static SocketsHttpHandler CreateHandler(Func<Uri, Tunnel>? route, bool redirect)
+    // direct solo es para lo imprescindible antes de que Tor exista (descargar el propio Tor).
+    internal static SocketsHttpHandler CreateHandler(bool redirect = false, bool direct = false) => CreateHandler(null, redirect, direct);
+
+    private static SocketsHttpHandler CreateHandler(Func<Uri, Tunnel>? route, bool redirect, bool direct = false)
     {
         var handler = NewHandler();
         handler.AllowAutoRedirect = redirect;
@@ -49,7 +54,7 @@ public static partial class SecureNetwork
             var uri = context.InitialRequestMessage.RequestUri!;
             if (uri.Scheme is not ("https" or "wss") && !uri.IsLoopback)
                 throw new HttpRequestException("Public connections require TLS.");
-            var tunnel = route?.Invoke(uri);
+            var tunnel = route?.Invoke(uri) ?? (direct || uri.IsLoopback ? null : egress?.Invoke());
             if (tunnel != null && endpoint.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
                 return await tunnel(endpoint.Host, endpoint.Port, token).ConfigureAwait(false);
             var addresses = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
@@ -104,12 +109,36 @@ public static partial class SecureNetwork
         try
         {
             await socket.ConnectAsync(addresses, port, token).ConfigureAwait(false);
+            Track(socket);
             return new NetworkStream(socket, ownsSocket: true);
         }
         catch
         {
             socket.Dispose();
             throw;
+        }
+    }
+
+    // Las conexiones directas quedan en los pools; hay que cerrarlas al pasar a solo Tor.
+    private static readonly List<WeakReference<Socket>> directSockets = [];
+
+    private static void Track(Socket socket)
+    {
+        if (socket.RemoteEndPoint is IPEndPoint endpoint && IPAddress.IsLoopback(endpoint.Address)) return;
+        lock (directSockets)
+        {
+            directSockets.RemoveAll(entry => !entry.TryGetTarget(out var open) || !open.Connected);
+            directSockets.Add(new(socket));
+        }
+    }
+
+    internal static void DropDirectConnections()
+    {
+        lock (directSockets)
+        {
+            foreach (var entry in directSockets)
+                if (entry.TryGetTarget(out var socket)) socket.Dispose();
+            directSockets.Clear();
         }
     }
 
@@ -121,7 +150,7 @@ public static partial class SecureNetwork
     }
 
     public static Task<IPAddress[]> ResolveAsync(string host, CancellationToken token = default) =>
-        ResolveCoreAsync(host, null, token);
+        ResolveCoreAsync(host, egress?.Invoke(), token);
 
     private static async Task<IPAddress[]> ResolveCoreAsync(string host, Tunnel? tunnel, CancellationToken token)
     {

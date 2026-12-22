@@ -61,7 +61,7 @@ public static class PreciseTime
 
     public static async Task<bool> SyncWithHttpsAsync()
     {
-        using var client = new System.Net.Http.HttpClient(SecureNetwork.CreateHandler()) { Timeout = TimeSpan.FromSeconds(3) };
+        using var client = new System.Net.Http.HttpClient(SecureNetwork.CreateHandler()) { Timeout = TimeSpan.FromSeconds(SecureNetwork.DirectDatagramsAllowed ? 3 : 20) };
         foreach (var url in HttpsTimeServers)
         {
             try
@@ -92,7 +92,8 @@ public static class PreciseTime
         bool ok = false;
         try
         {
-            ok = await SyncWithNtpAsync().ConfigureAwait(false);
+            // NTP es UDP y Tor no lo transporta: en modo solo Tor la hora sale de HTTPS a través de Tor.
+            ok = SecureNetwork.DirectDatagramsAllowed && await SyncWithNtpAsync().ConfigureAwait(false);
             if (!ok) ok = await SyncWithHttpsAsync().ConfigureAwait(false);
         }
         finally

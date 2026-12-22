@@ -131,7 +131,17 @@ namespace QuicPunch
         private CancellationTokenSource? _wanLoopCts;
         public bool IsWanStarted => udp != null && LifecycleState == QuicPunchLifecycleState.Started;
         public string? WanLastError { get; private set; }
-        public bool WanEnabled { get; set; } = true;
+        private bool _wanEnabled = true;
+        // Desactivar WAN también obliga a que las peticiones de la aplicación salgan por Tor.
+        public bool WanEnabled
+        {
+            get => _wanEnabled;
+            set
+            {
+                _wanEnabled = value;
+                SecureNetwork.SetEgress(this, value ? null : () => TorManager?.SocksPort ?? 0);
+            }
+        }
         internal Func<TimeSpan>? LanDiscoveryInterval { get; init; }
         internal Func<bool>? LocalNetworkAccessAllowed { get; init; }
         private bool CanAccessLocalNetwork => LocalNetworkAccessAllowed?.Invoke() != false;
