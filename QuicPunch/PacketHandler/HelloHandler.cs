@@ -106,6 +106,11 @@ namespace QuicPunch.PacketHandler
                 r.ReadExactly(signature);
 
                 byte scope = transport == TransportType.Tor ? (byte)2 : (byte)1;
+                // El origen UDP se puede falsificar y cada firma cuesta CPU: quien no escribe desde la
+                // dirección conocida de un contacto comparte un presupuesto global.
+                if (transport == TransportType.Wan && !(isKnownPeer && remoteEndPoint is IPEndPoint known &&
+                    known.Address.Equals(peer!.ActiveEndPoint?.Address)) && !qc.UnknownVerifications.TryTake())
+                    return;
                 if (!qc.GetCertManager(transport).Device.Accepts(certHash, certBytes) ||
                     !PqIdentity.Verify(certBytes, buffer.AsSpan(0, payloadLength).ToArray(), signature))
                     return;

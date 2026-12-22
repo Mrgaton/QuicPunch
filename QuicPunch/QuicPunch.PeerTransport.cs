@@ -52,15 +52,37 @@ public partial class QuicPunch
         get { lock (HandshakeCoordinationLock) return _transportAttempts.Count; }
     }
 
-    // Called under the same gate as handshake glare and outgoing single flight.
-    internal bool TryReservePeerTransport(Guid peerId, long generation)
+    // Una identidad nueva es gratis, así que los desconocidos comparten un cupo pequeño y el resto
+    // de las plazas queda para los contactos de confianza. Guardado por HandshakeCoordinationLock.
+    private readonly Dictionary<Guid, IPAddress?> _strangerTransports = new();
+    private const int MaxStrangerTransportsPerAddress = 4;
+    private int MaxStrangerTransports => Math.Max(1, PeerTransport.MaxConnectedPeers / 4);
+
+    // source es la dirección de quien pide una conexión entrante; null en las salientes y por Tor.
+    private bool AdmitStranger(Guid peerId, IPAddress? source)
     {
+        foreach (var gone in _strangerTransports.Keys.Where(id => !_transportAttempts.ContainsKey(id) && !_peerMultiplexers.ContainsKey(id)).ToArray())
+            _strangerTransports.Remove(gone);
+        if (_strangerTransports.ContainsKey(peerId) || _peerMultiplexers.ContainsKey(peerId)) return true;
+        if (_strangerTransports.Count >= MaxStrangerTransports ||
+            source != null && _strangerTransports.Values.Count(source.Equals) >= MaxStrangerTransportsPerAddress)
+            return false;
+        _strangerTransports[peerId] = source;
+        return true;
+    }
+
+    // Called under the same gate as handshake glare and outgoing single flight.
+    internal bool TryReservePeerTransport(Guid peerId, long generation, PeerInfo? peer = null, IPAddress? source = null)
+    {
+        peer ??= AvailablePeers.GetValueOrDefault(peerId);
+        bool trusted = peer != null && IsTrustedPeer(peer);
         lock (HandshakeCoordinationLock)
         {
             if (!IsStarted || generation != LifecycleGeneration || LifecycleToken.IsCancellationRequested || IsConnectionPaused(peerId)) return false;
             if (!_transportAttempts.ContainsKey(peerId) && !_peerMultiplexers.ContainsKey(peerId) &&
                 _transportAttempts.Keys.Union(_peerMultiplexers.Keys).Count() >= PeerTransport.MaxConnectedPeers)
                 return false;
+            if (!trusted && !AdmitStranger(peerId, source)) return false;
             _transportAttempts.TryGetValue(peerId, out int owners);
             _transportAttempts[peerId] = owners + 1;
             return true;

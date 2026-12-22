@@ -140,7 +140,8 @@ namespace QuicPunch.PacketHandler
                         bool alreadyPreparing = transportReserved && qc.IncomingHandshakeSessions.Values.Any(other =>
                             other.ConnectionGuid != guid && other.PeerId == peerId && other.ProtocolId == Guid.Empty &&
                             qc.HasActiveIncomingWorker(other.ConnectionGuid));
-                        if (transportReserved && (alreadyPreparing || !qc.TryReservePeerTransport(peerId, transportGeneration)))
+                        if (transportReserved && (alreadyPreparing || !qc.TryReservePeerTransport(peerId, transportGeneration, handshakePeer,
+                            transport == TransportType.Wan ? (remoteEndPoint as IPEndPoint)?.Address : null)))
                         {
                             QuicPunchLog.Info(alreadyPreparing
                                 ? "[Handshake] Declined duplicate tunnel while an incoming negotiation is active."

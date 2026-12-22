@@ -66,6 +66,7 @@ internal static class Program
         new("--test-security", _ => SecurityDiscoveryTests.RunAsync()),
         new("--test-control-exchange", _ => ControlExchangeTests.RunAsync()),
         new("--test-elevated-paths", _ => ElevatedProcessTests.RunAsync()),
+        new("--test-stranger-capacity", _ => StrangerCapacityTests.RunAsync(), SupportsLoopback: true),
         new("--test-egress", _ => EgressTests.RunAsync()),
         new("--test-tor-privacy", _ => TorIdentityPrivacyTests.RunAsync()),
         new("--test-nostr-trust", _ => SecurityDiscoveryTests.RunNostrTrustTestsAsync()),

@@ -122,6 +122,7 @@ namespace QuicPunch
         public event Action<PeerInfo, Guid>? OnIncomingSessionRequested;
 
         private readonly IpRateLimiter _rateLimiter = new IpRateLimiter(500);
+        internal TokenBucket UnknownVerifications { get; } = new(capacity: 400, perSecond: 200);
 
         public readonly ConcurrentDictionary<Guid, IProtocolHandler> ProtocolHandlers = new();
 
