@@ -102,6 +102,7 @@ internal static class SessionRecoveryTests
 
     public static async Task RunAsync()
     {
+        Fixtures.LoopbackOnlyNetwork.Configure();
         await CancelTorLaneReadAsync();
         await Registry();
         await SilentTransport();
@@ -376,8 +377,11 @@ internal static class SessionRecoveryTests
         // replacing that tunnel, without needing another user click.
         using SilentStream staleStream = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
             ? new DropSessionResponseStream() : new SilentStream();
+        // This fixture simulates a silent socket, not an authenticated device.
+        // Leave the actual verified peer in the node's registry unchanged.
+        using var silentPeer = new PeerInfo().SetCertificateHash(peer.CertHash);
         await using var stale = new QuicPunch.Multiplexer.QuicPeerMultiplexer(
-            QuicConnection.FromTransport(new SilentConnection()), peer, true,
+            QuicConnection.FromTransport(new SilentConnection()), silentPeer, true,
             id => senders.FirstOrDefault(p => p.ProtocolId == id), _ => true,
             initialControlStream: staleStream, transportOptions: a.PeerTransport);
         await stale.StartAsync();

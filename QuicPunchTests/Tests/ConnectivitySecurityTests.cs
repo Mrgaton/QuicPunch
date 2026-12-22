@@ -20,7 +20,7 @@ internal static class ConnectivitySecurityTests
 
     private static async Task<QP> Node(string name)
     {
-        var node = new QP(appDataPath: Path.Combine(Path.GetTempPath(), "qp-connectivity-" + name + Guid.NewGuid().ToString("N"))) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
+        var node = new QP(appDataPath: Path.Combine(Path.GetTempPath(), "qp-connectivity-" + name + Guid.NewGuid().ToString("N"))) { RunNostrMailbox = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
         node.WanEnabled = false;
         node.EnableUpnp = false;
         node.StunServerEndpoints = [];
@@ -76,14 +76,18 @@ internal static class ConnectivitySecurityTests
         a.TrustPeer(peerB.CertHash);
         Check(!a.IsTrustedPeer(peerC), "attacking identity is discovered but untrusted");
 
+        byte[] Response(QP sender, HandShakeType kind, Guid protocol, Guid id) =>
+            sender.GenerateHandshakePayload(kind, 45678, protocol, id,
+                offer: kind == HandShakeType.Accept ? sender.OfferRoute(45678, null) : null);
+
         var localApproval = new TaskCompletionSource<HandshakeDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<HandshakeRequest, CancellationToken, Task<HandshakeDecision>> localHandler = (_, ct) => localApproval.Task.WaitAsync(ct);
         a.Manager.HandshakeRequested += localHandler;
         var localId = Guid.NewGuid();
-        var localProtocol = Guid.NewGuid();
+        var localProtocol = Guid.Empty;
         var localPending = a.Manager.WaitForDecisionAsync(new HandshakeRequest(localId, localProtocol, epB, peerB.Id, peerB.CertHash),
             TimeSpan.FromSeconds(10), true, CancellationToken.None);
-        await a.ProcessIncomingPacketAsync(b.GenerateHandshakePayload(HandShakeType.Accept, 45678, localProtocol, localId), epB, QP.TransportType.Wan);
+        await a.ProcessIncomingPacketAsync(Response(b, HandShakeType.Accept, localProtocol, localId), epB, QP.TransportType.Wan);
         Check(!localPending.IsCompleted, "remote response cannot resolve an incoming local approval");
         localApproval.SetResult(new HandshakeDecision(false, null, null));
         Check(!(await localPending).Accepted, "local approval remains under application control");
@@ -92,10 +96,10 @@ internal static class ConnectivitySecurityTests
         using (var cancelIdentityTest = new CancellationTokenSource())
         {
             var identityId = Guid.NewGuid();
-            var identityProtocol = Guid.NewGuid();
+            var identityProtocol = Guid.Empty;
             var identityPending = a.Manager.WaitForDecisionAsync(new HandshakeRequest(identityId, identityProtocol, epB, peerB.Id, peerC.CertHash),
                 TimeSpan.FromSeconds(10), false, cancelIdentityTest.Token);
-            await a.ProcessIncomingPacketAsync(b.GenerateHandshakePayload(HandShakeType.Accept, 45678, identityProtocol, identityId), epB, QP.TransportType.Wan);
+            await a.ProcessIncomingPacketAsync(Response(b, HandShakeType.Accept, identityProtocol, identityId), epB, QP.TransportType.Wan);
             Check(!identityPending.IsCompleted, "response must also match the pinned certificate hash");
             cancelIdentityTest.Cancel();
             Check(!(await identityPending).Accepted, "cancellation removes the bound pending decision");
@@ -104,14 +108,14 @@ internal static class ConnectivitySecurityTests
         foreach (var response in new[] { HandShakeType.Accept, HandShakeType.Decline, HandShakeType.Unsupported })
         {
             var id = Guid.NewGuid();
-            var protocol = Guid.NewGuid();
+            var protocol = Guid.Empty;
             var pending = a.Manager.WaitForDecisionAsync(new HandshakeRequest(id, protocol, epB, peerB.Id, peerB.CertHash),
                 TimeSpan.FromSeconds(10), false, CancellationToken.None);
-            await a.ProcessIncomingPacketAsync(c.GenerateHandshakePayload(response, 45678, protocol, id), epC, QP.TransportType.Wan);
+            await a.ProcessIncomingPacketAsync(Response(c, response, protocol, id), epC, QP.TransportType.Wan);
             Check(!pending.IsCompleted, response + " from another signer cannot resolve B's negotiation");
-            await a.ProcessIncomingPacketAsync(b.GenerateHandshakePayload(response, 45678, Guid.NewGuid(), id), epB, QP.TransportType.Wan);
+            await a.ProcessIncomingPacketAsync(Response(b, response, Guid.NewGuid(), id), epB, QP.TransportType.Wan);
             Check(!pending.IsCompleted, response + " for another protocol is rejected");
-            byte[] valid = b.GenerateHandshakePayload(response, 45678, protocol, id);
+            byte[] valid = Response(b, response, protocol, id);
             await a.ProcessIncomingPacketAsync(valid, epB, QP.TransportType.Tor);
             Check(!pending.IsCompleted, response + " on another transport is rejected");
             await a.ProcessIncomingPacketAsync(valid, attackerEp, QP.TransportType.Wan);
@@ -124,16 +128,16 @@ internal static class ConnectivitySecurityTests
         }
 
         var timedId = Guid.NewGuid();
-        var timedProtocol = Guid.NewGuid();
+        var timedProtocol = Guid.Empty;
         var expired = a.Manager.WaitForDecisionAsync(new HandshakeRequest(timedId, timedProtocol, epB, peerB.Id, peerB.CertHash),
             TimeSpan.FromMilliseconds(20), false, CancellationToken.None);
         Check(!(await expired).Accepted, "pending negotiation expires");
-        await a.ProcessIncomingPacketAsync(b.GenerateHandshakePayload(HandShakeType.Accept, 45678, timedProtocol, timedId), attackerEp, QP.TransportType.Wan);
+        await a.ProcessIncomingPacketAsync(Response(b, HandShakeType.Accept, timedProtocol, timedId), attackerEp, QP.TransportType.Wan);
         Check(a.Manager.PendingDecisionsCount == 0 && epB.Equals(peerB.ActiveEndPoint), "late response cannot resurrect or reroute a negotiation");
 
         var requestId = Guid.NewGuid();
-        var requestProtocol = Guid.NewGuid(); // unsupported: no QUIC socket is needed
-        byte[] request = b.GenerateHandshakePayload(HandShakeType.Request, 45678, requestProtocol, requestId);
+        var requestProtocol = Guid.Empty;
+        byte[] request = Fixtures.WanHandshake.Request(b, a, 45678, requestId);
         await a.ProcessIncomingPacketAsync(request, attackerEp, QP.TransportType.Wan);
         Check(!a.IncomingHandshakeSessions.ContainsKey(requestId), "request replay from another endpoint creates no session");
         await a.ProcessIncomingPacketAsync(request, epB, QP.TransportType.Wan);
@@ -147,10 +151,10 @@ internal static class ConnectivitySecurityTests
             "incoming session cannot be reused by a different identity, protocol or transport");
 
         var staleId = Guid.NewGuid();
-        byte[] stale = b.GenerateHandshakePayload(HandShakeType.Request, 45678, requestProtocol, staleId);
+        byte[] stale = Fixtures.WanHandshake.Request(b, a, 45678, staleId);
         int timestampOffset = QP.MagicHeader.Length + 1 + 16 + 1 + 2 + 16 + 16;
         BinaryPrimitives.WriteInt64LittleEndian(stale.AsSpan(timestampOffset), PreciseTime.GetCorrectTime().Ticks - TimeSpan.FromMinutes(1).Ticks);
-        b.CertManager.Curve.SignData(stale.AsSpan(0, stale.Length - CertManager.SignatureLength), stale.AsSpan(stale.Length - CertManager.SignatureLength), HashAlgorithmName.SHA3_256);
+        b.CertManager.Device.Sign(stale[..^CertManager.SignatureLength]).CopyTo(stale, stale.Length - CertManager.SignatureLength);
         await a.ProcessIncomingPacketAsync(stale, epB, QP.TransportType.Wan);
         Check(!a.IncomingHandshakeSessions.ContainsKey(staleId), "correctly signed expired request is rejected");
 
@@ -191,8 +195,14 @@ internal static class ConnectivitySecurityTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         receiver.ProbeLanControl(expected.CurrentPeer.Id, expected.CurrentPeer.CertHash, endpoint, null);
-        var challenge = await transport.ReceiveAsync(timeout.Token);
-        using var packet = new BinaryReader(new MemoryStream(challenge.Buffer));
+        var exchange = new ControlExchange();
+        byte[]? record = null;
+        while (record == null)
+        {
+            var frame = await transport.ReceiveAsync(timeout.Token);
+            (record, _) = await exchange.ProcessAsync(transport, frame.Buffer, frame.RemoteEndPoint, false, ep => ep, timeout.Token);
+        }
+        using var packet = new BinaryReader(new MemoryStream(record));
         packet.BaseStream.Position = QP.MagicHeader.Length + 1 + 32;
         var flags = new ConnectionFlags(packet.ReadByte());
         EndpointAddressCodec.ReadList(packet);
@@ -237,13 +247,12 @@ internal static class ConnectivitySecurityTests
             peerB.IdRaw.CopyTo(legacy, QP.MagicHeader.Length + 17);
             await attacker.SendAsync(legacy, target);
         }
-        byte[] rawPunch = QuicPunchHolePacket.Create(b.CurrentPeer.Id, a.CurrentPeer.Id, b.CurrentPeer.CertHash,
+        byte[] rawPunch = LegacyHolePacket.Create(b.CurrentPeer.Id, a.CurrentPeer.Id, b.CurrentPeer.CertHash,
             a.CurrentPeer.CertHash, b.CertManager.Curve, password).Encode();
         await attacker.SendAsync(rawPunch, target);
         await attacker.SendAsync(ConnectivityProbe.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.Empty,
             b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password), target);
-        await attacker.SendAsync(ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, null), target);
+        await attacker.SendAsync(new byte[ConnectivityProbe.PacketSize],target);
         await attacker.SendAsync(ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
             b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, RandomNumberGenerator.GetBytes(32)), target);
         byte[] tampered = ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
@@ -333,12 +342,13 @@ internal static class ConnectivitySecurityTests
         var epB = (IPEndPoint)socketB.Client.LocalEndPoint!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var connection = Guid.NewGuid();
+        byte[] probeSecret = RandomNumberGenerator.GetBytes(32);
         var holeA = QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer,
             [new CandidateEndpoint(epB, CandidateType.Host)], (ushort)epB.Port, connection,
-            timeout.Token, a.CertManager.Curve, password);
+            timeout.Token, null, probeSecret);
         var holeB = QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer,
             [new CandidateEndpoint(epA, CandidateType.Host)], (ushort)epA.Port, connection,
-            timeout.Token, b.CertManager.Curve, password);
+            timeout.Token, null, probeSecret);
         var paths = await Task.WhenAll(holeA, holeB);
         Check(paths[0].Success && paths[1].Success && epB.Equals(paths[0].remoteEndpoint) && epA.Equals(paths[1].remoteEndpoint),
             "production two-way hole punch succeeds " + (password == null ? "without" : "with") + " a password");
@@ -347,10 +357,10 @@ internal static class ConnectivitySecurityTests
         socketA.Close();
         socketB.Close();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var server = QuicPunchConnection.TryRunServer(epA.Port, a.CertManager.PeerCertificate!, b.CurrentPeer.CertHash,
+        var server = QuicPunchConnection.TryRunServer(epA.Port, a.CertManager.Device!, b.CurrentPeer.CertHash,
             null, timeout.Token, () => { ready.TrySetResult(); return Task.CompletedTask; });
         await ready.Task.WaitAsync(timeout.Token);
-        var client = await QuicPunchConnection.TryRunClient(epA, b.CertManager.PeerCertificate!, a.CurrentPeer.CertHash,
+        var client = await QuicPunchConnection.TryRunClient(epA, b.CertManager.Device!, a.CurrentPeer.CertHash,
             epB.Port, null, timeout.Token);
         var accepted = await server;
         Check(client.Connection != null && accepted.Connection != null, "production QUIC establishes mTLS with certificate pinning after secure hole punch");

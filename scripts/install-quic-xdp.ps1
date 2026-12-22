@@ -5,6 +5,7 @@ param(
     [switch]$PrepareOnly
 )
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'SecureDownload.psm1')
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'The pinned MsQuic XDP datapath requires Windows x64. Linux/Android use OS UDP sockets.'
 }
@@ -23,7 +24,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $staging = Join-Path $repo ".artifacts/xdp-runtime/$version-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 $package = Join-Path $staging 'runtime.nupkg'
-Invoke-WebRequest -Uri $uri -OutFile $package
+Invoke-SecureDownload -Uri $uri -OutFile $package
 if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $sha256) {
     throw 'XDP runtime package hash mismatch.'
 }

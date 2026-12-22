@@ -92,7 +92,7 @@ namespace QuicPunchTests.Tests
             using var clientCert = GenerateTestCert();
 
             using var setupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await using var nativePair = await Fixtures.NativeBridgePair.CreateAsync(serverCert, clientCert, setupDeadline.Token);
+            await using var nativePair = await Fixtures.NativeBridgePair.CreateAsync(setupDeadline.Token);
             var serverQuicConn = nativePair.Server;
             var clientQuicConn = nativePair.Client;
 

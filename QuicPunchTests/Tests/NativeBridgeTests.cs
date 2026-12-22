@@ -22,11 +22,18 @@ internal static class NativeBridgeTests
                 Check(c.TryGetTelemetry(out var t) && t.NegotiatedTlsGroup == 4588 && t.CongestionAlgorithm == QuicCongestionAlgorithm.Bbr, "mutual pinned TLS with hybrid PQC and BBR");
                 Check(t.EcnEnabled == true && t.EcnCapable != null && t.PacingEnabled == true && t.CorrelationId != null,
                     "read back configured pacing and ECN separately from path telemetry");
-                Check(c.RemoteCertificate != null && c.NegotiatedApplicationProtocol.ToString() == "h3", "authenticated certificate and ALPN");
+                Check(c.Authorization is { PolicyVersion: 2, DeviceGeneration: > 0 } && c.RemoteCertificate != null && c.NegotiatedApplicationProtocol.ToString() == "quicnet/2", "authenticated certificate and ALPN");
                 Check(c.TrySetPathMtuDiscovery(1280, 1500), "native configuration is applied before handshake");
                 Check(!c.TrySetPathMtuDiscovery(1300, 1500), "immutable MTU bounds rejected");
                 Check(!c.TrySetCongestionControl(QuicCongestionAlgorithm.Cubic), "active controller cannot be silently changed");
                 Check(c.ApplyOptimalTuning(), "runtime-safe settings");
+                var original = c.BridgeTransport!.InitialPolicy;
+                var invalid = MsQuicTuner.ApplyPolicy(c,original with { Dscp=100 });
+                Check(invalid.All(x=>x.Outcome==SettingOutcome.Invalid),"invalid policy applied partially");
+                var result = MsQuicTuner.ApplyPolicy(c,original with { InitialWindowPackets=11 });
+                Check(result.Single(x=>x.Field=="InitialWindowPackets").Outcome==SettingOutcome.ReconnectRequired,
+                    "live initial window silently ignored");
+                Check(!c.BridgeTransport.MoveClient(System.Net.IPAddress.Loopback,1),"never migrate onto loopback");
                 Check(c.TrySetStreamSchedulingScheme(QuicStreamSchedulingScheme.RoundRobin) && c.TryGetStreamSchedulingScheme(out var scheduling) && scheduling == QuicStreamSchedulingScheme.RoundRobin, "public scheduling API");
                 Check(c.TryGetNetworkStatistics(out _) && c.TryGetIdealProcessor(out _), "native diagnostics");
             }
@@ -40,6 +47,21 @@ internal static class NativeBridgeTests
             await incoming.ReadExactlyAsync(data, ct);
             Check(data.SequenceEqual(new byte[] { 1, 2, 3 }) && await incoming.ReadAsync(new byte[1], ct) == 0, "stream data and FIN");
             await outgoing.WritesClosed.WaitAsync(ct);
+            await using (var bulk=await pair.Client.OpenOutboundStreamAsync(QuicStreamType.Unidirectional,ct))
+            {
+                byte[] original=new byte[9*1024*1024+29]; Random.Shared.NextBytes(original);
+                var writing=bulk.WriteAsync(original.AsMemory(),ct).AsTask();
+                await using var slow=await pair.Server.AcceptInboundStreamAsync(ct);
+                await Task.Delay(60,ct);
+                byte[] copy=new byte[original.Length];
+                await slow.ReadExactlyAsync(copy,ct);
+                await writing;
+                bulk.CompleteWrites();
+                Check(await slow.ReadAsync(new byte[1],ct)==0 && original.AsSpan().SequenceEqual(copy),"Slow reader, pool reuse, FIN");
+                await bulk.WritesClosed.WaitAsync(ct);
+                var metrics=MobilityLog.Snapshot(1,[]);
+                Check(metrics.reused>0 && metrics.peakBytes<=256UL*1024*1024,"bounded native memory");
+            }
             var tx = pair.Client.DatagramChannel!; var rx = pair.Server.DatagramChannel!;
             Check(tx.IsSendEnabled && rx.IsReceiveEnabled, "RFC9221 negotiated");
             Check(!tx.Send([]) && !tx.Send(new byte[tx.MaxSendDatagramLength + 1]), "datagram size bounds");

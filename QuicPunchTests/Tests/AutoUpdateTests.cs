@@ -18,38 +18,42 @@ internal static class AutoUpdateTests
     public static async Task RunAsync()
     {
         await CompressedUpdateTests.RunAsync();
-        using var rsa = RSA.Create(2048);
-        string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
+        using var signer = new UpdateSigner();
+        var publicKey = signer.Keys;
         byte[] binary = Enumerable.Range(0, 150000).Select(i => (byte)i).ToArray();
         string hash = Convert.ToHexString(SHA256.HashData(binary));
         var feed = new Uri(ReleaseIdentity.FeedUrl);
         byte[] Envelope(long build, string? url = null, string? digest = null, string? channel = null)
         {
-            var content = new Dictionary<string, object> { ["schema"] = 1, ["version"] = "9.2.1", ["build"] = build,
-                ["artifacts"] = new Dictionary<string, object> { ["win-x64"] = new { url = url ?? "releases/9.2.1-99/QuicNet.exe", sha256 = digest ?? hash, size = binary.Length } } };
-            if (channel != null) content["channel"] = channel;
+            var content = new Dictionary<string, object> { ["schema"] = 1, ["signaturePolicy"] = "rsa+mldsa65-v2", ["legacyBridge"] = true, ["version"] = "9.2.1", ["build"] = build,
+                ["artifacts"] = new Dictionary<string, object> { ["win-x64"] = new { url = url ?? "releases/9.2.1-99/QuicNet.exe", sha256 = digest ?? hash, sha3_384 = UpdateSigner.Digest(binary), size = binary.Length } } };
+            content["channel"] = channel ?? "stable";
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(content);
-            return JsonSerializer.SerializeToUtf8Bytes(new { payload = Convert.ToBase64String(payload),
-                signature = Convert.ToBase64String(rsa.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) });
+            return signer.Sign(payload);
         }
-        var artifact = UpdateManifest.Parse(Envelope(ReleaseIdentity.Build + 1), feed, "win-x64", publicKey);
+        signer.VerifyPreviousReader(Envelope(99, channel: "beta"), "beta", "win-x64");
+        var artifact = UpdateSigner.Parse(Envelope(ReleaseIdentity.Build + 1), feed, "win-x64", publicKey);
         Require(artifact.Size == binary.Length && artifact.Url.Scheme == "https", "Valid signed manifest rejected");
-        Require(artifact.Channel == "stable", "Legacy manifests must stay on stable");
+        Require(artifact.Channel == "stable", "Stable bridge lost its channel");
         var betaFeed = new Uri(ReleaseIdentity.GetFeedUrl("beta"));
-        Require(UpdateManifest.Parse(Envelope(99, channel: "beta"), betaFeed, "win-x64", publicKey, "beta").Channel == "beta", "Beta manifest rejected");
-        Reject(() => UpdateManifest.Parse(Envelope(99, channel: "beta"), feed, "win-x64", publicKey), "Stable accepted a beta manifest");
-        Reject(() => UpdateManifest.Parse(Envelope(99), betaFeed, "win-x64", publicKey, "beta"), "Beta accepted a legacy stable manifest");
-        Reject(() => UpdateManifest.Parse(Envelope(99, channel: "nightly"), feed, "win-x64", publicKey), "Unknown channel accepted");
+        Require(UpdateSigner.Parse(Envelope(99, channel: "beta"), betaFeed, "win-x64", publicKey, "beta").Channel == "beta", "Beta manifest rejected");
+        Reject(() => UpdateSigner.Parse(Envelope(99, channel: "beta"), feed, "win-x64", publicKey), "Stable accepted a beta manifest");
+        Reject(() => UpdateSigner.Parse(Envelope(99), betaFeed, "win-x64", publicKey, "beta"), "Beta accepted a stable manifest");
+        Reject(() => UpdateSigner.Parse(Envelope(99, channel: "nightly"), feed, "win-x64", publicKey), "Unknown channel accepted");
         using (var wrong = RSA.Create(2048))
-            Reject(() => UpdateManifest.Parse(Envelope(99), feed, "win-x64", wrong.ExportSubjectPublicKeyInfoPem()), "Wrong signing key accepted");
+            Reject(() => UpdateSigner.Parse(Envelope(99), feed, "win-x64", publicKey with { RsaPem = wrong.ExportSubjectPublicKeyInfoPem() }), "Wrong signing key accepted");
         foreach (string url in new[] { "http://cdn.gato.ovh/QuicNet/evil.exe", "https://evil.test/QuicNet/evil.exe",
             "../evil.exe", "/outside/evil.exe", "releases/update.exe?redirect=evil", "releases/evil.apk", "releases/%2e%2e%2f%2e%2e%2fevil.exe" })
-            Reject(() => UpdateManifest.Parse(Envelope(99, url), feed, "win-x64", publicKey), "Unsafe URL accepted: " + url);
-        Reject(() => UpdateManifest.Parse(Envelope(99, digest: "abc"), feed, "win-x64", publicKey), "Invalid SHA accepted");
+            Reject(() => UpdateSigner.Parse(Envelope(99, url), feed, "win-x64", publicKey), "Unsafe URL accepted: " + url);
+        Reject(() => UpdateSigner.Parse(Envelope(99, digest: "abc"), feed, "win-x64", publicKey), "Invalid SHA accepted");
         var envelopeObject = JsonDocument.Parse(Envelope(99)).RootElement;
+        byte[] stripped = JsonSerializer.SerializeToUtf8Bytes(new { payload = envelopeObject.GetProperty("payload"),
+            signature = envelopeObject.GetProperty("signature") });
+        Reject(() => UpdateSigner.Parse(stripped, feed, "win-x64", publicKey), "RSA-only downgrade accepted");
+        Reject(() => UpdateManifest.Parse(Envelope(99), feed, "win-x64", publicKey.RsaPem), "Replaced the built-in release anchor");
         byte[] tampered = JsonSerializer.SerializeToUtf8Bytes(new { payload = Convert.ToBase64String(Encoding.UTF8.GetBytes("{}")),
             signature = envelopeObject.GetProperty("signature").GetString() });
-        Reject(() => UpdateManifest.Parse(tampered, feed, "win-x64", publicKey), "Modified payload accepted");
+        Reject(() => UpdateSigner.Parse(tampered, feed, "win-x64", publicKey), "Modified payload accepted");
         string directory = Path.Combine(Path.GetTempPath(), "QuicNet-updates-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -122,7 +126,7 @@ internal static class AutoUpdateTests
                 getIdleTime: () => TimeSpan.FromMinutes(15)))
             {
                 await updater.CheckAsync(true);
-                Require(updater.Status.Stage == "error" && updater.ReadyPath == null, "Corrupt update was staged");
+                Require(updater.Status.Stage == "error" && updater.Status.ErrorKind == "verification" && updater.ReadyPath == null, "Corrupt update was staged");
                 Require(!Directory.EnumerateFiles(Path.Combine(directory, "corrupt"), "*.partial", SearchOption.AllDirectories).Any(), "Partial file leaked");
                 bool callEnded = false;
                 await updater.InstallManualAsync(() => callEnded = true);
@@ -149,7 +153,7 @@ internal static class AutoUpdateTests
                 Require(updater.Status.Channel == ReleaseIdentity.Channel, "Build channel default ignored");
                 await updater.SetChannelAsync("stable");
                 await updater.CheckAsync();
-                Require(channels.LastFeed == "/QuicNet/latest.json", "Stable used the wrong feed");
+                Require(channels.LastFeed == "/QuicNet/latest-v2.json", "Stable used the wrong feed");
                 await updater.InstallAsync();
                 Require(updater.ReadyPath != null, "Stable fixture was not staged");
                 await updater.SetChannelAsync("beta");
@@ -157,7 +161,7 @@ internal static class AutoUpdateTests
                 await updater.InstallAsync();
                 Require(channels.Downloads == 1 && updater.ReadyPath == null, "Installed stale package after channel switch");
                 await updater.CheckAsync();
-                Require(channels.Feeds.Contains("/QuicNet/latest.json") && channels.Feeds.Contains("/QuicNet/latest-beta.json") && updater.Status.LatestBuild == ReleaseIdentity.Build + 2, "Beta used the wrong feeds");
+                Require(channels.Feeds.Contains("/QuicNet/latest-v2.json") && channels.Feeds.Contains("/QuicNet/latest-v2-beta.json") && updater.Status.LatestBuild == ReleaseIdentity.Build + 2, "Beta used the wrong feeds");
                 await updater.InstallAsync();
                 Require(updater.ReadyPath != null && updater.Status.Channel == "beta", "Beta did not download");
                 try { await updater.SetChannelAsync("nightly"); throw new Exception("Unknown channel was saved"); }
@@ -187,10 +191,10 @@ internal static class AutoUpdateTests
                 Require(updater.Status.Stage == "current" && updater.Status.FeedCheckComplete &&
                     updater.Status.LatestBuild == null, "A verified empty beta feed is a complete comparison");
             }
-            async Task Audience(string name, string channel, long stableBuild, long betaBuild, string expected, bool automatic = true, bool missingBeta = false, bool stableOffline = false)
+            async Task Audience(string name, string channel, long stableBuild, long betaBuild, string expected, bool automatic = true, bool missingBeta = false, bool stableOffline = false, bool missingStable = false)
             {
                 var feeds = new FakeHandler(Envelope(stableBuild, channel: "stable"), binary)
-                { BetaManifest = Envelope(betaBuild, channel: "beta"), MissingBeta = missingBeta, StableOffline = stableOffline };
+                { BetaManifest = Envelope(betaBuild, channel: "beta"), MissingBeta = missingBeta, StableOffline = stableOffline, MissingStable = missingStable };
                 int installed = 0;
                 using var updater = new AutoUpdateService(Path.Combine(directory, name), "win-x64", (_, release, isAutomatic) =>
                 {
@@ -203,8 +207,8 @@ internal static class AutoUpdateTests
                 await updater.CheckAsync(true);
                 Require(updater.Status.LatestChannel == expected && updater.Status.Channel == channel, "A stable promotion changed beta enrollment: " + name);
                 Require(installed == (automatic ? 1 : 0) && feeds.Downloads == (automatic ? 1 : 0), "Automatic preference ignored: " + name);
-                if (channel == "stable") Require(!feeds.Feeds.Contains("/QuicNet/latest-beta.json"), "Stable queried beta");
-                else Require(feeds.Feeds.Contains("/QuicNet/latest.json") && feeds.Feeds.Contains("/QuicNet/latest-beta.json"), "Beta did not query both channels");
+                if (channel == "stable") Require(!feeds.Feeds.Contains("/QuicNet/latest-v2-beta.json"), "Stable queried beta");
+                else Require(feeds.Feeds.Contains("/QuicNet/latest-v2.json") && feeds.Feeds.Contains("/QuicNet/latest-v2-beta.json"), "Beta did not query both channels");
                 Require(File.ReadAllText(Path.Combine(directory, name, "updates", "channel.txt")) == channel, "Installing a release lost channel enrollment");
             }
             await Audience("stable-only", "stable", ReleaseIdentity.Build + 5, ReleaseIdentity.Build + 6, "stable");
@@ -213,6 +217,7 @@ internal static class AutoUpdateTests
             await Audience("release-tie", "beta", ReleaseIdentity.Build + 7, ReleaseIdentity.Build + 7, "stable");
             await Audience("release-no-beta", "beta", ReleaseIdentity.Build + 7, ReleaseIdentity.Build + 8, "stable", missingBeta: true);
             await Audience("beta-no-stable", "beta", ReleaseIdentity.Build + 7, ReleaseIdentity.Build + 8, "beta", stableOffline: true);
+            await Audience("beta-before-stable", "beta", ReleaseIdentity.Build + 7, ReleaseIdentity.Build + 8, "beta", missingStable: true);
             await Audience("beta-manual", "beta", ReleaseIdentity.Build + 9, ReleaseIdentity.Build + 8, "stable", automatic: false);
             var pendingFeeds = new FakeHandler(Envelope(ReleaseIdentity.Build + 5, channel: "stable"), binary)
             { BetaManifest = Envelope(ReleaseIdentity.Build + 6, channel: "beta") };
@@ -285,7 +290,7 @@ internal static class AutoUpdateTests
         Console.WriteLine("Signed manifests, channel isolation/persistence/switching, no downgrade, SHA/size, atomic downloads and network failure passed.");
     }
 
-    private static async Task TestChannelApiAsync(string directory, string publicKey, FakeHandler handler)
+    private static async Task TestChannelApiAsync(string directory, AutoUpdateService.TrustedKeys publicKey, FakeHandler handler)
     {
         using var node = new QuicPunch.QuicPunch(appDataPath: directory);
         using var voice = new QuicNet.Protocols.VoiceCallHandler(node);
@@ -299,7 +304,7 @@ internal static class AutoUpdateTests
         server.Start();
         try
         {
-            using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
+            using var client = new HttpClient { BaseAddress = new Uri(server.Url) }.SignIn(server);
             async Task<HttpResponseMessage> Post(string json) => await client.PostAsync("api/updates/channel", new StringContent(json, Encoding.UTF8, "application/json"));
             using (var denied = await Post("{\"channel\":\"beta\"}")) Require(denied.StatusCode == HttpStatusCode.Forbidden, "Channel API bypassed CSRF");
             client.DefaultRequestHeaders.Add("X-QuicPunch-CSRF", server.CsrfToken);
@@ -315,7 +320,7 @@ internal static class AutoUpdateTests
 
     private static async Task TestUpdateSocketAsync(QuicNet.WebUi.WebUiServer server, AutoUpdateService updater)
     {
-        using var socket = new System.Net.WebSockets.ClientWebSocket();
+        using var socket = new System.Net.WebSockets.ClientWebSocket().SignIn(server);
         var uri = new Uri(server.Url.Replace("http:", "ws:") + "ws?csrf=" + server.CsrfToken);
         await socket.ConnectAsync(uri, CancellationToken.None);
         async Task<JsonElement> Receive(System.Net.WebSockets.ClientWebSocket connection, Func<JsonElement, bool> predicate)
@@ -373,7 +378,7 @@ internal static class AutoUpdateTests
         Require(!pushed.GetProperty("Automatic").GetBoolean() && pushed.GetProperty("Revision").GetInt64() >= revision,
             "Update batch lost the latest state or replayed historical progress");
         await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "reconnect", CancellationToken.None);
-        using var reconnect = new System.Net.WebSockets.ClientWebSocket();
+        using var reconnect = new System.Net.WebSockets.ClientWebSocket().SignIn(server);
         await reconnect.ConnectAsync(uri, CancellationToken.None);
         var resumed = UpdateState(await LiveBatch(reconnect, 1, refresh: true));
         Require(resumed.GetProperty("Revision").GetInt64() >= revision, "Reconnect did not retrieve the latest updater state");
@@ -389,17 +394,18 @@ internal static class AutoUpdateTests
         public string? LastFeed;
         public readonly System.Collections.Concurrent.ConcurrentBag<string> Feeds = new();
         public bool Offline, Redirect, Missing, MissingBeta, StableOffline;
+        public bool MissingStable;
         public Action? OnDownload;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             if (Offline) throw new HttpRequestException("Offline test");
             if (Redirect) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect));
             if (Missing) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-            bool beta = request.RequestUri!.AbsolutePath.EndsWith("/latest-beta.json");
-            bool isManifest = beta || request.RequestUri.AbsolutePath.EndsWith("/latest.json");
+            bool beta = request.RequestUri!.AbsolutePath.EndsWith("/latest-v2-beta.json");
+            bool isManifest = beta || request.RequestUri.AbsolutePath.EndsWith("/latest-v2.json");
             if (isManifest) { LastFeed = request.RequestUri.AbsolutePath; Feeds.Add(LastFeed); }
             if (isManifest && !beta && StableOffline) throw new HttpRequestException("Stable feed offline test");
-            if (beta && MissingBeta) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            if (isManifest && (beta ? MissingBeta : MissingStable)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             if (isManifest) { Require(request.RequestUri.Query.StartsWith("?check="), "Manifest requests must avoid immutable CDN cache"); Require(request.Headers.CacheControl == null, "Cache-Control triggers a CDN challenge"); }
             if (!isManifest) { Downloads++; OnDownload?.Invoke(); }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(isManifest ? (beta ? BetaManifest ?? Manifest : Manifest) : binary) });

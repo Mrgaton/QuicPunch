@@ -322,6 +322,23 @@ public static class NostrMailboxTests
                 byte[] wireQpBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new object[] { "EVENT", "sub-test-8", qpEvt }));
                 qp.Mailbox.ProcessRelayJson(wireQpBytes);
 
+                if (mockHandler.Tcs.Task.IsCompleted || mockHandler.AttachedChannel.GetInbox().Count != 0)
+                    throw new Exception("Legacy direct message bypassed device authentication.");
+
+                using var sender = new QuicPunch.QuicPunch(appDataPath: Path.Combine(qpDirA, "sender"), listeningPort: 0);
+                var a = sender.CertManager.Device;
+                var b = qp.CertManager.Device;
+                string alice = sender.Mailbox.PublicKeyHex;
+                qp.Mailbox.CanUseCredential = (name, pin) => name == alice && pin.SequenceEqual(a.Pin);
+                sender.Mailbox.CanUseCredential = (name, pin) => name == bobNostrPub && pin.SequenceEqual(b.Pin);
+                qp.Mailbox.Observe(alice, a.Pin, a.Certificate, a.MailCertificate, 1);
+                sender.Mailbox.Observe(bobNostrPub, b.Pin, b.Certificate, b.MailCertificate, 1);
+                var (_, frame) = sender.Mailbox.PrepareDirectMessage(bobNostrPub, "Hello protocol handler!"u8.ToArray(),
+                    mockHandler.ProtocolId, "SenderAlice");
+                using var outgoing = JsonDocument.Parse(frame);
+                byte[] delivery = JsonSerializer.SerializeToUtf8Bytes(new object[] { "EVENT", "sub-test-8", outgoing.RootElement[1] });
+                qp.Mailbox.ProcessRelayJson(delivery);
+                qp.Mailbox.ProcessRelayJson(delivery);
                 bool received = mockHandler.Tcs.Task.Wait(TimeSpan.FromSeconds(3));
                 if (!received)
                     throw new Exception("Protocol handler OnOfflineMessageReceivedAsync was not invoked in time.");
@@ -332,8 +349,8 @@ public static class NostrMailboxTests
                     throw new Exception($"Payload mismatch: got '{receivedText}'");
 
                 var inbox = mockHandler.AttachedChannel.GetInbox();
-                if (inbox.Count == 0)
-                    throw new Exception("Channel inbox was empty after receiving message.");
+                if (inbox.Count != 1)
+                    throw new Exception("Expected exactly one authenticated delivery.");
 
                 if (inbox[0].ProtocolId != mockHandler.ProtocolId)
                     throw new Exception("Inbox message protocol mismatch.");

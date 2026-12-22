@@ -32,7 +32,7 @@ internal static class AutomaticContactReconnectTests
                 while (true)
                 {
                     var packet = await _socket.ReceiveAsync(_stop.Token);
-                    if (packet.Buffer.AsSpan().StartsWith(QP.MagicHeader)) Received.Enqueue(Stopwatch.GetTimestamp());
+                    if (packet.Buffer.Length == 44 && ControlExchange.IsFrame(packet.Buffer) && packet.Buffer[4] == 1) Received.Enqueue(Stopwatch.GetTimestamp());
                 }
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
@@ -107,6 +107,7 @@ internal static class AutomaticContactReconnectTests
         signer.CurrentPeer.Addresses = [IPAddress.Loopback]; signer.CurrentPeer.PortArray = [old.Port];
         optOutSigner.CurrentPeer.Addresses = [IPAddress.Loopback]; optOutSigner.CurrentPeer.PortArray = [disabled.Port];
         store.AddOrUpdate(signer.CurrentPeer, autoConnect: true, save: true, nostrPubKey: signer.CertManager.NostrPublicKeyHex);
+        node.TrustPeer(signer.CurrentPeer.CertHash);
         store.RecordConnection(signer.CurrentPeer.CertHash, IPAddress.Loopback, DateTime.UtcNow.AddDays(-3));
         store.AddOrUpdate(optOutSigner.CurrentPeer, autoConnect: false, save: true, nostrPubKey: optOutSigner.CertManager.NostrPublicKeyHex);
         store.RecordConnection(optOutSigner.CurrentPeer.CertHash, IPAddress.Loopback, DateTime.UtcNow.AddHours(-1));

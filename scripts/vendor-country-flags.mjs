@@ -1,5 +1,8 @@
 // Copy data assets only from the official flag-icons npm package. No package code runs.
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdir, writeFile, readFile, mkdtemp, rm } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -8,13 +11,21 @@ const pinPath = new URL('../QuicNet.Shared/wwwroot/flags/source.json', import.me
 let pin;
 try { pin = JSON.parse(await readFile(pinPath, 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
-const response = await fetch('https://registry.npmjs.org/flag-icons/' + (pin?.version || 'latest'));
-if (!response.ok) throw Error('Cannot read flag-icons metadata: ' + response.status);
-const metadata = await response.json();
+const project = fileURLToPath(new URL('../QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj', import.meta.url));
+execFileSync('dotnet', ['build', project, '-c', 'Release', '--nologo', '-v:q'], { stdio: 'inherit' });
+async function download(url) {
+ const directory = await mkdtemp(join(tmpdir(), 'quicnet-flags-'));
+ try {
+  const file = join(directory, 'response');
+  execFileSync('dotnet', ['run', '--project', project, '-c', 'Release', '--no-build', '--', 'fetch', url, file, '60']);
+  return await readFile(file);
+ } finally {
+  await rm(directory, { recursive: true, force: true });
+ }
+}
+const metadata = JSON.parse(await download('https://registry.npmjs.org/flag-icons/' + (pin?.version || 'latest')));
 if (!/^https:\/\/registry\.npmjs\.org\/flag-icons\/-\/flag-icons-[\d.]+\.tgz$/.test(metadata.dist.tarball)) throw Error('Unexpected package location');
-const archiveResponse = await fetch(metadata.dist.tarball);
-if (!archiveResponse.ok) throw Error('Cannot download flag assets: ' + archiveResponse.status);
-const compressed = Buffer.from(await archiveResponse.arrayBuffer());
+const compressed = await download(metadata.dist.tarball);
 const integrity = 'sha512-' + createHash('sha512').update(compressed).digest('base64');
 if (integrity !== metadata.dist.integrity || (pin && integrity !== pin.integrity)) throw Error('Flag package checksum does not match');
 const tar = gunzipSync(compressed);

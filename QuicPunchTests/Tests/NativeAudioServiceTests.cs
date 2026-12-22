@@ -22,6 +22,18 @@ public static class NativeAudioServiceTests
         Console.WriteLine("==================================================");
 
         TestBackendCreation();
+        using (var probe = new CaptureTestBackend())
+        using (var audio = new NativeAudioService(probe))
+        {
+            audio.SetOutputDevice("earphones", open: false);
+            if (await audio.TestOutputAsync() != null || probe.InputStarts != 0 || probe.OutputId != "earphones" ||
+                !probe.Played.Any(frame => frame.Any(s => s != 0)) || audio.IsPlaybackRunning)
+                throw new Exception("Test tone did not use only the selected output.");
+            var tone = audio.TestOutputAsync();
+            audio.Start("mic", "speakers");
+            if (await tone == null || !audio.IsPlaybackRunning || probe.OutputId != "speakers")
+                throw new Exception("Ending a test interrupted a new call.");
+        }
         TestCaptureFailureAndRetry();
         TestMuteDeafenState();
         TestMasterAndPeerVolumeScaling();
@@ -220,6 +232,8 @@ public static class NativeAudioServiceTests
         using var backend = new CaptureTestBackend();
         using var service = new NativeAudioService(backend);
         service.Start("selected-microphone", "selected-speaker");
+        int transmitted = 0;
+        service.OnAudioPacketReady += _ => transmitted++;
         bool metered = false;
         service.OnLocalAudioLevel += level => metered |= level > 0;
 
@@ -234,7 +248,11 @@ public static class NativeAudioServiceTests
         backend.Capture(frame);
         if (!metered || !backend.Played.TryDequeue(out var echoed) || !echoed.SequenceEqual(frame))
             throw new Exception("Microphone test must deliver captured samples to playback, not just update the meter.");
+        if (transmitted != 0) throw new Exception("Local loopback produced a network packet.");
+        backend.Capture(frame[..240]);
         service.IsTestLoopback = false;
+        backend.Capture(frame[..240]);
+        if (transmitted != 0) throw new Exception("Loopback audio leaked into a later frame.");
         if (service.IsTestLoopback)
             throw new Exception("Expected IsTestLoopback == false");
 
@@ -320,7 +338,18 @@ public static class NativeAudioServiceTests
             throw new Exception("Selecting a working output must clear the playback error.");
         foreach (var output in backend.GetOutputDevices())
         {
-            if (!backend.StartPlayback(output.Id)) throw new Exception($"{output.Name}: {backend.PlaybackError}");
+            if (!backend.StartPlayback(output.Id))
+            {
+                if (output.IsDefault || !backend.PlaybackBusy || backend.PlaybackError == null)
+                    throw new Exception($"{output.Name}: {backend.PlaybackError}");
+                Console.WriteLine($"SKIP continuous playback [{output.Name}]: {backend.PlaybackError}");
+                if (!backend.StartPlayback() || backend.PlaybackBusy || backend.PlaybackError != null)
+                    throw new Exception("Could not recover the default output after an allocated endpoint.");
+                backend.PlaySamples(new short[480]);
+                if (backend.SubmittedPlaybackFrames != 2 || backend.PlaybackError != null)
+                    throw new Exception("The restored output did not accept audio.");
+                continue;
+            }
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             using (var clock = WindowsAudioClock.TryCreate(stop.Token) ?? throw new Exception("WinMM continuous test requires the Windows audio clock."))
             {
@@ -386,7 +415,11 @@ public static class NativeAudioServiceTests
             using var handler = new VoiceCallHandler(node, backend);
             using var cancellation = new CancellationTokenSource();
             await using var hub = new WebUiWebSocketHub(cancellation);
-            using var module = new VoiceApiModule(handler, hub);
+            var preferencePath = Path.Combine(appDataPath, "audio-settings.json");
+            var preferences = new QuicNet.Settings.AppPreferencesStore(preferencePath);
+            preferences.Update(p => p.VoiceBitrate = 64000);
+            using var module = new VoiceApiModule(handler, hub, preferences);
+            if (handler.RequestedBitrate != 64000) throw new Exception("Saved voice quality ignored.");
             using var referenceCodec = new OpusVoiceCodec();
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             using var listener = new HttpListener();
@@ -424,6 +457,8 @@ public static class NativeAudioServiceTests
                     using JsonDocument body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                     if (body.RootElement.GetProperty("bitrate").GetInt32() != handler.AudioService.Bitrate)
                         throw new Exception("The UI reported a different bitrate from the microphone encoder.");
+                    if (new QuicNet.Settings.AppPreferencesStore(preferencePath).Snapshot().VoiceBitrate != bitrate)
+                        throw new Exception("Voice bitrate did not persist.");
                     if (body.RootElement.GetProperty("requestedBitrate").GetInt32() != bitrate)
                         throw new Exception("The UI settings response lost the requested bitrate.");
                 }
@@ -476,6 +511,9 @@ public static class NativeAudioServiceTests
 
             try
             {
+                await AssertVoiceStateAsync(64000, 64000);
+                AssertCapturedPacket(64000);
+                await SetBitrateAsync(96000);
                 await AssertVoiceStateAsync(96000, 96000);
                 AssertCapturedPacket(96000);
                 handler.AudioService.Start("chosen-input", "chosen-output");

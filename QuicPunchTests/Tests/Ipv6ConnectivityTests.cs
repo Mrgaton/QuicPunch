@@ -74,17 +74,18 @@ internal static class Ipv6ConnectivityTests
             var epA = new IPEndPoint(IPAddress.IPv6Loopback, ((IPEndPoint)socketA.Client.LocalEndPoint!).Port);
             var epB = new IPEndPoint(IPAddress.IPv6Loopback, ((IPEndPoint)socketB.Client.LocalEndPoint!).Port);
             Guid attempt = Guid.NewGuid();
+            byte[] probeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             var paths = await Task.WhenAll(
-                QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer, [new(epB, CandidateType.Host)], (ushort)epB.Port, attempt, deadline.Token, a.CertManager.Curve, null),
-                QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer, [new(epA, CandidateType.Host)], (ushort)epA.Port, attempt, deadline.Token, b.CertManager.Curve, null));
+                QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer, [new(epB, CandidateType.Host)], (ushort)epB.Port, attempt, deadline.Token, null, probeSecret),
+                QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer, [new(epA, CandidateType.Host)], (ushort)epA.Port, attempt, deadline.Token, null, probeSecret));
             Check(paths[0].remoteEndpoint?.Equals(epB) == true && paths[1].remoteEndpoint?.Equals(epA) == true,
                 "authenticated IPv6 connectivity checks nominate the actual endpoints");
             socketA.Close(); socketB.Close();
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var listening = QuicPunchConnection.TryRunServer(epA.Port, a.CertManager.PeerCertificate, b.CurrentPeer.CertHash,
+            var listening = QuicPunchConnection.TryRunServer(epA.Port, a.CertManager.Device, b.CurrentPeer.CertHash,
                 null, deadline.Token, () => { ready.TrySetResult(); return Task.CompletedTask; });
             await ready.Task.WaitAsync(deadline.Token);
-            var connected = await QuicPunchConnection.TryRunClient(epA, b.CertManager.PeerCertificate, a.CurrentPeer.CertHash,
+            var connected = await QuicPunchConnection.TryRunClient(epA, b.CertManager.Device, a.CurrentPeer.CertHash,
                 epB.Port, null, deadline.Token);
             var accepted = await listening;
             await using var clientConnection = connected.Connection!;
@@ -114,11 +115,12 @@ internal static class Ipv6ConnectivityTests
         var id = Guid.NewGuid();
         static CandidateEndpoint[] Targets(int port) =>
             [new(new(IPAddress.IPv6Loopback, port), CandidateType.Host), new(new(IPAddress.Loopback, port), CandidateType.Host)];
+        byte[] probeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         var paths = await Task.WhenAll(
             QuicPunchConnection.OpenPortCore(a.CurrentPeer, server, b.CurrentPeer, Targets(clientPort), clientPort,
-                id, timeout.Token, a.CertManager.Curve, isOnLocalLink: IPAddress.IsLoopback),
+                id, timeout.Token, null, probeSecret, isOnLocalLink: IPAddress.IsLoopback),
             QuicPunchConnection.OpenPortCore(b.CurrentPeer, client, a.CurrentPeer, Targets(serverPort), serverPort,
-                id, timeout.Token, b.CertManager.Curve, isOnLocalLink: IPAddress.IsLoopback));
+                id, timeout.Token, null, probeSecret, isOnLocalLink: IPAddress.IsLoopback));
         var verified = new[] { paths[1].remoteEndpoint, paths[1].alternate };
         var v4 = new IPEndPoint(IPAddress.Loopback, serverPort);
         var v6 = new IPEndPoint(IPAddress.IPv6Loopback, serverPort);
@@ -187,8 +189,8 @@ internal static class Ipv6ConnectivityTests
             ushort localPort = (ushort)((IPEndPoint)probe.Client.LocalEndPoint!).Port;
             await probe.SendAsync(new byte[] { 1 }, target, timeout.Token);
             Check((await listener.ReceiveAsync(timeout.Token)).RemoteEndPoint.Port == localPort, "UDP probe uses the selected port");
-            await using var server = MsQuicBridgeTransport.Create(a.CertManager.PeerCertificate, b.CurrentPeer.CertHash);
-            await using var client = MsQuicBridgeTransport.Create(b.CertManager.PeerCertificate, a.CurrentPeer.CertHash, target);
+            await using var server = MsQuicBridgeTransport.Create(a.CertManager.Device, b.CurrentPeer.CertHash);
+            await using var client = MsQuicBridgeTransport.Create(b.CertManager.Device, a.CurrentPeer.CertHash, target);
             listener.Close();
             server.Listen((ushort)target.Port);
             probe.Close();

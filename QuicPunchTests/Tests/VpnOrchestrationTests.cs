@@ -91,6 +91,7 @@ internal static class VpnOrchestrationTests
     }
     public static async Task RunAsync()
     {
+        Fixtures.LoopbackOnlyNetwork.Configure();
         string root = Path.Combine(Path.GetTempPath(), "quicnet-vpn-orchestrator-" + Guid.NewGuid().ToString("N"));
         try { await ExerciseZoneWorkspaceAsync(root); await ExerciseMixedModesAsync(Path.Combine(root, "mixed")); await ExerciseDeferredStartupAsync(Path.Combine(root, "deferred")); await ExerciseAsync(root); }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
@@ -162,9 +163,9 @@ internal static class VpnOrchestrationTests
             memberProtocol.HasConnectedPeer(id, owner.CurrentPeer.Id)), "two zones share one native QUIC application session between the same peers");
         await Wait(() => ownerProtocol.HasConnectedPeer(created.Id, third.CurrentPeer.Id) && thirdProtocol.HasConnectedPeer(created.Id, owner.CurrentPeer.Id) &&
             otherWorkspace.Snapshot().Single(item => item.Zone.Id == created.Id).Zone.Revision == 3, "both MTU paths are connected and the owner revision is synchronized");
-        var certificate = third.CertManager.PeerCertificate;
+        var certificate = third.CertManager;
         string announcement = Utilities.EncodeEndpointToken(third.CurrentPeer);
-        invitee.Discovery.ProcessWanNostrEndpointToken(announcement, certPubKey: certificate.GetPublicKey(), signature: Utilities.SignToken(announcement, certificate));
+        invitee.Discovery.ProcessWanNostrEndpointToken(announcement, certPubKey: certificate.ExportPublicDevice(), signature: Utilities.SignToken(announcement, certificate));
         await Wait(() => memberProtocol.HasConnectedPeer(created.Id, third.CurrentPeer.Id) && thirdProtocol.HasConnectedPeer(created.Id, invitee.CurrentPeer.Id),
             "a verified announcement connects two zone members who are not contacts");
         Check(!invitee.IsTrustedPeer(third.CurrentPeer.CertHash) && !third.IsTrustedPeer(invitee.CurrentPeer.CertHash),
@@ -257,7 +258,8 @@ internal static class VpnOrchestrationTests
         workspace.Execute(new("routing", games.Id, 3, null, 0, null, null, null, null, true, 0, "198.51.100.0/24"));
         otherWorkspace.Execute(new("routing", games.Id, 3, null, 0, null, null, ownerHash, null, false, 0, "198.51.100.0/24"));
         await Wait(() => primaryAdapters[games.Id].Forwarding && secondaryAdapters[games.Id].Routes.Contains("198.51.100.0/24") &&
-            memberProtocol.HasConnectedPeer(games.Id, owner.CurrentPeer.Id), "custom zone applies an explicit route and enables forwarding only at the selected gateway");
+            ownerProtocol.HasConnectedPeer(games.Id, invitee.CurrentPeer.Id) && memberProtocol.HasConnectedPeer(games.Id, owner.CurrentPeer.Id),
+            "both ends stay connected with the explicit route and forwarding at the selected gateway");
         var outbound = VpnPolicyTests.Packet(chosenAddress, external, 22301);
         secondaryAdapters[games.Id].Capture(outbound);
         await Wait(() => primaryAdapters[games.Id].Received.Any(packet => packet.SequenceEqual(outbound)), "routed IPv4 reaches the gateway adapter over QUIC");

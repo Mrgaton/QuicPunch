@@ -209,15 +209,17 @@ internal static class BirthdayPunchTests
         var peer = node.AvailablePeers[remote.CurrentPeer.Id];
         node.TrustPeer(peer.CertHash);
         using var stream = new SessionRecoveryTests.SilentStream();
+        // This fixture simulates a silent socket, not an authenticated device.
+        // Leave the actual verified peer in the node's registry unchanged.
+        using var silentPeer = new PeerInfo().SetCertificateHash(peer.CertHash);
         await using var stale = new QuicPunch.Multiplexer.QuicPeerMultiplexer(
-            QuicConnection.FromTransport(new SessionRecoveryTests.SilentConnection()), peer, true, _ => null, _ => true,
+            QuicConnection.FromTransport(new SessionRecoveryTests.SilentConnection()), silentPeer, true, _ => null, _ => true,
             initialControlStream: stream, transportOptions: new()
             { HeartbeatInterval = TimeSpan.FromSeconds(2), HeartbeatTimeout = TimeSpan.FromSeconds(8) });
         await stale.StartAsync();
         node.RegisterPeerMultiplexer(peer.Id, stale);
         Guid request = Guid.NewGuid();
-        await node.ProcessIncomingPacketAsync(remote.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request,
-            45002, Guid.Empty, request), endpoint, QP.TransportType.Wan);
+        await node.ProcessIncomingPacketAsync(Fixtures.WanHandshake.Request(remote, node, 45002, request), endpoint, QP.TransportType.Wan);
         var session = node.IncomingHandshakeSessions[request];
         Check(!session.ResponsePayloadTcs.Task.IsCompleted, "replacement handshake probes an apparently open old tunnel before declining it");
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -309,7 +311,7 @@ internal static class BirthdayPunchTests
         Check(true, "losing sockets are closed before the successful attempt returns");
         int localPort = ((IPEndPoint)winning.Client.LocalEndPoint!).Port;
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var accepting = QuicPunchConnection.TryRunServer(localPort, hard.CertManager.PeerCertificate,
+        var accepting = QuicPunchConnection.TryRunServer(localPort, hard.CertManager.Device,
             easy.CurrentPeer.CertHash, winning, deadline.Token, () => { ready.TrySetResult(); return Task.CompletedTask; });
         await ready.Task.WaitAsync(deadline.Token);
         var originalLogger = QuicPunchLog.LogHandler;
@@ -317,7 +319,7 @@ internal static class BirthdayPunchTests
         QuicPunchLog.LogHandler = line => { if (line.Contains("[QUIC CLIENT ATTEMPT]")) Interlocked.Increment(ref bindRetries); originalLogger?.Invoke(line); };
         (QuicConnection? Connection, QuicStream? Stream) client;
         try { client = await QuicPunchConnection.TryRunClient(new IPEndPoint(address, localPort),
-            easy.CertManager.PeerCertificate, hard.CurrentPeer.CertHash, endpoint.Port, remote, deadline.Token); }
+            easy.CertManager.Device, hard.CurrentPeer.CertHash, endpoint.Port, remote, deadline.Token); }
         finally { QuicPunchLog.LogHandler = originalLogger; }
         var accepted = await accepting;
         Check(client.Connection != null && accepted.Connection != null, "native QUIC binds the winning birthday port with pinned peer certificates");
@@ -343,12 +345,13 @@ internal static class BirthdayPunchTests
     {
         using var remote = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
+        using var key = new ProbeKey(PqIdentity.Encapsulate(easy.CertManager.Device.ProbePublicKey, new byte[1088]));
         var result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
-            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, null, deadline.Token);
+            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, key.Bytes, deadline.Token);
         Check(result.Socket == null && result.Endpoint == null, "cancellation closes all temporary paths without nominating an endpoint");
         using var alreadyCancelled = new CancellationTokenSource(); alreadyCancelled.Cancel();
         result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
-            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, null, alreadyCancelled.Token);
+            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, key.Bytes, alreadyCancelled.Token);
         Check(result.Socket == null, "cancellation during direct-path head start leaves the pool gate reusable");
     }
 }

@@ -37,10 +37,12 @@ public static class QuicPerformanceTests
         using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         ushort port = (ushort)((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
         reservation.Dispose();
-        await using var serverTransport = QuicPunch.MsQuicBridgeTransport.Create(cert, Sha3Crypto.Hash256(clientCert.GetPublicKey()));
+        using var serverDevice = PqIdentity.Ephemeral();
+        using var clientDevice = PqIdentity.Ephemeral();
+        await using var serverTransport = QuicPunch.MsQuicBridgeTransport.Create(serverDevice, clientDevice.Pin);
         serverTransport.Listen(port);
         await using var proxy = new DelayProxy(new IPEndPoint(IPAddress.Loopback, port), TimeSpan.FromMilliseconds(rttMs / 2.0), lossEvery);
-        await using var clientTransport = QuicPunch.MsQuicBridgeTransport.Create(clientCert, Sha3Crypto.Hash256(cert.GetPublicKey()), proxy.EndPoint);
+        await using var clientTransport = QuicPunch.MsQuicBridgeTransport.Create(clientDevice, serverDevice.Pin, proxy.EndPoint);
         clientTransport.Connect(proxy.EndPoint, 0);
         using var setup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await Task.WhenAll(serverTransport.WaitConnectedAsync(setup.Token), clientTransport.WaitConnectedAsync(setup.Token));

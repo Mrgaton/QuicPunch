@@ -22,10 +22,12 @@ internal static class Program
     private static readonly Suite[] Suites =
     [
         new("--test-native-video", _ => NativeVideoTests.RunAsync()),
+        new("--test-doh", _ => SecureNetworkTests.RunAsync()),
         new("--test-stun-validation", _ => StunValidationTests.RunAsync()),
         new("--test-wan-mobility", _ => WanMobilityTests.RunAsync(), SupportsLoopback: true),
         new("--test-ipv6", _ => Ipv6ConnectivityTests.RunAsync()),
         new("--test-lan-link", LanLinkTests.RunAsync, Description: "Two-node laboratory, invoked by scripts/test-lan-link.sh"),
+        new("--test-quic-migration", QuicMigrationTests.RunAsync, Description: "Moves a live client between two addresses of this host; scripts/test-quic-migration.sh runs it with lost addresses and a closed NAT"),
         new("--test-voice-mobility", VoiceMobilityTests.RunAsync),
         new("--test-virtual-devices", _ => VirtualDeviceTests.RunAsync()),
         new("--test-watch-reliability", _ => WatchReliabilityTests.RunAsync(), SupportsLoopback: true),

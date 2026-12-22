@@ -94,19 +94,21 @@ public static class HandshakeCancellationLifecycleTests
                 byte[] helloA = qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
                 await qpB.ProcessIncomingPacketAsync(helloA, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
-                var connGuid = Guid.NewGuid();
-                byte[] req = qpA.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request, (ushort)epA.Port, protoId, connGuid, null, QuicPunch.QuicPunch.TransportType.Wan);
-
-                _ = qpB.ProcessIncomingPacketAsync(req, epA, QuicPunch.QuicPunch.TransportType.Wan);
+                // WAN handshakes only negotiate the tunnel. Consent is asked for the
+                // application session opened inside it.
+                var authorization = qpB.AuthorizeIncomingSessionAsync(qpB.AvailablePeers[qpA.CurrentPeer.Id], protoId,
+                    QuicPunch.QuicPunch.TransportType.Wan, qpB.LifecycleToken);
 
                 // Wait until manual decision is requested
                 await decisionBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-                if (qpB.ActiveIncomingWorkerCount == 0)
-                    throw new Exception("Expected ActiveIncomingWorkerCount > 0 while waiting for manual decision");
+                if (qpB.Manager.PendingDecisionsCount != 1)
+                    throw new Exception("Expected one pending decision while waiting for manual consent");
 
                 await qpB.StopAsync();
 
+                if (await authorization.WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new Exception("Stopping the node granted a session nobody approved");
                 AssertCleanState(qpB, "Test 1 post-stop");
 
                 // Wait 2 seconds and verify no zombie session appears
@@ -144,17 +146,13 @@ public static class HandshakeCancellationLifecycleTests
 
 
                 qpB.TrustPeer(qpA.CurrentPeer.CertHash);
-                qpB.Manager.HandshakeRequested += (_, _) => Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
-
-                var protoId = Guid.NewGuid();
-                qpB.RegisterProtocol(new DummyProtocolHandler(protoId, () => { }));
 
                 var epA = new IPEndPoint(IPAddress.Loopback, qpA.LocalBoundPort);
                 byte[] helloA = qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
                 await qpB.ProcessIncomingPacketAsync(helloA, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
                 var connGuid = Guid.NewGuid();
-                byte[] req = qpA.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request, (ushort)epA.Port, protoId, connGuid, null, QuicPunch.QuicPunch.TransportType.Wan);
+                byte[] req = Fixtures.WanHandshake.Request(qpA, qpB, (ushort)epA.Port, connGuid);
 
                 _ = qpB.ProcessIncomingPacketAsync(req, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
@@ -208,10 +206,6 @@ public static class HandshakeCancellationLifecycleTests
 
 
                 qpB.TrustPeer(qpA.CurrentPeer.CertHash);
-                qpB.Manager.HandshakeRequested += (_, _) => Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
-
-                var protoId = Guid.NewGuid();
-                qpB.RegisterProtocol(new DummyProtocolHandler(protoId, () => { }));
 
                 var epA = new IPEndPoint(IPAddress.Loopback, qpA.LocalBoundPort);
                 byte[] helloA = qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
@@ -220,7 +214,7 @@ public static class HandshakeCancellationLifecycleTests
                 // Provide a remote candidate with an unused port that won't respond to hole punch
                 var dummyCandidate = new List<CandidateEndpoint> { new CandidateEndpoint(new IPEndPoint(IPAddress.Loopback, 59999), CandidateType.Host) };
                 var connGuid = Guid.NewGuid();
-                byte[] req = qpA.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request, 59999, protoId, connGuid, dummyCandidate, QuicPunch.QuicPunch.TransportType.Wan);
+                byte[] req = Fixtures.WanHandshake.Request(qpA, qpB, 59999, connGuid, dummyCandidate);
 
                 _ = qpB.ProcessIncomingPacketAsync(req, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
@@ -273,10 +267,6 @@ public static class HandshakeCancellationLifecycleTests
 
 
                 qpB.TrustPeer(qpA.CurrentPeer.CertHash);
-                qpB.Manager.HandshakeRequested += (_, _) => Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
-
-                var protoId = Guid.NewGuid();
-                qpB.RegisterProtocol(new DummyProtocolHandler(protoId, () => { }));
 
                 var epA = new IPEndPoint(IPAddress.Loopback, qpA.LocalBoundPort);
                 byte[] helloA = qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true);
@@ -288,7 +278,10 @@ public static class HandshakeCancellationLifecycleTests
 
                 var candA = new List<CandidateEndpoint> { new CandidateEndpoint(new IPEndPoint(IPAddress.Loopback, dummyPortA), CandidateType.Host) };
                 var connGuid = Guid.NewGuid();
-                byte[] req = qpA.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request, dummyPortA, protoId, connGuid, candA, QuicPunch.QuicPunch.TransportType.Wan);
+                var offerA = qpA.OfferRoute(dummyPortA, candA);
+                byte[] req = Fixtures.WanHandshake.Request(qpA, qpB, connGuid, offerA, candA, Guid.Empty, out byte[] probeSecret);
+                await qpA.ProcessIncomingPacketAsync(qpB.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true),
+                    new IPEndPoint(IPAddress.Loopback, qpB.LocalBoundPort), QuicPunch.QuicPunch.TransportType.Wan);
 
                 _ = qpB.ProcessIncomingPacketAsync(req, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
@@ -304,19 +297,15 @@ public static class HandshakeCancellationLifecycleTests
 
                 // Parse B's bound port from accept payload
                 byte[] acceptPayload = await session.ResponsePayloadTcs.Task;
-                using var ms = new MemoryStream(acceptPayload);
-                using var r = new BinaryReader(ms);
-                ms.Position = QuicPunch.QuicPunch.MagicHeader.Length + 1; // skip header + type
-                var bPeerId = new Guid(r.ReadBytes(16));
-                var bType = (QuicPunchStructures.HandShakeType)r.ReadByte();
-                var bPort = r.ReadUInt16();
+                byte[] routeKey = Fixtures.WanHandshake.RouteKey(qpA, qpA.AvailablePeers[qpB.CurrentPeer.Id],
+                    connGuid, offerA, probeSecret, acceptPayload, out ushort bPort);
 
                 // Complete the production authenticated connectivity checks before stopping B.
                 var bEp = new IPEndPoint(IPAddress.Loopback, bPort);
                 using var punchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var punched = await QuicPunchConnection.OpenPortCore(qpA.CurrentPeer, dummyUdpA, qpB.CurrentPeer,
                     [new CandidateEndpoint(bEp, CandidateType.Host)], bPort, connGuid, punchTimeout.Token,
-                    qpA.CertManager.Curve, qpA.PasswordHash);
+                    null, routeKey);
                 if (!punched.Success) throw new Exception("Authenticated hole punch did not complete");
 
                 // Node B now completes hole punch and enters QUIC connect phase
@@ -353,19 +342,14 @@ public static class HandshakeCancellationLifecycleTests
                 using var qpA = CreateNode(dirA);
                 using var qpB = CreateNode(dirB);
 
+                // A blackhole STUN server keeps the handshake active in candidate gathering.
+                qpB.StunServerEndpoints = new[] { new IPEndPoint(IPAddress.Parse("192.0.2.1"), 3478) };
+
                 await qpA.StartAsync();
                 await qpB.StartAsync();
 
 
                 qpB.TrustPeer(qpA.CurrentPeer.CertHash);
-
-                var decisionBlocker = new TaskCompletionSource();
-                qpB.Manager.HandshakeRequested += async (req, ct) =>
-                {
-                    decisionBlocker.TrySetResult();
-                    await Task.Delay(Timeout.Infinite, ct);
-                    return new HandshakeDecision(false, null, null);
-                };
 
                 var protoId = Guid.NewGuid();
                 qpB.RegisterProtocol(new DummyProtocolHandler(protoId, () => { }));
@@ -375,11 +359,14 @@ public static class HandshakeCancellationLifecycleTests
                 await qpB.ProcessIncomingPacketAsync(helloA, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
                 var connGuid = Guid.NewGuid();
-                byte[] req = qpA.GenerateHandshakePayload(QuicPunchStructures.HandShakeType.Request, (ushort)epA.Port, protoId, connGuid, null, QuicPunch.QuicPunch.TransportType.Wan);
+                byte[] req = Fixtures.WanHandshake.Request(qpA, qpB, (ushort)epA.Port, connGuid);
 
                 _ = qpB.ProcessIncomingPacketAsync(req, epA, QuicPunch.QuicPunch.TransportType.Wan);
 
-                await decisionBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                int retries = 0;
+                while (qpB.ActiveIncomingWorkerCount == 0 && retries++ < 50) await Task.Delay(10);
+                if (qpB.ActiveIncomingWorkerCount == 0)
+                    throw new Exception("Expected an active handshake before restarting");
 
                 long gen1 = qpB.LifecycleGeneration;
 

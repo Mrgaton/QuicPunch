@@ -44,7 +44,22 @@ internal static class NativeVideoTests
         byte[][] packets=avc.packets.Select(Convert.FromBase64String).ToArray();
         string peer=Guid.NewGuid().ToString();
         runtime.Configure(new(80,16,"software"));
-        await runtime.LayoutAsync(new(peer,0,0,640,360,true));
+        var layout = new NativeVideoLayout(peer,0,0,640,360,true);
+        var withControls = layout with { overlays = [new(12, 8, 102, 54, false, false), new(311, 171, 18, 18, true, false)] };
+        var json = JsonSerializer.Serialize(withControls, NativeVideoJsonContext.Default.NativeVideoLayout);
+        var restored = JsonSerializer.Deserialize(json, NativeVideoJsonContext.Default.NativeVideoLayout)!;
+        Check(restored.overlays?.Length == 2 && restored.overlays[1].cursor && restored.Viewport() == layout.Viewport(),
+            "Floating controls must not shrink the video viewport");
+        try
+        {
+            await runtime.LayoutAsync(layout with { overlays = [new(0, 0, double.NaN, 10, false, false)] });
+            throw new InvalidOperationException("Accepted invalid overlay bounds");
+        }
+        catch (ArgumentException) { }
+        await runtime.LayoutAsync(layout);
+        Check(!runtime.ConfigureStream(Guid.NewGuid().ToString(),new()),"Missing receiver accepted");
+        Check(runtime.ConfigureStream(peer,new(5000,96)) && runtime.Playback.bufferMs == 80,"Override affected other streams");
+        Check(runtime.ConfigureStream(peer,null),"Failed to restore global preference");
         var clock=Stopwatch.StartNew();
         foreach(byte[] packet in packets)runtime.Enqueue(Guid.Parse(peer),1,packet);
         await WaitAsync(()=>runtime.States.FirstOrDefault()?.decoded>=8,()=>JsonSerializer.Serialize(runtime.States,NativeVideoJsonContext.Default.NativeVideoStateArray));
@@ -68,6 +83,8 @@ internal static class NativeVideoTests
         }
         runtime.Configure(new(350, 64, "auto"));
         Check(runtime.Playback.bufferMs == 350 && runtime.Playback.maxQueueFrames == 64, "The continuity profile was rejected");
+        runtime.Configure(new(5000, 96, "auto"));
+        Check(runtime.Playback.QueueLimit >= 600 && runtime.Playback.bufferMs == 5000, "Movie queue too short");
         bool invalid = false;
         try { runtime.Configure(new(NativePlaybackOptions.MaxBufferMs + 1, 64, "auto")); }
         catch (ArgumentException) { invalid = true; }

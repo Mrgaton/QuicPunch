@@ -45,7 +45,8 @@ internal static class CoreErrorReporterTests
         socks.Start();
         int port = ((IPEndPoint)socks.LocalEndpoint).Port;
         int directPosts = handler.FeedbackPosts;
-        Task<HttpStatusCode> feedback = reporter.SendFeedbackAsync("Comentario enviado por Tor", null, token,
+        using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<HttpStatusCode> feedback = reporter.SendFeedbackAsync("Comentario enviado por Tor", null, relayCancellation.Token,
             new WebProxy($"socks5://127.0.0.1:{port}"));
         using var connection = await socks.AcceptTcpClientAsync(token);
         using var stream = connection.GetStream();
@@ -55,18 +56,20 @@ internal static class CoreErrorReporterTests
         await stream.WriteAsync(new byte[] { 5, 0 }, token);
         byte[] request = new byte[5];
         await stream.ReadExactlyAsync(request, token);
-        Require(request[0] == 5 && request[1] == 1 && request[3] == 3, "The feedback hostname must be resolved by SOCKS5");
+        Require(request[0] == 5 && request[1] == 1 && request[3] == 3, "The resolver must be reached through SOCKS5");
         byte[] destination = new byte[request[4] + 2];
         await stream.ReadExactlyAsync(destination, token);
-        Require(Encoding.ASCII.GetString(destination, 0, request[4]) == endpoint.Host &&
-            destination[^2] == 1 && destination[^1] == 187, "Feedback did not request the configured HTTPS host");
+        string resolver = Encoding.ASCII.GetString(destination, 0, request[4]);
+        Require(global::QuicPunch.SecureNetwork.Providers.Any(p => p.Address == resolver) &&
+            destination[^2] == 1 && destination[^1] == 187, "Feedback DNS must use a pinned HTTPS resolver through Tor");
         await stream.WriteAsync(new byte[] { 5, 5, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
+        relayCancellation.Cancel();
         try
         {
             await feedback;
             throw new Exception("A failed SOCKS connection must fail the submission.");
         }
-        catch (HttpRequestException) { }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { }
         Require(handler.FeedbackPosts == directPosts, "Feedback fell back to the direct client");
     }
 

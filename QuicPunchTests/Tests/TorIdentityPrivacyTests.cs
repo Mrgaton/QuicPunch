@@ -35,18 +35,17 @@ internal static class TorIdentityPrivacyTests
 
     private static void TestTorProxyBoundary()
     {
-        using var socket = new System.Net.WebSockets.ClientWebSocket();
         var relay = new Uri("wss://example.invalid");
         foreach (System.Net.IWebProxy? proxy in new System.Net.IWebProxy?[] { null, new System.Net.WebProxy() })
         {
             bool blocked = false;
-            try { QuicPunch.NostrDiscovery.ConfigureRelayProxy(socket, "tor", proxy, relay); }
+            try { using var transport = QuicPunch.NostrDiscovery.CreateRelayTransport("tor", proxy, relay); }
             catch (InvalidOperationException) { blocked = true; }
             Check(blocked, "Tor discovery refuses a missing or bypassed proxy before connecting");
         }
         var socks = new System.Net.WebProxy("socks5://127.0.0.1:9050");
-        QuicPunch.NostrDiscovery.ConfigureRelayProxy(socket, "tor", socks, relay);
-        Check(ReferenceEquals(socket.Options.Proxy, socks), "Tor relay connection keeps its explicit SOCKS proxy");
+        using var accepted = QuicPunch.NostrDiscovery.CreateRelayTransport("tor", socks, relay);
+        Check(accepted != null, "Tor relay accepts an explicit SOCKS proxy");
     }
 
     private static void TestMigration(string path, bool bundle)
@@ -85,10 +84,12 @@ internal static class TorIdentityPrivacyTests
                 "Tor certificate retains the subject format recognized by older clients");
             string encoded = Encoding.UTF8.GetString(sanitized.RawData);
             Check(!encoded.Contains("PRIVATE-DESKTOP") && !encoded.Contains("private_username"), "Legacy user and host are removed from public certificate bytes");
-            Check(manager.CertPublicHash.SequenceEqual(pin) && manager.NostrPrivateKey.SequenceEqual(nostr) &&
-                manager.EcdhPublicKeyRaw.SequenceEqual(ecdh.ExportSubjectPublicKeyInfo()), "Migration preserves certificate pin, Nostr identity and ECDH key");
+            Check(!manager.CertPublicHash.SequenceEqual(pin) &&
+                PqIdentity.Validate(manager.ExportPublicDevice(), 2, manager.CertPublicHash, out _) &&
+                !PqIdentity.Validate(manager.ExportPublicDevice(), 1, manager.CertPublicHash, out _) && manager.NostrPrivateKey.SequenceEqual(nostr) &&
+                manager.EcdhPublicKeyRaw.SequenceEqual(ecdh.ExportSubjectPublicKeyInfo()), "Tor v2 pin is independent. Local legacy Nostr and ECDH keys are preserved");
             using var newPeer = new PeerInfo(sanitized, manager.EcdhPublicKeyRaw);
-            Check(newPeer.Id == oldPeer.Id, "Existing contact IDs and public-key trust survive migration");
+            Check(newPeer.Id == oldPeer.Id, "The legacy local certificate remains recoverable");
             byte[] challenge = RandomNumberGenerator.GetBytes(32);
             using var publicKey = original.GetECDsaPublicKey();
             Check(publicKey!.VerifyData(challenge, manager.Curve.SignData(challenge, HashAlgorithmName.SHA256), HashAlgorithmName.SHA256), "Migrated certificate retains the original signing key");

@@ -169,6 +169,17 @@ namespace QuicPunchTests.Tests;
                 (await Query(today, level: "warn", category: "discovery")).entries.Length != 1 ||
                 (await Query(today, category: "stun")).entries.Length != 1)
                 throw new Exception("Live and historical log identity, filtering or redaction failed.");
+            logger.Write(QuicPunchLog.FormatEntry("[ERROR] [SPEEDTEST] Prueba interrumpida · abc123"));
+            logger.Write(QuicPunchLog.FormatEntry("[WARNING] [SPEEDTEST] Prueba interrumpida · descartar · failed"));
+            logger.Write(QuicPunchLog.FormatEntry("[SPEEDTEST] Prueba interrumpida · informativo"));
+            await logger.FlushAsync();
+            var combined = await Query(today, "\"prueba interrumpida\"", "warn,error", "speedtest");
+            var filtered = await Query(today, "\"PRUEBA interrumpida\" -descartar", "error,warn", "speedtest");
+            if (combined.entries.Length != 2 || !combined.entries.Last().Contains("[warn/speedtest]") ||
+                !filtered.entries.Single().Contains("abc123") ||
+                (await Query(today, "\"interrumpida prueba\"")).entries.Length != 0 ||
+                (await Query(today, "handler -hidden-test-value", "error", "discovery")).entries.Length != 1)
+                throw new Exception("Combined levels, literal phrases or sanitized exclusions failed.");
         }
 
         private sealed class DelayedStream : MemoryStream

@@ -48,9 +48,64 @@ internal static class OnboardingTests
             Check(AppPreferencesStore.OpenForApp(identityOnly).Snapshot().OnboardingCompleted,
                 "An existing identity without a settings file was treated as a fresh install");
             await VerifyPrivacyMigrationAsync(legacySettings);
+            await VerifySeparateProfileAsync(Path.Combine(directory, "installed"));
             Console.WriteLine("PASS first run, privacy choices, persistence, transport selection and legacy migration");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task VerifySeparateProfileAsync(string root)
+    {
+        Check(AppProfile.Resolve(root).PreviousDirectory == null, "A fresh install reported previous data");
+        // The same files the first bridge left in the original directory, v2 identity included.
+        await using (var bridged = new QuicPunch.QuicPunch(CancellationToken.None, true, appDataPath: root)) { }
+        Check(File.Exists(Path.Combine(root, "identity-v2.approved")), "The bridge fixture has no v2 identity");
+        string oldUpdates = Directory.CreateDirectory(Path.Combine(root, "updates")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(root, "chat-history.db"), "conversations");
+        await File.WriteAllTextAsync(Path.Combine(root, "ui-settings.json"),
+            """{"OnboardingCompleted":true,"DisplayName":"Ada","WanEnabled":true,"TorEnabled":true,"RunInBackground":true,"PresenceIdleMinutes":17,"ReviewedUntrustedPeers":["AB"]}""");
+        Directory.CreateDirectory(Path.Combine(root, "avatars"));
+        await File.WriteAllTextAsync(Path.Combine(root, "avatars", "local.avif"), "photo");
+        await File.WriteAllTextAsync(Path.Combine(root, "avatars", "0123456789abcdef0123456789abcdef.avif"), "contact");
+        await File.WriteAllTextAsync(Path.Combine(oldUpdates, "automatic.txt"), "true");
+        await File.WriteAllTextAsync(Path.Combine(oldUpdates, "channel.txt"), "beta");
+
+        var profile = AppProfile.Resolve(root);
+        Check(profile.PreviousDirectory == root && profile.Directory == Path.Combine(root, "profile-v2"),
+            "A bridged installation kept using the original directory");
+        string[] Snapshot() => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(file => !file.StartsWith(profile.Directory, StringComparison.Ordinal) &&
+                file != Path.Combine(oldUpdates, "automatic.txt")).Order(StringComparer.Ordinal)
+            .Select(file => file + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)))).ToArray();
+        string[] before = Snapshot();
+
+        profile.SeparateUpdates();
+        Check(await File.ReadAllTextAsync(Path.Combine(oldUpdates, "automatic.txt")) == "false",
+            "The previous version would still replace itself");
+        profile.ImportUser();
+        var settings = AppPreferencesStore.OpenForApp(profile.Directory);
+        var imported = settings.Snapshot();
+        Check(!imported.OnboardingCompleted && !imported.PreviousProfileReviewed, "The new profile skipped the notice");
+        Check(imported.DisplayName == "Ada" && imported.WanEnabled && imported.TorEnabled && imported.PresenceIdleMinutes == 17 &&
+            imported.ReviewedUntrustedPeers.Length == 0, "User settings were not imported correctly");
+        Check(Directory.GetFiles(profile.Directory, "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order(StringComparer.Ordinal)
+            .SequenceEqual(["automatic.txt", "channel.txt", "local.avif", "ui-settings.json"]), "More than the user and settings was imported");
+        settings.Update(p => { p.PreviousProfileReviewed = true; p.DisplayName = "Grace"; });
+        profile.ImportUser();
+        Check(AppPreferencesStore.OpenForApp(profile.Directory).Snapshot().DisplayName == "Grace", "A later start overwrote the new profile");
+        await using (var node = new QuicPunch.QuicPunch(CancellationToken.None, true, appDataPath: profile.Directory)) { }
+        using (var updater = new QuicNet.Updates.AutoUpdateService(profile.Directory, "win-x64", (_, _, _) => Task.FromResult(false)))
+        {
+            Check(updater.Status.Automatic && updater.Status.Channel == "beta", "Update choices were not carried over");
+            updater.SetAutomatic(false);
+        }
+        await File.WriteAllTextAsync(Path.Combine(oldUpdates, "automatic.txt"), "true");
+        profile.SeparateUpdates();
+        Check(await File.ReadAllTextAsync(Path.Combine(profile.Directory, "updates", "automatic.txt")) == "false" &&
+            await File.ReadAllTextAsync(Path.Combine(oldUpdates, "automatic.txt")) == "true",
+            "A later start overwrote an update choice");
+        Check(Snapshot().SequenceEqual(before), "The new version modified the previous profile");
+        Console.WriteLine("PASS separate profile leaves previous data untouched and stops only its automatic updates");
     }
 
     private static async Task VerifyPrivacyMigrationAsync(string path)
@@ -240,11 +295,11 @@ internal static class OnboardingTests
         finally { await lifetime.CancelAsync(); server.Stop(); }
     }
 
-    private static HttpClient Client(WebUiServer server) => new(new HttpClientHandler { AllowAutoRedirect = false })
+    private static HttpClient Client(WebUiServer server) => new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
     {
         BaseAddress = new Uri(server.Url),
         Timeout = TimeSpan.FromSeconds(20)
-    };
+    }.SignIn(server);
 
     private static async Task<HttpResponseMessage> PostJsonAsync(
         HttpClient client, string path, object body, CancellationToken token = default)

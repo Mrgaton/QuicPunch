@@ -116,6 +116,10 @@ internal static class DiscoveryPresenceTests
             a.CurrentPeer.Addresses = [IPAddress.Parse("198.51.100.31")]; a.CurrentPeer.PortArray = [45678];
             b.CurrentPeer.Addresses = [IPAddress.Parse("198.51.100.32")]; b.CurrentPeer.PortArray = [45679];
             a.SavePeer(b.GetWanToken(), autoConnect: false); b.SavePeer(a.GetWanToken(), autoConnect: false);
+            if (a.IsTrustedPeer(b.CurrentPeer) || b.IsTrustedPeer(a.CurrentPeer))
+                throw new Exception("Saving an invitation granted trust.");
+            a.TrustPeer(b.CurrentPeer.CertHash);
+            b.TrustPeer(a.CurrentPeer.CertHash);
             a.Discovery.NostrRelays = [relay.Url]; b.Discovery.NostrRelays = [relay.Url];
             await a.Discovery.SetWanPeerDiscoveryEnabledAsync(true);
             await b.Discovery.SetWanPeerDiscoveryEnabledAsync(true);

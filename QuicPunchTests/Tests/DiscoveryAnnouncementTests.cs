@@ -37,9 +37,13 @@ internal static class DiscoveryAnnouncementTests
                 string token = json.RootElement.GetProperty(tor ? "tor" : "wan").GetString()!;
                 byte[] key = Convert.FromBase64String(json.RootElement.GetProperty("certPubKey").GetString()!);
                 byte[] signature = Convert.FromBase64String(json.RootElement.GetProperty("sig").GetString()!);
-                if (json.RootElement.EnumerateObject().Count() != (tor ? 5 : 6) || !Guid.TryParseExact(json.RootElement.GetProperty("presence").GetString(), "N", out _) || json.RootElement.GetProperty("name").GetString() != peer.Name ||
-                    !Utilities.TryVerifyTokenCertificate(token, key, signature, out var hash) || hash == null ||
-                    !CryptographicOperations.FixedTimeEquals(hash, peer.CertHash))
+                if (json.RootElement.EnumerateObject().Count() != (tor ? 6 : 7) || !Guid.TryParseExact(json.RootElement.GetProperty("presence").GetString(), "N", out _) || json.RootElement.GetProperty("name").GetString() != peer.Name ||
+                    !PqIdentity.Validate(key,tor ? 2 : 1,peer.CertHash,out _) ||
+                    !PqIdentity.Verify(key, Utilities.DiscoveryStatement(token,
+                        (tor ? sender.TorCertManager : sender.CertManager).NostrPublicKeyHex,
+                        json.RootElement.GetProperty("presence").GetString(),peer.Name,tor,
+                        tor ? json.RootElement.GetProperty("issued").GetInt64() : json.RootElement.GetProperty("route").GetProperty("revision").GetInt64(),
+                        tor ? null : json.RootElement.GetProperty("mail").GetString()),signature))
                     throw new Exception("Announcement changed its wire contract or lost its authenticated identity.");
                 if (tor) receiver.Discovery.OnTorNostrEventDiscovered(sender.TorCertManager.NostrPublicKeyHex, payload);
                 else receiver.Discovery.OnWanNostrEventDiscovered(sender.CertManager.NostrPublicKeyHex, payload);
@@ -82,7 +86,7 @@ internal static class DiscoveryAnnouncementTests
                         ? saved.OnionAddress != peer.OnionAddress || active.OnionAddress != peer.OnionAddress
                         : !saved.Addresses.SequenceEqual(peer.Addresses) || !active.Addresses.SequenceEqual(peer.Addresses)))
                     throw new Exception("Verified endpoint refresh lost the saved/active address or changed contact permissions.");
-                using var reloaded = new PeerStore(Path.Combine(root, "receiver", "peers.db"), watch: false);
+                using var reloaded = PeerStore.OpenProfile(Path.Combine(root, "receiver"), watch: false);
                 if (!reloaded.TryGet(peer.CertHash, out var persisted) || persisted == null ||
                     !persisted.PortArray.SequenceEqual(peer.PortArray) || persisted.Trusted || persisted.AutoConnect)
                     throw new Exception("Verified endpoint refresh was not persisted with its existing permissions.");

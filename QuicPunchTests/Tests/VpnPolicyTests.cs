@@ -121,10 +121,8 @@ internal static class VpnPolicyTests
     private static void TestZonePolicy()
     {
         var now = DateTimeOffset.UtcNow;
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var certificate = new CertificateRequest("CN=Zone owner", key, HashAlgorithmName.SHA256)
-            .CreateSelfSigned(now.AddHours(-1), now.AddDays(30));
-        string owner = Convert.ToHexString(QuicPunch.Helpers.Sha3Crypto.Hash256(certificate.GetPublicKey()));
+        using var authority = QuicPunch.Helpers.PqIdentity.Ephemeral();
+        string owner = Convert.ToHexString(authority.Pin);
         var games = VpnZone.Create("Juegos", VpnZoneKind.Games, "10.0.0.0/24", owner, "Mi PC", "10.0.0.10", true, now)
             .SetMember(A, "Ana", null);
         var services = VpnZone.Create("Servicios", VpnZoneKind.Services, "192.168.20.0/24", owner, "Mi PC", "192.168.20.10", false, now)
@@ -147,7 +145,16 @@ internal static class VpnPolicyTests
             !games.RemoveMember(A).Compile(owner).AcceptSource(A, gamesPolicy.Peer(A)!.Address),
             "zone policy blocks traffic across zones and from removed members");
 
-        var signed = SignedVpnZone.Issue(games, certificate, key, now);
+        var signed = SignedVpnZone.Issue(games, authority, now);
+        int signatureSize = signed.Signature.Length;
+        int maxPayload = ushort.MaxValue - SignedVpnZone.ZoneIdLength - SignedVpnZone.RevisionHeader - signed.OwnerCertificate.Length - signatureSize;
+        SignedVpnZone.ValidateFrameSize(maxPayload, signed.OwnerCertificate.Length, signatureSize);
+        Reject(() => SignedVpnZone.ValidateFrameSize(maxPayload + 1, signed.OwnerCertificate.Length, signatureSize),
+            "a signed revision cannot wrap its 16-bit frame length");
+        Reject(() => SignedVpnZone.ValidateFrameSize(signed.Payload.Length, signed.OwnerCertificate.Length, 64),
+            "a legacy signature cannot replace the complete device signature");
+        Reject(() => SignedVpnZone.ValidateFrameSize(signed.Payload.Length, signed.OwnerCertificate.Length, signatureSize + 1),
+            "a signed revision cannot contain trailing bytes");
         Check(signed.Verify(games.Id, owner, now).Revision == games.Revision, "signed zone policy verifies against the pinned owner and zone");
         Reject(() => signed.Verify(services.Id, owner, now), "signed policy cannot be moved to another zone");
         Reject(() => signed.Verify(games.Id, B, now), "signed policy cannot change the pinned owner");
@@ -166,15 +173,15 @@ internal static class VpnPolicyTests
             Check(!store.ApplyRevision(games.Id, owner, signed), "a repeated revision is idempotent");
             store.SetLocalPreferences(games.Id, enabled: false, mtu: 1380, expectedRevision: games.Revision);
             var removed = games.RemoveMember(A);
-            store.ApplyRevision(games.Id, owner, SignedVpnZone.Issue(removed, certificate, key, now), expectedRevision: games.Revision);
+            store.ApplyRevision(games.Id, owner, SignedVpnZone.Issue(removed, authority, now), expectedRevision: games.Revision);
             var reopened = new VpnZoneStore(path);
             var persisted = reopened.Snapshot().Single();
             Check(!persisted.Enabled && persisted.Mtu == 1380 && persisted.Zone.Members.Length == 1,
                 "new signed membership retains local preferences after a restart");
             Reject(() => reopened.ApplyRevision(games.Id, owner, signed), "a restart does not permit replaying an old membership");
             Reject(() => reopened.SetLocalPreferences(games.Id, true, 1500, games.Revision), "stale edits cannot overwrite local adapter preferences");
-            var left = SignedVpnZone.Issue(removed.SetMember(A, "A", "10.0.0.30"), certificate, key, now);
-            var right = SignedVpnZone.Issue(removed.SetMember(B, "B", "10.0.0.30"), certificate, key, now);
+            var left = SignedVpnZone.Issue(removed.SetMember(A, "A", "10.0.0.30"), authority, now);
+            var right = SignedVpnZone.Issue(removed.SetMember(B, "B", "10.0.0.30"), authority, now);
             int accepted = 0;
             Parallel.ForEach(new[] { left, right }, attempt =>
             {

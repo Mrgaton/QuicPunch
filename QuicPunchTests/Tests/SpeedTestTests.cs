@@ -287,7 +287,7 @@ public static class SpeedTestTests
         using var connectDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         if (enableDatagrams)
         {
-            await using var pair = await NativeBridgePair.CreateAsync(serverCert, clientCert, connectDeadline.Token);
+            await using var pair = await NativeBridgePair.CreateAsync(connectDeadline.Token);
             if (pair.Client.DatagramChannel?.IsSendEnabled != true || pair.Server.DatagramChannel?.IsSendEnabled != true)
                 throw new Exception("The production bridge did not negotiate datagrams in both directions.");
             await RunBenchmarkAsync(pair.Server, pair.Client, serverCert, clientCert, enableDatagrams);

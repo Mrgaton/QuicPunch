@@ -48,7 +48,7 @@ namespace QuicPunchTests.Tests
 
             byte[] passwordHash = SHA256.HashData(Encoding.UTF8.GetBytes("SuperSecretP2PPassphrase"));
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId,
                 recipientId,
                 senderCertHash,
@@ -57,10 +57,10 @@ namespace QuicPunchTests.Tests
                 passwordHash);
 
             byte[] encoded = packet.Encode();
-            if (encoded.Length != QuicPunchHolePacket.PacketSize)
-                throw new Exception($"Expected packet size {QuicPunchHolePacket.PacketSize}, got {encoded.Length}");
+            if (encoded.Length != LegacyHolePacket.PacketSize)
+                throw new Exception($"Expected packet size {LegacyHolePacket.PacketSize}, got {encoded.Length}");
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -93,7 +93,7 @@ namespace QuicPunchTests.Tests
             byte[] senderCertHash = SHA256.HashData(senderKey.ExportSubjectPublicKeyInfo());
             byte[] recipientCertHash = SHA256.HashData(recipientKey.ExportSubjectPublicKeyInfo());
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId,
                 recipientId,
                 senderCertHash,
@@ -103,7 +103,7 @@ namespace QuicPunchTests.Tests
 
             byte[] encoded = packet.Encode();
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -136,7 +136,7 @@ namespace QuicPunchTests.Tests
             byte[] senderPassword = SHA256.HashData(Encoding.UTF8.GetBytes("Password123"));
             byte[] recipientPassword = SHA256.HashData(Encoding.UTF8.GetBytes("WrongPassword999"));
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId,
                 recipientId,
                 senderCertHash,
@@ -146,7 +146,7 @@ namespace QuicPunchTests.Tests
 
             byte[] encoded = packet.Encode();
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -176,17 +176,17 @@ namespace QuicPunchTests.Tests
             byte[] password = SHA256.HashData(Encoding.UTF8.GetBytes("SharedPassword"));
 
             // Case A: Sender has password, recipient does not expect one
-            var packetWithPassword = QuicPunchHolePacket.Create(
+            var packetWithPassword = LegacyHolePacket.Create(
                 senderId, recipientId, senderCertHash, recipientCertHash, senderKey, password);
 
-            if (QuicPunchHolePacket.TryVerify(packetWithPassword.Encode(), recipientId, recipientCertHash, senderKey, null, out _))
+            if (LegacyHolePacket.TryVerify(packetWithPassword.Encode(), recipientId, recipientCertHash, senderKey, null, out _))
                 throw new Exception("Case A should have failed.");
 
             // Case B: Sender has no password, recipient expects one
-            var packetWithoutPassword = QuicPunchHolePacket.Create(
+            var packetWithoutPassword = LegacyHolePacket.Create(
                 senderId, recipientId, senderCertHash, recipientCertHash, senderKey, null);
 
-            if (QuicPunchHolePacket.TryVerify(packetWithoutPassword.Encode(), recipientId, recipientCertHash, senderKey, password, out _))
+            if (LegacyHolePacket.TryVerify(packetWithoutPassword.Encode(), recipientId, recipientCertHash, senderKey, password, out _))
                 throw new Exception("Case B should have failed.");
 
             Console.WriteLine("PASSED");
@@ -206,10 +206,10 @@ namespace QuicPunchTests.Tests
             byte[] senderCertHash = SHA256.HashData(senderKey.ExportSubjectPublicKeyInfo());
             byte[] recipientCertHash = SHA256.HashData(recipientKey.ExportSubjectPublicKeyInfo());
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId, intendedRecipientId, senderCertHash, recipientCertHash, senderKey, null);
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 packet.Encode(),
                 expectedRecipientId: thirdPartyRecipientId,
                 ourCertHash: recipientCertHash,
@@ -236,13 +236,13 @@ namespace QuicPunchTests.Tests
             byte[] senderCertHash = SHA256.HashData(senderKey.ExportSubjectPublicKeyInfo());
             byte[] recipientCertHash = SHA256.HashData(recipientKey.ExportSubjectPublicKeyInfo());
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId, recipientId, senderCertHash, recipientCertHash, senderKey, null);
 
             byte[] encoded = packet.Encode();
             encoded[10] ^= 0xFF; // Flip bits in SenderId
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -271,7 +271,7 @@ namespace QuicPunchTests.Tests
 
             long staleTime = PreciseTime.GetCorrectTime().Ticks - TimeSpan.FromSeconds(15).Ticks;
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId,
                 recipientId,
                 senderCertHash,
@@ -280,7 +280,7 @@ namespace QuicPunchTests.Tests
                 passwordHash: null,
                 overrideTicks: staleTime);
 
-            bool verified = QuicPunchHolePacket.TryVerify(
+            bool verified = LegacyHolePacket.TryVerify(
                 packet.Encode(),
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -299,7 +299,7 @@ namespace QuicPunchTests.Tests
         {
             Console.Write("[TEST] Rejection when nonce is replayed within valid window... ");
 
-            QuicPunchHolePacket.ClearNonceCache();
+            LegacyHolePacket.ClearNonceCache();
 
             using var senderKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var recipientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -310,7 +310,7 @@ namespace QuicPunchTests.Tests
             byte[] senderCertHash = SHA256.HashData(senderKey.ExportSubjectPublicKeyInfo());
             byte[] recipientCertHash = SHA256.HashData(recipientKey.ExportSubjectPublicKeyInfo());
 
-            var packet = QuicPunchHolePacket.Create(
+            var packet = LegacyHolePacket.Create(
                 senderId,
                 recipientId,
                 senderCertHash,
@@ -321,7 +321,7 @@ namespace QuicPunchTests.Tests
             byte[] encoded = packet.Encode();
 
             // First attempt must succeed
-            bool firstAttempt = QuicPunchHolePacket.TryVerify(
+            bool firstAttempt = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -334,7 +334,7 @@ namespace QuicPunchTests.Tests
                 throw new Exception("First attempt with new nonce should succeed.");
 
             // Immediate replay of exact same packet must be rejected!
-            bool replayedAttempt = QuicPunchHolePacket.TryVerify(
+            bool replayedAttempt = LegacyHolePacket.TryVerify(
                 encoded,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,
@@ -353,7 +353,7 @@ namespace QuicPunchTests.Tests
         {
             Console.Write("[TEST] Zero-allocation TryWritePacket and TryVerifyFast... ");
 
-            QuicPunchHolePacket.ClearNonceCache();
+            LegacyHolePacket.ClearNonceCache();
 
             using var senderKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var recipientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -365,8 +365,8 @@ namespace QuicPunchTests.Tests
             byte[] recipientCertHash = SHA256.HashData(recipientKey.ExportSubjectPublicKeyInfo());
             byte[] passwordHash = SHA256.HashData(Encoding.UTF8.GetBytes("SecretToken1234"));
 
-            Span<byte> buffer = stackalloc byte[QuicPunchHolePacket.PacketSize];
-            bool written = QuicPunchHolePacket.TryWritePacket(
+            Span<byte> buffer = stackalloc byte[LegacyHolePacket.PacketSize];
+            bool written = LegacyHolePacket.TryWritePacket(
                 buffer,
                 senderId,
                 recipientId,
@@ -379,7 +379,7 @@ namespace QuicPunchTests.Tests
                 throw new Exception("TryWritePacket failed.");
 
             // Verify with TryVerifyFast (zero heap allocations)
-            bool fastVerified = QuicPunchHolePacket.TryVerifyFast(
+            bool fastVerified = LegacyHolePacket.TryVerifyFast(
                 buffer,
                 expectedRecipientId: recipientId,
                 ourCertHash: recipientCertHash,

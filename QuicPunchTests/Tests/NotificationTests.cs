@@ -32,7 +32,7 @@ internal static class NotificationTests
             Elevated = elevated;
             return Task.CompletedTask;
         }
-        public bool Reject;
+        public bool Reject, FailDelivery;
         public NotificationPlatformStatus? NotificationStatus;
         public int SettingsOpened;
         public bool OpenNotificationSettings() { SettingsOpened++; return true; }
@@ -47,7 +47,7 @@ internal static class NotificationTests
         public bool HoldOutgoingTone;
         public TaskCompletionSource<AppNotice> Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void SetStartWithSystem(bool enabled) { if (Reject) throw new IOException("Test startup failure"); Startup = enabled; }
-        public Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct) { Received.TrySetResult(notice); return Task.CompletedTask; }
+        public Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct) { if (FailDelivery) throw new IOException("Fixture"); Received.TrySetResult(notice); return Task.CompletedTask; }
         public async Task PlayRingtoneAsync(int volume, CancellationToken ct)
         {
             RingVolume = volume;
@@ -259,6 +259,7 @@ internal static class NotificationTests
             try
             {
                 using var http = new HttpClient { BaseAddress = new(server.Url) };
+                http.SignIn(server);
                 using var get = await http.GetAsync("api/app/preferences");
                 using var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync());
                 Check(body.RootElement.GetProperty("settings").GetProperty("runInBackground").GetBoolean(), "GET contract mismatch");
@@ -281,7 +282,7 @@ internal static class NotificationTests
                 using (var disableDiscovery = await http.PostAsync("api/discovery", new StringContent("{\"enabled\":false,\"type\":\"tor\"}", Encoding.UTF8, "application/json")))
                     Check(disableDiscovery.IsSuccessStatusCode && !node.Discovery.TorNostrDiscoveryEnabled && !store.Snapshot().TorDiscoveryRiskAcknowledged,
                         "Disabling discovery must be immediate and clear acknowledgement");
-                using (var unauthenticated = new HttpClient { BaseAddress = new(server.Url) })
+                using (var unauthenticated = new HttpClient { BaseAddress = new(server.Url) }.SignIn(server))
                 using (var deniedPresence = await unauthenticated.PostAsync("api/profile/presence", new StringContent("{\"doNotDisturb\":true,\"idleAfterMinutes\":2}", Encoding.UTF8, "application/json")))
                     Check(deniedPresence.StatusCode == HttpStatusCode.Forbidden, "Presence write bypassed CSRF");
                 platform.Idle = TimeSpan.FromMinutes(3);
@@ -351,10 +352,16 @@ internal static class NotificationTests
                 Check(test.IsSuccessStatusCode && (await platform.Received.Task.WaitAsync(TimeSpan.FromSeconds(3))).Category == "system", "Native delivery did not run");
                 using (var testResult = JsonDocument.Parse(await test.Content.ReadAsStringAsync()))
                     Check(testResult.RootElement.GetProperty("sent").GetBoolean(), "Successful notification test did not report its result.");
+                platform.FailDelivery = true;
+                using (var failed = await http.PostAsync("api/notifications/test", null))
+                using (var failedDelivery = JsonDocument.Parse(await failed.Content.ReadAsStringAsync()))
+                    Check(!failedDelivery.RootElement.GetProperty("sent").GetBoolean() &&
+                        failedDelivery.RootElement.GetProperty("reason").GetString() == "delivery_failed", "Native delivery failure was hidden.");
+                platform.FailDelivery = false;
                 platform.NotificationStatus = new(false, false, true, true, "Android tiene bloqueadas estas notificaciones.");
                 using (var state = JsonDocument.Parse(await http.GetStringAsync("api/notifications/status")))
                     Check(!state.RootElement.GetProperty("enabled").GetBoolean() && state.RootElement.GetProperty("canOpenSettings").GetBoolean(), "Notification status must use the browser's camelCase contract");
-                using (var noToken = new HttpClient { BaseAddress = new(server.Url) })
+                using (var noToken = new HttpClient { BaseAddress = new(server.Url) }.SignIn(server))
                 using (var deniedSettings = await noToken.PostAsync("api/notifications/system-settings", null))
                     Check(deniedSettings.StatusCode == HttpStatusCode.Forbidden && platform.SettingsOpened == 0, "System settings opened without CSRF");
                 using (var openSettings = await http.PostAsync("api/notifications/system-settings", null))
@@ -393,9 +400,12 @@ internal static class NotificationTests
                 Check(decline.IsSuccessStatusCode && !(await pendingCall).Accepted, "Manual call rejection failed");
                 await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 0, "Rejected call kept ringing");
                 int shown = 0;
-                using var untrusted = new QuicPunch.PeerInfo().SetCertificateHash(Convert.FromHexString(new string('B', 64)));
+                using var untrusted = new QuicPunch.PeerInfo { SessionNonce = new byte[32] };
+                untrusted.SetDevice(node.CertManager.ExportPublicDevice(), node.CurrentPeer.CertHash, 1);
+                untrusted.InitSession(node);
                 node.AvailablePeers[untrusted.Id] = untrusted;
-                string reviewJson = JsonSerializer.Serialize(new { peerId = untrusted.Id, trust = false });
+                node.RaisePeerAvailable(untrusted);
+                string reviewJson = JsonSerializer.Serialize(new { peerId = untrusted.Id, certHash = untrusted.CertHash, trust = false });
                 for (int i = 0; i < 2; i++)
                 {
                     using var review = await http.PostAsync("api/peer/trust", new StringContent(reviewJson, Encoding.UTF8, "application/json"));
@@ -411,6 +421,21 @@ internal static class NotificationTests
                 Check(store.Snapshot().ReviewedUntrustedPeers[0] == reviewedHash, "Snapshot mutated review acknowledgement");
                 using var reviewedStatus = JsonDocument.Parse(await http.GetStringAsync("api/status"));
                 Check(reviewedStatus.RootElement.GetProperty("preferences").GetProperty("ReviewedUntrustedPeers")[0].GetString() == reviewedHash, "Review state missing from status");
+                node.AvailablePeers.TryRemove(untrusted.Id, out _);
+                using var offline = JsonDocument.Parse(await http.GetStringAsync("api/status"));
+                Check(offline.RootElement.GetProperty("verifiedContacts").EnumerateArray().Any(p => p.GetProperty("certHash").GetString() == reviewedHash),
+                    "Verified identity lost on disconnect");
+                async Task<bool> DecideAsync(object body)
+                {
+                    using var response = await http.PostAsync("api/peer/trust", new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
+                    return response.IsSuccessStatusCode;
+                }
+                Check(!await DecideAsync(new { peerId = untrusted.Id, certHash = reviewedHash }) &&
+                    !await DecideAsync(new { peerId = untrusted.Id, certHash = caller.CertHash, trust = true }), "Missing decision or wrong identity accepted");
+                Check(await DecideAsync(new { peerId = untrusted.Id, certHash = reviewedHash, trust = true }) && node.IsTrustedPeer(untrusted),
+                    "Cannot explicitly trust verified offline identity");
+                Check(await DecideAsync(new { peerId = untrusted.Id, certHash = reviewedHash, trust = false }) && !node.IsTrustedPeer(untrusted),
+                    "Cannot decline offline identity");
                 using var notifications = new AppNotificationService(store, _ => shown++);
                 notifications.Publish("messages", "Alice", "Hi", certHash: hash, id: "repeat");
                 notifications.Publish("messages", "Alice", "Hi", certHash: hash, id: "repeat");

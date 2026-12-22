@@ -37,6 +37,12 @@ public static class FfmpegInstallationTests
         Check(!linux.nativeCaptureSupported && linux.options[0].command.Contains("ffmpeg-free"), "Installation guidance must not imply Linux native capture support.");
         var broken = await FfmpegInstallation.DetectAsync("linux", "ID=fedora", ["broken"], (_, _) => Task.FromResult<string?>(null), default, linuxX11: true);
         Check(!broken.installed && broken.incompatibleExecutable && !linux.incompatibleExecutable, "Distinguish unusable executables from an absent installation.");
+        const string devices = " D  lavfi           Libavfilter virtual input device\n D  x11grab         X11 screen capture, using XCB";
+        const string encoders = " V..... libx264              libx264 H.264\n VFS... mjpeg                MJPEG";
+        Check(FfmpegInstallation.SupportsLinuxCapture(devices, encoders), "Accept a system FFmpeg that can capture and encode.");
+        Check(!FfmpegInstallation.SupportsLinuxCapture(devices, encoders.Replace("libx264 ", "libopenh264 ")) &&
+            !FfmpegInstallation.SupportsLinuxCapture(devices.Replace("x11grab", "v4l2"), encoders) && !FfmpegInstallation.SupportsLinuxCapture(null, null),
+            "A reduced distribution build must not replace the bundled FFmpeg.");
         foreach (var status in new[] { windows, android, installed, linux })
         {
             string json = JsonSerializer.Serialize(status, SharedJson.Options);
@@ -54,16 +60,16 @@ public static class FfmpegInstallationTests
     private static async Task VerifyPortableDownloadAsync()
     {
         byte[] content = [1, 2, 3, 4];
-        var feed = new Uri("https://cdn.example/QuicNet/latest.json");
+        var feed = new Uri("https://cdn.example/QuicNet/latest-v2.json");
         string sha256 = Convert.ToHexString(SHA256.HashData(content));
-        using var rsa = RSA.Create(2048);
-        byte[] payload = System.Text.Encoding.UTF8.GetBytes($$$$"""
-            {"schema":1,"version":"1.2.6","build":37,"artifacts":{"ffmpeg-linux-x64":{"url":"releases/QuicNet-ffmpeg-linux-x64.bin","sha256":"{{{{sha256}}}}","size":4}}}
-            """);
-        string envelope = $$"""
-            {"payload":"{{Convert.ToBase64String(payload)}}","signature":"{{Convert.ToBase64String(rsa.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))}}"}
-            """;
-        var artifact = UpdateManifest.Parse(System.Text.Encoding.UTF8.GetBytes(envelope), feed, LinuxFfmpegPackage.Platform, rsa.ExportRSAPublicKeyPem());
+        using var signer = new UpdateSigner();
+        byte[] payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+            schema = 1, channel = "stable", signaturePolicy = "rsa+mldsa65-v2", version = "1.2.6", build = 37,
+            artifacts = new Dictionary<string, object> { [LinuxFfmpegPackage.Platform] = new {
+                url = "releases/QuicNet-ffmpeg-linux-x64.bin", sha256, sha3_384 = UpdateSigner.Digest(content), size = 4
+            } }
+        });
+        var artifact = UpdateSigner.Parse(signer.Sign(payload), feed, LinuxFfmpegPackage.Platform, signer.Keys);
         var directory = Directory.CreateTempSubdirectory("quicnet-ffmpeg-test-");
         try
         {

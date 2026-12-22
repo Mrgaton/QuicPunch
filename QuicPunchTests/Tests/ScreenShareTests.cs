@@ -88,7 +88,7 @@ public static class ScreenShareTests
         using var clientCert = GenerateTestCert();
 
         using var setupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await using var nativePair = await Fixtures.NativeBridgePair.CreateAsync(serverCert, clientCert, setupDeadline.Token);
+        await using var nativePair = await Fixtures.NativeBridgePair.CreateAsync(setupDeadline.Token);
         var serverQuicConn = nativePair.Server;
         var clientQuicConn = nativePair.Client;
 
@@ -253,6 +253,8 @@ public static class ScreenShareTests
             var hash = viewerPeer.CertHash;
             store.AddOrUpdate([IPAddress.Loopback], [4333], hash, save: true);
             store.AddOrUpdate([IPAddress.Loopback], [4334], emitterPeer.CertHash, save: true);
+            qcc.TrustPeer(hash);
+            qcc.TrustPeer(emitterPeer.CertHash);
             emitter.ReportBrowserScreenSettings(new(), ["h264", "vp9"]);
             var caps = await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities");
             if (!caps.Success || caps.Capabilities?.Backend != "browser" || !caps.Capabilities.Codecs.Contains("vp9") || caps.Capabilities.CanConfigure)

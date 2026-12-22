@@ -58,6 +58,7 @@ internal static class PeerConnectionStateTests
         {
             web.Start();
             using var http = new HttpClient();
+            http.SignIn(web);
             using var status = JsonDocument.Parse(await http.GetStringAsync($"http://127.0.0.1:{web.Port}/api/status"));
             var root = status.RootElement;
             Check(root.GetProperty("connectedPeers").GetArrayLength() == 0, "status API never counts UDP peers as connected");

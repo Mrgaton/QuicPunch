@@ -43,6 +43,7 @@ internal static class ConnectionRecoveryTests
 
     public static async Task RunAsync()
     {
+        Fixtures.LoopbackOnlyNetwork.Configure();
         await TestMailboxBeforeHello();
         await TestHelloBeforeMailbox();
         await TestCallbackFailureDoesNotDisposePeer();
@@ -62,7 +63,7 @@ internal static class ConnectionRecoveryTests
         var id = Guid.NewGuid();
         var pending = a.Manager.WaitForDecisionAsync(new HandshakeRequest(id, Guid.Empty, endpoint, b.CurrentPeer.Id, b.CurrentPeer.CertHash),
             TimeSpan.FromSeconds(5), false, CancellationToken.None);
-        var accept = b.GenerateHandshakePayload(HandShakeType.Accept, 41602, Guid.Empty, id);
+        var accept = b.GenerateHandshakePayload(HandShakeType.Accept, 41602, Guid.Empty, id, offer: b.OfferRoute(41602, null));
         await a.ProcessIncomingPacketAsync(accept, endpoint, QP.TransportType.Wan);
         Check(!pending.IsCompleted, "handshake before certificate is ignored without throwing or accepting it");
 
@@ -105,7 +106,7 @@ internal static class ConnectionRecoveryTests
         await a.ProcessIncomingPacketAsync(b.GenerateHelloPayload(MessageType.Interrogation, true), new IPEndPoint(IPAddress.Loopback, 41802), QP.TransportType.Wan);
         var peer = a.AvailablePeers[b.CurrentPeer.Id];
         byte[] message = [1, 2, 3];
-        Check(peer.IsSessionReady && peer.VerifySignature(message, Sha3Crypto.SignData(b.CertManager.Curve, message)),
+        Check(peer.IsSessionReady && peer.VerifySignature(message, b.CertManager.Device.Sign(message)),
             "application callback exception does not dispose admitted peer cryptography");
     }
 

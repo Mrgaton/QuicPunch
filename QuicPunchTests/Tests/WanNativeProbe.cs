@@ -14,8 +14,10 @@ internal static class WanNativeProbe
     {
         string directory = Environment.GetEnvironmentVariable("QUICNET_TEST_IDENTITY_DIRECTORY")
             ?? throw new InvalidOperationException("Set QUICNET_TEST_IDENTITY_DIRECTORY to an ephemeral identity directory outside the repository.");
-        using var own = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(directory, "server.pfx"), null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
-        using var peer = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(directory, "client.der"));
+        using var own = new CertManager(directory, "wan");
+        var peer = File.ReadAllBytes(Path.Combine(directory, "client.der"));
+        var pin = new byte[32];
+        if (PqNative.Validate(peer, peer.Length, 1, pin) <= 0) throw new InvalidDataException("A v2 WAN client delegation is required.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
         using var mapper = new PortMappingCoordinator();
@@ -23,7 +25,7 @@ internal static class WanNativeProbe
         if (!mapping.Success) throw new IOException("WAN mapping unavailable: " + mapping.ErrorMessage);
         try
         {
-            await using var native = MsQuicBridgeTransport.Create(own, Sha3Crypto.Hash256(peer.GetPublicKey()));
+            await using var native = MsQuicBridgeTransport.Create(own.Device, pin);
             native.Listen(44777);
             string ready = $"WAN READY {mapping.ExternalIp}:{mapping.ExternalPort} via {mapping.ProtocolName}";
             Console.WriteLine(ready);

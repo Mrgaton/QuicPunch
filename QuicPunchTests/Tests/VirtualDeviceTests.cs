@@ -13,6 +13,60 @@ namespace QuicPunchTests.Tests;
 
 internal static class VirtualDeviceTests
 {
+    private sealed class Endpoints : WindowsAudioDefaults.IEndpoints
+    {
+        public string[] Current = ["speaker", "music", "headset", "mic", "studio", "usb"];
+        public string? Reject;
+        public string Read(int flow, int role) => Current[flow * 3 + role];
+        public bool Available = true;
+        public string? Cable(int flow) => !Available ? null : flow == 0 ? "speaker-cable" : "mic-cable";
+        public bool Set(string id, int role)
+        {
+            if (Reject == id + role) return false;
+            Current[(id is "speaker" or "music" or "headset" or "speaker-cable" ? 0 : 3) + role] = id;
+            return true;
+        }
+    }
+
+    private static void CheckAudioDefaults(string path)
+    {
+        var devices = new Endpoints();
+        string[] initial = [..devices.Current];
+        using (var session = WindowsAudioDefaults.Begin(false, devices, path))
+        {
+            Check(session?.Applied == true && devices.Current[..3].SequenceEqual(initial[..3]) &&
+                devices.Current[3..].All(id => id == "mic-cable"), "Capture role selection failed.");
+            devices.Current[4] = "manual";
+        }
+        Check(devices.Current[3] == "mic" && devices.Current[4] == "manual" && devices.Current[5] == "usb", "Manual choice lost.");
+        devices.Current[4] = "studio";
+        using (var session = WindowsAudioDefaults.Begin(false, devices, path))
+        {
+            devices.Current[4] = "manual";
+            Check(session!.Observe() && !session.Applied, "A manual change must release the role.");
+            devices.Current[4] = "mic-cable";
+        }
+        Check(devices.Current[4] == "mic-cable" && devices.Current[3] == "mic" && devices.Current[5] == "usb",
+            "A later deliberate cable selection must survive disconnect.");
+        devices.Current[4] = "studio";
+        devices.Reject = "mic-cable1";
+        Check(WindowsAudioDefaults.Begin(false, devices, path) == null && devices.Current.SequenceEqual(initial), "Partial change not reverted.");
+        devices.Reject = null;
+        using (var install = WindowsAudioDefaults.Begin(true, devices, path))
+        {
+            Check(install != null, "Installation snapshot missing.");
+            devices.Current = ["speaker-cable","speaker-cable","speaker-cable","mic-cable","mic-cable","mic-cable"];
+        }
+        Check(devices.Current.SequenceEqual(initial), "Installation changed system defaults.");
+        devices.Available = false;
+        using (var pending = WindowsAudioDefaults.Begin(true, devices, path)) pending!.CheckAfterRestart();
+        devices.Available = true;
+        devices.Current[0] = "speaker-cable";
+        devices.Current[4] = "manual";
+        using (var next = WindowsAudioDefaults.Begin(true, devices, path))
+            Check(next != null && devices.Current[0] == "speaker" && devices.Current[4] == "manual", "Delayed installation changed defaults.");
+    }
+
     private static void Check(bool success, string message)
     {
         if (!success) throw new Exception(message);
@@ -24,8 +78,14 @@ internal static class VirtualDeviceTests
         public bool IsSupported => true;
         public bool Capturing;
         public bool Cable;
-        public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => [];
-        public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => [
+        public bool RemoteOnly;
+        public bool CableMic;
+        public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => RemoteOnly
+            ? [new("default", "Default Microphone", true, true)]
+            : CableMic ? [new("0", "CABLE Output (VB-Audio Virtual", false, true)] : [];
+        public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => RemoteOnly ? [
+            new("default", "Default Speakers", true, false),
+            new("0", "Remote Audio", false, false)] : [
             new("default", "CABLE Input (VB-Audio)", true, false),
             new("0", "Speakers", false, false),
             new("1", Cable ? "CABLE Input (VB-Audio Virtual C" : "CABLE Output", false, false)];
@@ -103,14 +163,36 @@ internal static class VirtualDeviceTests
             try { VirtualDeviceHandler.FrameLength(1, header); throw new Exception("Invalid frame accepted."); }
             catch (InvalidDataException) { }
         }
+        var nv12 = new byte[ObsCamera.FrameBytes];
+        Array.Fill(nv12, (byte)128, 1280 * 720, 1280 * 360);
+        nv12[0] = 235;
+        var thumbnail = WindowsVirtualDevices.Thumbnail(nv12);
+        Check(thumbnail.Length == 160 * 90 * 4 && thumbnail[..8].SequenceEqual(new byte[] {255,255,255,255,0,0,0,255}),
+            "Unexpected preview format or color conversion.");
         var audio = new Audio();
         Check(WindowsVirtualDevices.CableId(audio) == null, "Default speaker selected.");
+        Check(!WindowsVirtualDevices.OnlyRemotePlayback(audio, true),
+            "Multiple outputs misreported as a single RDP endpoint.");
+        audio.RemoteOnly = true;
+        Check(WindowsVirtualDevices.CableId(audio) == null, "Remote playback selected instead of the cable.");
+        Check(WindowsVirtualDevices.OnlyRemotePlayback(audio, true),
+            "Default aliases masked the single RDP output.");
+        Check(!WindowsVirtualDevices.OnlyRemotePlayback(audio, false),
+            "RDP instructions shown for a local session.");
+        audio.RemoteOnly = false;
         audio.Cable = true;
         Check(WindowsVirtualDevices.CableId(audio) == "1", "VB-CABLE not selected.");
+        Check(!WindowsRdpAudioTrial.Result(0, audio).success, "A playback endpoint alone is not a microphone.");
+        audio.CableMic = true;
+        Check(WindowsRdpAudioTrial.Result(0, audio).success, "Available cable not recognized.");
+        foreach (var code in new[] { 10, 11, 12, 1 })
+            Check(!WindowsRdpAudioTrial.Result(code, audio).success, "Failed RDP trial reported success.");
+        audio.CableMic = false;
         var camera = new Camera(android);
         string directory = Directory.CreateTempSubdirectory("qp-device-").FullName;
         try
         {
+            CheckAudioDefaults(directory);
             CheckInstallers(directory);
             using var node = new QuicPunch.QuicPunch(appDataPath: directory, listeningPort: 0);
             await CheckLocalApiAsync(node, directory);
@@ -121,13 +203,16 @@ internal static class VirtualDeviceTests
             using var devices = new VirtualDeviceHandler(node, () => camera, () => null) { CreateMicrophone = () => audio };
             Check(devices.IncomingSessionPolicy(peer) == false, "Untrusted peer allowed.");
             store.AddOrUpdate([IPAddress.Loopback], [4355], peer.CertHash, save:true);
+            Check(devices.IncomingSessionPolicy(peer) == false, "Saving a device granted access.");
+            node.TrustPeer(peer.CertHash);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var ct = deadline.Token;
             using var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
-            foreach (byte mask in new byte[] { 0, 4, 3, 1, 2, 3 })
+            bool promoted = false;
+            foreach (byte mask in new byte[] { 0, 4, 3, 1, 1, 2, 1, 2, 3 })
             {
-                bool admin = mask == 3 && store.IsAdministrator(peer.CertHash);
+                bool admin = store.IsAdministrator(peer.CertHash);
                 using var client = new TcpClient();
                 await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
                 using var server = await listener.AcceptTcpClientAsync(ct);
@@ -150,7 +235,16 @@ internal static class VirtualDeviceTests
                     Check(s.phase == "pending" && !audio.Capturing && !camera.Running, "Capture before permission.");
                     try { devices.Respond(Guid.NewGuid(), "accept"); throw new Exception("Stale grant accepted."); }
                     catch (ArgumentException) { }
-                    devices.Respond(s.id, mask == 3 ? "deny" : "accept");
+                    if (!promoted && mask == 1)
+                    {
+                        devices.RefreshAuthorization(peer.CertHash);
+                        Check(devices.Status.session?.phase == "pending", "Friend bypassed consent.");
+                        store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+                        devices.RefreshAuthorization(peer.CertHash);
+                        Check(devices.Status.session?.administrator == true, "Pending grant not applied.");
+                        promoted = true;
+                    }
+                    else devices.Respond(s.id, mask == 3 ? "deny" : "accept");
                 }
                 byte[] result = new byte[1];
                 await stream.ReadExactlyAsync(result, ct);
@@ -180,13 +274,18 @@ internal static class VirtualDeviceTests
                 {
                     Check(s.administrator, "Administrator not recognized.");
                     store.SetProfile(peer.CertHash, PeerProfile.Friend);
-                    await stream.WriteAsync(new byte[] { 0 }, ct);
+                    devices.RefreshAuthorization(peer.CertHash);
+                }
+                else if (mask == 1 && devices.Status.session?.administrator == true)
+                {
+                    store.SetProfile(peer.CertHash, PeerProfile.Friend);
+                    devices.RefreshAuthorization(peer.CertHash);
                 }
                 else if (mask == 1) devices.Respond(s.id, "stop");
                 else stream.Close();
                 await task.WaitAsync(ct);
                 Check(devices.Status.session == null && !camera.Running && !audio.Capturing, "Capture leaked.");
-                if (mask == 2) store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+                if (mask == 2 || admin) store.SetProfile(peer.CertHash, PeerProfile.Administrator);
             }
         }
         finally { Directory.Delete(directory, true); }
@@ -230,13 +329,19 @@ internal static class VirtualDeviceTests
         try
         {
             using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
+            client.SignIn(server);
             const string api = "api/voice/virtual-devices";
             using var support = JsonDocument.Parse(await client.GetStringAsync(api + "/support"));
             Check(support.RootElement.GetProperty("receiver").GetBoolean() == OperatingSystem.IsWindows(), "Wrong receiver platform.");
+            using var preview = await client.GetAsync(api + "/preview?session=" + Guid.NewGuid());
+            Check(preview.StatusCode == HttpStatusCode.NoContent && preview.Headers.CacheControl?.NoStore == true &&
+                (await preview.Content.ReadAsByteArrayAsync()).Length == 0, "Inactive preview must be empty and uncacheable.");
             using var denied = await client.PostAsync(api, new StringContent("{}"));
             Check(denied.StatusCode == HttpStatusCode.Forbidden, "CSRF token not enforced.");
             using var installDenied = await client.PostAsync(api + "/install", new StringContent("{}"));
             Check(installDenied.StatusCode == HttpStatusCode.Forbidden, "Installation without CSRF token allowed.");
+            using var trialDenied = await client.PostAsync(api + "/rdp-audio", new StringContent("{}"));
+            Check(trialDenied.StatusCode == HttpStatusCode.Forbidden, "Missing CSRF guard for RDP.");
             client.DefaultRequestHeaders.Add("X-QuicPunch-CSRF", server.CsrfToken);
             if (temporary)
             {
@@ -245,7 +350,15 @@ internal static class VirtualDeviceTests
                     state.GetProperty("microphoneInstall").ValueKind == JsonValueKind.Null, "Temporary session offered installation.");
                 using var blocked = await client.PostAsync(api + "/install", new StringContent("{}"));
                 Check(blocked.StatusCode == HttpStatusCode.Forbidden, "Temporary session allowed installation.");
+                Check(!state.GetProperty("canTestRdpAudio").GetBoolean(), "Temporary session offered RDP changes.");
+                using var trialBlocked = await client.PostAsync(api + "/rdp-audio", new StringContent("{}"));
+                Check(trialBlocked.StatusCode == HttpStatusCode.Forbidden, "Temporary session allowed RDP changes.");
                 return;
+            }
+            foreach (var body in new[] { "{}", "[]", """{"confirmed":false}""", """{"confirmed":"true"}""" })
+            {
+                using var trial = await client.PostAsync(api + "/rdp-audio", new StringContent(body, System.Text.Encoding.UTF8, "application/json"));
+                Check(trial.StatusCode == HttpStatusCode.BadRequest, "RDP test accepted missing or invalid confirmation.");
             }
             foreach (string invalid in new[] { "{}", "[]", """{"component":"obs"}""",
                 """{"component":"vbcable","confirmed":false}""", """{"component":"ffmpeg","confirmed":"true"}""",

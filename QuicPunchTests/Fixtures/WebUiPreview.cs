@@ -22,7 +22,7 @@ internal static class WebUiPreview
     {
         using var shutdown = new CancellationTokenSource();
         var server = Start(shutdown);
-        Console.WriteLine("WEBUI-TEST-URL=" + server.Url);
+        Console.WriteLine("WEBUI-TEST-URL=" + server.CreateLaunchUrl());
         Console.Out.Flush();
         try { await Console.In.ReadLineAsync(); }
         finally { server.Stop(); shutdown.Cancel(); }

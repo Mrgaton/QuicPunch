@@ -415,23 +415,21 @@ namespace QuicPunchTests.Tests
                 await qpA.StartAsync();
                 await qpB.StartAsync();
 
-                var peerB_on_A = new PeerInfo(qpB.CertManager.PeerCertificate!, qpB.CertManager.EcdhPublicKeyRaw)
+                // Exchange signed hellos so both nodes learn the v2 device identity and bound port.
+                foreach (var node in new[] { qpA, qpB })
                 {
-                    Name = qpB.CurrentPeer.Name,
-                    ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, 43312),
-                    Addresses = new[] { IPAddress.Loopback }
-                };
-                qpA.AvailablePeers[peerB_on_A.Id] = peerB_on_A;
-                qpA.TrustPeer(peerB_on_A.CertHash);
-
-                var peerA_on_B = new PeerInfo(qpA.CertManager.PeerCertificate!, qpA.CertManager.EcdhPublicKeyRaw)
-                {
-                    Name = qpA.CurrentPeer.Name,
-                    ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, 43311),
-                    Addresses = new[] { IPAddress.Loopback }
-                };
-                qpB.AvailablePeers[peerA_on_B.Id] = peerA_on_B;
-                qpB.TrustPeer(peerA_on_B.CertHash);
+                    await node.Mailbox.StopAsync();
+                    node.CurrentPeer.Addresses = [IPAddress.Loopback];
+                    node.CurrentPeer.PortArray = [(ushort)node.LocalBoundPort];
+                }
+                qpA.TrustPeer(qpB.CurrentPeer.CertHash);
+                qpB.TrustPeer(qpA.CurrentPeer.CertHash);
+                await qpA.ProcessIncomingPacketAsync(qpB.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true),
+                    new IPEndPoint(IPAddress.Loopback, qpB.LocalBoundPort), QuicPunch.QuicPunch.TransportType.Wan);
+                await qpB.ProcessIncomingPacketAsync(qpA.GenerateHelloPayload(QuicPunchStructures.MessageType.Interrogation, true),
+                    new IPEndPoint(IPAddress.Loopback, qpA.LocalBoundPort), QuicPunch.QuicPunch.TransportType.Wan);
+                var peerB_on_A = qpA.AvailablePeers[qpB.CurrentPeer.Id];
+                var peerA_on_B = qpB.AvailablePeers[qpA.CurrentPeer.Id];
                 qpB.Manager.HandshakeRequested += (request, _) => Task.FromResult(new QuicPunch.Helpers.HandshakeDecision(
                     request.PeerId == peerA_on_B.Id && request.ProtocolId == protoStream, 0, CancellationToken.None));
 
@@ -459,12 +457,14 @@ namespace QuicPunchTests.Tests
                         QuicPunch.QuicPunchLog.Info($"[TEST 5 SENDER] Cursor sent: {cSent}");
 
                         // DATAGRAM acceptance does not promise delivery. A cold congestion
-                        // window can discard part of a 32 KiB burst (CANCEL_ON_BLOCKED).
-                        // Send fresh independently framed keyframes, as a realtime sender
-                        // does, rather than requiring a lost frame to be retransmitted.
-                        for (int frame = 0; frame < 20 && !sessionDoneTcs.Task.IsCompleted; frame++)
+                        // window (about 12 KiB) discards the rest of a 32 KiB burst
+                        // (CANCEL_ON_BLOCKED), and repeating the same burst never opens it.
+                        // Ramp the size in cycles, as a realtime encoder raising its bitrate does.
+                        int[] ramp = [4096, 8192, 12288, 16384, 20480, 24576, 28672, testVideoFrame.Length];
+                        for (int frame = 0; frame < 80 && !sessionDoneTcs.Task.IsCompleted; frame++)
                         {
-                            bool vSent = conn.SendFrame(QuicDatagramCategory.VideoKeyFrame, testVideoFrame, isKeyFrame: true, maxFragmentSize: 1200);
+                            int size = ramp[frame % ramp.Length];
+                            bool vSent = conn.SendFrame(QuicDatagramCategory.VideoKeyFrame, testVideoFrame.AsSpan(0, size), isKeyFrame: true, maxFragmentSize: 1200);
                             QuicPunch.QuicPunchLog.Info($"[TEST 5 SENDER] Fresh keyframe {frame} queued: {vSent}");
                             await Task.Delay(100, ct);
                         }
@@ -486,7 +486,9 @@ namespace QuicPunchTests.Tests
                 if (curX != 2560 || curY != 1440)
                     throw new Exception($"Cursor position mismatch: ({curX}, {curY})");
 
-                byte[] receivedVideo = await videoFrameReceivedChannel.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                byte[] receivedVideo;
+                do receivedVideo = await videoFrameReceivedChannel.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                while (receivedVideo.Length < testVideoFrame.Length);
                 if (!receivedVideo.AsSpan().SequenceEqual(testVideoFrame))
                     throw new Exception($"Reassembled video frame mismatch over multiplexer! Length: {receivedVideo.Length} vs {testVideoFrame.Length}");
 

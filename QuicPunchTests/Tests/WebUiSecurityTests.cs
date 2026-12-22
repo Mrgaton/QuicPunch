@@ -1,3 +1,4 @@
+using QuicNet;
 using System;
 using System.IO;
 using System.Net;
@@ -48,6 +49,7 @@ namespace QuicPunchTests.Tests;
             await TestWatchSocketBackpressureAsync();
             await TestWebSocketAdmissionIsolationAsync();
             await TestLiveUpdateBackpressureAsync();
+            await TestLocalAccessAsync();
             await TestWebUiOriginAndCsrfAsync();
             await TestChatNostrPausedAsync();
             await TestChatOutboxAsync();
@@ -115,6 +117,7 @@ namespace QuicPunchTests.Tests;
             {
                 server.Start();
                 using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
+                client.SignIn(server);
                 string body = "{\"host\":\"127.0.0.1\",\"port\":5000,\"fingerprint\":\"" + new string('a', 64) + "\"}";
                 foreach (string route in new[] { "api/probe/ping", "api/mobile/ping" })
                 {
@@ -339,10 +342,12 @@ namespace QuicPunchTests.Tests;
                 for (int i = 0; i < WebUiContext.MaxConcurrentWebSocketRequests; i++)
                 {
                     var socket = new ClientWebSocket();
+                    socket.SignIn(server);
                     sockets.Add(socket);
                     await socket.ConnectAsync(endpoint, deadline.Token);
                 }
                 using var client = new HttpClient { BaseAddress = new Uri(server.Url), Timeout = TimeSpan.FromSeconds(3) };
+                client.SignIn(server);
                 using (var overflow = new HttpRequestMessage(HttpMethod.Get, $"ws?csrf={server.CsrfToken}"))
                 {
                     overflow.Headers.TryAddWithoutValidation("Connection", "Upgrade");
@@ -367,6 +372,7 @@ namespace QuicPunchTests.Tests;
                 var slots = (SemaphoreSlim)typeof(WebUiServer).GetField("_webSocketSlots", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
                 while (slots.CurrentCount == 0) await Task.Delay(10, deadline.Token);
                 var replacement = new ClientWebSocket();
+                replacement.SignIn(server);
                 sockets.Add(replacement);
                 await replacement.ConnectAsync(endpoint, deadline.Token);
                 if (replacement.State != WebSocketState.Open || slots.CurrentCount != 0)
@@ -489,6 +495,7 @@ namespace QuicPunchTests.Tests;
                 try
                 {
                     using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
+                    client.SignIn(server);
                     async Task<HttpResponseMessage> Post(string path, object value) => await client.PostAsync(path,
                         new StringContent(System.Text.Json.JsonSerializer.Serialize(value), Encoding.UTF8, "application/json"));
                     string id = Guid.NewGuid().ToString();
@@ -723,7 +730,7 @@ namespace QuicPunchTests.Tests;
                 if (!response.IsSuccessStatusCode || !html.Contains("id=\"view-settings\"") || !html.Contains("lang=\"es\"") || html.Contains("user-scalable=no") || html.Contains("id=\"themeSelect\"") || !html.Contains("name=\"color-scheme\" content=\"dark\""))
                     throw new Exception("Redesigned SPA route or accessible viewport missing: " + route);
             }
-            foreach (string asset in new[] { "/components.css", "/design.css", "/experience.js", "/screen-audio-capture.js", "/screen-audio-playback.js", "/native-video.js", "/voice.js", "/watch/app.css", "/watch/watch-design.css" })
+            foreach (string asset in new[] { "/components.css", "/design.css", "/experience.js", "/screen-audio-capture.js", "/screen-audio-playback.js", "/native-video.js", "/call-codecs.js", "/call-screen-viewer.js", "/voice.js", "/watch/app.css", "/watch/watch-design.css" })
             {
                 using var response = await client.GetAsync($"http://127.0.0.1:{port}{asset}");
                 string content = await response.Content.ReadAsStringAsync();
@@ -782,6 +789,7 @@ namespace QuicPunchTests.Tests;
                     store.AddOrUpdate([System.Net.IPAddress.Loopback], [4334], second, save: true);
                     if (store.IsAdministrator(first) || store.HasAutomaticPermission(first, "screen-settings"))
                         throw new Exception("New contacts inherited administrative rights.");
+                    store.SetTrusted(first, true);
                     if (!store.SetProfile(first, PeerProfile.Administrator)) throw new Exception("Profile was not saved.");
                     store.AddOrUpdate([System.Net.IPAddress.Loopback], [4335], first, save: true);
                 }
@@ -831,6 +839,7 @@ namespace QuicPunchTests.Tests;
                 {
                     store.AddOrUpdate(new[] { System.Net.IPAddress.Loopback }, new ushort[] { 4333 }, first, save: true);
                     store.AddOrUpdate(new[] { System.Net.IPAddress.Loopback }, new ushort[] { 4334 }, second, save: true);
+                    store.SetTrusted(first, true);
                     if (!store.SetAutomaticPermission(first, "vpn", true) ||
                         !store.SetAutomaticPermission(first, "watch", true) ||
                         !store.SetAutomaticPermission(first, "screen-share-request", true) ||
@@ -954,6 +963,82 @@ namespace QuicPunchTests.Tests;
             Console.WriteLine("[PASS] live zone creation and MTU API use the protected WebUI routes and typed response contracts");
         }
 
+        // Any local program can open the loopback port. It must get nothing without the session.
+        private static async Task TestLocalAccessAsync()
+        {
+            Console.Write("[TEST] Local interface session, launch tickets and received files... ");
+            static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+            using var cts = new CancellationTokenSource();
+            var server = Fixtures.WebUiPreview.Start(cts);
+            string? opened = null;
+            server.OpenRequested = route => opened = route;
+            try
+            {
+                string root = server.Url;
+                using var stranger = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+                foreach (string path in new[] { "", "index.html", "settings.html", "app.js", "api/status", "api/capabilities",
+                    "watch/api/status", "api/chat/view-file?fileId=" + Guid.NewGuid(), "Virtual-Disk-DAV/../api/status" })
+                {
+                    using var denied = await stranger.GetAsync(root + path);
+                    string body = await denied.Content.ReadAsStringAsync();
+                    Require(denied.StatusCode == HttpStatusCode.Unauthorized && !body.Contains(server.CsrfToken), "Open without session: " + path);
+                }
+                using (var cased = await stranger.GetAsync(root + "VIRTUAL-DISK-DAV/x"))
+                    Require(cased.StatusCode == HttpStatusCode.Unauthorized, "A differently cased drive path skipped the session");
+                using (var csrfOnly = new HttpRequestMessage(HttpMethod.Post, root + "api/shutdown"))
+                {
+                    csrfOnly.Headers.Add("X-QuicPunch-CSRF", server.CsrfToken);
+                    using var denied = await stranger.SendAsync(csrfOnly);
+                    Require(denied.StatusCode == HttpStatusCode.Unauthorized, "CSRF token alone was enough");
+                }
+                using (var socket = new ClientWebSocket())
+                {
+                    bool refused = false;
+                    try { await socket.ConnectAsync(new Uri(root.Replace("http:", "ws:") + "ws?csrf=" + server.CsrfToken), cts.Token); }
+                    catch (WebSocketException) { refused = true; }
+                    Require(refused, "WebSocket accepted without session");
+                }
+
+                string launch = server.CreateLaunchUrl("/settings.html?tab=1#invite=abc");
+                Require(launch.EndsWith("#invite=abc") && launch.Contains("?tab=1&qk="), "Launch URL lost its route");
+                string ticket = launch.Split('#')[0];
+                string cookie;
+                using (var first = await stranger.GetAsync(ticket))
+                {
+                    Require(first.StatusCode == HttpStatusCode.Redirect && first.Headers.Location?.OriginalString.EndsWith("/settings.html?tab=1") == true,
+                        "Ticket did not redirect to the clean route");
+                    string header = first.Headers.GetValues("Set-Cookie").Single();
+                    Require(header.Contains("HttpOnly") && header.Contains("SameSite=Strict"), "Weak session cookie");
+                    cookie = header.Split(';')[0];
+                }
+                using (var reused = await stranger.GetAsync(ticket))
+                    Require(reused.StatusCode == HttpStatusCode.Unauthorized && !reused.Headers.Contains("Set-Cookie"), "Ticket worked twice");
+                using (var request = new HttpRequestMessage(HttpMethod.Get, root))
+                {
+                    request.Headers.Add("Cookie", "other=1; " + cookie);
+                    using var page = await stranger.SendAsync(request);
+                    Require(page.IsSuccessStatusCode && (await page.Content.ReadAsStringAsync()).Contains(server.CsrfToken), "Session cookie rejected");
+                }
+
+                using (var forged = await stranger.PostAsync(root + "api/instance/open", new StringContent("qp://forged")))
+                    Require(forged.StatusCode == HttpStatusCode.NotFound && opened == null, "A stranger opened the window");
+                using (var owner = new HttpClient().SignIn(server))
+                using (var accepted = await owner.PostAsync(root + "api/instance/open", new StringContent("qp://abc?x=1&y=#2")))
+                    Require(accepted.StatusCode == HttpStatusCode.NoContent && opened == "/#invite=qp%3A%2F%2Fabc%3Fx%3D1%26y%3D%232",
+                        "Second launch did not forward the invitation");
+
+                foreach (string name in new[] { "a.exe", "a.BAT", "a.js", "a.lnk", "a.hta", "a.svg", "a.html", "a.docm", "a.exe.", "a" })
+                    Require(!ReceivedFileSafety.CanOpenDirectly(name), "Received file would run: " + name);
+                Require(ReceivedFileSafety.CanOpenDirectly("photo.JPG") && ReceivedFileSafety.CanOpenDirectly("a.pdf"), "Ordinary files blocked");
+                foreach (string mime in new[] { "image/svg+xml", "text/html", "application/pdf", "application/xhtml+xml", "text/xml", "" })
+                    Require(!ReceivedFileSafety.CanRenderInline(mime), "Active content rendered inline: " + mime);
+                Require(ReceivedFileSafety.CanRenderInline("image/png") && ReceivedFileSafety.CanRenderInline("video/mp4; codecs=avc1"),
+                    "Media previews blocked");
+                Console.WriteLine("OK");
+            }
+            finally { server.Stop(); cts.Cancel(); }
+        }
+
         private static async Task TestWebUiOriginAndCsrfAsync()
         {
             Console.Write("[TEST] WebUi Origin & CSRF enforcement for WebSockets & API... ");
@@ -998,6 +1083,7 @@ namespace QuicPunchTests.Tests;
 
                 using var handler = new HttpClientHandler { AllowAutoRedirect = false };
                 using var client = new HttpClient(handler);
+                client.SignIn(server);
                   await TestUiStructureAsync(client, port, csrf, preferences, tempDir);
                 await TestLocalProfileAsync(client, port, csrf, preferences, tempDir, qp);
                 preferences.Update(p => p.TorEnabled = true);
@@ -1148,7 +1234,7 @@ namespace QuicPunchTests.Tests;
                 }
 
                 // 5. WebSocket connection without CSRF token should be rejected (403 Forbidden)
-                using (var ws = new ClientWebSocket())
+                using (var ws = new ClientWebSocket().SignIn(server))
                 {
                     bool rejected = false;
                     try
@@ -1164,7 +1250,7 @@ namespace QuicPunchTests.Tests;
                 }
 
                 // 6. WebSocket connection with valid CSRF should succeed
-                using (var ws = new ClientWebSocket())
+                using (var ws = new ClientWebSocket().SignIn(server))
                 {
                     await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws?csrf={Uri.EscapeDataString(csrf)}"), CancellationToken.None);
                     if (ws.State != WebSocketState.Open)
@@ -1297,6 +1383,7 @@ namespace QuicPunchTests.Tests;
                     androidServer.Start();
                     int aPort = androidServer.Port;
                     using var reqA = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{aPort}/api/capabilities");
+                    reqA.Headers.Add(WebUiServer.AccessHeader, androidServer.AccessKey);
                     using var respA = await client.SendAsync(reqA);
                     if (respA.StatusCode != System.Net.HttpStatusCode.OK)
                         throw new Exception("Android WebUiServer /api/capabilities failed");
@@ -1306,6 +1393,7 @@ namespace QuicPunchTests.Tests;
 
                     using var reqPing = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{aPort}/api/probe/ping");
                     reqPing.Headers.Add("X-QuicPunch-CSRF", androidServer.CsrfToken);
+                    reqPing.Headers.Add(WebUiServer.AccessHeader, androidServer.AccessKey);
                     reqPing.Content = new StringContent("{\"host\":\"127.0.0.1\",\"port\":5000,\"fingerprint\":\"" + new string('a', 64) + "\"}", Encoding.UTF8, "application/json");
                     using var respPing = await client.SendAsync(reqPing);
                     if (respPing.StatusCode != System.Net.HttpStatusCode.OK)
@@ -1374,7 +1462,7 @@ namespace QuicPunchTests.Tests;
                     }
                 }
 
-                using (var ws = new ClientWebSocket())
+                using (var ws = new ClientWebSocket().SignIn(server))
                 {
                     bool rejected = false;
                     try { await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/watch/ws"), CancellationToken.None); }
@@ -1383,7 +1471,7 @@ namespace QuicPunchTests.Tests;
                         throw new Exception("QuicWatch accepted a WebSocket without its CSRF token.");
                 }
 
-                using (var ws = new ClientWebSocket())
+                using (var ws = new ClientWebSocket().SignIn(server))
                 {
                     await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/watch/ws?csrf={watchCsrf}"), CancellationToken.None);
                     string marker = "watch-diagnostic-" + Guid.NewGuid().ToString("N");

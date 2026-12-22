@@ -15,6 +15,7 @@ internal static class WanMobilityTests
 {
     public static async Task RunAsync()
     {
+        RouteAgreementTests.Run();
         TestExactPairsAndNat64();
         await TestProgressiveStun();
         await TestStunAddressChangeBurst();
@@ -357,14 +358,13 @@ internal static class WanMobilityTests
         server.udp = control;
         using var alternate = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
         var alternateEndPoint = (IPEndPoint)alternate.Client.LocalEndPoint!;
-        using var peer = new PeerInfo(X509CertificateLoader.LoadCertificate(client.CertManager.PeerCertificate.RawData),
-            client.CertManager.EcdhPublicKeyRaw)
+        using var peer = new PeerInfo
         {
-            SessionNonce = client.CertManager.SessionNonce,
-            EphemeralEcdhPublicKey = client.CertManager.EphemeralEcdhPublicKeyRaw,
+            SessionNonce = client.CurrentPeer.ControlNonce(),
             ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, alternateEndPoint.Port),
             WanCandidates = [alternateEndPoint]
         };
+        peer.SetDevice(client.CertManager.ExportPublicDevice(), client.CurrentPeer.CertHash, 1);
         peer.InitSession(server);
         Check(!control.Client.DualMode && QuicPunchConnection.BuildProbeTargets(peer, null, 0)
             .SequenceEqual([peer.ActiveEndPoint, alternateEndPoint]), "unusable IPv4 route precedes the reachable IPv6 alternate");
@@ -377,7 +377,7 @@ internal static class WanMobilityTests
 
         await server.SendQuicReadyAsync(peer, Guid.NewGuid(), 43000, QP.TransportType.Wan, deadline.Token);
         var datagram = await alternate.ReceiveAsync(deadline.Token);
-        Check(datagram.Buffer[QP.MagicHeader.Length] == (byte)MessageType.QuicReady,
+        Check(datagram.Buffer.Length == 44 && ControlExchange.IsFrame(datagram.Buffer) && datagram.Buffer[4] == 1,
             "a QUIC_READY send failure leaves the next candidate eligible");
 
         // With no reachable control destination, the client can still dial the data endpoint.
@@ -385,14 +385,14 @@ internal static class WanMobilityTests
         using var dataSocket = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
         var dataEndPoint = (IPEndPoint)dataSocket.Client.LocalEndPoint!;
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var accept = QuicPunchConnection.TryRunServer(dataEndPoint.Port, server.CertManager.PeerCertificate, peer.CertHash,
+        var accept = QuicPunchConnection.TryRunServer(dataEndPoint.Port, server.CertManager.Device, peer.CertHash,
             dataSocket, deadline.Token, async () =>
             {
                 await server.SendQuicReadyAsync(peer, Guid.NewGuid(), (ushort)dataEndPoint.Port, QP.TransportType.Wan, deadline.Token);
                 listening.SetResult();
             });
         await await Task.WhenAny(listening.Task, accept).WaitAsync(deadline.Token);
-        var connected = await QuicPunchConnection.TryRunClient(dataEndPoint, client.CertManager.PeerCertificate,
+        var connected = await QuicPunchConnection.TryRunClient(dataEndPoint, client.CertManager.Device,
             server.CurrentPeer.CertHash, 0, null, deadline.Token);
         var accepted = await accept;
         await using var clientConnection = connected.Connection;
@@ -427,9 +427,17 @@ internal static class WanMobilityTests
         desktop.PeerStore!.AddOrUpdate(contact, autoConnect: true, save: true, nostrPubKey: phone.CertManager.NostrPublicKeyHex);
         desktop.Discovery.WanNostrDiscoveryEnabled = true;
         var connecting = desktop.EnsureMultiplexerConnectedAsync(contact, cancellationToken: deadline.Token);
-        UdpReceiveResult packet;
-        do { packet = await oldRoute.ReceiveAsync(deadline.Token); }
-        while (packet.Buffer.Length <= QP.MagicHeader.Length || packet.Buffer[QP.MagicHeader.Length] != (byte)MessageType.Handshake);
+        // Reassemble the authenticated request on the old control path, but
+        // deliberately do not answer it. A QNX2 offer alone could be a Hello.
+        var exchange = new ControlExchange();
+        while (true)
+        {
+            var packet = await oldRoute.ReceiveAsync(deadline.Token);
+            var (record, _) = await exchange.ProcessAsync(oldRoute, packet.Buffer, packet.RemoteEndPoint,
+                false, static address => address, deadline.Token);
+            if (record != null && record.AsSpan().StartsWith(QP.MagicHeader) &&
+                record[QP.MagicHeader.Length] == (byte)MessageType.Handshake) break;
+        }
         Check(Equals(contact.ActiveEndPoint, oldEndPoint) && !connecting.IsCompleted, "negotiation starts against the silent old control path");
 
         phone.CurrentPeer.PortArray = [(ushort)phone.LocalBoundPort];

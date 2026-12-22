@@ -4,7 +4,9 @@ param(
     [ValidatePattern('^http://127\.0\.0\.1:[0-9]+/?$')][string]$BaseUri = 'http://127.0.0.1:5000',
     [ValidateRange(1, 600)][int]$Seconds = 45,
     [ValidateRange(200, 5000)][int]$IntervalMs = 500,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    # The running application writes here its address and the key of its local interface.
+    [string]$InstanceFile = (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'QuicPunchV17/profile-v2/desktop-url.txt')
 )
 $ErrorActionPreference = 'Stop'
 if (!$OutputDirectory) {
@@ -14,7 +16,11 @@ if (!$OutputDirectory) {
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $base = $BaseUri.TrimEnd('/')
-$release = Invoke-RestMethod "$base/api/updates" -TimeoutSec 5
+if (!(Test-Path -LiteralPath $InstanceFile)) { throw "Abre QuicNet antes de capturar. No existe $InstanceFile" }
+$instance = @(Get-Content -LiteralPath $InstanceFile)
+if (!$PSBoundParameters.ContainsKey('BaseUri')) { $base = $instance[0].TrimEnd('/') }
+$access = @{ 'X-QuicNet-Access' = $instance[1] }
+$release = Invoke-RestMethod "$base/api/updates" -Headers $access -TimeoutSec 5
 $metadata = [ordered]@{
     startedUtc = [DateTimeOffset]::UtcNow.ToString('o')
     version = $release.currentVersion
@@ -33,7 +39,7 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
         try {
-            $status = Invoke-RestMethod "$base/api/status" -TimeoutSec 5
+            $status = Invoke-RestMethod "$base/api/status" -Headers $access -TimeoutSec 5
             # Several application sessions share one physical connection. Keep labels;
             # do not sum their cumulative counters as separate traffic.
             $sessions = @($status.quicSessions | ForEach-Object {

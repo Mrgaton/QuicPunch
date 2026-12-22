@@ -22,6 +22,7 @@ internal static class WebUiStatusTests
         using var fixture = new StatusFixture();
         fixture.SetContacts(0);
         using var client = new HttpClient { BaseAddress = new Uri(fixture.Server.Url) };
+        client.SignIn(fixture.Server);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await CheckDiagnosticHistoryAsync(client, fixture.Server.CsrfToken, deadline.Token);
 
@@ -91,15 +92,19 @@ internal static class WebUiStatusTests
         using (JsonDocument expanded = await GetAsync(client, "api/status?include=CHAT,%20clipboard", deadline.Token))
             CheckEnvelope(expanded.RootElement, 3, 3, expanded: true);
 
+        fixture.SetDualStackStunMappings();
         using var socket = new ClientWebSocket();
+        socket.SignIn(fixture.Server);
         var address = new UriBuilder(fixture.Server.Url) { Scheme = "ws", Path = "/ws", Query = "csrf=" + fixture.Server.CsrfToken };
         await socket.ConnectAsync(address.Uri, deadline.Token);
         await socket.SendAsync("""{"type":"request","id":"status-contract","command":"status.get"}"""u8.ToArray(), WebSocketMessageType.Text, true, deadline.Token);
         using (JsonDocument reply = await ReadSocketAsync(socket, "response", deadline.Token))
         {
             var root = reply.RootElement;
-            Check(root.GetProperty("id").GetString() == "status-contract" && root.GetProperty("success").GetBoolean(), "status.get failed.");
+            Check(root.GetProperty("id").GetString() == "status-contract" && root.GetProperty("success").GetBoolean(),
+                root.TryGetProperty("error", out var error) ? $"status.get failed with {error}." : "Unexpected status.get response.");
             CheckEnvelope(root.GetProperty("data"), 3, 3, expanded: false);
+            CheckStunMappings(root.GetProperty("data"));
             Check(root.GetProperty("data").GetProperty("directNetwork").GetProperty("routerPorts").GetProperty("mode").GetString() == "pcp",
                 "status.get must report the saved router-port mode.");
             Check(root.GetProperty("data").GetProperty("localNetworkPermission").GetProperty("granted").GetBoolean(), "status.get lost the granted permission.");
@@ -118,6 +123,7 @@ internal static class WebUiStatusTests
         Check(!platform.DeliveredError, "The error reached the platform's popup or sound delivery.");
         using (JsonDocument status = await GetAsync(client, "api/status", deadline.Token))
         {
+            CheckStunMappings(status.RootElement);
             var error = status.RootElement.GetProperty("notifications").EnumerateArray()
                 .Single(item => item.GetProperty("message").GetString() == "Fixture silent error");
             Check(error.GetProperty("type").GetString() == "error" &&
@@ -130,8 +136,10 @@ internal static class WebUiStatusTests
         await socket.SendAsync("""{"type":"live_request","id":1,"refresh":true,"statusDeltas":true}"""u8.ToArray(),
             WebSocketMessageType.Text, true, deadline.Token);
         using (JsonDocument initial = await ReadSocketAsync(socket, "live_updates", deadline.Token))
-            Check(initial.RootElement.GetProperty("events").EnumerateArray().Any(e => e.GetProperty("type").GetString() == "status_updated"),
-                "A live client must receive a full snapshot before deltas.");
+        {
+            var snapshot = initial.RootElement.GetProperty("events").EnumerateArray().Single(e => e.GetProperty("type").GetString() == "status_updated");
+            CheckStunMappings(snapshot.GetProperty("data"));
+        }
         fixture.SetContacts(4);
         fixture.Server.ScheduleStatusBroadcast();
         await socket.SendAsync("""{"type":"live_request","id":2,"statusDeltas":true}"""u8.ToArray(),
@@ -162,6 +170,7 @@ internal static class WebUiStatusTests
             "The HTTP status must continue to include its legacy alias.");
 
         using var paused = new ClientWebSocket();
+        paused.SignIn(fixture.Server);
         await paused.ConnectAsync(address, token);
         await paused.SendAsync("""{"type":"live_request","id":1,"refresh":true}"""u8.ToArray(), WebSocketMessageType.Text, true, token);
 
@@ -241,10 +250,24 @@ internal static class WebUiStatusTests
         socket.Start();
         int port = ((IPEndPoint)socket.LocalEndpoint).Port;
         socket.Stop();
+        await CheckFallbackPortAsync(port, 1);
+        // More neighbours than the server tries, as when Windows reserves the whole block.
+        await CheckFallbackPortAsync(port, 21);
+    }
 
+    private static async Task CheckFallbackPortAsync(int port, int occupiedPorts)
+    {
         using var occupied = new HttpListener();
-        occupied.Prefixes.Add($"http://127.0.0.1:{port}/");
-        occupied.Start();
+        for (int i = 0; i < occupiedPorts; i++)
+        {
+            using var neighbour = new HttpListener();
+            neighbour.Prefixes.Add($"http://127.0.0.1:{port + i}/");
+            try { neighbour.Start(); }
+            catch (HttpListenerException) { continue; } // Already unavailable, which is what the case needs.
+            neighbour.Stop();
+            occupied.Prefixes.Add($"http://127.0.0.1:{port + i}/");
+        }
+        if (occupied.Prefixes.Count > 0) occupied.Start();
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var server = new WebUiServer(capabilities: NodeCapabilities.CreateDesktop(false), cts: lifetime, port: port);
         try
@@ -253,6 +276,7 @@ internal static class WebUiStatusTests
             server.Start();
             Check(server.ListeningUrl == server.Url && server.Port != port, "Publish the bound fallback port when the requested port is occupied.");
             using var client = new HttpClient { BaseAddress = new Uri(server.ListeningUrl!) };
+            client.SignIn(server);
             using var response = await client.GetAsync("", lifetime.Token);
             Check(response.IsSuccessStatusCode, "The published local URL did not serve the application.");
         }
@@ -270,6 +294,7 @@ internal static class WebUiStatusTests
         Check(ChatHandler.ActiveChats.TryAdd(slow.Id, session), "Set up the slow chat session.");
         string first = Guid.NewGuid().ToString(), second = Guid.NewGuid().ToString();
         using var socket = new ClientWebSocket();
+        socket.SignIn(fixture.Server);
         var address = new UriBuilder(fixture.Server.Url) { Scheme = "ws", Path = "/ws", Query = "csrf=" + fixture.Server.CsrfToken };
         await socket.ConnectAsync(address.Uri, token);
         using var connected = await ReadSocketAsync(socket, "ws_connected", token);
@@ -454,6 +479,16 @@ internal static class WebUiStatusTests
         }
     }
 
+    private static void CheckStunMappings(JsonElement status)
+    {
+        var mappings = status.GetProperty("stun").GetProperty("exactMappings");
+        Check(mappings.EnumerateArray().Select(m => m.GetProperty("endpoint").GetString())
+            .SequenceEqual(["[2001:db8::1]:40000", "192.0.2.2:45000", "192.0.2.10:45000"]),
+            "STUN mappings must preserve IPv6 endpoints and sort by hits, then numeric IPv4 address.");
+        Check(mappings[0].GetProperty("hits").GetInt32() == 3 && mappings[0].GetProperty("address").GetString() == "2001:db8::1",
+            "The IPv6 mapping must retain its hit count and unbracketed address.");
+    }
+
     private static void CheckEnvelope(JsonElement root, int available, int discovered, bool expanded)
     {
         Check(root.GetProperty("node").GetProperty("id").ValueKind == JsonValueKind.String, "Missing node identity.");
@@ -537,12 +572,12 @@ internal static class WebUiStatusTests
         using (var status = await GetAsync(client, "api/status", cancellationToken))
         {
             var contact = status.RootElement.GetProperty("savedPeers").EnumerateArray().Single(p => p.GetProperty("certHash").GetString() == certHash);
-            Check(contact.GetProperty("lockEndpoints").GetBoolean() && contact.GetProperty("portMode").GetString() == "Range" &&
+            Check(!contact.GetProperty("isTrusted").GetBoolean() && contact.GetProperty("lockEndpoints").GetBoolean() && contact.GetProperty("portMode").GetString() == "Range" &&
                 contact.GetProperty("addresses").GetArrayLength() == 2 && contact.GetProperty("ports").GetArrayLength() == 2,
                 "Status must round-trip the saved address count, range and lock.");
         }
         Check(await SaveAsync("192.0.2.2", "Single", [443, 445], "Multiple", true) == HttpStatusCode.OK &&
-            store.TryGet(certificate, out var updated) && updated is { LockEndpoints: true } &&
+            store.TryGet(certificate, out var updated) && updated is { LockEndpoints: true, Trusted: false } &&
             !updated.ConnectionFlags.MultipleIps && updated.ConnectionFlags.PortMode == PortMode.Multiple &&
             updated.Addresses.Single().ToString() == "192.0.2.2",
             "A manual edit must apply while locked, without keeping the old address/port modes.");
@@ -583,6 +618,13 @@ internal static class WebUiStatusTests
             Server = new WebUiServer(_node, new ChatHandler(), null, _voice, _speedTest, preferences, _lifetime, port: port);
             Server.Start();
             _status = (StatusApiModule)typeof(WebUiServer).GetField("_statusModule", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Server)!;
+        }
+
+        public void SetDualStackStunMappings()
+        {
+            _node.NatCoordinator.AddManualSample(IPEndPoint.Parse("192.0.2.10:45000"), 2);
+            _node.NatCoordinator.AddManualSample(IPEndPoint.Parse("[2001:db8::1]:40000"), 3);
+            _node.NatCoordinator.AddManualSample(IPEndPoint.Parse("192.0.2.2:45000"), 2);
         }
 
         public void SetContacts(int count)

@@ -196,7 +196,7 @@ internal static class CriticalReliabilityTests
         }));
         Check(offers == 1 && receipts == 1, "the current verified contract dispatches offers and receipts");
         Check(QuicPunch.QuicPunchConnection.SupportedProtocols.Count == 1 &&
-            QuicPunch.QuicPunchConnection.SupportedProtocols[0] == new System.Net.Security.SslApplicationProtocol("h3"),
+            QuicPunch.QuicPunchConnection.SupportedProtocols[0] == new System.Net.Security.SslApplicationProtocol("quicnet/2"),
             "QUIC advertises only the current ALPN without legacy fallbacks");
         cts.Cancel();
     }

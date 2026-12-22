@@ -31,20 +31,37 @@ internal static class CompressedUpdateTests
             await UpdateCompression.CompressAsync(input,packed);
             await UpdateCompression.DecompressAsync(packed,output,bytes.Length);
             Check((await File.ReadAllBytesAsync(output)).AsSpan().SequenceEqual(bytes),"High-window Zstandard round-trip failed");
+            byte[] dictionary = new byte[65536];
+            new Random(1234).NextBytes(dictionary);
+            byte[] dictionaryPayload = dictionary.Concat(dictionary).ToArray();
+            await File.WriteAllBytesAsync(input, dictionaryPayload);
+            await UpdateCompression.CompressAsync(input, packed, dictionary);
+            await UpdateCompression.DecompressAsync(packed, output, dictionaryPayload.Length, dictionary);
+            Check((await File.ReadAllBytesAsync(output)).AsSpan().SequenceEqual(dictionaryPayload), "Zstandard dictionary round-trip failed");
+            Check(new FileInfo(packed).Length < dictionaryPayload.Length / 4, "Dictionary was not used for compression");
+            bool missingDictionaryRejected = false;
+            try { await UpdateCompression.DecompressAsync(packed, output, dictionaryPayload.Length); }
+            catch (IOException) { missingDictionaryRejected = true; }
+            catch (InvalidDataException) { missingDictionaryRejected = true; }
+            Check(missingDictionaryRejected, "Dictionary-compressed frame accepted without its dictionary");
+            try { await UpdateCompression.CompressAsync(input, packed, Array.Empty<byte>()); throw new Exception("Empty dictionary accepted"); } catch (InvalidDataException) { }
+            await File.WriteAllBytesAsync(input, bytes);
+            await UpdateCompression.CompressAsync(input, packed);
             try{await UpdateCompression.DecompressAsync(packed,output,bytes.Length-1);throw new Exception("Decompression exceeded signed size");}catch(InvalidDataException){}
             try{await UpdateCompression.DecompressAsync(packed,output,bytes.Length+1);throw new Exception("Truncated output accepted");}catch(InvalidDataException){}
             byte[] compressed=await File.ReadAllBytesAsync(packed);
-            using var rsa=RSA.Create(2048);string key=rsa.ExportSubjectPublicKeyInfoPem();
+            using var signer=new UpdateSigner();var key=signer.Keys;
             string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
-            byte[] Manifest(string platform,string? compressedHash=null,string? rawHash=null,int window=27,string? compressedUrl=null)
+            byte[] Manifest(string platform,string? compressedHash=null,string? rawHash=null,int window=27,string? compressedUrl=null,string? rawSha3=null,string? packedSha3=null)
             {
                 string url="releases/test/app"+UpdateManifest.PlatformExtension(platform);
-                var payload=JsonSerializer.SerializeToUtf8Bytes(new {schema=1,channel="stable",version="9.9.9",build=ReleaseIdentity.Build+100,
-                    artifacts=new Dictionary<string,object>{[platform]=new{url,sha256=rawHash??Hash(bytes),size=bytes.Length,compressed=new{algorithm="zstd",url=compressedUrl??url+".zst",sha256=compressedHash??Hash(compressed),size=compressed.Length,windowLog=window}}}});
-                return JsonSerializer.SerializeToUtf8Bytes(new{payload=Convert.ToBase64String(payload),signature=Convert.ToBase64String(rsa.SignData(payload,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1))});
+                var payload=JsonSerializer.SerializeToUtf8Bytes(new {schema=1,channel="stable",signaturePolicy="rsa+mldsa65-v2",legacyBridge=true,version="9.9.9",build=ReleaseIdentity.Build+100,
+                    artifacts=new Dictionary<string,object>{[platform]=new{url,sha3_384=rawSha3??UpdateSigner.Digest(bytes),sha256=rawHash??Hash(bytes),size=bytes.Length,compressed=new{algorithm="zstd",url=compressedUrl??url+".zst",sha3_384=packedSha3??UpdateSigner.Digest(compressed),sha256=compressedHash??Hash(compressed),size=compressed.Length,windowLog=window}}}});
+                return signer.Sign(payload);
             }
             foreach(string platform in new[]{"win-x64","android-arm64","linux-x64"})
             {
+                signer.VerifyPreviousReader(Manifest(platform),"stable",platform);
                 int installs=0;
                 var handler=new Downloads(Manifest(platform),compressed);
                 using var updater=new AutoUpdateService(Path.Combine(root,platform),platform,async(path,artifact,automatic)=>
@@ -53,14 +70,14 @@ internal static class CompressedUpdateTests
                 Check(installs==1&&handler.PackedRequests==1&&handler.RawRequests==0,"Updater did not choose verified Zstandard: "+updater.Status.Message);
                 Check(!Directory.GetFiles(Path.Combine(root,platform,"updates"),"*.partial*").Any(),"Temporary compressed file leaked");
             }
-            foreach(var manifest in new[]{Manifest("win-x64",compressedHash:new string('0',64)),Manifest("win-x64",rawHash:new string('0',64))})
+            foreach(var manifest in new[]{Manifest("win-x64",rawSha3:new string('0',96)),Manifest("win-x64",packedSha3:new string('0',96)),Manifest("win-x64",compressedHash:new string('0',64)),Manifest("win-x64",rawHash:new string('0',64))})
             {
                 int installs=0;
                 using var updater=new AutoUpdateService(Path.Combine(root,Guid.NewGuid().ToString("N")),"win-x64",(_,_,_)=>{installs++;return Task.FromResult(true);},new Downloads(manifest,compressed),key);
                 await updater.CheckAsync();await updater.InstallAsync();Check(installs==0&&updater.Status.Stage=="error"&&updater.ReadyPath==null,"Corrupt compressed/raw data reached installer");
             }
             foreach(var manifest in new[]{Manifest("win-x64",window:28),Manifest("win-x64",compressedUrl:"https://evil.test/app.exe.zst")})
-                try{UpdateManifest.Parse(manifest,new Uri(ReleaseIdentity.FeedUrl),"win-x64",key);throw new Exception("Unsafe compressed metadata accepted");}catch(InvalidDataException){}
+                try{UpdateSigner.Parse(manifest,new Uri(ReleaseIdentity.FeedUrl),"win-x64",key);throw new Exception("Unsafe compressed metadata accepted");}catch(InvalidDataException){}
         }
         finally{Directory.Delete(root,true);}
     }

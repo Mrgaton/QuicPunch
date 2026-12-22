@@ -61,6 +61,7 @@ internal static class GeolocationTests
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(server.Url) };
+            http.SignIn(server);
             foreach (string path in new[] { "geolocation/workbench.html", "geolocation/workbench.js", "geolocation/map.js",
                 "geolocation/map-data", "geolocation/localities", "api/geolocation/workbench/state", "geolocation.js" })
             {

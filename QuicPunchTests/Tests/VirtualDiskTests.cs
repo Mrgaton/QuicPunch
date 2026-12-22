@@ -111,6 +111,14 @@ public static class VirtualDiskTests
         });
         using var stop = new CancellationTokenSource();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await QuicNet.VirtualDiskHost.RunAsync(profile, () => throw new Exception("Unapproved disk host started"), stop.Token);
+            throw new Exception("The disk host did not require a local identity.");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("migración")) { }
+        await using (var setup = new QuicPunch.QuicPunch(stop.Token, updateIpReputationOnlyWithWan: true, appDataPath: profile, requireIdentityConsent: true))
+            setup.ApproveIdentity();
         Task host = QuicNet.VirtualDiskHost.RunAsync(profile, started.SetResult, stop.Token);
         try
         {
@@ -141,7 +149,11 @@ public static class VirtualDiskTests
         Guid share;
         using (var disk = new VirtualDiskService(storage, _ => true, _ => false))
         {
-            share = Ok(disk.Execute(null, new("grant", Path: directory, Recipient: "friend"))).Shares!.Single().Id;
+            var version = Ok(disk.Execute(null, new("explore", Path: directory))).Version;
+            Check(!string.IsNullOrEmpty(version), "Missing volume identity on selection");
+            Check(disk.Execute(null, new("grant", Path: directory, Recipient: "friend", Version:"replacement")).Code == "VolumeUnavailable",
+                "A different volume inherited an unconfirmed selection");
+            share = Ok(disk.Execute(null, new("grant", Path: directory, Recipient: "friend", Version:version))).Shares!.Single().Id;
             Check(!Ok(disk.Execute("friend", new("shares"))).Shares!.Single().VolumeUnavailable, "A connected local volume was marked unavailable");
             Ok(disk.Execute("friend", new("list", ShareId: share)));
         }
@@ -369,6 +381,7 @@ public static class VirtualDiskTests
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(ui.Url), Timeout = TimeSpan.FromSeconds(Environment.GetEnvironmentVariable("QUICNET_TEST_NATIVE_DRIVE") == "1" ? 28 : 8) };
+            http.SignIn(ui);
             async Task<DiskReply> Post(string endpoint, object body)
             {
                 using var response = await http.PostAsJsonAsync("api/virtual-disk/" + endpoint, body);

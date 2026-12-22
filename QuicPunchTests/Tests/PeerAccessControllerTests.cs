@@ -37,7 +37,7 @@ namespace QuicPunchTests.Tests;
             Console.WriteLine("PASSED");
 
             // Test 3: PeerStore Persistence Integration
-            Console.Write("[TEST 3] PeerStore saved peers are implicitly trusted... ");
+            Console.Write("[TEST 3] PeerStore requires an explicit identity decision... ");
             string tempDir = Path.Combine(Path.GetTempPath(), "qp_acl_test_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             try
@@ -57,8 +57,16 @@ namespace QuicPunchTests.Tests;
                     peerStoreProvider: () => store,
                     peerByIdResolver: _ => null);
 
+                if (controllerWithStore.IsTrusted(certHash2))
+                    throw new Exception("Storage granted trust.");
+                controllerWithStore.TrustPeer(certHash2);
+                store.AddOrUpdate(savedPeer, autoConnect: true);
                 if (!controllerWithStore.IsTrusted(certHash2))
-                    throw new Exception("Peer saved in PeerStore was not recognized as trusted.");
+                    throw new Exception("Editing removed existing trust.");
+                controllerWithStore.UntrustPeer(certHash2);
+                store.AddOrUpdate(savedPeer, autoConnect: false);
+                if (controllerWithStore.IsTrusted(certHash2))
+                    throw new Exception("Editing restored revoked trust.");
                 if (controllerWithStore.IsTrusted(certHash1))
                     throw new Exception("Non-saved peer was recognized as trusted without TrustPeer.");
 
