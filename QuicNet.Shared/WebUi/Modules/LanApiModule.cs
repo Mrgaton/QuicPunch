@@ -5,25 +5,13 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
 using QuicPunch.Helpers;
-using QuicNet.Protocols;
-using QuicNet.Settings;
 using QuicNet.Vpn;
 
 namespace QuicNet.WebUi.Modules;
 
 internal sealed class LanApiModule
 {
-    private readonly QuicPunch.QuicPunch _qcc;
-    private readonly IVirtualLanHandler? _lanHandler;
-    private readonly AppPreferencesStore _preferences;
     internal VpnZoneWorkspace? Zones { get; set; }
-
-    public LanApiModule(QuicPunch.QuicPunch qcc, IVirtualLanHandler? lanHandler, AppPreferencesStore preferences)
-    {
-        _qcc = qcc;
-        _lanHandler = lanHandler;
-        _preferences = preferences;
-    }
 
     [DllImport("libc", EntryPoint = "geteuid", SetLastError = true)]
     private static extern uint geteuid();
@@ -369,23 +357,6 @@ exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
                 WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
             return true;
         }
-        if (path == "/api/vpn/zones/migration" && Zones is { } migration)
-        {
-            var options = WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web));
-            if (req.HttpMethod == "GET")
-                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(migration.PreviewMigration(), options)).ConfigureAwait(false);
-            else if (req.HttpMethod == "POST")
-            {
-                using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-                if (!body.RootElement.TryGetProperty("revision", out var revision) || !revision.TryGetInt64(out long expected) ||
-                    !body.RootElement.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True)
-                    throw new InvalidDataException("Confirma los cambios de acceso antes de preparar la migración.");
-                string? fingerprint = body.RootElement.TryGetProperty("fingerprint", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(migration.PrepareMigration(expected, fingerprint), options)).ConfigureAwait(false);
-            }
-            else return false;
-            return true;
-        }
         if (path == "/api/vpn/zones/mtu" && req.HttpMethod == "POST" && Zones?.OptimizeMtu is { } optimize)
         {
             using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
@@ -413,21 +384,6 @@ exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
             else return false;
             return true;
         }
-        if (path == "/api/vpn/config" && _lanHandler?.Control is { } control)
-        {
-            if (req.HttpMethod == "POST")
-            {
-                using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-                var config = global::QuicNet.WebUi.WebUiContext.ReadJsonValue<VpnConfiguration>(body.RootElement.GetProperty("configuration"), VpnConfigurationStore.JsonOptions)
-                    ?? throw new InvalidDataException("Configuration is required.");
-                control.SaveConfiguration(config, body.RootElement.GetProperty("expectedRevision").GetInt64());
-                _preferences.Update(p => p.LanEnabled = config.Enabled);
-                WebUiServer.BroadcastStatusUpdate();
-            }
-            else if (req.HttpMethod != "GET") return false;
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage1(true, JsonSerializer.SerializeToElement(control.Configuration, global::QuicNet.WebUi.WebUiContext.JsonOptionsFor(VpnConfigurationStore.JsonOptions)), control.ConfigurationPath, control.ConfigurationError, control.OrchestrationStatus, control.PeerDefaults)).ConfigureAwait(false);
-            return true;
-        }
         if (path == "/api/restart-as-admin" && req.HttpMethod == "POST")
         {
             bool success = await RestartWithAdminPrivilegesAsync().ConfigureAwait(false);
@@ -441,194 +397,6 @@ exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
                     Environment.Exit(0);
                 });
             }
-            return true;
-        }
-
-        if (path.StartsWith("/api/lan", StringComparison.Ordinal))
-        {
-            if (_lanHandler == null)
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage3(false, "Puente LAN fuera de alcance en esta plataforma."), 400).ConfigureAwait(false);
-                return true;
-            }
-        }
-
-        if (_lanHandler == null) return false;
-
-        if (path == "/api/lan-toggle" && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path, allowEmpty: true).ConfigureAwait(false);
-            bool targetEnabled;
-            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("enabled", out var enEl))
-            {
-                targetEnabled = enEl.GetBoolean();
-            }
-            else
-            {
-                targetEnabled = !(_lanHandler.Control?.Configuration.Enabled ?? _lanHandler.IsActive);
-            }
-
-            if (_lanHandler.Control is { } vpn)
-            {
-                var config = vpn.Configuration;
-                config.Enabled = targetEnabled;
-                vpn.SaveConfiguration(config, config.Revision);
-                _preferences.Update(p => p.LanEnabled = targetEnabled);
-                WebUiServer.BroadcastStatusUpdate();
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage4(true, targetEnabled, _lanHandler.IsActive, _lanHandler.LocalIp.ToString(), vpn.ConfigurationError)).ConfigureAwait(false);
-                return true;
-            }
-
-            if (targetEnabled)
-            {
-                if (!IsRunningAsAdmin() && !_lanHandler.CanStartWithoutElevation)
-                {
-                    _lanHandler.NotifyPrivilegeRequired();
-                    WebUiServer.BroadcastStatusUpdate();
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage5(false, true, "Se requieren permisos de administrador en Windows (o root en Linux) para crear el adaptador virtual Wintun."), 403).ConfigureAwait(false);
-                    return true;
-                }
-
-                try
-                {
-                    if (_lanHandler.AutoAssignEnabled)
-                        _lanHandler.ConfigureAutoAssignment(_qcc.CertManager.CertPublicHash, _qcc.PoolId);
-
-                    _lanHandler.SetupTun();
-                    _qcc.RegisterProtocol(_lanHandler);
-                    _preferences.Update(p => p.LanEnabled = true);
-                    WebUiServer.LogEvent($"[LAN] Puente LAN activado en {_lanHandler.LocalIp}/{_lanHandler.SubnetMask} (MTU {_lanHandler.Mtu})");
-                    WebUiServer.BroadcastStatusUpdate();
-
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage6(true, _lanHandler.IsActive, _lanHandler.LocalIp.ToString(), _lanHandler.SubnetMask, _lanHandler.Mtu, _lanHandler.AdapterStatus)).ConfigureAwait(false);
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    WebUiServer.LogEvent($"[LAN] Error al iniciar adaptador LAN: {ex.Message}");
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage5(false, ex is Win32Exception w && (w.NativeErrorCode == 5 || w.NativeErrorCode == 1), ex.Message), 500).ConfigureAwait(false);
-                    return true;
-                }
-            }
-            else
-            {
-                _lanHandler.StopTun();
-                _preferences.Update(p => p.LanEnabled = false);
-                WebUiServer.LogEvent("[LAN] Puente LAN detenido.");
-                WebUiServer.BroadcastStatusUpdate();
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage7(true, false)).ConfigureAwait(false);
-                return true;
-            }
-        }
-
-        if (path == "/api/lan-settings" && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            AppPreferences current = _preferences.Snapshot();
-            bool enabled = doc.RootElement.TryGetProperty("enabled", out var enabledEl) ? enabledEl.GetBoolean() : current.LanEnabled;
-            bool autoAssign = doc.RootElement.TryGetProperty("autoAssign", out var autoEl) ? autoEl.GetBoolean() : current.LanAutoAssign;
-            string ip = doc.RootElement.TryGetProperty("ip", out var ipEl) ? ipEl.GetString() ?? current.LanIp : current.LanIp;
-            string mask = doc.RootElement.TryGetProperty("subnetMask", out var maskEl) ? maskEl.GetString() ?? current.LanSubnetMask : current.LanSubnetMask;
-            int mtu = doc.RootElement.TryGetProperty("mtu", out var mtuEl) ? mtuEl.GetInt32() : current.LanMtu;
-            if (mtu <= 0 || mtu == 1500) mtu = IVirtualLanHandler.DefaultDatagramMtu;
-            if (_lanHandler.Control is { } vpn)
-            {
-                var config = vpn.Configuration;
-                config.Enabled = enabled; config.AutoAssign = autoAssign;
-                config.LocalAddress = ip; config.SubnetMask = mask; config.Mtu = mtu;
-                vpn.SaveConfiguration(config, config.Revision);
-                _preferences.Update(p => { p.LanEnabled = enabled; p.LanAutoAssign = autoAssign; p.LanIp = ip; p.LanSubnetMask = mask; p.LanMtu = mtu; });
-                WebUiServer.BroadcastStatusUpdate();
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage8(true, enabled, _lanHandler.IsActive, vpn.ConfigurationError)).ConfigureAwait(false);
-                return true;
-            }
-            if (!_lanHandler.SetMtu(mtu)) throw new InvalidDataException("MTU must be between 1200 and 9000.");
-
-            if (autoAssign)
-                _lanHandler.ConfigureAutoAssignment(_qcc.CertManager.CertPublicHash, _qcc.PoolId);
-            else if (!_lanHandler.ConfigureManualAddress(ip, mask))
-                throw new InvalidDataException("A valid IPv4 address and subnet mask are required.");
-
-            string? startError = null;
-            if (enabled)
-            {
-                try
-                {
-                    _lanHandler.SetupTun();
-                    _qcc.RegisterProtocol(_lanHandler);
-                }
-                catch (Exception ex)
-                {
-                    startError = ex.Message;
-                }
-            }
-            else
-            {
-                _lanHandler.StopTun();
-            }
-
-            string appliedIp = _lanHandler.LocalIp.ToString();
-            _preferences.Update(p =>
-            {
-                p.LanEnabled = enabled && _lanHandler.IsActive;
-                p.LanAutoAssign = autoAssign;
-                p.LanIp = autoAssign ? appliedIp : ip;
-                p.LanSubnetMask = autoAssign ? _lanHandler.SubnetMask : mask;
-                p.LanMtu = mtu;
-            });
-            WebUiServer.BroadcastStatusUpdate();
-
-            if (!string.IsNullOrEmpty(startError))
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage9(false, startError, !IsRunningAsAdmin(), false, false), 500).ConfigureAwait(false);
-                return true;
-            }
-
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage10(true, enabled, _lanHandler.IsActive, autoAssign, appliedIp, _lanHandler.SubnetMask, mtu, _lanHandler.AddressMode)).ConfigureAwait(false);
-            return true;
-        }
-
-        if (path == "/api/lan-disconnect-peer" && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
-            _lanHandler.Control?.PausePeer(peerId);
-            bool disconnected = _lanHandler.DisconnectPeer(peerId);
-            WebUiServer.BroadcastStatusUpdate();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage11(true, disconnected)).ConfigureAwait(false);
-            return true;
-        }
-
-        if (path == "/api/lan-ping-peer" && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            string targetIpStr = doc.RootElement.GetProperty("ip").GetString()?.Trim() ?? "";
-            if (!IPAddress.TryParse(targetIpStr, out var targetIp))
-                throw new InvalidDataException("Invalid IPv4 address.");
-
-            var (success, rttMs, error) = await _lanHandler.PingIpAsync(targetIp).ConfigureAwait(false);
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage12(success, rttMs, error)).ConfigureAwait(false);
-            return true;
-        }
-
-        if ((path == "/api/lan-config" || path == "/api/lan-configure-ip") && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            string ip = doc.RootElement.GetProperty("ip").GetString() ?? "";
-            string mask = doc.RootElement.TryGetProperty("subnetMask", out var maskEl) ? maskEl.GetString() ?? "255.255.0.0" : "255.255.0.0";
-            if (_lanHandler.Control is { } vpn)
-            {
-                var config = vpn.Configuration;
-                config.AutoAssign = false; config.LocalAddress = ip; config.SubnetMask = mask;
-                vpn.SaveConfiguration(config, config.Revision);
-                WebUiServer.BroadcastStatusUpdate();
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage13(true, ip)).ConfigureAwait(false);
-                return true;
-            }
-            if (!_lanHandler.SetVirtualIp(ip, mask)) throw new InvalidDataException("Invalid IPv4 address.");
-            _preferences.Update(p => { p.LanAutoAssign = false; p.LanIp = ip; p.LanSubnetMask = mask; });
-            WebUiServer.BroadcastStatusUpdate();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.LanApiModuleMessage13(true, ip)).ConfigureAwait(false);
             return true;
         }
 

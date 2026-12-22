@@ -377,7 +377,7 @@ public static class VirtualDiskTests
         var chat = new ChatHandler(); using var voice = new VoiceCallHandler(qcc); using var speed = new SpeedTestHandler();
         using var cts = new CancellationTokenSource();
         var preferences = new AppPreferencesStore(Path.Combine(storage, "ui.json")); preferences.Update(p => p.Notifications.Enabled = false);
-        var ui = new WebUiServer(qcc, chat, null, voice, speed, preferences, cts, port: 18500); ui.Start();
+        var ui = new WebUiServer(qcc, chat, voice, speed, preferences, cts, port: 18500); ui.Start();
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(ui.Url), Timeout = TimeSpan.FromSeconds(Environment.GetEnvironmentVariable("QUICNET_TEST_NATIVE_DRIVE") == "1" ? 28 : 8) };

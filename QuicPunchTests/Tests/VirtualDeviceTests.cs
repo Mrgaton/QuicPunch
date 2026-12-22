@@ -323,7 +323,7 @@ internal static class VirtualDeviceTests
         port.Start();
         int number = ((IPEndPoint)port.LocalEndpoint).Port;
         port.Stop();
-        var server = new WebUiServer(node, new ChatHandler(), null, voice, speed,
+        var server = new WebUiServer(node, new ChatHandler(), voice, speed,
             new AppPreferencesStore(Path.Combine(directory, "preferences.json")), cts, port:number, temporary:temporary);
         server.Start();
         try

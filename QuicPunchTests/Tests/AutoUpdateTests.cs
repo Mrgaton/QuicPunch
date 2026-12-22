@@ -299,7 +299,7 @@ internal static class AutoUpdateTests
         using var updater = new AutoUpdateService(directory, "win-x64", (_, _, _) => Task.FromResult(false), handler, publicKey);
         var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         reservation.Start(); int port = ((IPEndPoint)reservation.LocalEndpoint).Port; reservation.Stop();
-        var server = new QuicNet.WebUi.WebUiServer(node, new QuicNet.Protocols.ChatHandler(), null, voice, speed,
+        var server = new QuicNet.WebUi.WebUiServer(node, new QuicNet.Protocols.ChatHandler(), voice, speed,
             new QuicNet.Settings.AppPreferencesStore(Path.Combine(directory, "settings.json")), cts, port: port) { Updates = updater };
         server.Start();
         try

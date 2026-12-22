@@ -13,47 +13,25 @@ internal sealed record VpnZoneCommand(string Action, Guid Id, long Revision, str
 
 internal sealed record VpnZoneContact(string Identity, string Name);
 internal sealed record VpnZoneView(JsonElement Zone, bool Enabled, int Mtu, string LocalIdentity, bool Owned, string State, string? Error,
-    int ConnectedPeers, string[] ConnectedMembers, bool IsPrimary = false, VpnZoneRouting? Routing = null);
-internal sealed record VpnZoneWorkspaceView(VpnZoneView[] Zones, VpnZoneContact[] Contacts, string[] Suggestions, string? Error, bool CanPreviewMigration);
+    int ConnectedPeers, string[] ConnectedMembers, VpnZoneRouting? Routing = null);
+internal sealed record VpnZoneWorkspaceView(VpnZoneView[] Zones, VpnZoneContact[] Contacts, string[] Suggestions, string? Error, bool RequiresAdmin);
 internal sealed record VpnZoneCommandResult(bool Success, Guid Id, VpnZoneWorkspaceView Workspace, string? Code = null);
 internal sealed record VpnZoneMtuResult(bool Success, int Mtu, int MeasuredPeers, VpnZoneWorkspaceView Workspace);
 internal sealed record VpnZoneInvitation(Guid Id, string Owner, string Recipient, SignedVpnZone Revision);
 internal sealed record VpnZoneInvitationPreview(string Name, string Owner, string OwnerIdentity, string Subnet, string Address);
-internal sealed record VpnZoneMigrationMember(string Identity, string Name, string Address, string[] Routes);
-internal sealed record VpnZoneMigrationPreview(long Revision, string Subnet, string Address, int Mtu, bool LegacyEnabled,
-    VpnZoneMigrationMember[] Members, string[] Changes, string? Error, string? Fingerprint = null);
 
 internal sealed class VpnZoneWorkspace
 {
     private const string InvitationPrefix = "qzone1.";
     private static readonly JsonSerializerOptions JsonOptions = SharedJson.WithOptions(new(JsonSerializerDefaults.Web));
     private readonly QuicPunch.QuicPunch _node;
-    private readonly Func<VpnConfiguration> _legacy;
-    private readonly Func<VpnConfiguration, VpnPolicy>? _legacyPolicy;
     private readonly Func<(string Prefix, string Interface)[]>? _systemRoutes;
     private readonly VpnZoneStore? _store;
     private readonly string? _loadError;
     private readonly object _edit = new();
-    internal static readonly Guid PrimaryId = new("10a00000-0000-4000-8000-000000000024");
-    internal Func<VpnZoneView>? PrimaryView { get; set; }
-    internal Action<VpnZoneCommand>? EditPrimary { get; set; }
-    internal static JsonElement SerializeZone(VpnZone zone) => JsonSerializer.SerializeToElement(zone, JsonOptions);
-    internal Ipv4Prefix PrimaryNetwork
-    {
-        get
-        {
-            var config = _legacy();
-            return config.AutoAssign || string.IsNullOrEmpty(config.LocalAddress) ? Ipv4Prefix.Parse("10.0.0.0/24") :
-                Ipv4Prefix.Parse($"{config.LocalAddress}/{Ipv4Prefix.MaskLength(config.SubnetMask)}");
-        }
-    }
-
-    public VpnZoneWorkspace(QuicPunch.QuicPunch node, Func<VpnConfiguration> legacy, Func<VpnConfiguration, VpnPolicy>? legacyPolicy = null,
-        Func<(string Prefix, string Interface)[]>? systemRoutes = null)
+    public VpnZoneWorkspace(QuicPunch.QuicPunch node, Func<(string Prefix, string Interface)[]>? systemRoutes = null)
     {
         _node = node;
-        _legacy = legacy;
-        _legacyPolicy = legacyPolicy;
         _systemRoutes = systemRoutes;
         try { _store = new VpnZoneStore(Path.Combine(node.NodeAppDataPath, "vpn-zones.json")); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or CryptographicException)
@@ -66,6 +44,7 @@ internal sealed class VpnZoneWorkspace
     internal Func<Guid, string[]>? ConnectedMembers { get; set; }
     internal Func<Guid, long, Task<VpnZoneMtuResult>>? OptimizeMtu { get; set; }
     internal Func<Guid, long, string, Task<VpnZoneCommandResult>>? RequestAddress { get; set; }
+    internal Func<bool>? HasAdapterPermission { get; set; }
     internal SignedVpnZone? GetSignedRevision(Guid id, long revision) => _store?.GetSignedRevision(id, revision);
 
     internal void ApplyMeasuredMtu(Guid id, long revision, int previous, int mtu, Action<int> apply)
@@ -146,80 +125,18 @@ internal sealed class VpnZoneWorkspace
             return new VpnZoneView(JsonSerializer.SerializeToElement(zone, JsonOptions), item.Enabled, item.Mtu, local, owns, state,
                 item.Enabled && zone.ValidUntil > now ? runtime.Item2 : null, connected.Length, connected, Routing: item.Routing);
         }).ToArray();
-        if (PrimaryView is { } primary) views = [primary(), .. views];
         Ipv4Prefix[] occupied;
         try { occupied = OccupiedNetworks().Concat(current.Select(item => item.Zone.Validate())).ToArray(); }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)
-        { return new(views, GetContacts(), [], _loadError ?? "No se pudieron comprobar las rutas IPv4 del sistema.", false); }
+        { return new(views, GetContacts(), [], _loadError ?? "No se pudieron comprobar las rutas IPv4 del sistema.", RequiresAdmin()); }
         var suggestions = new[] { Suggest("10.0.", 0, occupied), Suggest("192.168.", 20, occupied) };
-        var legacy = _legacy();
-        return new(views, GetContacts(), suggestions, _loadError,
-            _legacyPolicy != null && (legacy.Peers.Count > 0 || _node.PeerStore?.SavedPeers.Any(peer =>
-                _node.PeerStore.HasAutomaticPermission(peer.CertHash, "vpn")) == true));
+        return new(views, GetContacts(), suggestions, _loadError, RequiresAdmin());
     }
 
-    internal VpnZoneMigrationPreview PreviewMigration() => PreviewMigration(_legacy());
-
-    private VpnZoneMigrationPreview PreviewMigration(VpnConfiguration legacy)
-    {
-        if (_legacyPolicy == null) throw new InvalidDataException("La migración de la VPN no está disponible.");
-        string address = "";
-        string subnet = "";
-        try
-        {
-            var policy = _legacyPolicy(legacy);
-            address = Ipv4Prefix.Format(policy.LocalAddress);
-            var prefix = VpnZone.ParseSubnet($"{address}/{(legacy.AutoAssign ? 24 : Ipv4Prefix.MaskLength(legacy.SubnetMask))}");
-            subnet = prefix.ToString();
-            var configured = legacy.Peers.Where(peer => peer.Enabled && !peer.Paused).Select(peer => peer.CertHash).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var names = GetContacts().ToDictionary(contact => contact.Identity, contact => contact.Name, StringComparer.OrdinalIgnoreCase);
-            var members = policy.Peers.Where(peer => !peer.Paused && (configured.Contains(peer.Identity) || peer.AutoAccept || peer.AutoConnect))
-                .Select(peer => new VpnZoneMigrationMember(peer.Identity, names.GetValueOrDefault(peer.Identity, "Dispositivo " + peer.Identity[..8]),
-                    Ipv4Prefix.Format(peer.Address), peer.Routes.Where(route => route != new Ipv4Prefix(peer.Address, 32)).Select(route => route.ToString()).ToArray()))
-                .OrderBy(member => member.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-            if (members.Length == 0) return new(legacy.Revision, subnet, address, legacy.Mtu, legacy.Enabled, [], [], "No hay dispositivos autorizados que migrar.");
-            if (members.Length > 127 || policy.LocalAddress == prefix.Network || policy.LocalAddress == (prefix.Network | ~prefix.Mask) ||
-                members.Any(member => !prefix.Contains(Ipv4Prefix.Address(member.Address)) ||
-                Ipv4Prefix.Address(member.Address) == prefix.Network || Ipv4Prefix.Address(member.Address) == (prefix.Network | ~prefix.Mask)))
-                return new(legacy.Revision, subnet, address, legacy.Mtu, legacy.Enabled, members, [], "La configuración contiene IP que no caben en la misma zona. Crea la zona y asigna las IP manualmente.");
-            string[] changes = ["Se conservan las IP mostradas y el MTU. La zona se guarda pausada.",
-                "Los miembros podrán comunicarse entre sí cuando utilicen la nueva zona. Revisa la lista antes de confirmar.",
-                "Las rutas adicionales, las ACL por contacto, el reenvío y el descubrimiento permanecerán en la configuración VPN anterior."];
-            var preview = new VpnZoneMigrationPreview(legacy.Revision, subnet, address, legacy.Mtu, legacy.Enabled, members, changes, null);
-            byte[] details = JsonSerializer.SerializeToUtf8Bytes(preview, SharedJsonContext.Default.VpnZoneMigrationPreview);
-            return preview with { Fingerprint = Convert.ToHexString(SHA256.HashData(details)) };
-        }
-        catch (InvalidDataException ex) { return new(legacy.Revision, subnet, address, legacy.Mtu, legacy.Enabled, [], [], ex.Message); }
-    }
-
-    internal VpnZoneCommandResult PrepareMigration(long expectedRevision, string? fingerprint)
-    {
-        lock (_edit)
-        {
-            var store = _store ?? throw new InvalidDataException(_loadError);
-            var legacy = _legacy();
-            if (legacy.Revision != expectedRevision) throw new InvalidDataException("La VPN anterior ha cambiado. Vuelve a revisar la migración.");
-            var preview = PreviewMigration(legacy);
-            if (preview.Error is { } error) throw new InvalidDataException(error);
-            if (fingerprint != preview.Fingerprint) throw new InvalidDataException("La lista de dispositivos ha cambiado. Vuelve a revisar la migración.");
-            if (store.Snapshot().Any(item => item.Zone.Subnet == preview.Subnet && item.Zone.Name == "VPN migrada"))
-                throw new InvalidDataException("Ya hay una zona preparada para esta subred.");
-            var now = DateTimeOffset.UtcNow;
-            var zone = VpnZone.Create("VPN migrada", VpnZoneKind.Services, preview.Subnet, LocalIdentity,
-                DeviceName(_node.CurrentPeer.Name), preview.Address, allowAddressRequests: true, now);
-            foreach (var member in preview.Members) zone = zone.SetMember(member.Identity, member.Name, member.Address);
-            store.ApplyRevision(zone.Id, zone.Owner, Issue(zone, now), join: true, expectedRevision: 0, initiallyEnabled: false, initialMtu: preview.Mtu);
-            return new(true, zone.Id, GetView());
-        }
-    }
+    private bool RequiresAdmin() => HasAdapterPermission?.Invoke() == false;
 
     public VpnZoneCommandResult Execute(VpnZoneCommand command)
     {
-        if (command.Id == PrimaryId && EditPrimary is { } edit)
-        {
-            edit(command);
-            return new(true, PrimaryId, GetView());
-        }
         lock (_edit)
         {
             var store = _store ?? throw new InvalidDataException(_loadError);
@@ -266,10 +183,10 @@ internal sealed class VpnZoneWorkspace
                         {
                             var prefix = Ipv4Prefix.Parse(route);
                             if (prefix.Length == 0 && otherZones.Any(item => item.Routing is { Forward: false } other && other.Routes.Contains("0.0.0.0/0")) ||
-                                prefix.Length != 0 && (VpnZone.Overlaps(prefix, PrimaryNetwork) || otherZones.Any(item =>
+                                prefix.Length != 0 && otherZones.Any(item =>
                                     VpnZone.Overlaps(prefix, item.Zone.Validate()) ||
                                     item.Routing is { Forward: false } existing && existing.Routes.Select(Ipv4Prefix.Parse).Any(other =>
-                                        other.Length != 0 && VpnZone.Overlaps(prefix, other)))))
+                                        other.Length != 0 && VpnZone.Overlaps(prefix, other))))
                                 throw new InvalidDataException("La ruta coincide con otra zona activa o con su salida general.");
                         }
                     }
@@ -409,13 +326,6 @@ internal sealed class VpnZoneWorkspace
                 if (address.Address.AddressFamily == AddressFamily.InterNetwork)
                     yield return Ipv4Prefix.Parse($"{address.Address}/{address.PrefixLength}");
         }
-        var legacy = _legacy();
-        if (!legacy.Enabled) yield break;
-        string addressText = legacy.AutoAssign ? "10.0.0.0" : legacy.LocalAddress;
-        yield return Ipv4Prefix.Parse($"{addressText}/{Ipv4Prefix.MaskLength(legacy.SubnetMask)}");
-        foreach (var peer in legacy.Peers.Where(peer => peer.Enabled && !peer.UsesAutomaticLan(legacy.Mode)))
-            foreach (var route in peer.Routes)
-                yield return Ipv4Prefix.Parse(route);
     }
 
     private static string Suggest(string prefix, int first, Ipv4Prefix[] occupied)

@@ -484,7 +484,7 @@ internal static class WebUiStatusTests
         Check(root.GetProperty("node").GetProperty("id").ValueKind == JsonValueKind.String, "Missing node identity.");
         foreach (var (current, alias) in new[] {
             ("peers", "availablePeers"), ("quicTelemetry", "quicSessions"), ("discovery", "peerDiscovery"),
-            ("lan", "lanStatus"), ("tor", "torStatus"), ("wan", "wanStatus"), ("token", "wanToken") })
+            ("tor", "torStatus"), ("wan", "wanStatus"), ("token", "wanToken") })
             Check(JsonElement.DeepEquals(root.GetProperty(current), root.GetProperty(alias)), $"Snapshot alias changed: {alias}.");
 
         var peers = root.GetProperty("peers");
@@ -604,7 +604,7 @@ internal static class WebUiStatusTests
             reservation.Start();
             int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
             reservation.Stop();
-            Server = new WebUiServer(_node, new ChatHandler(), null, _voice, _speedTest, preferences, _lifetime, port: port);
+            Server = new WebUiServer(_node, new ChatHandler(), _voice, _speedTest, preferences, _lifetime, port: port);
             Server.Start();
             _status = (StatusApiModule)typeof(WebUiServer).GetField("_statusModule", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Server)!;
         }

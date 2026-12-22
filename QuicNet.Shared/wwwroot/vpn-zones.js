@@ -10,18 +10,14 @@
   const labels = {active: 'Activa', paused: 'Pausada', waiting: 'En espera', saved: 'Guardada', expired: 'Caducada', revoked: 'Acceso retirado', error: 'Incidencia'};
   const profiles = [{name: 'Juegos', hint: 'Con descubrimiento en la red', example: '10.0.0.0/24'},
     {name: 'Servicios', hint: 'Conexión directa por IP', example: '192.168.20.0/24'}];
-  let workspace, selectedId, legacyOpen = false, requestId = 0, dialogId = 0, writes = 0;
+  let workspace, selectedId, requestId = 0, dialogId = 0, writes = 0;
   const mtuStatus = new Map();
 
   document.addEventListener('DOMContentLoaded', () => {
     if (!byId('vpnZones')) return;
     byId('vpnCreateZone').addEventListener('click', createZone);
     byId('vpnJoinZone').addEventListener('click', joinZone);
-    byId('vpnMigration').addEventListener('click', previewMigration);
-    byId('vpnLegacyToggle').addEventListener('click', () => {
-      legacyOpen = !legacyOpen;
-      renderLegacy();
-    });
+    byId('restartAdminBtn').addEventListener('click', restartAsAdmin);
     QP.on('view_changed', ({page}) => { if (page === 'vpn') refresh(); });
     if (QP.state?.page === 'vpn' || location.pathname === '/vpn.html') refresh();
     setInterval(() => {
@@ -57,22 +53,24 @@
     } finally { writes--; }
   }
 
-  function renderLegacy() {
-    byId('vpnLegacy').classList.toggle('hidden', !legacyOpen);
-    byId('vpnLegacyToggle').setAttribute('aria-expanded', String(legacyOpen));
+  async function restartAsAdmin(event) {
+    const target = event.currentTarget, label = target.textContent;
+    target.disabled = true;
+    target.textContent = 'Solicitando elevación...';
+    try {
+      await QP.api('/api/restart-as-admin', {method: 'POST'});
+      target.textContent = 'Reiniciando...';
+      setTimeout(() => window.location.reload(), 2500);
+    } catch {
+      target.disabled = false;
+      target.textContent = label;
+      byId('vpnZonesStatus').textContent = 'No se pudo elevar los permisos.';
+    }
   }
 
   function render(focus = false) {
-    const legacyHeadingFocused = !legacyOpen && document.activeElement?.matches('#vpnLegacy h1');
-    byId('vpnZones').classList.remove('hidden');
     byId('vpnZonesStatus').textContent = workspace.error || '';
-    byId('vpnMigration').classList.toggle('hidden', !workspace.canPreviewMigration);
-    renderLegacy();
-    if (legacyHeadingFocused) {
-      const heading = byId('vpnZonesTitle');
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-    }
+    byId('vpnAdminNotice').classList.toggle('hidden', !workspace.requiresAdmin);
     const selected = workspace.zones.find(item => item.zone.id === selectedId);
     byId('vpnZones').classList.toggle('is-detail', !!selected);
     byId('vpnZoneOverview').classList.toggle('hidden', !!selected);
@@ -93,39 +91,6 @@
     }
   }
 
-  async function previewMigration(event) {
-    const opener = event.currentTarget;
-    opener.disabled = true;
-    try {
-      const preview = await QP.api('/api/vpn/zones/migration');
-      if (preview.error) throw new Error(preview.error);
-      const summary = QP.el('p', 'muted', `${preview.subnet} · IP de este equipo ${preview.address} · ${preview.mtu} bytes`);
-      const members = QP.el('ul', 'vpn-zone-migration-members');
-      for (const member of preview.members) {
-        const row = QP.el('li', '', `${member.name} · ${member.address}`);
-        if (member.routes.length) row.append(QP.el('small', 'muted', `Rutas que quedan en la VPN anterior: ${member.routes.join(', ')}`));
-        members.append(row);
-      }
-      const changes = QP.el('ul', 'vpn-zone-migration-changes');
-      for (const change of preview.changes) changes.append(QP.el('li', '', change));
-      const confirmation = input('He revisado los cambios de acceso', 'input', {type: 'checkbox', required: true});
-      confirmation.control.className = '';
-      confirmation.field.classList.add('vpn-zone-migration-confirmation');
-      modal('Migrar la VPN anterior', 'Guardar zona pausada', [summary, members, changes, confirmation.field], async () => {
-        ++requestId;
-        writes++;
-        try {
-          const result = await QP.api('/api/vpn/zones/migration', {method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({revision: preview.revision, fingerprint: preview.fingerprint, confirmed: confirmation.control.checked})});
-          workspace = result.workspace;
-          selectedId = result.id;
-          return () => render(true);
-        } finally { writes--; }
-      });
-    } catch (error) { byId('vpnZonesStatus').textContent = error.message; }
-    finally { opener.disabled = false; }
-  }
-
   function badge(state) {
     return QP.el('span', 'badge vpn-zone-state' + (state === 'active' ? ' ok' : state === 'error' || state === 'expired' ? ' warn' : ''), labels[state] || labels.saved);
   }
@@ -143,11 +108,9 @@
     const {zone, localIdentity, state} = item;
     const local = zone.members.find(member => member.identity === localIdentity);
     const card = QP.el('article', 'vpn-zone-card');
-    card.classList.toggle('vpn-zone-primary', !!item.isPrimary);
     const head = QP.el('div', 'vpn-zone-card-head');
     const title = QP.el('div');
-    title.append(QP.el('h3', '', zone.name), QP.el('small', item.isPrimary ? 'vpn-zone-subnet' : 'mono vpn-zone-subnet',
-      item.isPrimary ? `Red predeterminada · ${zone.subnet}` : zone.subnet));
+    title.append(QP.el('h3', '', zone.name), QP.el('small', 'mono vpn-zone-subnet', zone.subnet));
     head.append(glyph(zone.kind), title, badge(state));
     const facts = QP.el('dl', 'vpn-zone-facts');
     for (const [label, value, monospace] of [['IP de este equipo', local?.address || '—', true], ['Dispositivos', String(zone.members.length), false]]) {
@@ -164,14 +127,14 @@
   }
 
   function renderDetail(detail, item) {
-    const {zone, localIdentity, owned, state, enabled, mtu, error, isPrimary, connectedPeers = 0, connectedMembers = []} = item;
+    const {zone, localIdentity, owned, state, enabled, mtu, error, connectedPeers = 0, connectedMembers = []} = item;
     const local = zone.members.find(member => member.identity === localIdentity);
     const back = button('← Mis zonas', '', () => { selectedId = null; render(true); }, 'vpn-zone-back');
     const head = QP.el('div', 'vpn-zone-detail-head');
     const title = QP.el('div');
     const heading = QP.el('h2', '', zone.name);
     heading.tabIndex = -1;
-    title.append(heading, QP.el('p', '', `${isPrimary ? 'Red predeterminada' : profiles[zone.kind].name} · ${zone.subnet}`));
+    title.append(heading, QP.el('p', '', `${profiles[zone.kind].name} · ${zone.subnet}`));
     const controls = actions();
     const pause = button(enabled ? 'Pausar zona' : 'Reanudar zona', '', async event => {
       const target = event.currentTarget;
@@ -190,8 +153,7 @@
     const devices = QP.el('section', 'vpn-zone-devices');
     const deviceHead = QP.el('div', 'vpn-zone-device-head');
     deviceHead.append(QP.el('h3', '', 'Dispositivos'));
-    if (owned) deviceHead.append(isPrimary ? button('Añadir dispositivo', 'primary', () => addPrimaryMember(item)) :
-      button('Invitar', 'primary', () => invite(item)));
+    if (owned) deviceHead.append(button('Invitar', 'primary', () => invite(item)));
     devices.append(deviceHead);
     for (const member of zone.members) {
       const row = QP.el('div', 'vpn-zone-device');
@@ -202,7 +164,7 @@
       name.append(QP.el('strong', '', member.name), QP.el('small', connected ? 'vpn-zone-connected' : '', status));
       const deviceActions = actions();
       deviceActions.append(copyButton(member.address));
-      if (owned && !isPrimary) deviceActions.append(button('Editar IP', 'ghost', () => editMember(item, member)));
+      if (owned) deviceActions.append(button('Editar IP', 'ghost', () => editMember(item, member)));
       if (owned && !isLocal) {
         const remove = button('Quitar', 'ghost', () => removeMember(item, member));
         remove.setAttribute('aria-label', `Quitar a ${member.name}`);
@@ -236,7 +198,7 @@
         catch (failure) { byId('vpnZonesStatus').textContent = failure.message; target.disabled = false; }
       });
       advanced.append(preference);
-      if (!isPrimary) advanced.append(button('Cambiar nombre', 'ghost', () => {
+      advanced.append(button('Cambiar nombre', 'ghost', () => {
         const name = input('Nombre de la zona', 'input', {required: true, maxLength: 80, autofocus: true, value: zone.name});
         modal('Cambiar nombre de la zona', 'Guardar nombre', [name.field], async () => {
           await change('rename', {id: zone.id, revision: zone.revision, name: name.control.value.trim()});
@@ -244,7 +206,7 @@
         });
       }));
     }
-    if (!isPrimary && local) {
+    if (local) {
       const routing = item.routing;
       const gateway = zone.members.find(member => member.identity === routing?.gateway);
       const summary = routing ? (routing.forward ? 'Compartes rutas desde este equipo' : `Salida por ${gateway?.name || 'un dispositivo que ya no pertenece a la zona'}`) : 'Conexión directa dentro de la zona';
@@ -255,10 +217,7 @@
     detail.replaceChildren(back, head, ip, devices);
     if (zone.kind === 0 && connectedPeers)
       detail.append(QP.el('p', 'vpn-zone-game-help', 'Si la partida no aparece, usa la IP del anfitrión.'));
-    if (!isPrimary) detail.append(advanced);
-    else detail.append(QP.el('p', 'vpn-zone-game-help', zone.members.length === 1 ?
-      'Añade un contacto para compartir páginas web o jugar en LAN.' :
-      'Para conectar, cada contacto debe añadirte también a su LAN principal.'));
+    detail.append(advanced);
   }
 
   function configureRoutes({zone, localIdentity, routing}) {
@@ -298,20 +257,6 @@
     });
   }
 
-  function addPrimaryMember({zone}) {
-    const candidates = (workspace.contacts || []).filter(contact => !zone.members.some(member => member.identity === contact.identity));
-    if (!candidates.length) { QP.toast('Guarda un contacto nuevo para añadirlo a la LAN.', 'warn'); return; }
-    const contact = input('Dispositivo', 'select', {required: true, autofocus: true});
-    for (const member of candidates) {
-      const option = QP.el('option', '', member.name);
-      option.value = member.identity;
-      contact.control.append(option);
-    }
-    modal('Añadir a la LAN principal', 'Añadir dispositivo', [contact.field], async () => {
-      await change('primary-add', {id: zone.id, revision: zone.revision, identity: contact.control.value});
-      return () => render(true);
-    });
-  }
 
   async function optimizeMtu({zone}) {
     if (mtuStatus.get(zone.id)?.busy) return;

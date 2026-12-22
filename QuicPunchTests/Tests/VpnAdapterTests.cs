@@ -4,7 +4,6 @@ using System.ComponentModel;
 using System.Net;
 using System.Numerics;
 using QuicPunch.Vpn;
-using QuicNet.Protocols;
 
 namespace QuicPunchTests.Tests;
 
@@ -18,7 +17,6 @@ public static class VpnAdapterTests
 
         TestVpnFactoryPlatformSupport();
         TestCidrSubnetCalculation();
-        TestVirtualLanPrivilegeHandling();
         TestIpv4HeaderDestinationRouting();
 
         Console.WriteLine("==================================================");
@@ -97,45 +95,9 @@ public static class VpnAdapterTests
         Console.WriteLine("PASSED");
     }
 
-    private static void TestVirtualLanPrivilegeHandling()
-    {
-        Console.Write("[TEST 3] VirtualLanHandler graceful privilege degradation... ");
-
-        using var lanHandler = new VirtualLanHandler();
-        try
-        {
-            lanHandler.SetupTun("10.99.99.2", "255.255.255.0", 1420);
-        }
-        catch (Exception)
-        {
-            // Expected when running without elevated admin / root privileges
-        }
-
-        // Depending on whether this process is running with elevated privileges (root or admin):
-        if (lanHandler.IsActive)
-        {
-            if (lanHandler.AdapterStatus != "Active")
-                throw new Exception($"Expected Active, got {lanHandler.AdapterStatus}");
-        }
-        else
-        {
-            if (!lanHandler.AdapterStatus.Contains("privileges required", StringComparison.OrdinalIgnoreCase) &&
-                lanHandler.AdapterStatus != "Error")
-            {
-                throw new Exception($"Expected privilege or error status, got: '{lanHandler.AdapterStatus}'");
-            }
-        }
-
-        lanHandler.StopTun();
-        if (lanHandler.IsActive)
-            throw new Exception("Adapter should be inactive after StopTun");
-
-        Console.WriteLine($"PASSED (Adapter status: {lanHandler.AdapterStatus})");
-    }
-
     private static void TestIpv4HeaderDestinationRouting()
     {
-        Console.Write("[TEST 4] Layer-3 IPv4 header parsing and unicast routing... ");
+        Console.Write("[TEST 3] Layer-3 IPv4 header parsing and unicast routing... ");
 
         // Build a mock IPv4 packet (20 bytes header + 4 bytes payload)
         byte[] mockPacket = new byte[24];

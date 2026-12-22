@@ -23,7 +23,6 @@
 | [`SessionRecoveryTests`](../../QuicPunchTests/Tests/SessionRecoveryTests.cs) | `Tests/SessionRecoveryTests.cs` | `--test-session-recovery` | General session continuation across native QUIC replacement, scoped consent, expiry, revocation during transport loss, isolation of protocols, and correlated heartbeat failure detection. |
 | [`PeerAccessControllerTests`](../../QuicPunchTests/Tests/PeerAccessControllerTests.cs) | `Tests/PeerAccessControllerTests.cs` | `--test-peer-acl` | Application trust, revocation, ExpectedCertSet, and saved-identity trust. |
 | [`NatPinCoordinatorTests`](../../QuicPunchTests/Tests/NatPinCoordinatorTests.cs) | `Tests/NatPinCoordinatorTests.cs` | `--test-nat-pin-coordinator` | STUN burst sampling across 32+ servers, port delta variance learning, and pinhole keepalive logic. |
-| [`VirtualLanPoolingTests`](../../QuicPunchTests/Tests/VirtualLanPoolingTests.cs) | `Tests/VirtualLanPoolingTests.cs` | `--test-lan-pooling` | Deterministic IP assignment collision avoidance, subnet hashing, and frame switching. |
 | [`SpeedTestTests`](../../QuicPunchTests/Tests/SpeedTestTests.cs) | `Tests/SpeedTestTests.cs` | `--test-speedtest` | Isolated and simultaneous goodput, ordered All phases, cancellation, concurrency, native/stream quality probes, actual injected loss/duplicates/rejections and legacy-peer compatibility. |
 | [`QuicPerformanceTests`](../../QuicPunchTests/Tests/QuicPerformanceTests.cs) | `Tests/QuicPerformanceTests.cs` | `--benchmark-quic` / `--benchmark-quic-cubic` / `--benchmark-quic-default` | Diagnostic 10-second duplex benchmark with 80 ms added RTT and one UDP packet dropped per 500 in each direction. Prepared transport includes the real multiplexer; run each case in a fresh process. No hardware-independent speed assertion. |
 | Native MsQuic Congestion Control | `Program.cs` / `MsQuicTuner.cs` | `--test-quic-bbr` | Native controller inspection; rejects live changes that would only modify the reported setting. BBR must be selected before the handshake. |
@@ -146,9 +145,6 @@ dotnet run --project QuicPunchTests -- --test-peer-acl
 
 # 8. STUN Burst Sampling & Pinhole Keepalives
 dotnet run --project QuicPunchTests -- --test-nat-pin-coordinator
-
-# 9. Virtual LAN Deterministic IP Pooling
-dotnet run --project QuicPunchTests -- --test-lan-pooling
 
 # 10. Native MsQuic Dynamic BBR Tuning
 dotnet run --project QuicPunchTests -- --test-quic-bbr

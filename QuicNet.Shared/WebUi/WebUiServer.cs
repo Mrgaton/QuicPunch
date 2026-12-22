@@ -21,7 +21,6 @@ public sealed partial class WebUiServer
 
     private readonly QuicPunch.QuicPunch? _qcc;
     private readonly ChatHandler? _chatHandler;
-    private readonly IVirtualLanHandler? _lanHandler;
     private readonly bool _temporary;
     internal bool IsTemporary => _temporary;
     private readonly VoiceCallHandler? _voiceHandler;
@@ -155,7 +154,6 @@ public sealed partial class WebUiServer
     internal WebUiServer(
         QuicPunch.QuicPunch qcc,
         ChatHandler chatHandler,
-        IVirtualLanHandler? lanHandler,
         VoiceCallHandler voiceHandler,
         SpeedTestHandler speedTestHandler,
         AppPreferencesStore preferences,
@@ -170,7 +168,6 @@ public sealed partial class WebUiServer
     {
         _qcc = qcc;
         _chatHandler = chatHandler;
-        _lanHandler = lanHandler;
         _voiceHandler = voiceHandler;
         _speedTestHandler = speedTestHandler;
         _preferences = preferences;
@@ -179,7 +176,7 @@ public sealed partial class WebUiServer
         _watchWeb = watchWeb;
         _port = port;
         _temporary = temporary;
-        Capabilities = capabilities ?? NodeCapabilities.CreateDesktop(lanHandler != null);
+        Capabilities = capabilities ?? NodeCapabilities.CreateDesktop();
         if (temporary)
         {
             Capabilities.Vpn = new(false, "No disponible en una sesión temporal");
@@ -211,9 +208,9 @@ public sealed partial class WebUiServer
         _chatModule = new ChatApiModule(_qcc, _chatHandler, _hub,
             downloadsPath: temporary ? Path.Combine(qcc.NodeAppDataPath, "downloads") : null);
         _voiceModule = new VoiceApiModule(_voiceHandler, _hub, _preferences);
-        _lanModule = new LanApiModule(_qcc, _lanHandler, _preferences);
+        _lanModule = new LanApiModule();
         _speedTestModule = new SpeedTestApiModule(_qcc, _speedTestHandler, _hub, _cts);
-        _peerModule = new PeerApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
+        _peerModule = new PeerApiModule(_qcc, _chatHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
         Func<AppPreferences, Task>? startNode = null;
         if (startAfterOnboarding != null)
         {
@@ -228,7 +225,7 @@ public sealed partial class WebUiServer
         _onboarding = new(preferences, () => Notifications.Platform, startNode, _peerModule.SetDiscoveryAsync,
             qcc.TorCurrentPeer.Name ?? "", qcc.IdentityPending, previousProfile, previousVersion);
         _geolocation = new();
-        _statusModule = new StatusApiModule(_qcc, _chatHandler, _lanHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _geolocation, _presence, Notifications, _contactReviews);
+        _statusModule = new StatusApiModule(_qcc, _chatHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _geolocation, _presence, Notifications, _contactReviews);
 
         _hub.GetStatusSnapshot = () => _statusModule.GetStatusObject();
         ConfigureUpdateSocket();
@@ -244,12 +241,7 @@ public sealed partial class WebUiServer
         {
             _qcc.NatCoordinator.MappingChanged += (_, _) => { BroadcastStatusUpdate(); };
         }
-        ObservePeerStore();
-        if (_lanHandler != null)
-        {
-            _lanHandler.StateChanged += () => BroadcastStatusUpdate();
-        }
-    }
+        ObservePeerStore();    }
 
     internal void ObservePeerStore()
     {

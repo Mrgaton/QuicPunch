@@ -24,7 +24,7 @@
 graph TD
     subgraph AppLayer [" Layer 4: Application Protocol Handlers (IProtocolHandler)"]
         Chat[" ChatHandler"]
-        LAN[" VirtualLanHandler (Wintun)"]
+        LAN[" VpnZoneProtocol (Wintun / TUN)"]
         Voice[" VoiceCallHandler (Opus 48kHz + Datagrams)"]
         Drive[" MediaTransferHandler (QuicWatch)"]
     end

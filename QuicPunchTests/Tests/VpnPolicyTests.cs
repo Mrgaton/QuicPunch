@@ -23,24 +23,11 @@ internal static class VpnPolicyTests
         await TestZoneMtuSearchAsync();
         TestZonePolicy();
         TestMtuFeedback();
-        for (int i = 0; i < 1000; i++)
-        {
-            byte[] identity = System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(i));
-            var ip = QuicNet.Protocols.VirtualLanHandler.ComputeAutomaticIp(identity);
-            byte[] bytes = ip.GetAddressBytes();
-            if (bytes[0] != 10 || bytes[1] != 0 || bytes[2] != 0 || bytes[3] is < 2 or > 251 ||
-                !ip.Equals(QuicNet.Protocols.VirtualLanHandler.ComputeAutomaticIp(identity)))
-                throw new Exception("Automatic LAN address must be stable and within 10.0.0.2–251.");
-        }
-        var automatic = new VpnConfiguration { SubnetMask = "255.255.0.0" };
-        Reject(() => VpnConfigurationStore.Validate(new() { Peers = [new() { CertHash = A, Mode = "unknown" }] }), "unknown peer mode rejected");
-        VpnConfigurationStore.Validate(automatic);
-        Check(automatic.SubnetMask == "255.255.255.0", "automatic LAN uses one /24 even when loading the previous wider mask");
         uint local = Ipv4Prefix.Address("10.203.0.1");
         var gateway = new VpnPeerPolicy(new() { CertHash = A, VirtualAddress = "10.203.0.2",
-            AllowedSources = ["0.0.0.0/0"], Routes = ["0.0.0.0/0"], AccessibleDestinations = ["10.203.0.1/32"] }, "10.203.0.2", local, false);
+            AllowedSources = ["0.0.0.0/0"], Routes = ["0.0.0.0/0"], AccessibleDestinations = ["10.203.0.1/32"] });
         var subnet = new VpnPeerPolicy(new() { CertHash = B, VirtualAddress = "10.203.0.3", AllowedSources = ["192.168.50.0/24"],
-            Routes = ["192.168.50.0/24"], AccessibleDestinations = ["192.168.1.10/32"] }, "10.203.0.3", local, false);
+            Routes = ["192.168.50.0/24"], AccessibleDestinations = ["192.168.1.10/32"] });
         var policy = new VpnPolicy(local, [gateway, subnet]);
         Check(policy.Route(Ipv4Prefix.Address("192.168.50.99")) == B, "most-specific subnet wins over default route, even without an active session");
         Check(policy.Route(Ipv4Prefix.Address("8.8.8.8")) == A, "default gateway selection");
@@ -49,27 +36,13 @@ internal static class VpnPolicyTests
         Check(policy.AcceptSource(B, Ipv4Prefix.Address("192.168.50.9")) && !policy.AcceptSource(B, Ipv4Prefix.Address("192.168.51.9")), "remote network source authorization");
         Check(policy.AcceptDestination(B, Ipv4Prefix.Address("192.168.1.10"), false) && !policy.AcceptDestination(B, local, false), "destination ACL independent of routes");
         Check(!policy.AcceptDestination(B, uint.MaxValue, true), "advanced broadcast disabled unless explicitly authorized");
-        var paused = new VpnPeerPolicy(new() { CertHash = B, Paused = true, VirtualAddress = "10.203.0.3",
-            Routes = ["192.168.50.0/24"], AllowedSources = ["192.168.50.0/24"], AccessibleDestinations = ["10.203.0.1/32"] }, "10.203.0.3", local, false);
-        var pausedPolicy = new VpnPolicy(local, [gateway, paused]);
-        Check(!pausedPolicy.AcceptSource(B, paused.Address) && !pausedPolicy.AcceptDestination(B, local, false), "pausing revokes traffic in both directions");
-        Check(pausedPolicy.Route(Ipv4Prefix.Address("192.168.50.99")) == B, "paused subnet cannot fall through to a default gateway");
-        var simple = new VpnPeerPolicy(new() { CertHash = B, VirtualAddress = "10.203.0.3" }, "10.203.0.3", local, true);
-        Check(simple.Broadcast && !simple.Forwarding && simple.Destinations.Single().Contains(local), "simple LAN has local access and discovery without forwarding");
         Reject(() => Ipv4Prefix.Parse("10.0.0.1/33"), "invalid prefix rejected");
         Reject(() => Ipv4Prefix.MaskLength("255.0.255.0"), "non-contiguous mask rejected");
         Reject(() => Ipv4Prefix.Address("127.1"), "abbreviated address rejected");
         Check(Ipv4Prefix.Parse("192.168.50.99/24").ToString() == "192.168.50.0/24", "CIDR canonicalization");
         byte[] packet = Packet("10.203.0.1", "10.203.0.2", 45000, 8080);
         Check(Ipv4Packet.TryRead(packet, out var outgoing), "valid IPv4 packet accepted");
-        var replies = new VpnReplyTracker(1);
-        replies.Record(A, packet, outgoing);
         byte[] reply = Packet("10.203.0.2", "10.203.0.1", 8080, 45000);
-        Ipv4Packet.TryRead(reply, out var incoming);
-        Check(replies.IsReply(A, reply, incoming) && !replies.IsReply(B, reply, incoming), "return traffic bound to identity and flow");
-        byte[] unsolicited = Packet("10.203.0.2", "10.203.0.1", 8081, 45000);
-        Ipv4Packet.TryRead(unsolicited, out var other);
-        Check(!replies.IsReply(A, unsolicited, other), "unsolicited traffic cannot use a return-path permission");
         byte[] forged = (byte[])reply.Clone(); forged[12] ^= 1;
         Check(!Ipv4Packet.TryRead(forged, out _), "invalid header checksum rejected");
         Check(!Ipv4Packet.TryRead(reply.AsSpan(0, reply.Length - 1), out _), "truncated IPv4 rejected");
@@ -83,8 +56,6 @@ internal static class VpnPolicyTests
         BinaryPrimitives.WriteUInt16BigEndian(routed.AsSpan(10), (ushort)~routedSum);
         Check(!Ipv4Packet.TryRead(routed, out _) && !VpnBrokerHost.ValidatePacket(routed, new("10.203.0.2", "255.255.0.0", 1420, [])),
             "IPv4 source routing cannot bypass the destination ACL at either boundary");
-        replies.Clear(); Check(!replies.IsReply(A, reply, incoming), "policy revocation removes return paths");
-        TestStore();
         var admin = new VpnBrokerConfiguration();
         admin.ValidateRequest(new("10.0.0.1", "255.255.255.0", 1420, ["10.0.0.2/32"]));
         Reject(() => admin.ValidateRequest(new("192.168.1.1", "255.255.255.0", 1420, [])), "broker rejects unauthorized interface addresses");
@@ -205,16 +176,16 @@ internal static class VpnPolicyTests
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), (ushort)packet.Length);
         packet[10] = packet[11] = 0;
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(10), Checksum(packet.AsSpan(0, 20)));
-        byte[] reply = QuicNet.Protocols.VirtualLanHandler.CreateMtuFeedback(packet, Ipv4Prefix.Address("10.0.0.1"), 1200)
+        byte[] reply = VpnPackets.CreateMtuFeedback(packet, Ipv4Prefix.Address("10.0.0.1"), 1200)
             ?? throw new Exception("Oversized legacy DF packet received no MTU feedback.");
         Check(reply[20] == 3 && reply[21] == 4 && BinaryPrimitives.ReadUInt16BigEndian(reply.AsSpan(26)) == 1200 &&
             Checksum(reply.AsSpan(0, 20)) == 0 && Checksum(reply.AsSpan(20)) == 0 && reply.AsSpan(28).SequenceEqual(packet.AsSpan(0, 28)),
             "legacy VPN MTU feedback has correct ICMP code, next-hop MTU, checksums and original packet quote");
-        Check(QuicNet.Protocols.VirtualLanHandler.CreateMtuFeedback(packet, 0, 1500) == null,
+        Check(VpnPackets.CreateMtuFeedback(packet, 0, 1500) == null,
             "normal-sized packets do not generate MTU errors");
         packet[6] = 0; packet[10] = packet[11] = 0;
         BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(10), Checksum(packet.AsSpan(0, 20)));
-        Check(QuicNet.Protocols.VirtualLanHandler.CreateMtuFeedback(packet, 0, 1200) == null,
+        Check(VpnPackets.CreateMtuFeedback(packet, 0, 1200) == null,
             "MTU error generation requires DF and a validated packet");
 
         static ushort Checksum(ReadOnlySpan<byte> data)
@@ -225,30 +196,6 @@ internal static class VpnPolicyTests
         }
     }
 
-    private static void TestStore()
-    {
-        string root = Path.Combine(Path.GetTempPath(), "quicnet-vpn-policy-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            using var store = new VpnConfigurationStore(Path.Combine(root, "vpn.json"), new());
-            var config = store.Snapshot(); config.Mode = "advanced";
-            store.Save(config, config.Revision);
-            Reject(() => store.Save(config, config.Revision), "stale UI cannot overwrite a newer revision");
-            File.WriteAllText(store.Path, "{broken json}");
-            store.Reload(); Check(store.Snapshot().Mode == "advanced" && store.LastError != null, "invalid external edit retains the last valid configuration");
-            var edited = store.Snapshot(); edited.AutoConnect = false;
-            File.WriteAllText(store.Path, JsonSerializer.Serialize(edited, VpnConfigurationStore.JsonOptions));
-            store.Reload(); Check(!store.Snapshot().AutoConnect && store.LastError == null, "valid external edit reloads");
-            var snapshot = store.Snapshot(); snapshot.Mode = "simple";
-            Check(store.Snapshot().Mode == "advanced", "callers cannot mutate the live configuration through a snapshot");
-            var duplicate = new VpnConfiguration { Peers = [new() { CertHash = A, Routes = ["192.168.0.0/24"] }, new() { CertHash = B, Routes = ["192.168.0.7/24"] }] };
-            Reject(() => VpnConfigurationStore.Validate(duplicate), "ambiguous canonical routes rejected before saving");
-            var oversized = store.Snapshot();
-            oversized.Peers = Enumerable.Range(0, 1024).Select(i => new VpnPeerConfiguration { CertHash = i.ToString("X64") }).ToList();
-            Reject(() => store.Save(oversized, oversized.Revision), "oversized configuration is rejected before writing a file the watcher cannot reload");
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
-    }
     internal static byte[] Packet(string source, string destination, ushort sourcePort = 1234, ushort destinationPort = 8080)
     {
         byte[] bytes = new byte[28]; bytes[0] = 0x45; bytes[8] = 64; bytes[9] = 17;

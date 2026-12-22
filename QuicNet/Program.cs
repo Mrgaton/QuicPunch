@@ -188,10 +188,6 @@ internal static class Program
         }
         if (preferences.OnboardingCompleted && !qcc.IdentityPending) await StartNodeAsync(preferences);
 
-        var lanHandler = temporary ? null : new VirtualLanHandler();
-        using var vpnStore = lanHandler == null ? null : ConfigureVpn(lanHandler, qcc, preferences);
-        await using var vpnController = lanHandler == null || vpnStore == null ? null
-            : new VpnController(qcc, lanHandler, vpnStore, cts.Token, () => qcc.IsStarted);
 
         var chatHandler = new ChatHandler();
         if (!temporary && OperatingSystem.IsWindows()) QuicNet.Video.WindowsAudioDefaults.Recover();
@@ -202,23 +198,17 @@ internal static class Program
         qcc.RegisterProtocol(voiceCallHandler);
         qcc.RegisterProtocol(voiceCallHandler.VirtualDevices);
         qcc.RegisterProtocol(speedTestHandler);
-        if (lanHandler != null) qcc.RegisterProtocol(lanHandler);
 
         await using var watch = temporary ? null : new WatchApplication(qcc, cts);
         var watchWeb = watch?.Web;
 
-        var webUi = new WebUiServer(qcc, chatHandler, lanHandler, voiceCallHandler, speedTestHandler, preferencesStore, cts, watchWeb,
+        var webUi = new WebUiServer(qcc, chatHandler, voiceCallHandler, speedTestHandler, preferencesStore, cts, watchWeb,
             startAfterOnboarding: StartNodeAsync, temporary: temporary, previousProfile: temporary ? null : profile.PreviousDirectory,
             previousVersion: temporary ? null : WindowsAutoUpdate.PreviousVersionPath);
-        var zoneWorkspace = vpnController == null ? null : new VpnZoneWorkspace(qcc, () => vpnController.Configuration, vpnController.Compile,
+        var zoneWorkspace = temporary ? null : new VpnZoneWorkspace(qcc,
             QuicPunch.Vpn.Routing.VpnRouteManager.ReadSystemPrefixes);
         await using var zoneProtocol = zoneWorkspace == null ? null : new VpnZoneProtocol(qcc, zoneWorkspace, cts.Token);
-        if (zoneWorkspace != null && vpnController != null)
-        {
-            zoneWorkspace.PrimaryView = vpnController.GetPrimaryZone;
-            zoneWorkspace.EditPrimary = vpnController.EditPrimaryZone;
-            webUi.SetVpnZones(zoneWorkspace);
-        }
+        if (zoneWorkspace != null) webUi.SetVpnZones(zoneWorkspace);
         if (!temporary) profile.SeparateUpdates();
         using var updater = temporary ? null : new QuicNet.Updates.AutoUpdateService(profile.Directory, OperatingSystem.IsLinux() ? "linux-x64" : "win-x64",
             WindowsAutoUpdate.InstallAsync, getIdleTime: DesktopUpdateIdle.GetIdleTime,
@@ -353,22 +343,10 @@ internal static class Program
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
 #endif
         try { webUi.Stop(); } catch { }
-        try { if (vpnController != null) await vpnController.DisposeAsync(); } catch { }
         try { await qcc.DisposeAsync(); } catch { }
         try { if (watch != null) await watch.DisposeAsync(); } catch { }
-        try { lanHandler?.Dispose(); } catch { }
         if (temporary) Console.CancelKeyPress -= cancelSession;
         Environment.Exit(temporary ? Environment.ExitCode : 0);
-    }
-
-    private static VpnConfigurationStore ConfigureVpn(VirtualLanHandler lanHandler, QuicPunch.QuicPunch qcc, AppPreferences preferences)
-    {
-        if (preferences.LanAutoAssign || !lanHandler.ConfigureManualAddress(preferences.LanIp, preferences.LanSubnetMask))
-            lanHandler.ConfigureAutoAssignment(qcc.CertManager.LocalAddressSeed, qcc.PoolId);
-        lanHandler.SetMtu(preferences.LanMtu);
-        return new VpnConfigurationStore(Path.Combine(qcc.NodeAppDataPath, "vpn.json"), new VpnConfiguration {
-            Enabled = preferences.LanEnabled, AutoAssign = preferences.LanAutoAssign,
-            LocalAddress = lanHandler.LocalIp.ToString(), SubnetMask = lanHandler.SubnetMask, Mtu = lanHandler.Mtu });
     }
 
     internal static void TryRegisterProtocolHandler()

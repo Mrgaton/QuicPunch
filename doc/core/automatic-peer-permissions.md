@@ -6,7 +6,6 @@ Los permisos se configuran en **Peers guardados → Permisos automáticos**. Se 
 | --- | --- |
 | Chat directo | Apertura sin petición para cualquier identidad de confianza; no es una concesión opcional |
 | Llamadas | Apertura de una sesión de voz |
-| VPN / LAN | Apertura de una sesión LAN Bridge, cuando está disponible |
 | Prueba de velocidad | Apertura de una sesión de prueba |
 | QuicWatch | Apertura de sesiones de control y transferencia de medios |
 | Disco virtual | Apertura del canal; solo permite acceder a las carpetas compartidas y nunca concede exploración del sistema |

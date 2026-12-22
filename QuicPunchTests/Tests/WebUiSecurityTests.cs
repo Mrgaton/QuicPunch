@@ -491,7 +491,7 @@ namespace QuicPunchTests.Tests;
                 preferences.Update(value => value.Notifications.Enabled = false);
                 using var cts = new CancellationTokenSource();
                 var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
-                var server = new WebUiServer(node, chat, null, voice, speed, preferences, cts, port: port); server.Start();
+                var server = new WebUiServer(node, chat, voice, speed, preferences, cts, port: port); server.Start();
                 try
                 {
                     using var client = new HttpClient { BaseAddress = new Uri(server.Url) };
@@ -823,8 +823,7 @@ namespace QuicPunchTests.Tests;
         private static void TestAutomaticPeerPermissions()
         {
             Console.Write("[TEST] Saved peer permissions persist, stay scoped, and can be revoked... ");
-            if (QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000002")) != "vpn" ||
-                QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000007")) != "watch" ||
+            if (QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000007")) != "watch" ||
                 QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000008")) != "watch" ||
                 QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Empty) != "")
                 throw new Exception("Application protocol permission mapping is incorrect.");
@@ -1048,9 +1047,6 @@ namespace QuicPunchTests.Tests;
             using var cts = new CancellationTokenSource();
             using var qp = new QuicPunch.QuicPunch(appDataPath: tempDir, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
             var chatHandler = new ChatHandler();
-            using var lanHandler = new VirtualLanHandler();
-            using var vpnStore = new VpnConfigurationStore(Path.Combine(tempDir, "vpn.json"), new());
-            await using var vpnController = new VpnController(qp, lanHandler, vpnStore, cts.Token);
             var voiceHandler = new VoiceCallHandler(qp);
             var speedTestHandler = new SpeedTestHandler();
             var preferences = new AppPreferencesStore(Path.Combine(tempDir, "preferences.json"));
@@ -1064,14 +1060,13 @@ namespace QuicPunchTests.Tests;
             var server = new WebUiServer(
                 qp,
                 chatHandler,
-                lanHandler,
                 voiceHandler,
                 speedTestHandler,
                 preferences,
                 cts,
                 watchWeb,
                 port: 5800);
-            var zoneWorkspace = new VpnZoneWorkspace(qp, () => vpnController.Configuration, vpnController.Compile);
+            var zoneWorkspace = new VpnZoneWorkspace(qp);
             await using var zoneProtocol = new VpnZoneProtocol(qp, zoneWorkspace, cts.Token, adapterPermission: () => false);
             server.SetVpnZones(zoneWorkspace);
 
@@ -1159,46 +1154,6 @@ namespace QuicPunchTests.Tests;
                     if (statusJson.RootElement.GetProperty("chatTransport").GetProperty("nostrEnabled").GetBoolean())
                         throw new Exception("UI advertised the paused Nostr chat as available.");
                 }
-                using (var response = await client.GetAsync($"http://127.0.0.1:{port}/api/vpn/config"))
-                {
-                    using var payload = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    if (response.StatusCode != HttpStatusCode.OK || !payload.RootElement.TryGetProperty("peerDefaults", out _))
-                        throw new Exception("VPN configuration API is missing.");
-                    var configuration = payload.RootElement.GetProperty("configuration");
-                    if (!configuration.TryGetProperty("peers", out var peers) || peers.ValueKind != System.Text.Json.JsonValueKind.Array ||
-                        !configuration.TryGetProperty("revision", out _) || !configuration.TryGetProperty("autoConnect", out _))
-                        throw new Exception("VPN API must use the same camelCase contract consumed by the actual peer editor.");
-                }
-                var vpnConfig = vpnController.Configuration;
-                vpnConfig.Mode = "advanced";
-                string vpnBody = System.Text.Json.JsonSerializer.Serialize(new { configuration = vpnConfig, expectedRevision = vpnConfig.Revision }, VpnConfigurationStore.JsonOptions);
-                using (var denied = await client.PostAsync($"http://127.0.0.1:{port}/api/vpn/config", new StringContent(vpnBody, Encoding.UTF8, "application/json")))
-                    if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("VPN policy write bypassed CSRF.");
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/vpn/config");
-                    request.Headers.Add("X-QuicPunch-CSRF", csrf);
-                    request.Content = new StringContent(vpnBody, Encoding.UTF8, "application/json");
-                    using var response = await client.SendAsync(request);
-                    if (response.StatusCode != (attempt == 0 ? HttpStatusCode.OK : HttpStatusCode.BadRequest))
-                        throw new Exception("VPN revision update or stale-write rejection failed: " + response.StatusCode + " " + await response.Content.ReadAsStringAsync());
-                }
-                if (vpnController.Configuration.Mode != "advanced" || lanHandler.IsActive)
-                    throw new Exception("VPN API did not preserve desired state while updating policy.");
-
-                using (var pendingPeer = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32)))
-                {
-                    qp.TrustPeer(pendingPeer.CertHash);
-                    qp.AvailablePeers[pendingPeer.Id] = pendingPeer;
-                    using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/connect-peer");
-                    request.Headers.Add("X-QuicPunch-CSRF", csrf);
-                    request.Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { peerId = pendingPeer.Id, protocol = "lan" }), Encoding.UTF8, "application/json");
-                    using var response = await client.SendAsync(request);
-                    if (response.StatusCode != HttpStatusCode.Conflict || vpnController.Configuration.Enabled || lanHandler.IsActive)
-                        throw new Exception("LAN connect bypassed remote capability confirmation or activated resources before checking it.");
-                    qp.AvailablePeers.TryRemove(pendingPeer.Id, out _);
-                }
-
                 // 1. Cross-Origin HTTP request should be rejected (403)
                 using (var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/status"))
                 {

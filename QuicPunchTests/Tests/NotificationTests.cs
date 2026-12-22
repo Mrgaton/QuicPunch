@@ -254,7 +254,7 @@ internal static class NotificationTests
             using var node = new QuicPunch.QuicPunch(appDataPath: directory);
             using var voice = new VoiceCallHandler(node); using var speed = new SpeedTestHandler();
             var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
-            var server = new WebUiServer(node, new ChatHandler(), null, voice, speed, store, cts, port: port);
+            var server = new WebUiServer(node, new ChatHandler(), voice, speed, store, cts, port: port);
             var platform = new Platform(); server.AppPlatform = platform; server.Start();
             try
             {

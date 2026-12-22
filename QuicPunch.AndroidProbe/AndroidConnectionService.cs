@@ -250,7 +250,6 @@ public sealed class AndroidConnectionService : Service
         var preferencesStore = AppPreferencesStore.OpenForApp(appDataDir);
         QuicNet.Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
-        preferences.LanEnabled = false;
 
         _cts = new CancellationTokenSource();
         _chatHandler = new ChatHandler();
@@ -333,7 +332,6 @@ public sealed class AndroidConnectionService : Service
         _server = new WebUiServer(
             _qcc,
             _chatHandler,
-            lanHandler: null,
             _voiceCallHandler,
             _speedTestHandler,
             preferencesStore,

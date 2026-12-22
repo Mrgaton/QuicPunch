@@ -102,10 +102,9 @@ public sealed record VpnZone(
             {
                 CertHash = member.Identity,
                 VirtualAddress = member.Address,
-                AutoAccept = true,
                 AllowBroadcast = Kind == VpnZoneKind.Games,
                 AccessibleDestinations = [local.Address + "/32"]
-            }, member.Address, localAddress, simple: false)));
+            })));
     }
 
     public static Ipv4Prefix ParseSubnet(string subnet)

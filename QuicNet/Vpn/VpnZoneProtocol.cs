@@ -65,6 +65,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             ? ConnectedLinks(tunnel).Select(link => link.Identity).ToArray() : [];
         _workspace.OptimizeMtu = OptimizeMtuAsync;
         _workspace.RequestAddress = RequestAddressAsync;
+        _workspace.HasAdapterPermission = _hasAdapterPermission;
         _node.RegisterProtocol(this);
         _worker = Task.Run(RunAsync);
     }
@@ -112,7 +113,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         }
         var known = _workspace.Snapshot();
         Volatile.Write(ref _known, known);
-        Volatile.Write(ref _protectedZoneNetworks, [.. known.Select(item => item.Zone.Validate()), _workspace.PrimaryNetwork]);
+        Volatile.Write(ref _protectedZoneNetworks, [.. known.Select(item => item.Zone.Validate())] );
         var scoped = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in known.Where(item => item.Zone.Members.Any(member => VpnZone.SameIdentity(member.Identity, identity))))
         {
@@ -279,7 +280,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
     }
 
     private static bool Authorizes(VpnZoneTunnel tunnel, string identity) => tunnel.IsActive &&
-        tunnel.Settings.Zone.ValidUntil > DateTimeOffset.UtcNow && tunnel.Policy.Peer(identity) is { Paused: false };
+        tunnel.Settings.Zone.ValidUntil > DateTimeOffset.UtcNow && tunnel.Policy.Peer(identity) != null;
 
     public bool? IncomingSessionPolicy(PeerInfo peer) => Eligible(peer);
 
@@ -479,7 +480,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             else if (!discovery)
             {
                 tunnel.ReportRemoteMtu(buffer.AsSpan(0, length), tunnel.Policy.Peer(link.Identity)!.Address, mtu);
-                foreach (var fragment in QuicNet.Protocols.VirtualLanHandler.FragmentForMtu(buffer.AsSpan(0, length), mtu))
+                foreach (var fragment in VpnPackets.FragmentForMtu(buffer.AsSpan(0, length), mtu))
                 {
                     byte[] part = new byte[ZoneIdLength + fragment.Length];
                     tunnel.Id.TryWriteBytes(part);

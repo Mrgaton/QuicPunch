@@ -52,7 +52,7 @@ internal static class PeerConnectionStateTests
         a.Discovery.RecordDiscoveredPeer(peer, b.GetWanToken(), announcedAtUtc: announced);
         using var uiCancellation = new CancellationTokenSource();
         using var voice = new VoiceCallHandler(a);
-        var web = new WebUiServer(a, new ChatHandler(), null, voice, new SpeedTestHandler(),
+        var web = new WebUiServer(a, new ChatHandler(), voice, new SpeedTestHandler(),
             new AppPreferencesStore(Path.Combine(Path.GetTempPath(), "qp-state-ui-" + Guid.NewGuid().ToString("N"))), uiCancellation, port: 5970);
         try
         {

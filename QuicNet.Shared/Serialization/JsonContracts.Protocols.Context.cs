@@ -26,7 +26,6 @@ internal static class SharedJson
 [JsonSerializable(typeof(QuicNet.Protocols.RemoteInputClipboard))]
 [JsonSerializable(typeof(QuicNet.Video.RemoteDesktopInput[]))]
 [JsonSerializable(typeof(QuicNet.Settings.AppPreferences))]
-[JsonSerializable(typeof(QuicNet.Vpn.VpnConfiguration))]
 [JsonSerializable(typeof(QuicNet.Watch.Domain.WatchWireMessage))]
 internal partial class SharedJsonContext : JsonSerializerContext { }
 

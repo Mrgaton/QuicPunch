@@ -81,7 +81,7 @@ The node administration dashboard organizes runtime identity and network service
 ### Protocol Modules API
 - **Chat (`ChatApiModule.cs`)**: `GET /api/chat/history`, `POST /api/chat/send`, `POST /api/chat/mark-read`.
 - **Voice (`VoiceApiModule.cs`)**: `POST /api/voice/start`, `POST /api/voice/stop`, `POST /api/voice/mute`, `POST /api/voice/frame`.
-- **LAN (`LanApiModule.cs`)**: `GET /api/lan/status`, `POST /api/lan/toggle`, `POST /api/lan/config`, `POST /api/lan/ip`.
+- **Red privada (`LanApiModule.cs`)**: `GET`/`POST /api/vpn/zones`, `POST /api/vpn/zones/invitation`, `POST /api/vpn/zones/mtu` y `POST /api/restart-as-admin`.
 - **Chat files (`ChatApiModule.Files.cs`)**: `POST /api/chat/share-file`, `POST /api/chat/download-file`, `GET /api/chat/view-file`.
 
 ---

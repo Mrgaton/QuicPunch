@@ -75,11 +75,9 @@ internal static class SessionRecoveryTests
         }
         private static async Task PulseAsync(QuicConnection connection, PeerInfo peer, byte value, CancellationToken ct)
         {
-            using var vpn = new QuicNet.Protocols.PeerLanSession(0, IPAddress.Loopback, peer, new MemoryStream(), connection)
-                { SupportsFragmentedDatagrams = true };
-            using var packet = QuicNet.Protocols.PooledPacket.Create(Enumerable.Repeat(value, 2000).ToArray());
+            byte[] large = Enumerable.Repeat(value, 2000).ToArray();
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
-            do { connection.SendCategorizedDatagram(9, new byte[] { value }); vpn.TrySendDatagram(packet); }
+            do { connection.SendCategorizedDatagram(9, new byte[] { value }); connection.SendFrame(9, large); }
             while (await timer.WaitForNextTickAsync(ct));
         }
         public Task DeniedAsync(PeerInfo peer, CancellationToken ct) => Task.CompletedTask;

@@ -21,7 +21,7 @@ sequenceDiagram
     autonumber
     participant OS as Windows Kernel (IP Stack)
     participant Wintun as Wintun Ring Buffer (4MB)
-    participant App as VirtualLanHandler
+    participant App as VpnZoneProtocol
 
     OS->>Wintun: Enqueue Outbound IP Packet
     Wintun->>App: Signal ReadWaitEvent (AutoReset Event)

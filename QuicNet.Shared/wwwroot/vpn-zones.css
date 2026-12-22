@@ -1,4 +1,3 @@
-.vpn-legacy:not(.hidden) { display: contents; }
 .vpn-zones { --zone-radius: 17px; }
 .vpn-zones-header, .vpn-zone-detail-head, .vpn-zone-device-head {
   display: flex;
@@ -7,7 +6,7 @@
   gap: 18px;
 }
 .vpn-zones-header { margin-bottom: 32px; }
-.vpn-zones.is-detail .vpn-zones-header, .vpn-zones.is-detail .vpn-zone-legacy-toggle { display: none; }
+.vpn-zones.is-detail .vpn-zones-header { display: none; }
 .vpn-zones h1, .vpn-zones h2, .vpn-zones h3 { margin: 0; color: var(--text-strong); }
 .vpn-zones-header h1 { font-size: clamp(1.8rem, 4.5vw, 2.8rem); line-height: 1.1; letter-spacing: -.045em; }
 .vpn-zones-header p, .vpn-zone-detail-head p { margin: 8px 0 0; color: var(--muted); }
@@ -21,7 +20,6 @@
   background: var(--surface);
 }
 .vpn-zone-card { display: grid; gap: 15px; padding: 18px; }
-.vpn-zone-primary { border-color: var(--accent-border); }
 .vpn-zone-card-head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .vpn-zone-card-head > div { flex: 1; min-width: 0; }
 .vpn-zone-card h3, .vpn-zone-device strong { overflow-wrap: anywhere; }
@@ -59,7 +57,6 @@
 .vpn-zone-mtu .vpn-zone-mtu-current { margin: 4px 0 0; color: var(--text-strong); }
 .vpn-zone-mtu .vpn-zone-mtu-result { width: 100%; margin: 0; color: var(--muted); font-size: .85rem; }
 .vpn-zone-mtu .vpn-zone-mtu-result.error { color: var(--danger); }
-.vpn-zone-legacy-toggle { margin-top: 18px; }
 .vpn-zone-dialog { width: min(460px, calc(100% - 28px)); max-height: calc(100dvh - 24px); overflow: auto; }
 .vpn-zone-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .vpn-zone-dialog form p, .vpn-zone-dialog h2 { margin: 0; overflow-wrap: anywhere; }
@@ -70,9 +67,6 @@
 .vpn-zone-dialog .vpn-zone-form-error { color: var(--danger); overflow-wrap: anywhere; }
 .vpn-zone-create-advanced summary { color: var(--muted); cursor: pointer; padding: 5px 0; }
 .vpn-zone-create-advanced[open] .field { margin-top: 7px; }
-.vpn-zone-migration-members, .vpn-zone-migration-changes { display: grid; gap: 8px; margin: 0; padding: 0 0 0 20px; overflow-wrap: anywhere; }
-.vpn-zone-migration-members small { display: block; }
-.vpn-zone-dialog .vpn-zone-migration-confirmation { display: flex; flex-direction: row-reverse; align-items: center; justify-content: flex-end; gap: 8px; }
 .vpn-zone-profiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0; margin: 0; border: 0; }
 .vpn-zone-profiles legend { margin-bottom: 6px; }
 .vpn-zone-profile { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }

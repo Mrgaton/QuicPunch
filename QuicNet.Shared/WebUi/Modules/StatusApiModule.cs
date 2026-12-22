@@ -13,7 +13,6 @@ internal sealed class StatusApiModule
 {
     private readonly QuicPunch.QuicPunch _qcc;
     private readonly ChatHandler _chatHandler;
-    private readonly IVirtualLanHandler? _lanHandler;
     private readonly VoiceCallHandler _voiceHandler;
     private readonly AppPreferencesStore _preferences;
     private readonly PeerApiModule _peerModule;
@@ -27,7 +26,6 @@ internal sealed class StatusApiModule
     public StatusApiModule(
         QuicPunch.QuicPunch qcc,
         ChatHandler chatHandler,
-        IVirtualLanHandler? lanHandler,
         VoiceCallHandler voiceHandler,
         AppPreferencesStore preferences,
         PeerApiModule peerModule,
@@ -38,14 +36,13 @@ internal sealed class StatusApiModule
     {
         _qcc = qcc;
         _chatHandler = chatHandler;
-        _lanHandler = lanHandler;
         _voiceHandler = voiceHandler;
         _preferences = preferences;
         _peerModule = peerModule;
         _chatModule = chatModule;
         _profiles = profiles;
         _geolocation = geolocation;
-        _peerProjection = new(qcc, lanHandler, geolocation, contactReviews, profiles.TorName);
+        _peerProjection = new(qcc, geolocation, contactReviews, profiles.TorName);
         _presence = presence;
         _notifications = notifications;
     }
@@ -69,8 +66,6 @@ internal sealed class StatusApiModule
 
         var peers = _peerProjection.GetAvailable(savedByHash);
         var savedPeers = _peerProjection.GetSaved(saved);
-
-        var lanPeers = _lanHandler?.GetActivePeerSummaries().ToList() ?? new List<object>();
 
         object[] chatMessages = includeChat
             ? _chatModule.ChatMessages.TakeLast(200).Select(message => (object)new global::QuicNet.Serialization.StatusApiModuleMessage4(message.PeerId, message.MsgId, message.Sender, message.Message, message.Timestamp.ToString("HH:mm:ss"), message.IsMe, message.IsConfirmed, message.ExpiresAtUtc.HasValue
@@ -106,12 +101,7 @@ internal sealed class StatusApiModule
         var tor = new global::QuicNet.Serialization.StatusApiModuleMessage11(prefs.TorEnabled, _qcc.IsTorStarted, _qcc.TorOnionAddress ?? "", _qcc.TorBootstrapProgress, _qcc.TorBootstrapStatus, _qcc.TorActiveTransport.ToString(), prefs.TorTransportMode, _qcc.TorHub?.VirtualPort ?? prefs.TorVirtualPort, _qcc.TorManager?.SocksPort ?? 0, _qcc.TorLastError ?? "")
         { bridgesAvailable = _peerModule.TorBridgesAvailable };
 
-        bool isRunningAsAdmin = LanApiModule.IsRunningAsAdmin();
-        bool requiresAdmin = !isRunningAsAdmin && _lanHandler?.CanStartWithoutElevation != true;
-
-        var lan = _lanHandler == null ? (object)new global::QuicNet.Serialization.StatusApiModuleMessage12(false, false, "None", "Fuera de alcance", "", false, false, false, "Disabled", "127.0.0.1", "255.255.255.0", 0, lanPeers, 0L, 0L, 0L, 0L) : new global::QuicNet.Serialization.StatusApiModuleMessage13(_lanHandler.Control?.Configuration.Enabled ?? prefs.LanEnabled, _lanHandler.Control?.Configuration.Mode ?? "simple", _lanHandler.Control?.Configuration.Revision ?? 0, _lanHandler.Control?.ConfigurationError, _lanHandler.Control?.OrchestrationStatus, _lanHandler.CanStartWithoutElevation, _lanHandler.IsActive, _lanHandler.AdapterName, _lanHandler.AdapterStatus, _lanHandler.LastError ?? "", isRunningAsAdmin, requiresAdmin, _lanHandler.AutoAssignEnabled, _lanHandler.AddressMode, _lanHandler.LocalIp.ToString(), _lanHandler.SubnetMask, _lanHandler.Mtu, lanPeers, _lanHandler.TotalRxPackets, _lanHandler.TotalTxPackets, _lanHandler.TotalRxBytes, _lanHandler.TotalTxBytes);
-
-        var apps = new global::QuicNet.Serialization.StatusApiModuleMessage14(new global::QuicNet.Serialization.StatusApiModuleMessage15(ChatHandler.ActiveChats.Count, _chatHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(VoiceCallHandler.ActiveCalls.Count, _voiceHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(_lanHandler?.ActivePeerCount ?? 0, _lanHandler?.ProtocolId.ToString() ?? ""), new global::QuicNet.Serialization.StatusApiModuleMessage15(_peerModule.ClipboardItems.Count, ""));
+        var apps = new global::QuicNet.Serialization.StatusApiModuleMessage14(new global::QuicNet.Serialization.StatusApiModuleMessage15(ChatHandler.ActiveChats.Count, _chatHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(VoiceCallHandler.ActiveCalls.Count, _voiceHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(_peerModule.ClipboardItems.Count, ""));
 
         var stunHits = _qcc.GetStunHitsSnapshot();
         var exactMappingsList = new List<object>();
@@ -159,7 +149,6 @@ internal sealed class StatusApiModule
             new global::QuicNet.Serialization.StatusApiModuleMessage21(_qcc.Mailbox?.IsRunning ?? false, _qcc.Mailbox?.ConnectedRelayCount ?? 0, _qcc.Mailbox?.PublicKeyHex ?? ""),
             wan,
             tor,
-            lan,
             apps,
             peers,
             peers.Where(p => p.isQuicConnected).ToList(),
@@ -187,7 +176,6 @@ internal sealed class StatusApiModule
             peers,
             discovery,
             wan,
-            lan,
             tor,
             ChatHandler.ActiveChats.Values.Select(s => new global::QuicNet.Serialization.StatusApiModuleMessage24(s.Peer.Id.ToString(), s.Peer.Name ?? "")).ToList(),
             VoiceCallHandler.ActiveCalls.Values.Select(s => new global::QuicNet.Serialization.StatusApiModuleMessage24(s.Peer.Id.ToString(), s.Peer.Name ?? "")).ToList(),

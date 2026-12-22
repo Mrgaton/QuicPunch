@@ -19,7 +19,6 @@ internal sealed record PeerApiModuleMessage14(bool success, int removedCount);
 internal sealed record PeerApiModuleMessage15(bool success, int savedCount);
 internal sealed record PeerApiModuleMessage16(bool success, bool connectionStarted, string certHash, bool isTrusted);
 internal sealed record PeerApiModuleMessage17(bool success, int count);
-internal sealed record PeerApiModuleMessage18(bool success, bool requiresAdmin, string error);
 internal sealed record PeerApiModuleMessage19(bool success, bool Reused, bool InProgress, Guid? attemptId = null);
 internal sealed record PeerApiModuleMessage20(int port);
 internal sealed record PeerApiModuleMessage21(bool success, bool starting);

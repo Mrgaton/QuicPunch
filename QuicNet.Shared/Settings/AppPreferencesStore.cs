@@ -156,12 +156,7 @@ internal sealed class AppPreferencesStore
         ErrorReportingEndpoint = value.ErrorReportingEndpoint,
         TorEnabled = value.TorEnabled,
         TorVirtualPort = value.TorVirtualPort,
-        TorTransportMode = value.TorTransportMode,
-        LanEnabled = value.LanEnabled,
-        LanAutoAssign = value.LanAutoAssign,
-        LanIp = value.LanIp,
-        LanSubnetMask = value.LanSubnetMask,
-        LanMtu = value.LanMtu
+        TorTransportMode = value.TorTransportMode
     };
 
     private static void Normalize(AppPreferences value)
@@ -183,13 +178,6 @@ internal sealed class AppPreferencesStore
         value.TorVirtualPort = Math.Clamp(value.TorVirtualPort, 0, ushort.MaxValue);
         if (!Enum.TryParse<global::QuicPunch.TorTransportMode>(value.TorTransportMode, out var transport) || value.TorTransportMode != transport.ToString())
             value.TorTransportMode = nameof(global::QuicPunch.TorTransportMode.AutoCascade);
-        if (value.LanMtu <= 0 || value.LanMtu == 1500)
-            value.LanMtu = IVirtualLanHandler.DefaultDatagramMtu;
-        else
-            value.LanMtu = Math.Clamp(value.LanMtu, 1200, 9000);
-        if (string.IsNullOrWhiteSpace(value.LanSubnetMask))
-            value.LanSubnetMask = "255.255.255.0";
-        value.LanIp ??= "";
         value.DisplayName = LocalUserProfile.Normalize(value.DisplayName);
         value.TorDisplayName = LocalUserProfile.Normalize(value.TorDisplayName);
         value.PresenceIdleMinutes = Math.Clamp(value.PresenceIdleMinutes, 1, 60);
@@ -239,11 +227,6 @@ internal sealed class AppPreferences
     public bool TorEnabled { get; set; } = false;
     public int TorVirtualPort { get; set; }
     public string TorTransportMode { get; set; } = "AutoCascade";
-    public bool LanEnabled { get; set; } = true;
-    public bool LanAutoAssign { get; set; } = true;
-    public string LanIp { get; set; } = "";
-    public string LanSubnetMask { get; set; } = "255.255.255.0";
-    public int LanMtu { get; set; } = IVirtualLanHandler.DefaultDatagramMtu;
 
     internal bool? ErrorReportingChoice(string? endpoint) => SendErrorReports switch
     {

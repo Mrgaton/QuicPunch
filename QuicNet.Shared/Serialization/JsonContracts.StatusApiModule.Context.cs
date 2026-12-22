@@ -6,8 +6,6 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage1))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage10))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage11))]
-[JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage12))]
-[JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage13))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage14))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage15))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.StatusApiModuleMessage16))]

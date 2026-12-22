@@ -11,7 +11,7 @@ const port = Number(process.argv.find(a => a.startsWith('--port='))?.split('=')[
 const interactive = process.argv.includes('--interactive');
 const caps = { platform: 'desktop', capabilities: Object.fromEntries(['peers','chat','voice','vpn','speedtest','watch','virtualDevices'].map(k => [k,{available:true}])) };
 const people = ['Ana · Portátil', 'Mi ordenador', 'Dispositivo nuevo'].map((name,i) => ({id:`00000000-0000-0000-0000-00000000000${i+1}`,name,certHash:Buffer.alloc(32,i+1).toString('base64'),canonicalId:`aabbccdd0000000${i}`,isTrusted:i<2,isSaved:i<2,isQuicConnected:i===0,connectionState:i===0?'connected':'available',networkType:'Wan',addresses:['192.0.2.'+(i+1)],ports:[5000],endpoint:'192.0.2.1:5000',lastSeenSecondsAgo:1,unresponsiveSeconds:1,ping:i===0?24:null,hasCipher:true,automaticPermissions:[]}));
-let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil · Vista de prueba',certHash:'A7'.repeat(32),torCertHash:'B8'.repeat(32),torName:'Mi perfil Tor',wanToken:'PREVIEW-INVITATION-NOT-A-REAL-TOKEN',torToken:'',listenerPort:5000,networkType:'Cone'},wan:{isStarted:true,running:true,enabled:true,desiredEnabled:true},tor:{running:false,enabled:false},discovery:{running:true,enabled:true,desiredEnabled:true,connectedRelays:2,relayCount:2},preferences:{WanEnabled:true},lan:{enabled:false,isActive:false,localIp:'10.203.24.8',subnetMask:'255.255.255.0',mtu:1420,autoAssign:true,peers:[],canStartWithoutElevation:true},peers:process.argv.includes('--empty')?[]:people,savedPeers:process.argv.includes('--empty')?[]:people.slice(0,2),discoveredPeers:[],activeInterrogations:[],pendingPetitions:[],activeChats:[],activeVoiceCalls:[],notifications:[],logs:[],quicTelemetry:[],chatMessages:[],disappearingMessages:{},apps:{chat:{active:0},voice:{active:0},lan:{active:0}},stun:{publicAddresses:[],localAddresses:[],ports:[],exactMappings:[],serverCount:0}};
+let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil · Vista de prueba',certHash:'A7'.repeat(32),torCertHash:'B8'.repeat(32),torName:'Mi perfil Tor',wanToken:'PREVIEW-INVITATION-NOT-A-REAL-TOKEN',torToken:'',listenerPort:5000,networkType:'Cone'},wan:{isStarted:true,running:true,enabled:true,desiredEnabled:true},tor:{running:false,enabled:false},discovery:{running:true,enabled:true,desiredEnabled:true,connectedRelays:2,relayCount:2},preferences:{WanEnabled:true},peers:process.argv.includes('--empty')?[]:people,savedPeers:process.argv.includes('--empty')?[]:people.slice(0,2),discoveredPeers:[],activeInterrogations:[],pendingPetitions:[],activeChats:[],activeVoiceCalls:[],notifications:[],logs:[],quicTelemetry:[],chatMessages:[],disappearingMessages:{},apps:{chat:{active:0},voice:{active:0}},stun:{publicAddresses:[],localAddresses:[],ports:[],exactMappings:[],serverCount:0}};
 let failFirstTorMode = process.argv.includes('--mode-fail-first-tor');
 let routerPortMode = 'automatic';
 let routerPortRetrySucceeded = false;
@@ -47,17 +47,6 @@ state.preferences.SendErrorReports = privacyPending ? null : true;
 let wanPrivacyPending = privacyPending;
 if (privacyPending) Object.assign(state.discovery, {enabled:false, desiredEnabled:false, running:false, connectedRelays:0});
 const torModeDelay = Number(process.argv.find(arg => arg.startsWith('--mode-tor-delay='))?.split('=')[1] ?? 200);
-const vpnNoAdmin = process.argv.includes('--vpn-no-admin');
-let rejectVpnSave = process.argv.includes('--vpn-reject-first');
-let vpnConfiguration = {version:1,revision:1,mode:'simple',autoAssign:true,mtu:1420,enabled:false,autoConnect:true,peers:[],localAddress:'10.0.0.8',subnetMask:'255.255.255.0'};
-Object.assign(state.lan, {active:false,desiredEnabled:false,localIp:'10.0.0.8',vpnRevision:1,activePeers:[],requiresAdmin:vpnNoAdmin,canStartWithoutElevation:!vpnNoAdmin});
-people[0].vpnCanStart=true;
-function vpnResponse() {
-  const pascal = value => Array.isArray(value) ? value.map(pascal) : value && typeof value === 'object'
-    ? Object.fromEntries(Object.entries(value).map(([key,item]) => [key[0].toUpperCase()+key.slice(1),pascal(item)])) : value;
-  return {success:true,configuration:process.argv.includes('--vpn-legacy')?pascal(vpnConfiguration):vpnConfiguration,
-    peerDefaults:people.slice(0,2).map(p=>({certHash:Buffer.from(p.certHash,'base64').toString('hex').toUpperCase(),autoAccept:false,accessibleDestinations:['10.0.0.8/32']})),path:'Configuración de prueba'};
-}
 const sockets=new Set(), liveRequests=new Map();
 let statusRevision=0;
 let previewProfile={customName:'',displayName:state.node.name,deviceName:'Mi portátil'};
@@ -280,21 +269,6 @@ const server=http.createServer(async(req,res)=>{
   if(path==='/api/voice/state')return json({activeCalls:[],isMuted:false,isDeafened:false,volume:1,backendName:'Vista de prueba'});
   if(path==='/api/voice/codec-settings')return json({bitrate:96000,requestedBitrate:96000});
   if(path==='/api/voice/screen-share/capabilities')return json({available:false,supported:false,reason:'Vista de prueba',codecs:[]});
-  if(path==='/api/vpn/config'){
-    if(req.method==='POST'){
-      if(rejectVpnSave){rejectVpnSave=false;return json({success:false,error:'Fallo de escritura simulado. Vuelve a guardar.'},400);}
-      if(body.expectedRevision!==vpnConfiguration.revision)return json({success:false,error:'La configuración ha cambiado.'},400);
-      if(body.configuration.peers.some(p=>!/^[0-9A-F]{64}$/.test(p.certHash)))return json({success:false,error:'Identidad inválida.'},400);
-      vpnConfiguration={...body.configuration,revision:vpnConfiguration.revision+1};
-      Object.assign(state.lan,{desiredEnabled:vpnConfiguration.enabled,vpnRevision:vpnConfiguration.revision});broadcast();
-    }
-    return json(vpnResponse());
-  }
-  if(path==='/api/lan-toggle'){
-    vpnConfiguration.enabled=body.enabled;vpnConfiguration.revision++;
-    Object.assign(state.lan,{desiredEnabled:body.enabled,vpnRevision:vpnConfiguration.revision});broadcast();
-    return json({success:true,active:false,desiredEnabled:body.enabled});
-  }
   if(path==='/api/speedtest/status')return json({activeTests:[],history:[]});
   if(path==='/watch/api/status')return json({local:{name:'Mi portátil · Vista de prueba',token:state.node.wanToken},peers:[],room:null});
   if(path.startsWith('/api/')||path.startsWith('/watch/api/'))return json({success:true,items:[],messages:[],sources:[],codecs:[]});

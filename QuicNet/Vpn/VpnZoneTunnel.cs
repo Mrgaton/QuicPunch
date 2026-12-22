@@ -105,13 +105,13 @@ internal sealed class VpnZoneTunnel : IDisposable
         {
             CertHash = gateway, VirtualAddress = address, Routes = routing.Routes, AllowedSources = routing.Routes,
             AllowBroadcast = nextHop.Broadcast, AccessibleDestinations = [Ipv4Prefix.Format(direct.LocalAddress) + "/32"]
-        }, address, direct.LocalAddress, simple: false);
+        });
         return new(direct.LocalAddress, direct.Peers.Where(peer => peer.Identity != gateway).Append(neighbor));
     }
 
     public void ReportRemoteMtu(ReadOnlySpan<byte> data, uint source, int mtu)
     {
-        if (VirtualLanHandler.CreateMtuFeedback(data, source, mtu) is not { } feedback) return;
+        if (VpnPackets.CreateMtuFeedback(data, source, mtu) is not { } feedback) return;
         try { _session.SendPacket(feedback); } catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
     }
 

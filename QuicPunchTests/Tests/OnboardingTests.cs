@@ -147,7 +147,7 @@ internal static class OnboardingTests
         int starts = 0;
         using var voice = new VoiceCallHandler(node);
         using var speed = new SpeedTestHandler();
-        var server = new WebUiServer(node, new ChatHandler(), null, voice, speed, settings, lifetime,
+        var server = new WebUiServer(node, new ChatHandler(), voice, speed, settings, lifetime,
             port: AvailablePort(), startAfterOnboarding: async selected =>
             {
                 starts++;
@@ -281,7 +281,7 @@ internal static class OnboardingTests
         await using var node = new QuicPunch.QuicPunch(lifetime.Token, appDataPath: directory);
         using var voice = new VoiceCallHandler(node);
         using var speed = new SpeedTestHandler();
-        var server = new WebUiServer(node, new ChatHandler(), null, voice, speed, preferences, lifetime,
+        var server = new WebUiServer(node, new ChatHandler(), voice, speed, preferences, lifetime,
             port: AvailablePort(), startAfterOnboarding: _ => throw new InvalidOperationException("Onboarding ran on restart"));
         server.Start();
         try

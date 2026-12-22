@@ -3,7 +3,7 @@
 namespace QuicNet.Serialization;
 
 internal sealed record StatusApiModuleMessage1(string peerId, string peerName, string protocolId, string protocolName, string transportType, object? telemetry, string sampleTime);
-internal sealed record AvailablePeerStatus(string id, string canonicalId, string name, string? savedName, string? peerName, global::System.Nullable<double> ping, bool hasPing, string? pingSource, bool isQuicConnected, global::System.Nullable<bool> vpnCanStart, string? lastConnectionError, global::System.Nullable<global::System.DateTime> lastConnectionAttemptUtc, string connectionState, string quicEndpoint, int unresponsiveSeconds, string endpoint, string[] addresses, ushort[] ports, string portMode, string networkType, bool isTor, string onionAddress, string certHash, string nostrPubKey, bool canSendOffline, bool isTrusted, bool isSaved, bool autoConnectOnStartup, string[] automaticPermissions, string profile, int lastSeenSecondsAgo, object? telemetry)
+internal sealed record AvailablePeerStatus(string id, string canonicalId, string name, string? savedName, string? peerName, global::System.Nullable<double> ping, bool hasPing, string? pingSource, bool isQuicConnected, string? lastConnectionError, global::System.Nullable<global::System.DateTime> lastConnectionAttemptUtc, string connectionState, string quicEndpoint, int unresponsiveSeconds, string endpoint, string[] addresses, ushort[] ports, string portMode, string networkType, bool isTor, string onionAddress, string certHash, string nostrPubKey, bool canSendOffline, bool isTrusted, bool isSaved, bool autoConnectOnStartup, string[] automaticPermissions, string profile, int lastSeenSecondsAgo, object? telemetry)
 {
     public string? activeTransport { get; init; }
     public bool connectionPaused { get; init; }
@@ -33,9 +33,7 @@ internal sealed record StatusApiModuleMessage11(bool desiredEnabled, bool isStar
 {
     public bool bridgesAvailable { get; init; } = true;
 }
-internal sealed record StatusApiModuleMessage12(bool desiredEnabled, bool active, string adapterName, string adapterStatus, string lastError, bool isAdmin, bool requiresAdmin, bool autoAssign, string addressMode, string localIp, string subnetMask, int mtu, global::System.Collections.Generic.List<object> activePeers, long totalRxPackets, long totalTxPackets, long totalRxBytes, long totalTxBytes);
-internal sealed record StatusApiModuleMessage13(bool desiredEnabled, string vpnMode, long vpnRevision, string? vpnConfigurationError, object? orchestration, bool canStartWithoutElevation, bool active, string adapterName, string adapterStatus, string lastError, bool isAdmin, bool requiresAdmin, bool autoAssign, string addressMode, string localIp, string subnetMask, int mtu, global::System.Collections.Generic.List<object> activePeers, long totalRxPackets, long totalTxPackets, long totalRxBytes, long totalTxBytes);
-internal sealed record StatusApiModuleMessage14(global::QuicNet.Serialization.StatusApiModuleMessage15 chat, global::QuicNet.Serialization.StatusApiModuleMessage15 voice, global::QuicNet.Serialization.StatusApiModuleMessage15 lan, global::QuicNet.Serialization.StatusApiModuleMessage15 clipboard);
+internal sealed record StatusApiModuleMessage14(global::QuicNet.Serialization.StatusApiModuleMessage15 chat, global::QuicNet.Serialization.StatusApiModuleMessage15 voice, global::QuicNet.Serialization.StatusApiModuleMessage15 clipboard);
 internal sealed record StatusApiModuleMessage15(int active, string protocolId);
 internal sealed record StatusApiModuleMessage16(string address, int port, string endpoint, int hits);
 internal sealed record StatusApiModuleMessage17(string[] publicAddresses, object[] exactMappings, ushort[] ports, string portMode, string[] localAddresses, int serverCount, string networkType);
@@ -48,7 +46,6 @@ internal sealed record WebUiStatusSnapshot(
     global::QuicNet.Serialization.StatusApiModuleMessage21 mailbox,
     global::QuicNet.Serialization.StatusApiModuleMessage10 wan,
     global::QuicNet.Serialization.StatusApiModuleMessage11 tor,
-    object lan,
     global::QuicNet.Serialization.StatusApiModuleMessage14 apps,
     global::System.Collections.Generic.List<global::QuicNet.Serialization.AvailablePeerStatus> peers,
     [property: global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -79,7 +76,6 @@ internal sealed record WebUiStatusSnapshot(
     global::System.Collections.Generic.List<global::QuicNet.Serialization.AvailablePeerStatus>? availablePeers,
     global::QuicNet.Serialization.StatusApiModuleMessage8 peerDiscovery,
     global::QuicNet.Serialization.StatusApiModuleMessage10 wanStatus,
-    object lanStatus,
     global::QuicNet.Serialization.StatusApiModuleMessage11 torStatus,
     global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage24> activeChats,
     global::System.Collections.Generic.List<global::QuicNet.Serialization.StatusApiModuleMessage24> activeVoiceCalls,

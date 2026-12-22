@@ -1,29 +1,31 @@
 namespace QuicNet.Vpn;
 
+public sealed class VpnPeerConfiguration
+{
+    public string CertHash { get; set; } = "";
+    public string VirtualAddress { get; set; } = "";
+    public string[] AllowedSources { get; set; } = [];
+    public string[] AccessibleDestinations { get; set; } = [];
+    public string[] Routes { get; set; } = [];
+    public bool AllowBroadcast { get; set; }
+}
+
 public sealed class VpnPeerPolicy
 {
     public string Identity { get; }
     public uint Address { get; }
-    public bool AutoConnect { get; }
-    public bool AutoAccept { get; }
-    public bool Paused { get; }
     public bool Broadcast { get; }
-    public bool Forwarding { get; }
     public Ipv4Prefix[] Sources { get; }
     public Ipv4Prefix[] Destinations { get; }
     public Ipv4Prefix[] Routes { get; }
-    public VpnPeerPolicy(VpnPeerConfiguration configuration, string automaticAddress, uint localAddress, bool simple, bool autoConnectEnabled = true)
+    public VpnPeerPolicy(VpnPeerConfiguration configuration)
     {
         Identity = configuration.CertHash.ToUpperInvariant();
-        Address = Ipv4Prefix.Address((simple && configuration.Mode == "simple") || string.IsNullOrEmpty(configuration.VirtualAddress) ? automaticAddress : configuration.VirtualAddress);
-        AutoConnect = configuration.AutoConnect && autoConnectEnabled;
-        AutoAccept = configuration.AutoAccept;
-        Paused = configuration.Paused;
-        Broadcast = simple || configuration.AllowBroadcast;
-        Forwarding = !simple && configuration.AllowForwarding;
-        Sources = simple ? [new(Address, 32)] : configuration.AllowedSources.Select(Ipv4Prefix.Parse).Append(new(Address, 32)).Distinct().ToArray();
-        Destinations = simple ? [new(localAddress, 32)] : configuration.AccessibleDestinations.Select(Ipv4Prefix.Parse).ToArray();
-        Routes = simple ? [new(Address, 32)] : configuration.Routes.Select(Ipv4Prefix.Parse).Append(new(Address, 32)).Distinct().OrderByDescending(p => p.Length).ToArray();
+        Address = Ipv4Prefix.Address(configuration.VirtualAddress);
+        Broadcast = configuration.AllowBroadcast;
+        Sources = configuration.AllowedSources.Select(Ipv4Prefix.Parse).Append(new(Address, 32)).Distinct().ToArray();
+        Destinations = configuration.AccessibleDestinations.Select(Ipv4Prefix.Parse).ToArray();
+        Routes = configuration.Routes.Select(Ipv4Prefix.Parse).Append(new(Address, 32)).Distinct().OrderByDescending(p => p.Length).ToArray();
     }
 }
 
@@ -59,7 +61,7 @@ public sealed class VpnPolicy
     {
         if (source == LocalAddress || source >> 24 is 0 or 127 || source >= 0xE0000000) return false;
         var peer = Peer(identity);
-        if (peer == null || peer.Paused) return false;
+        if (peer == null) return false;
         bool permitted = false;
         foreach (var prefix in peer.Sources) if (prefix.Contains(source)) { permitted = true; break; }
         if (!permitted) return false;
@@ -69,21 +71,9 @@ public sealed class VpnPolicy
     public bool AcceptDestination(string identity, uint destination, bool broadcast)
     {
         var peer = Peer(identity);
-        if (peer == null || peer.Paused) return false;
+        if (peer == null) return false;
         if (broadcast) return peer.Broadcast;
         foreach (var prefix in peer.Destinations) if (prefix.Contains(destination)) return true;
         return false;
     }
-}
-
-public interface IVpnControl
-{
-    VpnConfiguration Configuration { get; }
-    string ConfigurationPath { get; }
-    string? ConfigurationError { get; }
-    object OrchestrationStatus { get; }
-    object PeerDefaults { get; }
-    void SaveConfiguration(VpnConfiguration configuration, long expectedRevision);
-    void PausePeer(Guid peerId);
-    void ResumePeer(Guid peerId);
 }

@@ -14,7 +14,6 @@ internal sealed partial class PeerApiModule
 {
     private readonly QuicPunch.QuicPunch _qcc;
     private readonly ChatHandler _chatHandler;
-    private readonly IVirtualLanHandler? _lanHandler;
     private readonly VoiceCallHandler _voiceHandler;
     private readonly SpeedTestHandler _speedTestHandler;
     private readonly AppPreferencesStore _preferences;
@@ -139,7 +138,6 @@ internal sealed partial class PeerApiModule
     public PeerApiModule(
         QuicPunch.QuicPunch qcc,
         ChatHandler chatHandler,
-        IVirtualLanHandler? lanHandler,
         VoiceCallHandler voiceHandler,
         SpeedTestHandler speedTestHandler,
         AppPreferencesStore preferences,
@@ -148,7 +146,6 @@ internal sealed partial class PeerApiModule
     {
         _qcc = qcc;
         _chatHandler = chatHandler;
-        _lanHandler = lanHandler;
         _voiceHandler = voiceHandler;
         _speedTestHandler = speedTestHandler;
         _preferences = preferences;
@@ -281,7 +278,6 @@ internal sealed partial class PeerApiModule
         {
             "chat" or "direct chat" => _chatHandler.ProtocolId,
             "voice" or "call" or "voice studio" => _voiceHandler.ProtocolId,
-            "lan" or "vpn" or "lan bridge" or "friendslan" => _lanHandler?.ProtocolId ?? throw new InvalidDataException("LAN Bridge protocol is not available on this platform."),
             "speedtest" or "speed test" or "benchmark" => _speedTestHandler.ProtocolId,
             "virtual-disk" or "disco virtual" => QuicNet.VirtualDisk.VirtualDiskHandler.Id,
             _ => throw new InvalidDataException("Unknown application protocol.")
@@ -298,7 +294,7 @@ internal sealed partial class PeerApiModule
     {
         bool connected = protocolId == _chatHandler.ProtocolId && ChatHandler.ActiveChats.ContainsKey(peer.Id)
             || protocolId == _voiceHandler.ProtocolId && VoiceCallHandler.ActiveCalls.ContainsKey(peer.Id)
-            || (_lanHandler != null && protocolId == _lanHandler.ProtocolId && _lanHandler.HasActivePeer(peer.Id))
+
             || protocolId == _speedTestHandler.ProtocolId && SpeedTestHandler.ActiveSessions.ContainsKey(peer.Id)
             || _qcc.HasActiveProtocolSession(peer.Id, protocolId);
         if (connected) return (true, false, null);
@@ -634,55 +630,6 @@ internal sealed partial class PeerApiModule
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Desconectado manualmente. Pulsa Conectar en la ficha del contacto."), 409).ConfigureAwait(false);
                 return true;
-            }
-            if (_lanHandler != null && protocolId == _lanHandler.ProtocolId &&
-                (!_qcc.TryGetPeerMultiplexer(peer.Id, out var lanTransport) || lanTransport is not { IsDisposed: false } ||
-                 lanTransport.GetRemoteProtocolAvailability(protocolId) != true))
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Espera a que se establezca la conexión QUIC y el peer confirme que puede activar la LAN."), 409).ConfigureAwait(false);
-                return true;
-            }
-            if (_lanHandler?.Control is { } control && protocolId == _lanHandler.ProtocolId)
-            {
-                var config = control.Configuration;
-                var entry = config.Peers.FirstOrDefault(p => p.CertHash.Equals(Convert.ToHexString(peer.CertHash), StringComparison.OrdinalIgnoreCase));
-                if (entry is { Enabled: false }) throw new InvalidDataException("Este peer tiene la VPN deshabilitada. Actívala en su configuración VPN.");
-                if (entry != null) entry.Paused = false;
-                config.Enabled = true;
-                control.SaveConfiguration(config, config.Revision);
-                if (!_lanHandler.IsActive)
-                {
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage18(false, !LanApiModule.IsRunningAsAdmin() && !_lanHandler.CanStartWithoutElevation, control.ConfigurationError ?? "El adaptador VPN aún no está disponible."), 503).ConfigureAwait(false);
-                    return true;
-                }
-            }
-            if (_lanHandler != null && protocolId == _lanHandler.ProtocolId && !_lanHandler.IsActive)
-            {
-                if (LanApiModule.IsRunningAsAdmin() || _lanHandler.CanStartWithoutElevation)
-                {
-                    try
-                    {
-                        if (_lanHandler.AutoAssignEnabled)
-                            _lanHandler.ConfigureAutoAssignment(_qcc.CertManager.CertPublicHash, _qcc.PoolId);
-                        _lanHandler.SetupTun();
-                        _qcc.RegisterProtocol(_lanHandler);
-                        _preferences.Update(p => p.LanEnabled = true);
-                        WebUiServer.LogEvent($"[LAN] Puente LAN auto-iniciado para conectar con {peer.Name}.");
-                        WebUiServer.BroadcastStatusUpdate();
-                    }
-                    catch (Exception ex)
-                    {
-                        await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, $"No se pudo iniciar el adaptador LAN: {ex.Message}"), 500).ConfigureAwait(false);
-                        return true;
-                    }
-                }
-                else
-                {
-                    _lanHandler.NotifyPrivilegeRequired();
-                    WebUiServer.BroadcastStatusUpdate();
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage18(false, true, "Se requieren permisos de administrador para iniciar el adaptador de LAN virtual."), 403).ConfigureAwait(false);
-                    return true;
-                }
             }
             var result = StartTrackedProtocolConnection(peer, protocolId);
             await WebUiContext.WriteJsonAsync(resp, new PeerApiModuleMessage19(true, result.Reused, result.InProgress,

@@ -108,7 +108,7 @@ internal static class ReleaseSmokeTest
             // Obtain an ephemeral available loopback port without disturbing the running app.
             var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             reservation.Start(); int port = ((IPEndPoint)reservation.LocalEndpoint).Port; reservation.Stop();
-            var server = new WebUiServer(node, new ChatHandler(), null, voice, speed,
+            var server = new WebUiServer(node, new ChatHandler(), voice, speed,
                 new AppPreferencesStore(Path.Combine(data, "settings.json")), cts, port: port) { Updates = updater };
             server.Start();
             try

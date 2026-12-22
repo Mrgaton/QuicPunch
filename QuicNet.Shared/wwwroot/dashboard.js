@@ -613,7 +613,6 @@ function sessionLabels(peerId, s) {
   const labels = [];
   if ((s.activeChats || []).some(x => x.peerId === peerId)) labels.push('Chat');
   if ((s.activeVoiceCalls || []).some(x => x.peerId === peerId)) labels.push('Voice');
-  if ((s.lan?.activePeers || []).some(x => x.peerId === peerId)) labels.push('LAN');
   return labels;
 }
 
@@ -751,13 +750,12 @@ function createSavedContactRow(item, identity) {
   permissions.append(QP.el('summary', '', 'Permisos automáticos'));
   const choices = QP.el('div', 'peer-permission-grid');
   const options = [
-    ['chat', 'Chat directo'], ['voice', 'Llamadas'], ['vpn', 'Red privada'], ['speedtest', 'Prueba de velocidad'],
+    ['chat', 'Chat directo'], ['voice', 'Llamadas'], ['speedtest', 'Prueba de velocidad'],
     ['virtual-disk', 'Disco virtual (carpetas compartidas)'],
     ['screen-share-request', 'Pedir mi pantalla'], ['screen-settings', 'Cambiar ajustes de mi transmisión']
   ];
   for (const [key, label] of options) {
     const control = QP.el('label', 'peer-permission-choice');
-    control.hidden = key === 'vpn' && QP.capabilities?.capabilities?.[key]?.available === false;
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.checked = admin || key === 'chat' || (item.automaticPermissions || []).includes(key);
@@ -825,7 +823,6 @@ function renderActiveApps(s) {
   const rows = [];
   (s.activeChats || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Mensajes', href:`/chat.html?peer=${encodeURIComponent(x.peerId)}` }));
   (s.activeVoiceCalls || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Llamadas', href:'/call.html' }));
-  (s.lan?.activePeers || []).forEach(x => rows.push({ peerId:x.peerId, peerName:x.peerName, app:'Red privada', detail:`IP virtual ${x.virtualIp || '—'}`, href:'/vpn.html' }));
   if (!rows.length) { emptyRow(body, 4, 'No hay sesiones de aplicaciones activas.'); return; }
   rows.forEach(row => {
     const tr = document.createElement('tr');

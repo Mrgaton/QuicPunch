@@ -19,8 +19,7 @@ try {
     state: enabled ? 'active' : 'paused', enabled, localIdentity, owned: true, mtu: 1420,
     connectedPeers: enabled ? members.length : 0, connectedMembers: enabled ? members.map(member => member.identity) : []
   });
-  const workspace = {canPreviewMigration: true, suggestions: ['10.0.1.0/24', '192.168.21.0/24'], contacts: [contact], zones: [
-    {...sample('primary', 'LAN principal', 0, '10.0.0.0/24', '10.0.0.8', []), isPrimary: true},
+  const workspace = {requiresAdmin: true, suggestions: ['10.0.1.0/24', '192.168.21.0/24'], contacts: [contact], zones: [
     sample('games', 'Juegos con amigos', 0, '10.0.2.0/24', '10.0.2.10', [{...contact, address: '10.0.2.11', reserved: false}]),
     sample('services', 'Servicios', 1, '192.168.20.0/24', '192.168.20.10', [{identity: '03'.repeat(32), name: 'Servidor multimedia', address: '192.168.20.11', reserved: true}], false)
   ]};
@@ -31,16 +30,6 @@ try {
       return route.fulfill({status: 400, json: {error: 'El código de invitación no es válido.'}});
     return route.fulfill({json: {name: 'Zona de Ana', owner: contact.name, ownerIdentity: contact.identity,
       subnet: '10.20.0.0/24', address: '10.20.0.10'}});
-  });
-  await page.route('**/api/vpn/zones/migration', async route => {
-    if (route.request().method() === 'GET') return route.fulfill({json: {
-      revision: 5, subnet: '10.0.0.0/24', address: '10.0.0.8', mtu: 1420, fingerprint: 'fixture',
-      members: [{name: contact.name, address: '10.0.0.11', routes: ['192.168.50.0/24']}],
-      changes: ['Se conservan las IP mostradas y el MTU. La zona se guarda pausada.', 'Los miembros podrán comunicarse entre sí.']
-    }});
-    assert.deepEqual(route.request().postDataJSON(), {revision: 5, confirmed: true, fingerprint: 'fixture'});
-    workspace.zones.push(sample('migration', 'VPN migrada', 1, '10.0.0.0/24', '10.0.0.8', [], false));
-    return route.fulfill({json: {success: true, id: 'migration', workspace}});
   });
   let mtuRequests = 0;
   await page.route('**/api/vpn/zones/mtu', async route => {
@@ -72,9 +61,6 @@ try {
     } else if (data.action === 'invite') {
       assert.equal(data.identity, contact.identity);
       code = 'qzone1.codigo-exclusivamente-de-prueba';
-    } else if (data.action === 'primary-add') {
-      assert.equal(data.identity, contact.identity);
-      item.zone.members.push({...contact, address: '10.0.0.11', reserved: false});
     } else if (data.action === 'routing') {
       assert.equal(data.identity, contact.identity);
       item.routing = {gateway: contact.identity, routes: ['192.168.50.0/24'], forward: false};
@@ -91,28 +77,25 @@ try {
     return route.fulfill({json: {success: true, id: item.zone.id, workspace, code}});
   });
 
+  let restartRequests = 0;
+  await page.route('**/api/restart-as-admin', route => {
+    restartRequests++;
+    return route.fulfill({json: {success: false}});
+  });
   await page.goto(url);
   await page.locator('.nav a[data-page=vpn]').press('Enter');
-  try {
-    await page.waitForFunction(() => document.activeElement.matches('#vpnLegacy h1'));
-  } finally {
-    releaseZonesResponse();
-  }
+  releaseZonesResponse();
   await page.getByRole('heading', {name: 'Mis zonas'}).waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.id), 'vpnZonesTitle');
-  assert.equal(await page.locator('#vpnLegacy').isVisible(), false);
-  assert.match(await page.locator('#vpnZoneList article').first().innerText(), /LAN principal.*Red predeterminada/s);
+  if (capture) await page.screenshot({path: join(capture, 'zones-permissions.png')});
+  await page.getByRole('button', {name: 'Reiniciar como administrador'}).click();
+  await page.getByText('No se pudo elevar los permisos.').waitFor();
+  assert.equal(restartRequests, 1);
+  assert.ok(await page.getByRole('button', {name: 'Reiniciar como administrador'}).isEnabled(), 'A rejected elevation can be retried');
+  workspace.requiresAdmin = false;
+  await page.locator('#vpnAdminNotice').waitFor({state: 'hidden'});
   if (capture) await page.screenshot({path: join(capture, 'zones-desktop.png')});
   await page.setViewportSize({width: 390, height: 844});
   if (capture) await page.screenshot({path: join(capture, 'zones-mobile.png')});
-  await page.getByRole('button', {name: 'Abrir zona LAN principal'}).click();
-  await page.getByRole('button', {name: 'Añadir dispositivo'}).click();
-  const add = page.getByRole('dialog', {name: 'Añadir a la LAN principal'});
-  await add.getByRole('button', {name: 'Añadir dispositivo'}).click();
-  await page.getByRole('button', {name: 'Copiar IP 10.0.0.11'}).waitFor();
-  assert.equal(await page.getByText('Ajustes avanzados', {exact: true}).count(), 0);
-  if (capture) await page.screenshot({path: join(capture, 'primary-lan-mobile.png')});
-  await page.getByRole('button', {name: 'Mis zonas'}).click();
   await page.getByRole('button', {name: 'Abrir zona Juegos con amigos'}).click();
   await page.getByRole('heading', {name: 'Juegos con amigos'}).waitFor();
   assert.ok(await page.getByRole('button', {name: 'Copiar IP 10.0.2.10'}).first().isVisible());
@@ -168,9 +151,6 @@ try {
   await page.setViewportSize({width: 320, height: 780});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.getByRole('button', {name: 'Mis zonas'}).click();
-  await page.getByRole('button', {name: 'Configuración VPN anterior'}).click();
-  assert.ok(await page.locator('#vpnLegacy').isVisible());
-  await page.getByRole('button', {name: 'Configuración VPN anterior'}).click();
   await page.getByRole('button', {name: 'Unirme a una zona'}).focus();
   await page.keyboard.press('Enter');
   assert.ok(await dialog.getByLabel('Código de invitación').evaluate(element => element === document.activeElement));
@@ -196,17 +176,6 @@ try {
   await dialog.getByRole('textbox', {name: 'IP que quieres reservar'}).fill('10.20.0.18');
   await dialog.getByRole('button', {name: 'Solicitar IP'}).click();
   await page.getByRole('button', {name: 'Copiar IP 10.20.0.18'}).first().waitFor();
-  await page.getByRole('button', {name: 'Mis zonas'}).click();
-  await page.setViewportSize({width: 390, height: 844});
-  await page.getByRole('button', {name: 'Preparar migración'}).click();
-  await dialog.getByText(/Rutas que quedan en la VPN anterior/).waitFor();
-  if (capture) await page.screenshot({path: join(capture, 'zone-migration-mobile.png')});
-  await dialog.getByRole('button', {name: 'Guardar zona pausada'}).click();
-  assert.ok(await dialog.isVisible(), 'Migration requires acknowledgement of access changes');
-  await dialog.getByRole('checkbox', {name: 'He revisado los cambios de acceso'}).check();
-  await dialog.getByRole('button', {name: 'Guardar zona pausada'}).click();
-  await page.getByRole('heading', {name: 'VPN migrada'}).waitFor();
-  assert.ok(await page.locator('#vpnZoneDetail').getByText('Pausada', {exact: true}).isVisible());
   assert.deepEqual(errors, []);
   console.log('PASS VPN zones browser: list, detail, pause, invitation, reservation, error recovery and mobile layout');
 } finally {

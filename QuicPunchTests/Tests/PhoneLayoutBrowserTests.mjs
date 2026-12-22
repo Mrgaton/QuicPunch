@@ -102,8 +102,8 @@ try {
         assert.ok(master.y+master.height<=Math.min(contacts.y,nav.top), 'The global switch is buried below contact overrides');
       }
       if (view === 'vpn' && viewport.width === 320) {
-        const toggle = await page.locator('#lanEnabled').boundingBox();
-        assert.ok(toggle.y+toggle.height<=nav.top, 'Private network activation is below the fold');
+        const create = await page.locator('#vpnCreateZone').boundingBox();
+        assert.ok(create.y+create.height<=nav.top, 'Zone creation is below the fold');
       }
       if (view === 'speedtest' && viewport.width === 390) {
         await page.locator('#speedTestPeerSelect').selectOption({index:1});

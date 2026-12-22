@@ -67,12 +67,8 @@ try {
   await page.locator('#voiceDrawer:not([hidden])').waitFor();
   assert.match(await page.url(), /call\.html$/);
   await page.goto(url + 'vpn.html');
-  const layout = await page.locator('#lanMaskSummary').evaluate(mask => {
-    const range = new Range();
-    range.selectNodeContents(mask);
-    return {lines:range.getClientRects().length, overflow:document.documentElement.scrollWidth > innerWidth};
-  });
-  assert.deepEqual(layout,{lines:1,overflow:false});
+  await page.getByRole('heading', {name: 'Tu red privada', level: 1}).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'The private network view overflows a narrow screen');
   console.log('PASS invitation modes, empty selectors, validation, return focus and narrow VPN layout');
 } finally {
   await closeBrowserFixture(browser, server);
