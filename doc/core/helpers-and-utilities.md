@@ -19,7 +19,7 @@
 | [`PeerStore`](../../QuicPunch/Helpers/PeerStore.cs) | `Helpers/PeerStore.cs` | Thread-safe, cross-process atomic JSON database with multi-index lookups. |
 | [`PreciseTime`](../../QuicPunch/Helpers/PreciseTime.cs) | `Helpers/PreciseTime.cs` | NTP clock synchronization with `pool.ntp.org:123` and monotonic offset tracking. |
 | [`QuicPunchLog`](../../QuicPunch/Helpers/QuicPunchLog.cs) | `Helpers/QuicPunchLog.cs` | Centralized logging subsystem with delegate redirection. |
-| [`Utilities`](../../QuicPunch/Helpers/Utilities.cs) | `Helpers/Utilities.cs` | Token packing/unpacking, Base32/Base64Url, BigSendAsync UDP broadcast helper. |
+| [`Utilities`](../../QuicPunch/Helpers/Utilities.cs) | `Helpers/Utilities.cs`, `Utilities.EndpointTokens.cs` | Token packing/unpacking, Base32/Base64Url, BigSendAsync UDP broadcast helper. |
 
 ---
 

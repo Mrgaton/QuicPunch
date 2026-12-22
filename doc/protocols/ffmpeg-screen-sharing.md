@@ -4,7 +4,7 @@ Call video uses FFmpeg on Windows, Linux and Android. WebCodecs, browser video d
 and decoded pixel transfer through JavaScript are removed. The WebView controls
 settings and native surface geometry. The native Opus microphone pipeline is independent.
 
-See [the implemented architecture](../design/nettt-call-studio/architecture.md)
+See [the implemented architecture](call-video-architecture.md)
 for the interface, capability semantics, buffer policy and platform limitations.
 
 ## Distribution and capture
@@ -17,12 +17,19 @@ GPU encoder candidates must pass a synthetic encode, including usable output
 configuration, before being advertised. The selected settings are checked again
 when capture starts. Available implementations include NVENC, AMF and CPU codecs.
 
-Linux ships the viewer's FFmpeg libraries in the AOT binary. For sending a screen,
-the desktop can install a signed per-user H.264 FFmpeg executable, use an existing
-executable, or guide the user through the system package. X11 uses `x11grab`.
-On Wayland the ScreenCast portal presents the system picker, then a helper
-forwards the authorized PipeWire stream to the existing FFmpeg encoder. Wayland
-requires the desktop's portal and the GStreamer PipeWire and YUV4MPEG elements.
+Linux embeds everything it needs in the AOT binary: the viewer's FFmpeg libraries,
+a static FFmpeg executable (x11grab, H.264 on the CPU and JPEG previews) and the
+Wayland helper. Nothing is installed or downloaded, also in a temporary session.
+A system FFmpeg is preferred only when it has x11grab, libx264 and mjpeg, because it
+may add GPU encoders. The user can still choose another executable.
+
+X11 uses `x11grab`. On Wayland the ScreenCast portal presents the system picker, then
+`quicnet-screencast` reads the authorized PipeWire stream and pipes YUV4MPEG frames to
+FFmpeg. The desktop supplies the portal and `libpipewire-0.3.so.0`; GStreamer is not used.
+
+The viewer draws on an X11 child window of the QuicNet window. In a Wayland session the
+window therefore runs through XWayland. Without XWayland, or in a browser, QuicNet can
+share a screen but cannot show one.
 
 Android bundles ARM64 FFmpeg libraries. MediaProjection or Camera2 supplies an
 input Surface; FFmpeg owns the MediaCodec encoder. Component selection is explicit.

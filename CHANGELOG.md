@@ -1,5 +1,15 @@
 # Changelog de QuicNet
 
+## Sin publicar
+
+- **Actualizaciones.** La pantalla se ha rediseñado: muestra primero el estado y su acción, explica los errores con palabras sencillas y deja el mensaje original en «Detalles técnicos». Con las actualizaciones automáticas desactivadas ya no aparece el aviso de versión pendiente fuera de Ajustes.
+- **Ajustes.** Se rediseñan todos los apartados con una estructura común: la etiqueta y su explicación a la izquierda, el control a la derecha. El menú lateral incorpora iconos, el texto pequeño crece y las conexiones directa y Tor se muestran una debajo de otra.
+- **Interfaz local.** Solo la ventana o el navegador que abre QuicNet puede usar la interfaz. Para volver a entrar tras reiniciar, ábrela desde la aplicación.
+- **Invitaciones.** Un enlace `qp://` abre el diálogo de invitación relleno y ya no guarda el contacto por sí solo.
+- **Archivos recibidos.** «Abrir» se limita a documentos, imágenes, audio y vídeo; el resto se muestra en su carpeta. En Windows quedan marcados como descargados de Internet y los SVG ya no se previsualizan.
+- **Pantalla compartida en Linux.** El ejecutable incluye FFmpeg y el asistente de Wayland, también en modo temporal: ya no hace falta instalar FFmpeg ni GStreamer. En Wayland también puedes ver las pantallas de tus contactos. QuicNet arranca en sistemas sin `libnuma` y las sesiones temporales funcionan aunque `/tmp` no permita ejecutar programas.
+- **Arranque.** Si Windows tiene reservados los puertos cercanos al habitual, la interfaz se abre en otro puerto libre.
+
 ## 1.2.5 (Build 36)
 
 - **Interfaz.** Se simplifican Contactos, Mensajes, Llamadas y Ver juntos. Se mejora el contraste y se añaden estados de carga, reintento del historial y confirmación al copiar invitaciones.

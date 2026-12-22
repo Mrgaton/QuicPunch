@@ -28,9 +28,9 @@ The original browser console remains available. Diagnostic messages also use the
 | [`WebUiContext`](../../QuicNet.Shared/WebUi/WebUiContext.cs) | `WebUi/WebUiContext.cs` | HTTP request/response serialization helpers, security headers, body size limiters. |
 | [`WebUiWebSocketHub`](../../QuicNet.Shared/WebUi/WebUiWebSocketHub.cs) | `WebUi/WebUiWebSocketHub.cs` | High-throughput async WebSocket hub for real-time log, peer, and notification broadcasting. |
 | [`StatusApiModule`](../../QuicNet.Shared/WebUi/Modules/StatusApiModule.cs) | `WebUi/Modules/StatusApiModule.cs` | System status, WAN endpoints, Tor status, Nostr connectivity, active peers. |
-| [`PeerApiModule`](../../QuicNet.Shared/WebUi/Modules/PeerApiModule.cs) | `WebUi/Modules/PeerApiModule.cs` | Trusting/blocking peers, token imports, handshake authorization, clipboard sync. |
-| [`ChatApiModule`](../../QuicNet.Shared/WebUi/Modules/ChatApiModule.cs) | `WebUi/Modules/ChatApiModule.cs` | Chat messages, history and file sharing endpoints. |
-| [`VoiceApiModule`](../../QuicNet.Shared/WebUi/Modules/VoiceApiModule.cs) | `WebUi/Modules/VoiceApiModule.cs` | Voice call start, stop, mute, audio frame streaming endpoints. |
+| [`PeerApiModule`](../../QuicNet.Shared/WebUi/Modules/PeerApiModule.cs) | `WebUi/Modules/PeerApiModule.cs`, `.Network.cs`, `.SavedPeers.cs` | Trusting/blocking peers, token imports, handshake authorization, clipboard sync. |
+| [`ChatApiModule`](../../QuicNet.Shared/WebUi/Modules/ChatApiModule.cs) | `WebUi/Modules/ChatApiModule.cs`, `.Files.cs`, `.Downloads.cs`, `.Outbox.cs`, `.Social.cs` | Chat messages, history and file sharing endpoints. |
+| [`VoiceApiModule`](../../QuicNet.Shared/WebUi/Modules/VoiceApiModule.cs) | `WebUi/Modules/VoiceApiModule*.cs` | Voice call start, stop, mute, audio frame streaming endpoints. |
 | [`LanApiModule`](../../QuicNet.Shared/WebUi/Modules/LanApiModule.cs) | `WebUi/Modules/LanApiModule.cs` | Wintun adapter state, IP configuration, MTU changes, peer LAN status. |
 | [`AppPreferencesStore`](../../QuicNet.Shared/Settings/AppPreferencesStore.cs) | `Settings/AppPreferencesStore.cs` | Thread-safe persistent JSON store for UI settings (`ui-settings.json`). |
 
@@ -82,7 +82,7 @@ The node administration dashboard organizes runtime identity and network service
 - **Chat (`ChatApiModule.cs`)**: `GET /api/chat/history`, `POST /api/chat/send`, `POST /api/chat/mark-read`.
 - **Voice (`VoiceApiModule.cs`)**: `POST /api/voice/start`, `POST /api/voice/stop`, `POST /api/voice/mute`, `POST /api/voice/frame`.
 - **LAN (`LanApiModule.cs`)**: `GET /api/lan/status`, `POST /api/lan/toggle`, `POST /api/lan/config`, `POST /api/lan/ip`.
-- **Chat files (`ChatApiModule.cs`)**: `POST /api/chat/share-file`, `POST /api/chat/download-file`, `GET /api/chat/view-file`.
+- **Chat files (`ChatApiModule.Files.cs`)**: `POST /api/chat/share-file`, `POST /api/chat/download-file`, `GET /api/chat/view-file`.
 
 ---
 

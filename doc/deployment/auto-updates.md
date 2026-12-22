@@ -1,5 +1,18 @@
 # Publicar y mantener las actualizaciones de QuicNet
 
+## Transición de clientes anteriores
+
+La primera versión de cada canal es el puente. `release.ps1` detecta los cuatro manifiestos, verifica su firma y elige una compilación superior a todas. El puente exige Windows, Linux, Android y FFmpeg. Al preparar sin acceso al CDN, especifica `-LocalOnly -Bridge` y los tres destinos. Conserva la distribución hasta completar la activación.
+
+El manifiesto de esquema 1 incluye `legacyBridge`, la política `rsa+mldsa65-v2`, las dos firmas sobre los mismos bytes y los dos hashes de cada archivo. El publicador activa primero la ruta v2 y después copia el mismo sobre a `latest-beta.json` para beta o `latest.json` para estable. Esa ruta anterior queda congelada. Si el proceso se interrumpe entre ambas, reanuda con `publish-prepared-updates.ps1`, la distribución original y el mismo canal. No vuelvas a firmar. Las siguientes versiones solo cambian la ruta v2.
+
+Para que los clientes anteriores lleguen a una versión puente más reciente, usa `-ReplaceBridge` en `release-beta.ps1` o `release.ps1`. Se prepara una compilación nueva marcada como puente y se activan las dos rutas en el mismo orden. Sin ese parámetro, la ruta anterior sigue congelada. Si se interrumpe, reanuda con `publish-prepared-updates.ps1` y la misma distribución.
+
+El primer salto depende de la RSA instalada en v1. Desde el puente, QuicNet y el portal exigen ambas firmas sin volver a los manifiestos antiguos. Si solo existe beta v2, el portal permite seleccionarla expresamente. Los pares deben actualizar ambos extremos y añadirse de nuevo. La aplicación guarda el perfil nuevo en `profile-v2`, dentro de la carpeta de datos, y avisa antes de configurarlo. Solo se copian el nombre, la foto y los ajustes del perfil anterior. Las identidades, contactos y conversaciones se quedan en él. En el primer arranque se desactiva la actualización automática de la versión antigua (`updates/automatic.txt`) y cada versión usa sus propios ajustes. El aviso enlaza a `versiones-anteriores.html`, que ofrece las últimas betas v1; conserva esos archivos en el CDN. Esto incluye las identidades v2 que 1.2.17 creó en la carpeta original: se tratan como perfil anterior y hay que crear otra.
+
+La clave privada ML-DSA-65 reside junto a la ruta predeterminada de firma en `release-mldsa65-private.pem`, o en la ruta externa `QUICNET_MLDSA65_SIGNING_KEY`. Recupera siempre la clave existente. Solo se incorpora al proyecto el SPKI público `QuicNet.Shared/Updates/release-mldsa65.der`. Para reconstruir el verificador web desde `scripts/download-crypto`, usa `npm ci --ignore-scripts` y `npm run build`. Las instrucciones históricas de publicación RSA quedan sustituidas por esta transición.
+
+
 La distribución pública está en https://cdn.gato.ovh/QuicNet/. La carpeta correspondiente es Z:\CDN\QuicNet. Si el servidor tiene CDN dentro de otra carpeta, pasa la ruta real con -CdnRoot; la URL pública debe seguir siendo /QuicNet/.
 
 ## Publicador automático en Windows y Linux
@@ -42,13 +55,21 @@ Desde 1.1.12 (Build 14), cada plataforma incluye un `.zst`, comprimido con nivel
 
 El actualizador valida la firma y la URL HTTPS, limita el tamaño y ventana, verifica el SHA-256 comprimido, descomprime a un temporal con límite de salida y verifica de nuevo tamaño/SHA-256 antes de instalar. Un fallo no expone un archivo parcial al instalador. Windows y Linux mantienen sustitución, confirmación de arranque y restauración; Linux conserva el permiso de ejecución. Android sigue requiriendo la confirmación de instalación del sistema.
 
-La raíz del CDN contiene `index.html`: permite elegir Android, Windows o Linux y Estable/Beta. Beta elige la compilación más reciente entre pruebas y releases. Usa WebCrypto para la firma y hashes y un worker WebAssembly para descomprimir en el dispositivo antes de guardar el EXE/APK/BIN; no necesita una API ni dependencias de terceros durante la visita. El decodificador zstddec y sus licencias se alojan en el mismo CDN. El uso desde móvil y PC se comprueba con `DownloadPageBrowserTests.mjs`.
+La raíz del CDN contiene `index.html`: permite elegir Android, Windows o Linux y Estable/Beta. Beta elige la compilación más reciente entre pruebas y releases. Usa WebCrypto para RSA y SHA-256, el verificador local para ML-DSA-65 y SHA3-384 y un worker WebAssembly para descomprimir en el dispositivo antes de guardar el EXE/APK/BIN; no necesita una API ni dependencias de terceros durante la visita. El decodificador zstddec y sus licencias se alojan en el mismo CDN. El uso desde móvil y PC se comprueba con `DownloadPageBrowserTests.mjs`.
 
-Los recursos del portal se publican en `download-assets/<versión-build-hash>/` para no recibir JavaScript antiguo por la caché inmutable del CDN. Si Cloudflare responde a los canales con `cf-mitigated: challenge`, la página ofrece «Verificar navegador» y «Reintentar»: la comprobación se completa manualmente en una pestaña del servidor, nunca se intenta resolver o eludir desde el script. La verificación automática de la publicación comprueba por HTTPS las firmas y los seis archivos; las pruebas del navegador usan además un servidor aislado para comprobar la descompresión completa y este caso de protección.
+Los recursos del portal se publican en `web-assets/<versión-build-hash>/` para no recibir JavaScript antiguo por la caché inmutable del CDN. El hash incluye todos los recursos publicados; las rutas antiguas `download-assets/` deben conservarse mientras puedan existir páginas en caché que las referencien. La documentación de infraestructura permanece en el repositorio y no se incluye en nuevas publicaciones. Si Cloudflare responde a los canales con `cf-mitigated: challenge`, la página ofrece «Verificar navegador» y «Reintentar»: la comprobación se completa manualmente en una pestaña del servidor, nunca se intenta resolver o eludir desde el script. La verificación automática de la publicación comprueba por HTTPS las firmas y los seis archivos; las pruebas del navegador usan además un servidor aislado para comprobar la descompresión completa y este caso de protección.
 
-Linux x64 usa Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana nativa no puede abrirse, QuicNet abre la interfaz local en el navegador predeterminado. El parámetro `--browser` permite abrir directamente el navegador. El visor nativo X11 requiere la ventana de QuicNet.
+Linux x64 usa Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana nativa no puede abrirse, QuicNet abre la interfaz local en el navegador predeterminado. El parámetro `--browser` permite abrir directamente el navegador. El visor de pantallas requiere la ventana de QuicNet; en Wayland la ventana usa XWayland.
 
-El BIN incluye las bibliotecas del visor FFmpeg. La emisión de pantalla usa un ejecutable FFmpeg. Si falta, **Compartir pantalla → Instalar FFmpeg para mi usuario** descarga el artefacto `ffmpeg-linux-x64` del manifiesto firmado, verifica su tamaño y SHA-256, y lo instala en el directorio de datos de QuicNet. En la ventana de escritorio también puedes elegir un binario existente. La guía del sistema conserva los comandos de cada distribución. El paquete para el usuario ofrece H.264 por CPU. Los demás codificadores dependen de la compilación instalada.
+El BIN incluye las bibliotecas del visor y un ejecutable FFmpeg estático con H.264 por CPU, así que ver y compartir pantalla no requiere instalar ni descargar nada, tampoco en modo temporal. Si el sistema tiene un FFmpeg con x11grab, libx264 y mjpeg, QuicNet lo prefiere para aprovechar sus codificadores de GPU. En la ventana de escritorio también puedes elegir otro binario. El artefacto `ffmpeg-linux-x64` se sigue publicando para las versiones anteriores, que lo descargan aparte. También se incluye un sustituto de `libnuma`, que solo se carga si el sistema no la tiene.
+
+## Desinstalar QuicNet en Windows
+
+Abre el EXE de distribución una vez desde su ubicación definitiva. En **Configuración → Aplicaciones → Aplicaciones instaladas → QuicNet**, elige **Desinstalar**. Si mueves el EXE, ábrelo de nuevo para actualizar la ruta. Las sesiones temporales y las compilaciones de desarrollo no cambian esta entrada.
+
+Por defecto se conservan el perfil y los archivos. Puedes borrar por separado el perfil actual (configuración, identidad, contactos e historial) y los archivos que QuicNet guarda en `Received files`, `Sent files` y `ChatOutbox` dentro de `%APPDATA%\QuicPunchV17\profile-v2`. Las descargas externas, las carpetas compartidas fuera del perfil y los perfiles anteriores se conservan. Si borras la identidad, necesitarás una copia de seguridad para recuperarla.
+
+QuicNet solicita el cierre de la aplicación y retira el inicio automático y la asociación `qp://` de esa copia. Si se configuró el inicio elevado, Windows puede pedir autorización para quitar la tarea y la copia protegida. Windows PowerShell elimina el EXE tras salir.
 
 ## Sesión temporal de escritorio
 
@@ -78,7 +99,7 @@ Cada sesión empieza con una identidad nueva. Comparte con tu contacto la invita
 
 La sesión funciona con permisos de usuario y requiere la ventana integrada (WebView2 en Windows y GTK 3 con WebKitGTK 4.1 en Linux). Mantiene desactivados el inicio automático, el registro de enlaces de invitación, las actualizaciones y la apertura automática de puertos del router. Usa este modo con permiso del propietario. El sistema y la red pueden conservar sus propios registros, y un apagado o cierre forzado del lanzador puede interrumpir la limpieza.
 
-La captura X11 usa `x11grab`. La captura Wayland abre el selector ScreenCast del escritorio y lee el flujo PipeWire autorizado. Requiere un portal compatible, `gst-launch-1.0`, `gst-inspect-1.0` y los plugins `pipewiresrc` y `y4menc`. En Ubuntu los paquetes correspondientes son `gstreamer1.0-tools`, `gstreamer1.0-pipewire` y `gstreamer1.0-plugins-good`, además del portal de la sesión. El control remoto sigue disponible en X11. El selector de Wayland depende del entorno de escritorio.
+La captura X11 usa `x11grab`. La captura Wayland abre el selector ScreenCast del escritorio y lee el flujo PipeWire autorizado. El ejecutable incluye FFmpeg y el asistente de captura; el escritorio aporta el portal y PipeWire, sin GStreamer. El control remoto sigue disponible en X11. El selector de Wayland depende del entorno de escritorio.
 
 Para preparar Linux instala las cabeceras de X11, Xext, XCB, XCB SHM, XCB XFixes y GLib/GIO, más GCC, pkg-config, meson, ninja y nasm. El builder verifica el codificador H.264 y las miniaturas JPEG antes de generar el manifiesto. Mantén `ffmpeg-linux-source.tar.gz` junto al ejecutable FFmpeg. El publicador preparado verifica y copia ambos archivos antes de publicar el manifiesto.
 
@@ -88,8 +109,8 @@ En **Ajustes → Actualizaciones** puedes ver la ruta del BIN activo. La instala
 
 En Ajustes → Actualizaciones puedes elegir **Estable** o **Beta**. La elección se guarda en `updates/channel.txt`, independientemente de la instalación automática. Las instalaciones nuevas de una compilación beta usan Beta por defecto; las estables y las instalaciones anteriores continúan en Estable. Una elección guardada tiene prioridad al actualizar.
 
-- Estable consulta `latest.json`, compatible con los clientes anteriores.
-- Beta consulta `latest-beta.json` y `latest.json`, y elige el Build mayor de ambos. Una beta llega solo a los usuarios de Beta; una release estable llega a Estable y Beta si es más reciente que su instalación. Ante un mismo Build se prefiere la estable. Publicar beta nunca reemplaza `latest.json`.
+- Estable consulta `latest-v2.json`. Hasta la primera estable v2 puede devolver 404.
+- Beta consulta `latest-v2-beta.json` y `latest-v2.json`, y elige el Build mayor de ambos. Una beta llega solo a los usuarios de Beta; una release estable llega a Estable y Beta si es más reciente que su instalación. Ante un mismo Build se prefiere la estable. Publicar beta nunca reemplaza `latest.json`.
 - El canal forma parte del contenido firmado y se valida contra el feed de origen. Los manifiestos antiguos sin canal se consideran estables. Si un feed falla, Beta puede usar una publicación válida del otro; nunca instala un manifiesto con firma o canal incorrectos.
 - La suscripción a Beta se guarda incluso sin tocar el selector y se conserva al instalar una release estable. Así esos dispositivos recibirán también las siguientes betas. `CurrentChannel` describe la compilación instalada, `Channel` la suscripción y `LatestChannel` la actualización ofrecida.
 - Cambiar de canal descarta cualquier paquete pendiente del canal anterior y comprueba el nuevo. Durante una descarga o instalación no se permite cambiarlo.
@@ -208,12 +229,12 @@ La prueba --test-aot-json compara los bytes con System.Text.Json y prueba la lec
 
 El número de publicación y la versión del protocolo son conceptos distintos. Compilar en AOT conserva el formato de comunicación. Si se cambia ese formato de forma incompatible, actualiza explícitamente la versión de cabecera del protocolo y las pruebas de rechazo de versiones distintas.
 
-### FFmpeg como dependencia opcional
+### FFmpeg en cada plataforma
 
-Las nuevas compilaciones no incorporan `ffmpeg.exe`, ni en el EXE Native AOT ni en Android. El publicador no necesita una instalación de FFmpeg. Solo se incluyen las DLL nativas de la aplicación. La prueba AOT rechaza recursos FFmpeg incluidos y permite ejecutar la aplicación sin FFmpeg instalado.
+El ejecutable de Linux incluye un FFmpeg estático y la prueba AOT exige que funcione. Windows y Android no incluyen el programa FFmpeg: la prueba rechaza `ffmpeg.exe` como recurso y permite ejecutar la aplicación sin él. Todas las plataformas incluyen las bibliotecas nativas del visor.
 
 En Audio y vídeo se comprueba que una instalación externa responde a `-version`. Si falta, se muestran comandos para copiar, enlaces de instalación y «Ya lo he instalado · comprobar». Los comandos nunca se ejecutan desde el servidor. Windows recomienda `winget install --id yt-dlp.FFmpeg --exact --source winget` y ofrece Gyan.FFmpeg como alternativa. Se detectan las instalaciones WinGet de usuario/sistema y el PATH actualizado, incluso si Explorer conserva el anterior. También se admite `QUICNET_FFMPEG_PATH` y una instalación junto al EXE.
 
-Linux utiliza `/etc/os-release` o `/usr/lib/os-release` para identificar la distribución. Debian y Ubuntu usan apt, Arch y derivados usan pacman, y Fedora usa ffmpeg-free mediante dnf con información sobre códecs adicionales. Fedora Atomic y las distribuciones desconocidas muestran una guía general. En X11, FFmpeg habilita la captura del escritorio o de un monitor. Android utiliza su motor integrado.
+En Linux, la guía de instalación solo aparece en compilaciones de desarrollo sin el FFmpeg incluido. Utiliza `/etc/os-release` o `/usr/lib/os-release` para identificar la distribución. Debian y Ubuntu usan apt, Arch y derivados usan pacman, y Fedora usa ffmpeg-free mediante dnf con información sobre códecs adicionales. Fedora Atomic y las distribuciones desconocidas muestran una guía general. En X11, FFmpeg habilita la captura del escritorio o de un monitor. Android utiliza su motor integrado.
 
 Verificación: `dotnet run --project QuicPunchTests -- --test-ffmpeg-installation`, `--test-aot-json`, `--test-updates`, y las pruebas web de instalación, captura y ajustes. Validar además el EXE AOT desde una carpeta sin FFmpeg; si falta, la guía debe ser accesible y el resto de la aplicación debe arrancar.

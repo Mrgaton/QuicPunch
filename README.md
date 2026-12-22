@@ -1,186 +1,110 @@
-# QuicPunch
+<p align="center"><img src="QuicNet.Shared/wwwroot/quicnet-icon.png" width="96" alt=""></p>
 
-A high-performance, decentralized P2P networking and virtual overlay mesh library for .NET 11.
+# QuicNet and QuicPunch
 
-**QuicPunch** enables secure, authenticated peer-to-peer tunnels across the Internet without dedicated infrastructure. It uses **dual-stack transport** combining **UDP Hole Punching + QUIC (TLS 1.3)** with automatic fallback to **Tor v3 Onion Services**, coordinated through **Nostr decentralized signaling** and **cascaded gateway port mapping (PCP / NAT-PMP / UPnP)**.
+**QuicNet** is a peer-to-peer app for Windows, Linux and Android: chat, calls, screen sharing with remote control, file sharing, a private network and watching videos together. There are no accounts, and your data goes straight to your contacts.
 
----
+**QuicPunch** is the .NET 11 library underneath. It finds peers, crosses NATs and gives you one authenticated QUIC connection, or a Tor onion service when you want to hide your address.
 
-## Key Features
+![QuicNet home screen with demo contacts](doc/images/quicnet-home.png)
 
-- **Dual-Stack P2P Transport**: Direct UDP hole punching using RFC 5389 STUN candidates with native `System.Net.Quic` (mTLS 1.3), paired with an embedded **Tor v3 Onion Service** multiplexer for symmetric NATs and firewalls.
-- **MsQuic Low-Level Native Engine Tuning & Real-Time Telemetry**:
-  - **BBR Congestion Control** (`QuicCongestionAlgorithm.Bbr`) selected before the QUIC handshake, with live inspection of the active controller.
-  - **DSCP QoS prioritization** (Expedited Forwarding 46 for Voice, AF41 34 for Video).
-  - Microsecond-precision **real-time telemetry** via native `QUIC_STATISTICS_V2` (RTT, loss ratio, CWND, path MTU, wire throughput).
-  - **RFC 9221 Unreliable QUIC Datagrams** with configuration cache injection and zero head-of-line blocking.
-  - Cross-platform native endpoint resolution (`AF_INET` and `AF_INET6` on both Linux and Windows).
-- **Cascaded Gateway Port Mapping**: Automatic port forward negotiation with fallback cascade:
-  1. **PCP** (Port Control Protocol - RFC 6887, sub-millisecond, IPv4/IPv6 & CGNAT aware)
-  2. **NAT-PMP** (RFC 6886, sub-millisecond, Apple/OpenWrt/pfSense)
-  3. **UPnP IGD** (SSDP discovery + SOAP XML WANIPConnection/WANPPPConnection)
-- **Dynamic NAT Pinhole Coordination**: Burst STUN probing across 32+ servers for port-range learning, symmetric NAT classification, and periodic pinhole keepalives.
-- **Serverless Nostr Signaling**: Decentralized discovery using Nostr relays (Kind 27227) with **BIP-340 Schnorr signatures backed by NBitcoin.Secp256k1**.
-- **Anti-MitM & Zero-Trust Architecture**:
-  - Auto-generated ECDSA (NIST P-256) X.509 certificates.
-  - Strict Certificate Pinning (`CertHash`) embedded in compact shareable endpoint tokens.
-  - Automatic authenticated QUIC transport, independent **`PeerAccessController`** trust, and application-specific permissions.
-  - Authenticated discovery with per-session entropy and **2-Party HKDF-SHA256** derivation; application data uses the established QUIC/Tor transport.
-- **Opus Real-Time Voice Streaming**: Concentus pure C# Opus audio encoding/decoding (20ms 48kHz frames) over QUIC Datagrams.
-- **Asynchronous Rotating File Logger**: High-throughput non-blocking channel logger with 50MB size thresholds, date rolling, and background gzip compression.
-- **Dynamic Subservice Controls**: Activate, stop, or rebind **WAN UDP** and **Tor Onion** services on the fly via code or the embedded dashboard.
-- **Modular WebUI & Desktop GUI**: Built-in HTTP server, modular REST APIs, async WebSocket hub, real-time QUIC telemetry dashboard with polling, and native Photino window.
+Downloads: <https://cdn.gato.ovh/QuicNet/>. Each platform is a single file and needs no installer.
 
-### Remote control during calls
+## What it does
 
-Windows and Linux X11 can share their desktop or a monitor for remote control. On Android, enable the QuicNet accessibility service and choose whole-screen sharing for remote control in the call's video settings. Android 13 or later supports typing into focused editors through the accessibility input method.
+| Area | Details |
+| --- | --- |
+| **Connection** | UDP hole punching with STUN, router port mapping (PCP, NAT-PMP, UPnP), LAN discovery and signalling over public Nostr relays |
+| **Privacy** | Optional Tor-only mode with v3 onion services and a separate identity |
+| **Security** | TLS 1.3 with `X25519MLKEM768`, ML-DSA-65 identities, pinned certificates and permissions per contact and per feature |
+| **Calls** | Opus voice; H.264, HEVC, VP9 and AV1 video through FFmpeg; screen sharing and remote control |
+| **Files** | Transfers that resume, and a virtual disk to share folders for a limited time |
+| **Private network** | Virtual LAN by zones, using Wintun on Windows and TUN on Linux |
+| **Updates** | Signed stable and beta channels, checked on the device |
 
-The sharer approves each request. The viewer can switch between monitors already included in the share, use physical keys and shortcuts in the focused viewer, and opt into text clipboard sync separately. Windows and Linux use the system clipboard. Android uses clipboard access granted to QuicNet while it is open.
+### Platform notes
 
-For Linux, build the native media library with `bash scripts/build-native-media.sh linux-x64` before building QuicNet. The build includes the pinned FFmpeg receiver libraries and the ScreenCast helper. On X11, FFmpeg handles capture and XTest and XRandR handle remote control. On Wayland, the desktop portal and PipeWire handle capture. See the [Linux packaging and runtime requirements](doc/deployment/auto-updates.md).
-- **Multi-Protocol Multiplexing**: Register custom protocols (`IProtocolHandler`) on a single authenticated tunnel. Included out-of-the-box:
-  - **Direct Chat**: Structured JSON messaging with delivery receipts.
-  - **Voice Calls**: Low-latency encrypted Opus audio streaming plane over QUIC datagrams.
-  - **Virtual LAN**: Wintun L3 TUN adapter for seamless virtual private networks.
-  - **QuicWatch**: Synchronized media playback and on-demand media transfer; chat also supports file sharing.
+- **Linux** (x64, glibc 2.38 or later): the window uses GTK 3 and WebKitGTK 4.1. FFmpeg is included, so sharing a screen needs no extra packages on X11 or Wayland. Watching a shared screen needs the QuicNet window, which uses XWayland in a Wayland session. Remote control of a Linux desktop works on X11 only.
+- **Windows** (x64): watching is built in. Sharing a screen or camera uses FFmpeg, which QuicNet can install with WinGet.
+- **Android** (ARM64): remote control needs the QuicNet accessibility service and whole-screen sharing.
 
----
+To try QuicNet without leaving a profile behind, run it with `--temporary`. See [temporary sessions](doc/deployment/auto-updates.md).
 
-## Documentation
-
-For detailed architectural diagrams, protocol specs, cryptographic proofs, and API references, see the **[QuicPunch Documentation Hub](doc/README.md)**:
-
-- **[Architecture Overview](doc/architecture/overview.md)**: Dual WAN/Tor transport layer & glare arbitration.
-- **[MsQuic Native Telemetry & Dynamic Congestion Tuning](doc/core/quic-telemetry-and-tuning.md)**: `QUIC_STATISTICS_V2`, BBR/CUBIC switching, and Web UI polling.
-- **[Cryptography & Security](doc/architecture/cryptography-and-security.md)**: Certificate pinning, key derivation, replay protection.
-- **[Lifecycle & State Machine](doc/architecture/lifecycle-and-state-machine.md)**: Monotonic generational tracking & dynamic WAN/Tor lifecycles.
-- **[Core Facade](doc/core/quicpunch-facade.md)**: `QuicPunch`, `QuicPunchBuilder`, `PeerInfo`, and memory limits.
-- **[STUN & NAT Traversal](doc/discovery/stun-and-nat.md)**: Binary RFC 5389 STUN parser & ICE candidate racing.
-- **[Nostr Signaling](doc/discovery/nostr-signaling.md)**: BIP-340 Schnorr on secp256k1 & ephemeral rendezvous.
-- **[Tor Subsystem](doc/tor/tor-subsystem.md)**: Managed Tor runtime, SOCKS5, and v3 hidden services.
-- **[WebUI & REST APIs](doc/webui-and-apps/webui-backend-and-gui.md)**: Embedded web server, WebSocket hub, dashboard controls.
-- **[Testing Suite](doc/testing/test-suite.md)**: 47+ automated security, anti-replay, and lifecycle test specs.
-
----
-
-## Quick Start
-
-### 1. Fluent Builder Initialization
+## Use the library
 
 ```csharp
 using QuicPunch;
 
-// Create and start a node with Nostr discovery and dynamic UDP port
-var quicPunch = await QuicPunch.CreateBuilder()
-    .UsePool("my-p2p-room")                     // SHA-1 derived pool identifier
-    .WithPort(0)                               // Dynamic UDP listener port
-    .WithAutoDiscovery(enabled: true)          // Enables STUN and Nostr signaling
-    .WithNostrRelays(new[] { "wss://relay.damus.io", "wss://nos.lol" })
+await using var node = await QuicPunch.QuicPunch.CreateBuilder()
+    .WithPeerName("Alice")
+    .UsePool("my-p2p-room")     // contacts in the same pool discover each other
+    .WithPort(0)                // any free UDP port
+    .WithAutoDiscovery()        // STUN and Nostr signalling
     .BuildAndStartAsync();
 
-// Retrieve shareable Base64 tokens
-string? wanToken = quicPunch.GetWanToken();
-string? torToken = quicPunch.GetTorToken();
-Console.WriteLine($"WAN Token: {wanToken}");
-```
+node.RegisterProtocol(new EchoProtocol());
+Console.WriteLine($"Share this token: {node.GetWanToken()}");
 
-### 2. Register a Custom Protocol Handler
+// Contact a peer from its token, then open the protocol once it is available.
+node.OnPeerAvailable += peer => _ = node.InitQuicConnection(EchoProtocol.Id, peer);
+await node.PeerInterrogation(Console.ReadLine()!);
+Console.ReadLine();
 
-```csharp
-public class EchoProtocol : QuicPunch.IProtocolHandler
+class EchoProtocol : QuicPunch.QuicPunch.IProtocolHandler
 {
-    public Guid ProtocolId => Guid.Parse("11111111-2222-3333-4444-555555555555");
+    public static readonly Guid Id = Guid.Parse("11111111-2222-3333-4444-555555555555");
+    public Guid ProtocolId => Id;
     public string ProtocolName => "Echo";
     public Task DeniedAsync(PeerInfo peer, CancellationToken ct) => Task.CompletedTask;
 
     public async Task HandleAsync(QuicConnection connection, Stream stream, PeerInfo peer, CancellationToken ct)
     {
         using var reader = new StreamReader(stream);
-        using var writer = new StreamWriter(stream) { AutoFlush = true };
-
-        string? line = await reader.ReadLineAsync(ct);
-        await writer.WriteLineAsync($"Echo: {line}");
+        await using var writer = new StreamWriter(stream) { AutoFlush = true };
+        await writer.WriteLineAsync("Hello!");
+        Console.WriteLine($"{peer.Name}: {await reader.ReadLineAsync(ct)}");
     }
 }
-
-quicPunch.RegisterProtocol(new EchoProtocol());
 ```
 
-### 3. Connect via Shareable Token
+A new contact has no permissions: the other side approves each protocol unless it already trusts you. See the [core facade](doc/core/quicpunch-facade.md).
 
-```csharp
-// Import peer token and establish encrypted session
-await quicPunch.ConnectTokenAsync(remoteToken);
+## Repository
 
-// Connect protocol stream to available peer
-await quicPunch.InitQuicConnection(
-    protocolId: Guid.Parse("11111111-2222-3333-4444-555555555555"),
-    peer: targetPeer,
-    cancellationToken: CancellationToken.None
-);
+| Path | Contents |
+| --- | --- |
+| [`QuicPunch/`](QuicPunch) | Networking library: discovery, hole punching, QUIC, Tor, identities |
+| [`QuicPunch.Vpn/`](QuicPunch.Vpn) | Virtual network adapters and the privileged broker |
+| [`QuicNet.Shared/`](QuicNet.Shared) | App logic shared by all platforms, and its web interface in `wwwroot/` |
+| [`QuicNet/`](QuicNet) | Windows and Linux app |
+| [`QuicPunch.AndroidProbe/`](QuicPunch.AndroidProbe) | Android app and the native QUIC bridge |
+| [`QuicNet.Geolocation/`](QuicNet.Geolocation) | Offline IP location catalogue |
+| [`native/`](native) | Native video code |
+| [`QuicPunch.NativeBuilder/`](QuicPunch.NativeBuilder), [`QuicNet.ReleaseTools/`](QuicNet.ReleaseTools) | MsQuic build and release signing |
+| [`QuicPunchTests/`](QuicPunchTests), [`QuicPunch.Vpn.Tests/`](QuicPunch.Vpn.Tests) | Tests |
+| [`scripts/`](scripts/README.md) | Build, test and release commands |
+
+## Develop
+
+You need the .NET 11 SDK, PowerShell 7 and Node.js. MsQuic is built once with the [native toolchain](doc/core/post-quantum-msquic.md).
+
+```powershell
+dotnet run --project QuicPunch.NativeBuilder -c Release -- --rid win-x64   # once; linux-x64 on Linux
+dotnet run --project QuicNet                          # start the app
+./scripts/test.ps1 -Tests security,multiplexer        # C# suites; use "all" for every local one
+npm ci; npm run test:web                              # interface logic
+npm run test:browser:install; npm run test:browser    # interface in Chromium
+./scripts/clean-project.ps1 -WhatIf                   # preview what cleaning removes
 ```
 
----
+On Linux, run `bash scripts/build-native-media.sh linux-x64` first to build the video libraries.
 
-## Remote error reporting
-
-Automatic error reporting starts after an explicit opt-in that covers the configured destination. Users can withdraw that choice in **Ajustes → Privacidad**. Reports pause in Solo Tor, including fatal reports. The build reads `CORE_LOGS_POST_KEY` from `.env` in the repository root. Use the `quic-net` publication key from CoreServer's `LOGS_DISCORD_POST_KEYS`. Reports and feedback send through CoreServer's `POST /logs/post` using that key. For a runtime override, put a private `core-logs.json` in the QuicNet data directory and restart the app. On Windows this is `%APPDATA%\QuicPunchV17`, on Linux it is `QuicPunchV17` in the user's application data directory, and on Android it is the app's private `FilesDir`.
-
-```json
-{
-  "writeToken": "<category publication key>",
-  "endpoint": "https://gato.ovh/logs/post"
-}
-```
-
-The endpoint is optional and defaults to the URL shown. A bundled key takes precedence for the default endpoint. A valid local configuration can set a custom HTTPS endpoint and its category key. Keep this file outside the source tree and shared backups. Reports go to `errores-windows`, `errores-linux`, or `errores-android` within the `quic-net` category. Web error reports include the page, context, message, and JavaScript stack trace within the browser diagnostic limits. QuicNet redacts recognized credentials and URL query strings and fragments. Native exceptions are reported as summaries. Delivery uses a bounded in-memory queue and retries for temporary failures.
-
-CoreServer queues reports and feedback in memory for Discord and returns `202 Accepted`. A Discord administrator provisions the category, channels, and webhooks. Automatic reports carry the platform, version, build, and a technical summary. Backend entries include the exception type and stack without source paths when available. The client discards queued reports and cancels active delivery on withdrawal. CoreServer does not schedule deletion of posted Discord messages. HTTP rejections are recorded locally by status code. See the [release guide](doc/deployment/auto-updates.md#claves-de-publicación-de-logs).
-
-**Ajustes → Enviar comentarios** uses the same endpoint and private configuration. Windows, Linux, and Android share the `feedback` channel. Each message includes the installed version and build, platform and architecture, whether the installed build is Beta, the selected update channel, and whether a newer build is known. An unverified update status is reported explicitly. When Tor is enabled, manual feedback requires Tor for both the submission and its proof-of-work retry. Manual feedback works independently of automatic error reports.
-
-TODO: Document centralized diagnostics in the privacy notice, including the data sent, its purpose, the destination, retention, and available controls. Review privacy requirements before expanding collection to performance diagnostics.
-
-## Running Tests
-
-For compact agent output, run `./scripts/test.ps1 -Tests output,sha3,antireplay -Web` in PowerShell. It builds once and prints one line per successful suite. Failures and skips retain complete diagnostics in `.artifacts/test-output/`. Use `-Verbose` for full output or `-NoBuild` to reuse the build. See the [test runner documentation](doc/testing/test-suite.md#running-the-automated-test-suites) for exit codes and suite selection.
-
-## Cleaning the workspace
-
-Close running project applications and Visual Studio, then run `./scripts/clean-project.ps1 -WhatIf` to preview or `./scripts/clean-project.ps1` to remove regenerable build outputs, test artifacts and Python caches. Locked files are reported and retained. The script preserves tracked files, native libraries, nested repositories, backups and the historical `precached/` archive. Use standard `bin/` and `obj/` directories for builds; keep release signing keys outside the repository as described in [AGENTS.md](AGENTS.md).
-
-For isolated browser tests, run `npm ci`, `npm run test:browser:install`, then `./scripts/test.ps1 -Browser` (or `npm run test:browser`). Shared web assets live in `QuicNet.Shared/wwwroot` and `QuicNet.Shared/Watch/wwwroot`. Offline IP location data and the compressed catalogue reader live in `QuicNet.Geolocation`.
-
-```bash
-# Run Security, Discovery & Lifecycle Test Suite:
-dotnet run --project QuicPunchTests -- --test-security
-
-# Run RFC 6479 Anti-Replay Sliding Window Tests:
-dotnet run --project QuicPunchTests -- --test-antireplay
-
-# Run MsQuic Dynamic BBR Congestion Control Test:
-dotnet run --project QuicPunchTests -- --test-quic-bbr
-
-# Run MsQuic Unreliable Datagrams RFC 9221 Test:
-dotnet run --project QuicPunchTests -- --test-quic-datagrams
-
-# Run MsQuic Advanced Native Telemetry & DSCP Test:
-dotnet run --project QuicPunchTests -- --test-quic-telemetry
-
-# Run Cascaded Port Openers Test (PCP / NAT-PMP / UPnP):
-dotnet run --project QuicPunchTests -- --test-port-openers
-
-# Run Opus Voice Codec Test:
-dotnet run --project QuicPunchTests -- --test-opus
-
-# Run End-to-End Tor Multi-Lane File Transfer Test:
-dotnet run --project QuicPunchTests -- --test-tor
-```
-
----
+- [Development map](doc/architecture/development-map.md): which files and tests belong to each feature
+- [Documentation index](doc/README.md) and [architecture overview](doc/architecture/overview.md)
+- [Testing](doc/testing/test-suite.md), [releases and updates](doc/deployment/auto-updates.md), [error reports](doc/deployment/error-reporting.md)
+- [AGENTS.md](AGENTS.md): rules for people and coding agents
+- [Changelog](CHANGELOG.md), and [retired code](https://github.com/Mrgaton/QuicPunch/blob/deprecated/2026-12/DEPRECATED.md) in its own branch
 
 ## License
 
-MIT License.
-
-Actualizaciones: [publicar EXE AOT y APK, firma y recuperación](doc/deployment/auto-updates.md). Las instrucciones también están en Ajustes → Actualizaciones → Cómo publicar actualizaciones.
+[GNU General Public License v3](LICENSE.txt). Third-party notices for the video components are in [native/media/NOTICE.txt](native/media/NOTICE.txt).

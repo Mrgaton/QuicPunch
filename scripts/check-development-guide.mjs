@@ -26,7 +26,7 @@ for (const [, suite] of text.matchAll(/`([\w]+(?:WebTests|BrowserTests)\.mjs)`/g
 }
 
 // Living documentation must point at files that exist. doc/audits/ is a dated record and is exempt.
-const documents = ['AGENTS.md', 'README.md', ...(await readdir(new URL('doc/', root), { recursive: true }))
+const documents = ['AGENTS.md', 'README.md', 'scripts/README.md', ...(await readdir(new URL('doc/', root), { recursive: true }))
   .map(path => 'doc/' + path.replaceAll('\\', '/'))
   .filter(path => path.endsWith('.md') && !path.startsWith('doc/audits/'))];
 for (const document of documents) {
@@ -37,6 +37,14 @@ for (const document of documents) {
     await access(url).catch(() => failures.push(
       `${document}: broken link ${target}. Point it at the current file, or drop the paragraph if the feature was retired.`));
   }
+}
+
+// An unlisted script is hard to find, and usually a leftover from a one-off task.
+const scriptIndex = await readFile(new URL('scripts/README.md', root), 'utf8');
+for (const entry of await readdir(new URL('scripts/', root), { withFileTypes: true })) {
+  if (entry.name === 'README.md' || entry.name === '__pycache__') continue;
+  if (!scriptIndex.includes('`' + entry.name + (entry.isDirectory() ? '/' : '') + '`')) failures.push(
+    `scripts/README.md does not list ${entry.name}. Add it, or remove the script if its task is finished.`);
 }
 
 // Agents load AGENTS.md in every session: keep it a short map, with the detail in doc/.
@@ -72,6 +80,6 @@ if (harness) {
 }
 
 for (const failure of failures) console.error(failure);
-if (!failures.length) console.log('OK development guide: map, documentation links, AGENTS.md and root files' + (harness ? ', C# suites' : ''));
+if (!failures.length) console.log('OK development guide: map, documentation links, AGENTS.md, scripts and root files' + (harness ? ', C# suites' : ''));
 process.exitCode = failures.length ? 1 : 0;
 

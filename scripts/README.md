@@ -1,0 +1,60 @@
+# Scripts
+
+Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guide.mjs` comprueba que cada script aparezca aquí.
+
+## Desarrollo diario
+
+| Script | Uso |
+| --- | --- |
+| `test.ps1` | Compila una vez y ejecuta las suites C# indicadas. [Guía de pruebas](../doc/testing/test-suite.md) |
+| `test-web.mjs` | Suites JavaScript y de Chromium |
+| `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono |
+| `check-development-guide.mjs` | Enlaces, mapa de desarrollo, AGENTS.md, raíz e índice de scripts |
+| `clean-project.ps1` | Borra compilaciones y temporales. Admite `-WhatIf` |
+
+## Publicación
+
+| Script | Uso |
+| --- | --- |
+| `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. [Guía](../doc/deployment/auto-updates.md) |
+| `publish-updates.ps1`, `publish-updates.sh`, `publish-prepared-updates.ps1` | Preparar, firmar y copiar al CDN |
+| `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
+| `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado y las evidencias de una candidata |
+| `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1` | Módulos que usan los anteriores |
+| `download-page/`, `download-crypto/` | Página de descargas y su verificador de firmas |
+
+## Compilación nativa y de Linux
+
+| Script | Uso |
+| --- | --- |
+| `build-desktop-release.ps1` | Ejecutable Native AOT de Windows o Linux |
+| `build-linux-wsl.ps1`, `build-linux-wsl.sh` | Lo mismo para Linux, desde Windows con WSL |
+| `build-native-media.sh` | Visor de vídeo y asistente de captura de Wayland |
+| `build-linux-ffmpeg.sh` | FFmpeg estático incluido en Linux |
+| `package-native-media-source.sh` | Fuentes que exige la licencia de FFmpeg |
+
+## Instalación y diagnóstico
+
+| Script | Uso |
+| --- | --- |
+| `quicnet-temporary.cmd`, `quicnet-temporary.sh` | Descargar, verificar y abrir una sesión temporal |
+| `install-vpn-broker.ps1`, `install-vpn-broker.sh` | Servicio con permisos para la red privada |
+| `install-quic-xdp.ps1` | Controlador XDP opcional de MsQuic en Windows |
+| `collect-quic-performance.ps1` | Mediciones de una aplicación abierta |
+
+## Datos incluidos en la aplicación
+
+| Script | Uso |
+| --- | --- |
+| `prepare-geolocation.py`, `import-iptrust-geolocation.py`, `build-locality-catalog.py` | Catálogo local de ubicación por IP. [Guía](../QuicNet.Geolocation/README.md) |
+| `vendor-country-flags.mjs` | Banderas |
+| `generate-notification-sounds.py` | Sonidos de aviso de Android |
+| `generate-native-video-probes.py` | Muestras para comprobar los decodificadores |
+
+## Pruebas con requisitos especiales
+
+| Script | Requisito |
+| --- | --- |
+| `test-lan-link.sh`, `test-nat64-lab.sh`, `test-quic-migration.sh` | Linux o WSL con root, en espacios de red aislados |
+| `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |
+| `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs` | Prueban los propios scripts con carpetas temporales |

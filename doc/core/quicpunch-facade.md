@@ -8,7 +8,7 @@
 
 | Class / Structure | File | Responsibility |
 | :--- | :--- | :--- |
-| [`QuicPunch`](../../QuicPunch/QuicPunch.cs) | `QuicPunch.cs` | Main engine facade, lifecycle manager, UDP/Tor transport router. |
+| [`QuicPunch`](../../QuicPunch/QuicPunch.cs) | `QuicPunch.cs`, `QuicPunch.*.cs` | Main engine facade: identity and configuration in the main file, and one partial file per topic (`Lifecycle`, `Connections`, `Interrogation`, `IncomingHandshakes`, `Sessions`, `Receive`, `Mailbox`…). |
 | [`QuicPunchBuilder`](../../QuicPunch/QuicPunchBuilder.cs) | `QuicPunchBuilder.cs` | Fluent builder API for configuring relays, discovery, pool IDs, passwords, and ports. |
 | [`PeerInfo`](../../QuicPunch/Structures/PeerInfo.cs) | `Structures/PeerInfo.cs` | Cryptographic peer representation, identity keys, directional AES-GCM ciphers, sliding window. |
 | [`ConnectionFlags`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | Bit-packed byte representation of NAT network types and capability flags. |
@@ -54,7 +54,7 @@ var quicPunch = await QuicPunch.CreateBuilder()
 
 ## Discovery Admission & Memory Pruning
 
-To protect against memory exhaustion from untrusted network scanners, [`QuicPunch.cs`](../../QuicPunch/QuicPunch.cs) implements bounded peer pruning:
+To protect against memory exhaustion from untrusted network scanners, [`AvailablePeerRegistry`](../../QuicPunch/Discovery/AvailablePeerRegistry.cs) implements bounded peer pruning:
 - **`MaxDiscoveredPeerCount`**: Capped at `2048` unprotected available peers. The [available peer registry](../../QuicPunch/Discovery/AvailablePeerRegistry.cs) owns admissions, indexing and expiry.
 - **`DiscoveredPeerTtl`**: Default `5 minutes`.
 - **Protected Peer Filter (`IsPeerProtectedFromDiscoveryPrune`)**:
