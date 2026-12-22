@@ -7,7 +7,7 @@
     <InformationalVersion>$(ReleaseVersion)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'QuicNet' or '$(MSBuildProjectName)' == 'QuicPunch.AndroidProbe'">
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'QuicNet' or '$(MSBuildProjectName)' == 'QuicNet.AndroidApp'">
     <CoreLogsEnvFile Condition="'$(CoreLogsEnvFile)' == ''">$(MSBuildThisFileDirectory).env</CoreLogsEnvFile>
     <!-- Read only the category write key. Other .env settings stay out of the application. -->
     <_CoreLogsPostKey Condition="Exists('$(CoreLogsEnvFile)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(CoreLogsEnvFile)')), '(?m)^CORE_LOGS_POST_KEY[ \t]*=[ \t]*([A-Za-z0-9_-]{43,128})[ \t]*\r?$').Groups[1].Value)</_CoreLogsPostKey>

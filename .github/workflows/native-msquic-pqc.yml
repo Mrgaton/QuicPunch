@@ -5,8 +5,9 @@ on:
   push:
     paths:
       - "QuicPunch.NativeBuilder/**"
+      - "QuicNet.AndroidApp/**"
       - "QuicPunch.AndroidProbe/**"
-      - "QuicPunch.AndroidProbe.Shared/**"
+      - "QuicNet.MsQuicProbe.Shared/**"
       - "native/media/**"
       - "QuicPunch/**"
       - "QuicPunch.Vpn/**"
@@ -25,8 +26,9 @@ on:
   pull_request:
     paths:
       - "QuicPunch.NativeBuilder/**"
+      - "QuicNet.AndroidApp/**"
       - "QuicPunch.AndroidProbe/**"
-      - "QuicPunch.AndroidProbe.Shared/**"
+      - "QuicNet.MsQuicProbe.Shared/**"
       - "native/media/**"
       - "QuicPunch/**"
       - "QuicPunch.Vpn/**"
@@ -85,7 +87,7 @@ jobs:
       - name: Check direct DNS and default HTTP clients
         shell: pwsh
         run: |
-          git grep -n -E 'Dns\.GetHost|new HttpClient\(\)|new HttpClientHandler|new SocketsHttpHandler|\.ConnectAsync\("' -- 'QuicPunch/*.cs' 'QuicNet/*.cs' 'QuicNet.Shared/*.cs' 'QuicPunch.AndroidProbe*/*.cs' ':!QuicPunch/Shared/**' ':!QuicNet/ReleaseSmokeTest.cs' ':!QuicPunch/Discovery/UpnpPortMapper.cs'
+          git grep -n -E 'Dns\.GetHost|new HttpClient\(\)|new HttpClientHandler|new SocketsHttpHandler|\.ConnectAsync\("' -- 'QuicPunch/*.cs' 'QuicNet/*.cs' 'QuicNet.Shared/*.cs' 'QuicNet.AndroidApp/*.cs' 'QuicNet.MsQuicProbe*/*.cs' ':!QuicPunch/Shared/**' ':!QuicNet/ReleaseSmokeTest.cs' ':!QuicPunch/Discovery/UpnpPortMapper.cs'
           if ($LASTEXITCODE -ne 1) { throw 'Review public connections for SecureNetwork use.' }
           exit 0
       - name: Verify managed reliability and security
@@ -157,12 +159,12 @@ jobs:
         shell: bash
         run: |
           bash scripts/build-native-media.sh '${{ matrix.rid }}'
-          pwsh -NoProfile -File QuicPunch.AndroidProbe/prepare-tor-android.ps1 -Abi '${{ matrix.abi }}'
+          pwsh -NoProfile -File QuicNet.AndroidApp/prepare-tor-android.ps1 -Abi '${{ matrix.abi }}'
       - name: Build and verify the test APK
         shell: bash
         run: |
           output="bin/updates/android-ci/${{ matrix.rid }}"
-          dotnet publish QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj -c Release \
+          dotnet publish QuicNet.AndroidApp/QuicNet.AndroidApp.csproj -c Release \
             -p:RuntimeIdentifier='${{ matrix.rid }}' -p:AndroidPackageFormats=apk \
             -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" -o "$output"
           shopt -s nullglob

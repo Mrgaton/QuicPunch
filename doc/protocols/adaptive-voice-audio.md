@@ -54,7 +54,7 @@ dotnet build QuicPunchTests/QuicPunchTests.csproj -c Test --no-restore
 dotnet QuicPunchTests/bin/Test/net11.0/QuicPunchTests.dll --test-native-audio --verbose
 dotnet QuicPunchTests/bin/Test/net11.0/QuicPunchTests.dll --test-opus
 dotnet QuicPunchTests/bin/Test/net11.0/QuicPunchTests.dll --test-voice-mobility
-dotnet build QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj -c Debug --no-restore
+dotnet build QuicNet.AndroidApp/QuicNet.AndroidApp.csproj -c Debug --no-restore
 ```
 
 No se ha realizado una llamada audible entre dos dispositivos por Internet ni una prueba física de Android/Linux. Los picos mayores que la reserva y las pérdidas reales requieren compensación; las interrupciones prolongadas pueden cortar la voz. No se afirma ausencia universal de artefactos ni latencia extremo a extremo de 10 ms.

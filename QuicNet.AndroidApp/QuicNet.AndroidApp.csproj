@@ -22,7 +22,9 @@
   </PropertyGroup>
   <ItemGroup>
     <AndroidNativeLibrary Include="bin/native-tests/arm64-v8a/libnettt_test_pattern.so" Condition="'$(RuntimeIdentifier)' == 'android-arm64' and '$(Configuration)' == 'Debug' and Exists('bin/native-tests/arm64-v8a/libnettt_test_pattern.so')" Link="lib/arm64-v8a/libnettt_test_pattern.so" />
-    <Compile Include="../QuicPunch.AndroidProbe.Shared/QuicProbe.cs" Link="QuicProbe.cs" />
+    <!-- El puente nativo y sus librerías siguen en la carpeta antigua (ver su README). -->
+    <AndroidNativeLibrary Include="../QuicPunch.AndroidProbe/native/arm64-v8a/*.so" Condition="'$(RuntimeIdentifier)' == 'android-arm64'" Link="lib/arm64-v8a/%(Filename)%(Extension)" />
+    <Compile Include="../QuicNet.MsQuicProbe.Shared/QuicProbe.cs" Link="QuicProbe.cs" />
     <ProjectReference Include="..\QuicNet.Shared\QuicNet.Shared.csproj" />
     <AndroidAsset Include="../QuicNet.Shared/Updates/release-mldsa65.der" LogicalName="release-mldsa65.der" />
     <AndroidAsset Include="../QuicNet.Geolocation/Data/NOTICE.txt" Link="Assets/GEOLOCATION-NOTICE.txt" />
@@ -30,13 +32,12 @@
                           Link="lib/arm64-v8a/libmsquic.so" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'android-x64'">
-    <AndroidNativeLibrary Remove="native/arm64-v8a/*.so" />
-    <AndroidNativeLibrary Include="bin/native/x86_64/*.so" Link="lib/x86_64/%(Filename)%(Extension)" />
+    <AndroidNativeLibrary Include="../QuicPunch.AndroidProbe/bin/native/x86_64/*.so" Link="lib/x86_64/%(Filename)%(Extension)" />
     <_EmulatorLibrary Include="libmsquic;libqp_transport;libqp_probe;libtor;libnettt_media;libavcodec;libavutil;libswscale" />
   </ItemGroup>
   <PropertyGroup>
-    <_QuicProvenanceDirectory Condition="'$(RuntimeIdentifier)' == 'android-arm64'">native/arm64-v8a</_QuicProvenanceDirectory>
-    <_QuicProvenanceDirectory Condition="'$(RuntimeIdentifier)' == 'android-x64'">bin/native/x86_64</_QuicProvenanceDirectory>
+    <_QuicProvenanceDirectory Condition="'$(RuntimeIdentifier)' == 'android-arm64'">../QuicPunch.AndroidProbe/native/arm64-v8a</_QuicProvenanceDirectory>
+    <_QuicProvenanceDirectory Condition="'$(RuntimeIdentifier)' == 'android-x64'">../QuicPunch.AndroidProbe/bin/native/x86_64</_QuicProvenanceDirectory>
     <_TorBridgeAbi Condition="'$(RuntimeIdentifier)' == 'android-arm64'">arm64-v8a</_TorBridgeAbi>
     <_TorBridgeAbi Condition="'$(RuntimeIdentifier)' == 'android-x64'">x86_64</_TorBridgeAbi>
     <_TorBridgeDirectory>obj/tor-runtime/$(_TorBridgeAbi)</_TorBridgeDirectory>
@@ -48,7 +49,7 @@
   </ItemGroup>
   <Target Name="RequireAndroidTorBridges" BeforeTargets="PrepareForBuild" Condition="'$(_TorBridgeAbi)' != ''">
     <Error Condition="!Exists('$(_TorBridgeDirectory)/liblyrebird.so') or !Exists('$(_TorBridgeDirectory)/tor/pluggable_transports/pt_config.json') or !Exists('$(_TorBridgeDirectory)/docs/lyrebird.txt')"
-           Text="Run QuicPunch.AndroidProbe/prepare-tor-android.ps1 -Abi $(_TorBridgeAbi) to prepare the Android Tor bridges." />
+           Text="Run QuicNet.AndroidApp/prepare-tor-android.ps1 -Abi $(_TorBridgeAbi) to prepare the Android Tor bridges." />
   </Target>
   <ItemGroup Condition="'$(_QuicProvenanceDirectory)' != ''">
     <AndroidAsset Include="$(_QuicProvenanceDirectory)/native-provenance.json" Link="Assets/native-provenance.json" />
@@ -58,16 +59,16 @@
     <Exec Command="dotnet &quot;$(MSBuildProjectDirectory)/../QuicPunch.NativeBuilder/bin/$(Configuration)/net11.0/QuicPunch.NativeBuilder.dll&quot; --verify-android $(RuntimeIdentifier)" />
   </Target>
   <Target Name="RequireAndroidEmulatorLibraries" BeforeTargets="PrepareForBuild" Condition="'$(RuntimeIdentifier)' == 'android-x64'">
-    <Error Condition="!Exists('bin/native/x86_64/%(_EmulatorLibrary.Identity).so')"
+    <Error Condition="!Exists('../QuicPunch.AndroidProbe/bin/native/x86_64/%(_EmulatorLibrary.Identity).so')"
            Text="Missing x86_64 library %(_EmulatorLibrary.Identity).so. Run build-native-android.sh x86_64, scripts/build-native-media.sh android-x64 and prepare-tor-android.ps1 -Abi x86_64." />
   </Target>
   <Target Name="RequireAndroidMsQuic" BeforeTargets="Build" Condition="'$(RuntimeIdentifier)' == 'android-arm64'">
-    <Error Condition="!Exists('native/arm64-v8a/libnettt_media.so') or !Exists('native/arm64-v8a/libavcodec.so') or !Exists('native/arm64-v8a/libavutil.so') or !Exists('native/arm64-v8a/libswscale.so')" Text="Build the native FFmpeg libraries with scripts/build-native-media.sh android-arm64 before packaging." />
-    <Error Condition="!Exists('native/arm64-v8a/libtor.so')"
-           Text="Run QuicPunch.AndroidProbe/prepare-tor-android.ps1 before packaging the Android Tor runtime." />
+    <Error Condition="!Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libnettt_media.so') or !Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libavcodec.so') or !Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libavutil.so') or !Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libswscale.so')" Text="Build the native FFmpeg libraries with scripts/build-native-media.sh android-arm64 before packaging." />
+    <Error Condition="!Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libtor.so')"
+           Text="Run QuicNet.AndroidApp/prepare-tor-android.ps1 before packaging the Android Tor runtime." />
     <Error Condition="!Exists('../QuicPunch/runtimes/android-arm64/native/libmsquic.so')"
            Text="Build the Android ARM64 MsQuic/OpenSSL PQC library before packaging this probe." />
-    <Error Condition="!Exists('native/arm64-v8a/libqp_transport.so')"
+    <Error Condition="!Exists('../QuicPunch.AndroidProbe/native/arm64-v8a/libqp_transport.so')"
            Text="Build the Android ARM64 QUIC transport bridge before packaging this probe." />
   </Target>
   <!-- Keep the easy-to-find Debug/Release APK in sync with the self-contained ARM64 build.

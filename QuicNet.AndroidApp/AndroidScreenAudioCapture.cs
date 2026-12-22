@@ -2,7 +2,7 @@ using System.Threading.Channels;
 using Android.Media;
 using Android.Media.Projection;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal static class AndroidScreenAudioCapture
 {

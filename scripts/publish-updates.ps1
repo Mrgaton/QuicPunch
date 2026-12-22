@@ -135,7 +135,7 @@ if (!$SkipBuild) {
     # For a custom production key, set QUICNET_ANDROID_STORE_PASS / QUICNET_ANDROID_KEY_PASS.
     if (!$env:QUICNET_ANDROID_STORE_PASS) { $env:QUICNET_ANDROID_STORE_PASS = 'android' }
     if (!$env:QUICNET_ANDROID_KEY_PASS) { $env:QUICNET_ANDROID_KEY_PASS = $env:QUICNET_ANDROID_STORE_PASS }
-    Invoke-DotNet (@('publish', 'QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj', '-c', 'Release',
+    Invoke-DotNet (@('publish', 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj', '-c', 'Release',
         "-p:AndroidSdkDirectory=$AndroidSdkDirectory", "-p:JavaSdkDirectory=$JavaSdkDirectory",
         '-p:AndroidKeyStore=true', "-p:AndroidSigningKeyStore=$AndroidKeyStore", "-p:AndroidSigningKeyAlias=$AndroidKeyAlias",
         '-p:AndroidSigningStorePass=env:QUICNET_ANDROID_STORE_PASS', '-p:AndroidSigningKeyPass=env:QUICNET_ANDROID_KEY_PASS',
@@ -171,7 +171,7 @@ foreach($platform in $Platforms) {
         $java=Join-Path $JavaSdkDirectory "bin/$(if($IsWindows){'java.exe'}else{'java'})"
         $certificate=& $java -jar $apksigner.FullName verify --print-certs $apk.FullName
         if($LASTEXITCODE -ne 0){throw 'Firma de APK inválida.'}
-        $expected=(Get-Content -LiteralPath (Join-Path $repo 'QuicPunch.AndroidProbe/signing-certificate.sha256') -Raw).Trim()
+        $expected=(Get-Content -LiteralPath (Join-Path $repo 'QuicNet.AndroidApp/signing-certificate.sha256') -Raw).Trim()
         if(($certificate|Where-Object {$_ -match 'certificate SHA-256 digest:'}) -notmatch [regex]::Escape($expected)){throw 'La clave Android no coincide con las instalaciones existentes. Importa el keystore original; no se publica.'}
         $package=[IO.Compression.ZipFile]::OpenRead($apk.FullName)
         try {

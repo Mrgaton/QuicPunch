@@ -9,7 +9,7 @@ $version = $torLock.version
 $uri = "https://repo.maven.apache.org/maven2/info/guardianproject/tor-android/$version/tor-android-$version.aar"
 $archive = Join-Path ([IO.Path]::GetTempPath()) ("quicpunch-tor-" + [guid]::NewGuid().ToString('N') + '.aar')
 $nativeDirectory = if ($Abi -eq 'x86_64') { 'bin/native' } else { 'native' }
-$destination = Join-Path $PSScriptRoot "$nativeDirectory/$Abi/libtor.so"
+$destination = Join-Path $PSScriptRoot "../QuicPunch.AndroidProbe/$nativeDirectory/$Abi/libtor.so"
 
 try {
     Invoke-SecureDownload -Uri $uri -OutFile $archive

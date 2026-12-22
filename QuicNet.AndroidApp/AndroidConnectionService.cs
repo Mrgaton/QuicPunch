@@ -5,11 +5,11 @@ using QuicNet.Protocols;
 using QuicNet.Settings;
 using QuicNet.WebUi;
 using QuicNet.Watch;
-using QuicPunch.AndroidProbe.Shared;
+using QuicNet.MsQuicProbe.Shared;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
-[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice | ForegroundService.TypeMicrophone)]
+[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice | ForegroundService.TypeMicrophone, Name = InstalledComponents.Prefix + "AndroidConnectionService")]
 public sealed class AndroidConnectionService : Service
 {
     internal static Uri? WebUiOrigin { get; private set; }

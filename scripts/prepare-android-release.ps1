@@ -11,7 +11,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $tools = Join-Path $repo '.artifacts/release-dependencies'
 $sdk = Join-Path $tools 'android-sdk'
 $jdk = Join-Path $tools 'android-jdk'
-$project = Join-Path $repo 'QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj'
+$project = Join-Path $repo 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj'
 
 New-Item -ItemType Directory -Path $tools -Force | Out-Null
 @{
@@ -34,5 +34,5 @@ if (!(Test-Path -LiteralPath (Join-Path $jdk $java) -PathType Leaf) -or
     throw 'El SDK o JDK de Android está incompleto. Para autorizar la instalación del SDK, usa -AcceptAndroidSdkLicenses.'
 }
 
-& (Join-Path $repo 'QuicPunch.AndroidProbe/prepare-tor-android.ps1') -Abi arm64-v8a | Out-Host
+& (Join-Path $repo 'QuicNet.AndroidApp/prepare-tor-android.ps1') -Abi arm64-v8a | Out-Host
 @{ AndroidSdkDirectory = $sdk; JavaSdkDirectory = $jdk }

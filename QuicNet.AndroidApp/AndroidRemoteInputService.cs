@@ -8,9 +8,9 @@ using Android.Views.Accessibility;
 using QuicNet.Video;
 using Path = Android.Graphics.Path;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
-[Service(Label = "Control remoto de QuicNet", Exported = true, Permission = "android.permission.BIND_ACCESSIBILITY_SERVICE")]
+[Service(Label = "Control remoto de QuicNet", Exported = true, Permission = "android.permission.BIND_ACCESSIBILITY_SERVICE", Name = InstalledComponents.Prefix + "AndroidRemoteInputService")]
 [IntentFilter(["android.accessibilityservice.AccessibilityService"])]
 [MetaData("android.accessibilityservice", Resource = "@xml/remote_input_service")]
 public sealed class AndroidRemoteInputService : AccessibilityService

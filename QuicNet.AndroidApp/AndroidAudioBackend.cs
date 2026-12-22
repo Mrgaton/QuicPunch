@@ -3,7 +3,7 @@ using QuicPunch.Audio;
 using QuicPunch.Helpers;
 using AudioDeviceInfo = QuicPunch.Audio.AudioDeviceInfo;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal sealed class AndroidAudioBackend : INativeAudioBackend
 {

@@ -98,7 +98,7 @@ try {
     foreach ($name in @('libnettt_media.so', 'libavcodec.so', 'libavutil.so', 'libswscale.so')) {
         if (!$libraries.ContainsKey($name)) { throw "The APK is missing $name for $RuntimeIdentifier." }
     }
-    $torLock = Get-Content -LiteralPath (Join-Path $repo 'QuicPunch.AndroidProbe/tor-runtime.lock.json') -Raw | ConvertFrom-Json
+    $torLock = Get-Content -LiteralPath (Join-Path $repo 'QuicNet.AndroidApp/tor-runtime.lock.json') -Raw | ConvertFrom-Json
     if (!$libraries['libtor.so'] -or (Get-EntrySha256 $libraries['libtor.so']) -ine $torLock.librarySha256.$abi) {
         throw "The APK does not include pinned Tor $($torLock.version) for $RuntimeIdentifier."
     }

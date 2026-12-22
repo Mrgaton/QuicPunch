@@ -4,8 +4,8 @@
   <Project Path="QuicNet.Shared/QuicNet.Shared.csproj" />
   <Project Path="QuicNet.Geolocation/QuicNet.Geolocation.csproj" />
   <Project Path="QuicNet/QuicNet.csproj" />
-  <Project Path="QuicPunch.AndroidProbe.Desktop/QuicPunch.AndroidProbe.Desktop.csproj" />
-  <Project Path="QuicPunch.AndroidProbe/QuicPunch.AndroidProbe.csproj" />
+  <Project Path="QuicNet.MsQuicProbe/QuicNet.MsQuicProbe.csproj" />
+  <Project Path="QuicNet.AndroidApp/QuicNet.AndroidApp.csproj" />
   <Project Path="QuicPunch.NativeBuilder/QuicPunch.NativeBuilder.csproj" />
   <Project Path="QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj" />
   <Project Path="QuicPunch.Vpn/QuicPunch.Vpn.csproj" />

@@ -6,7 +6,7 @@ using Android.OS;
 using Android.Webkit;
 using QuicNet.WebUi;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal sealed class AndroidChatFileOpener : IChatFileOpener
 {
@@ -50,7 +50,7 @@ internal sealed class AndroidChatFileOpener : IChatFileOpener
 }
 
 // Each URI authorizes one already-resolved attachment; it never contains or accepts a filesystem path.
-[ContentProvider(new[] { "${quicNetApplicationId}.chatfiles" }, Exported = false, GrantUriPermissions = true)]
+[ContentProvider(new[] { "${quicNetApplicationId}.chatfiles" }, Exported = false, GrantUriPermissions = true, Name = InstalledComponents.Prefix + "ChatAttachmentProvider")]
 public sealed class ChatAttachmentProvider : ContentProvider
 {
     private static string Authority => Android.App.Application.Context.PackageName + ".chatfiles";

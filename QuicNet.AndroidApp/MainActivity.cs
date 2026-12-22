@@ -6,9 +6,9 @@ using Android.Webkit;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
-[Activity(Label = "@string/app_name", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.KeyboardHidden, Theme = "@android:style/Theme.Material.NoActionBar")]
+[Activity(Label = "@string/app_name", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.KeyboardHidden, Theme = "@android:style/Theme.Material.NoActionBar", Name = InstalledComponents.Prefix + "MainActivity")]
 public class MainActivity : Activity
 {
     private WebView? _webView;

@@ -4,7 +4,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using QuicPunch.AndroidProbe.Shared;
+using QuicNet.MsQuicProbe.Shared;
 
 Console.WriteLine(QuicProbe.LoadNative());
 

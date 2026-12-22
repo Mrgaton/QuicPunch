@@ -6,7 +6,7 @@ using Android.Database;
 using Android.OS;
 using QuicNet.Updates;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal static class AndroidAutoUpdate
 {
@@ -139,7 +139,7 @@ internal static class AndroidAutoUpdate
     }
 }
 
-[BroadcastReceiver(Exported = false)]
+[BroadcastReceiver(Exported = false, Name = InstalledComponents.Prefix + "AndroidUpdateResultReceiver")]
 public sealed class AndroidUpdateResultReceiver : BroadcastReceiver
 {
     public override void OnReceive(Context? context, Intent? intent)
@@ -195,7 +195,7 @@ internal sealed class AndroidElapsedRealtime : TimeProvider
 }
 
 // Only the verified update APK is exposed; no arbitrary file path supplied by the caller.
-[ContentProvider(new[] { "${quicNetApplicationId}.updates" }, Exported = false, GrantUriPermissions = true)]
+[ContentProvider(new[] { "${quicNetApplicationId}.updates" }, Exported = false, GrantUriPermissions = true, Name = InstalledComponents.Prefix + "UpdatePackageProvider")]
 public sealed class UpdatePackageProvider : ContentProvider
 {
     internal static string? ReadyPackage { get; set; }

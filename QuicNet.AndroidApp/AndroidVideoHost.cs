@@ -4,7 +4,7 @@ using Android.Views;
 using Android.Widget;
 using QuicNet.Video;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) : INativeVideoHost
 {

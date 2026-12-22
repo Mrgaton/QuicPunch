@@ -3,7 +3,7 @@ using Android.Provider;
 using QuicNet.VirtualDisk;
 using AUri = Android.Net.Uri;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 /// <summary>SAF trees, never translated into guessed /storage filesystem paths.</summary>
 internal sealed class AndroidDiskDocuments(Context context) : IVirtualDiskDocuments

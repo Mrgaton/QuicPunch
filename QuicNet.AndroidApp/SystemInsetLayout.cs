@@ -3,7 +3,7 @@ using Android.Graphics;
 using Android.Views;
 using Android.Widget;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 /// <summary>Keeps the entire web viewport clear of Android's system UI.</summary>
 internal sealed class SystemInsetLayout(Context context) : FrameLayout(context)

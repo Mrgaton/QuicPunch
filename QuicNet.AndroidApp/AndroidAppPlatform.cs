@@ -4,7 +4,7 @@ using Android.Media;
 using QuicNet.Notifications;
 using QuicNet.Settings;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
 {
@@ -242,7 +242,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
     }
 }
 
-[BroadcastReceiver(Enabled = true, Exported = true)]
+[BroadcastReceiver(Enabled = true, Exported = true, Name = InstalledComponents.Prefix + "AppBootReceiver")]
 [IntentFilter([Intent.ActionBootCompleted, Intent.ActionMyPackageReplaced])]
 public sealed class AppBootReceiver : BroadcastReceiver
 {

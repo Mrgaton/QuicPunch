@@ -10,7 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\QuicPunch\QuicPunch.csproj" />
-    <Compile Include="../QuicPunch.AndroidProbe.Shared/QuicProbe.cs" Link="QuicProbe.cs" />
+    <Compile Include="../QuicNet.MsQuicProbe.Shared/QuicProbe.cs" Link="QuicProbe.cs" />
     <None Include="../QuicPunch/runtimes/win-x64/native/msquic.dll" Link="msquic.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

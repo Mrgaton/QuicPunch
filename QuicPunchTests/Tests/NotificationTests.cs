@@ -170,7 +170,7 @@ internal static class NotificationTests
             "Notification categories must have distinct audible signals");
         foreach (string category in new[] { "messages", "files", "screen", "system", "calls" })
         {
-            var resource = File.ReadAllBytes(Path.Combine("QuicPunch.AndroidProbe", "Resources", "raw", "notice_" + category + ".wav"));
+            var resource = File.ReadAllBytes(Path.Combine("QuicNet.AndroidApp", "Resources", "raw", "notice_" + category + ".wav"));
             var expected = category == "calls" ? NotificationAudio.Ringtone(100) : NotificationAudio.Wave("soft", 100, category);
             Check(resource.Length == expected.Length && resource.AsSpan(0, 44).SequenceEqual(expected.AsSpan(0, 44)), "Android sound resource header differs: " + category);
             for (int offset = 44; offset < expected.Length; offset += 2)

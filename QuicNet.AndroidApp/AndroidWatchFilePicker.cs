@@ -2,7 +2,7 @@ using Android.Content;
 using Android.Provider;
 using QuicNet.Watch.Services;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 // SAF providers may be remote or non-seekable. A private, disposable copy gives
 // MediaLibrary reliable random access without broad storage permissions.

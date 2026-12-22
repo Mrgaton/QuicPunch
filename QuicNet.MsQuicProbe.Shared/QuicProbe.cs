@@ -6,8 +6,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using SecureNetwork = QuicPunch.SecureNetwork;
 
-namespace QuicPunch.AndroidProbe.Shared;
+namespace QuicNet.MsQuicProbe.Shared;
 
 internal static class QuicProbe
 {

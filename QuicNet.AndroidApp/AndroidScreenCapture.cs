@@ -15,7 +15,7 @@ using System.Diagnostics;
 using Environment = System.Environment;
 using OperationCanceledException = System.OperationCanceledException;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCapture, IPlatformRemoteInput
 {
@@ -128,7 +128,7 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
     }
 }
 
-[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeMediaProjection | ForegroundService.TypeCamera)]
+[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeMediaProjection | ForegroundService.TypeCamera, Name = InstalledComponents.Prefix + "AndroidScreenCaptureService")]
 public sealed class AndroidScreenCaptureService : Service
 {
     private static AndroidScreenCaptureService? _current;

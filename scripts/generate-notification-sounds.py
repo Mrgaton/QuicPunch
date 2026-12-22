@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import wave
 
-root = Path(__file__).resolve().parent.parent / "QuicPunch.AndroidProbe/Resources/raw"
+root = Path(__file__).resolve().parent.parent / "QuicNet.AndroidApp/Resources/raw"
 root.mkdir(parents=True, exist_ok=True)
 rate = 22050
 for category in ("messages", "files", "screen", "system", "calls"):

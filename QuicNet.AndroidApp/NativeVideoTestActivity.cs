@@ -5,7 +5,7 @@ using QuicNet.Video;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
-namespace QuicPunch.AndroidProbe;
+namespace QuicNet.AndroidApp;
 
 // Explicit synthetic test entry point: no camera, microphone, screen capture or node service.
 [Activity(Name = "org.quicnet.NativeVideoTestActivity", Exported = true)]

@@ -77,7 +77,7 @@ A new contact has no permissions: the other side approves each protocol unless i
 | [`QuicPunch.Vpn/`](QuicPunch.Vpn) | Virtual network adapters and the privileged broker |
 | [`QuicNet.Shared/`](QuicNet.Shared) | App logic shared by all platforms, and its web interface in `wwwroot/` |
 | [`QuicNet/`](QuicNet) | Windows and Linux app |
-| [`QuicPunch.AndroidProbe/`](QuicPunch.AndroidProbe) | Android app and the native QUIC bridge |
+| [`QuicNet.AndroidApp/`](QuicNet.AndroidApp) | Android app and the native QUIC bridge |
 | [`QuicNet.Geolocation/`](QuicNet.Geolocation) | Offline IP location catalogue |
 | [`native/`](native) | Native video code |
 | [`QuicPunch.NativeBuilder/`](QuicPunch.NativeBuilder), [`QuicNet.ReleaseTools/`](QuicNet.ReleaseTools) | MsQuic build and release signing |

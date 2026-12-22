@@ -32,7 +32,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="QuicNet" />
     <InternalsVisibleTo Include="QuicPunchTests" />
-    <InternalsVisibleTo Include="QuicPunch.AndroidProbe" />
+    <InternalsVisibleTo Include="QuicNet.AndroidApp" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Updates/release-mldsa65.der" LogicalName="QuicNet.Updates.release-mldsa65.der" />
