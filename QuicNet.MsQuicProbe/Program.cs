@@ -22,8 +22,8 @@ if (args.Length is not (0 or 2) || args.Length == 2 && !args[0].Equals("server",
 }
 
 int port = args.Length == 2 ? int.Parse(args[1]) : 44555;
-using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-var request = new CertificateRequest("CN=quicpunch-android-probe", key, HashAlgorithmName.SHA256);
+using MLDsa key = MLDsa.GenerateKey(MLDsaAlgorithm.MLDsa65);
+var request = new CertificateRequest("CN=quicpunch-android-probe", key);
 request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
 using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
 Console.WriteLine($"Certificate SHA-256: {Convert.ToHexString(SHA256.HashData(certificate.RawData))}");
