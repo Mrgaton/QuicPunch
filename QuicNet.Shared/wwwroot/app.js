@@ -11,7 +11,7 @@
     voice: 'Llamadas · QuicNet',
     vpn: 'Red privada · QuicNet',
     speedtest: 'Velocidad · QuicNet',
-    watch: 'Ver juntos · QuicNet',
+    watch: 'Enlace anterior · QuicNet',
     'virtual-disk': 'Disco virtual · QuicNet',
     settings: 'Ajustes · QuicNet'
   };
@@ -152,20 +152,6 @@
         view.classList.add('hidden');
       }
     });
-
-    if (page === 'watch') {
-      const frame = document.getElementById('watchFrame');
-      const isWatchAvail = capabilities?.capabilities?.watch?.available !== false;
-      if (frame) {
-        if (isWatchAvail) {
-          const peerId = new URLSearchParams(new URL(url, location.origin).search).get('peer');
-          const wanted = peerId ? `/watch/?peer=${encodeURIComponent(peerId)}` : '/watch/';
-          if (frame.getAttribute('src') !== wanted) frame.setAttribute('src', wanted);
-        } else {
-          frame.style.display = 'none';
-        }
-      }
-    }
 
     emit('view_changed', { page, url });
     if (pushState) {
@@ -406,6 +392,10 @@
         if (typeof message !== 'string' || !message.startsWith(navigatePrefix)) return;
         let target;
         try { target = new URL(message.slice(navigatePrefix.length), location.origin); } catch { return; }
+        if (target.origin === location.origin && target.hash.startsWith('#invite=')) {
+          window.QP?.offerInvitation?.(target.hash);
+          return;
+        }
         const path = target.pathname.toLowerCase();
         if (target.origin === location.origin && Object.hasOwn(ROUTES, path))
           navigate(ROUTES[path], target.pathname + target.search + target.hash);
@@ -441,13 +431,8 @@
     document.querySelectorAll('[data-workspace-tool]').forEach(link => {
       link.hidden = c[link.dataset.page]?.available === false;
     });
-    // QuicWatch unavailable guard
-    if (c.watch && !c.watch.available) {
-      const frame = document.getElementById('watchFrame');
-      if (frame) frame.style.display = 'none';
-    }
     // Render status banners on views with available === false
-    ['dashboard', 'chat', 'voice', 'vpn', 'speedtest', 'virtual-disk', 'watch'].forEach(page => {
+    ['dashboard', 'chat', 'voice', 'vpn', 'speedtest', 'virtual-disk'].forEach(page => {
       const capKey = page === 'dashboard' ? 'peers' : page;
       const cap = c[capKey];
       const view = document.getElementById(`view-${page}`);
@@ -783,7 +768,7 @@
   function toast(message, kind = '', action = null) {
     if (kind === 'error' || kind === 'warn' || kind === 'warning') reportError(new Error(message), 'Aviso de interfaz', kind === 'error' ? 'error' : 'warn');
     if (kind === 'error' || kind === 'warn' || kind === 'warning' || action?.noticeId != null) {
-      emit('notice_history', { message, type: kind, id: action?.noticeId });
+      emit('notice_history', { message, type: kind, id: action?.noticeId, category: action?.category });
     }
     if (kind === 'error') return;
     const node = el('div', `toast ${kind}`.trim());

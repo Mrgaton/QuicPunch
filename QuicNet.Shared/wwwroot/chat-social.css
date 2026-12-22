@@ -18,6 +18,12 @@
 .message.mentioned{border-left:3px solid var(--accent)}
 .chat-mention-suggestions{border-top:1px solid var(--line);border-bottom:0;padding:4px 12px}
 .chat-mention-suggestions .btn{width:100%;justify-content:flex-start;background:var(--accent-soft);border:0}
+.reaction-details-button{min-width:32px;border-radius:20px;background:transparent;color:var(--muted);border:1px solid var(--line);cursor:pointer}
+.reaction-details-button:hover,.message-reaction-picker button[aria-pressed=true]{color:var(--accent);background:var(--accent-soft)}
+.reaction-details-row{display:flex;align-items:center;gap:14px;padding-block:12px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.reaction-details-row span:first-child{font-size:22px}
+.reaction-details .btn{width:100%;margin-top:8px}
+@media(pointer:coarse){.message-reactions button{min-width:44px;min-height:44px}}
 .chat-pins-dialog{width:min(540px,calc(100vw - 24px));max-height:75dvh}
 .chat-pin-row{display:flex;align-items:center;gap:8px;margin:8px 0;border-bottom:1px solid var(--line);padding-bottom:8px}
 .chat-pin-row>.btn:first-child{flex:1;min-width:0;flex-direction:column;align-items:flex-start;text-align:left;gap:4px}

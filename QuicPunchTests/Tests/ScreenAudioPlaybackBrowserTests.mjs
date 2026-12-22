@@ -29,6 +29,18 @@ try {
     };
   });
   await page.goto(url+'call.html');await page.waitForFunction(()=>window.playbackTest);
+  await page.evaluate(async()=>{
+    const {ScreenAudioBuffer}=await import('/screen-audio-buffer.js');
+    const film=new ScreenAudioBuffer(48000,5000), chunk=new Float32Array(960).fill(.25);
+    for(let i=0;i<249;i++)film.push(chunk);
+    const out=new Float32Array(480);
+    film.render(out);
+    if(out.some(Boolean))throw Error('Film audio started before the requested delay');
+    film.push(chunk);film.render(out);
+    if(!out.some(Boolean))throw Error('No audio after five seconds');
+    film.configure(80);
+    if(film.bufferedFrames || film.playing)throw Error('Previous audio survived return to live');
+  });
   const rendered=await page.evaluate(async()=>{
     playbackTest.setup();
     playbackTest.send(); // Initialize the lazy player before starting its rendering thread.

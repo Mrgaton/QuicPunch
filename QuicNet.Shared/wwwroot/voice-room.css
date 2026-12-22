@@ -51,7 +51,11 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
   width:min(440px,calc(100vw - 24px)); display:flex; align-items:center; gap:14px; padding:14px 16px;
   background:var(--surface); border:1px solid var(--line-strong,var(--line)); border-radius:14px; box-shadow:var(--shadow-lg);
 }
-#virtualDeviceBar [role=status] { flex:1; min-width:0; overflow-wrap:anywhere; font-size:14px; }
+#virtualPreview, #virtualLevel { display:block; margin-top:6px; max-width:100%; width:160px; border-radius:6px; }
+#virtualPreview[hidden], #virtualLevel[hidden] { display:none; }
+#virtualPreview { height:auto; }
+#virtualSourceSummary { font-weight:600; overflow-wrap:anywhere; }
+#virtualDeviceBar .virtual-state { flex:1; min-width:0; overflow-wrap:anywhere; font-size:14px; }
 #virtualDeviceStop { min-height:44px; }
 #virtualDeviceState::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; background:var(--accent); }
 #virtualDeviceBar[data-sharing=true] #virtualDeviceState::before { background:var(--danger); }
@@ -165,7 +169,6 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
 #view-voice .voice-ctrl-btn:disabled { opacity:.4; cursor:default; }
 #view-voice .voice-leave-btn > .voice-icon { width:48px; height:44px; padding:11px; border-radius:13px; background:var(--danger-solid); color:white; }
 #view-voice .voice-leave-btn:hover:not(:disabled) > .voice-icon { filter:brightness(.9); }
-#view-voice .voice-dock-divider { flex:0 0 1px; width:36px; background:var(--line); margin:2px 0; }
 #view-voice .voice-dock-hint { position:absolute; inset:auto 0 100%; width:max-content; max-width:100%; margin:0 auto 5px; padding:4px 8px; border-radius:6px; background:var(--surface-2); color:var(--text); font-size:11px; text-align:center; }
 #view-voice .voice-ctrl-btn .btn-icon[data-icon-state] svg { animation:voice-icon-change 160ms ease-out; }
 @keyframes voice-icon-change { from { filter:blur(2px); opacity:.65; } to { filter:blur(0); opacity:1; } }
@@ -328,8 +331,54 @@ body[data-page=voice] .voice-workspace { display:flex; flex-direction:column; fl
 #view-voice .screen-input-monitors[hidden] { display:none; }
 #view-voice .screen-input-monitors { max-width:100%; min-height:44px; }
 #view-voice .screen-input-field { flex:1 1 100%; font-size:16px; }
-#view-voice .screen-tile .screen-input-touch { display:none; }
-@media (hover:none) and (pointer:coarse) { #view-voice .screen-tile .screen-input-touch:not([hidden]) { display:grid; } }
+/* Touch remote desktop. Keep the viewport independent of the controls. */
+#view-voice .has-remote-permission .screen-tile-actions :is(.screen-info-btn,.screen-tile-vol-group,.screen-theater-btn,.screen-transmission-btn) { display:none; }
+#view-voice .has-remote-permission .screen-tile-codec { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#view-voice .remote-authorized { color:#8ee4cc; font-size:12px; }
+#view-voice .has-remote-permission.is-tile-fullscreen:not(.is-driving-screen) .screen-tile-header { visibility:visible; pointer-events:auto; }
+#view-voice .has-remote-permission.is-driving-screen .screen-tile-header { display:none; }
+#view-voice .has-remote-permission.is-driving-screen .screen-tile-body { bottom:var(--remote-inset,0px); height:auto; outline:none; user-select:none; -webkit-touch-callout:none; }
+#view-voice .remote-tools[hidden],#view-voice .remote-tools [hidden],#view-voice .remote-cursor[hidden] { display:none!important; }
+#view-voice .remote-tools {
+  --glass:rgba(12,49,51,.82);
+  position:absolute; inset:max(5px,env(safe-area-inset-top)) max(5px,env(safe-area-inset-right)) calc(max(5px,env(safe-area-inset-bottom)) + var(--remote-inset,0px)) max(5px,env(safe-area-inset-left));
+  pointer-events:none; z-index:12; color:#fff; font-size:14px; text-align:left;
+}
+#view-voice .remote-tools.solid { --glass:#0c3133; }
+#view-voice .remote-tools .screen-input-field { position:absolute; top:0; left:0; padding:0; margin:0; border:0; opacity:0; width:1px; min-width:0; height:1px; min-height:0; font-size:16px; }
+#view-voice .remote-bar,#view-voice .remote-caption,#view-voice .remote-keys,#view-voice .remote-panel {
+  position:absolute; box-sizing:border-box; border:1px solid #ffffff36; border-radius:15px; background:var(--glass); max-width:100%;
+}
+#view-voice .remote-bar,#view-voice .remote-keys { display:flex; gap:1px; padding:2px; pointer-events:auto; overflow-x:auto; scrollbar-width:none; }
+#view-voice .remote-bar { top:0; right:0; }
+#view-voice .remote-bar.folded > :not(.remote-handle,.remote-halt) { display:none; }
+#view-voice .remote-tools button,#view-voice .remote-tools select,#view-voice .remote-tools summary {
+  display:flex; align-items:center; justify-content:center; padding:0 12px!important; flex:none; min-width:48px; min-height:48px; margin:0;
+  border-radius:11px; font-size:14px; font-weight:550; color:white; background:#ffffff0e; border:0; touch-action:manipulation;
+}
+#view-voice .remote-tools select { background:#23484b; width:100%; }
+#view-voice .remote-tools .remote-handle { touch-action:none; }
+#view-voice .remote-tools .remote-halt { background:#832a40; position:sticky; right:0; }
+#view-voice .remote-halt svg { fill:currentColor; }
+#view-voice .remote-tools button:is(:active,[aria-pressed=true],[aria-expanded=true]):not(.remote-handle) { background:#a3f4df; color:#103033; }
+#view-voice .remote-tools button:focus-visible { outline-offset:-3px; }
+#view-voice .remote-caption { top:59px; right:0; padding:6px 12px; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#view-voice .remote-tools.at-left :is(.remote-bar,.remote-caption) { left:0; right:auto; }
+#view-voice .remote-tools.at-bottom .remote-bar { bottom:0; top:auto; }
+#view-voice .remote-tools.at-bottom .remote-caption { bottom:59px; top:auto; }
+#view-voice .remote-shade { position:absolute; inset:0; pointer-events:auto; }
+#view-voice .remote-panel { top:59px; right:0; width:min(320px,100%); max-height:calc(100% - 59px); display:grid; grid-template-columns:minmax(0,1fr); gap:5px; background:#103336fa; padding:10px; overflow:auto; overscroll-behavior:contain; pointer-events:auto; }
+#view-voice .remote-panel :is(label,strong) { padding:8px; }
+#view-voice .remote-panel input { height:48px; width:100%; margin:0; accent-color:#87ead7; }
+#view-voice .remote-volume { display:flex; align-items:center; gap:6px; }
+#view-voice .remote-volume button { flex:1; }
+#view-voice .remote-keys { bottom:0; left:0; right:0; overflow-y:hidden; }
+#view-voice .remote-letters { display:contents; }
+#view-voice .remote-cursor { pointer-events:none; position:absolute; width:18px; height:18px; border-radius:50%; transform:translate(-50%,-50%); border:2px solid white; box-shadow:0 0 0 1px black,inset 0 0 0 1px black; }
+#view-voice .remote-cursor.outside { border-color:#ffdc55; }
+@media(orientation:portrait) {
+  #view-voice .remote-panel { top:auto; bottom:0; width:100%; max-height:min(65%,calc(100% - 59px)); }
+}
 #view-voice .is-driving-screen .screen-tile-body { cursor:crosshair; }
 #view-voice .voice-stage:not(.has-session-controls,.has-outgoing-calls,.has-video) { grid-template-rows:minmax(0,1fr) minmax(auto,.8fr) auto; }
 #view-voice .voice-stage:not(.has-session-controls,.has-outgoing-calls,.has-video) .voice-call-action { align-items:start; }

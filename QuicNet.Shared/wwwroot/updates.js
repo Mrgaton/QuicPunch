@@ -2,15 +2,41 @@
   const app = window.QP;
   if (!app) return;
   let actionPending = false, channelPending = false, automaticPending = false, lastStatus;
+  let failureState;
+  const failureTitles = {
+    verification:'No se pudo verificar la actualización',
+    permission:'Faltan permisos para actualizar',
+    network:'No se pudo conectar con el servidor',
+    download:'No se pudo completar la descarga'
+  };
+  // Errors classified by the updater carry exception text. Explain the recovery
+  // and keep the original under technical details.
+  const failureAdvice = {
+    verification:() => 'No se ha instalado nada y conservas la versión actual. Vuelve a buscar la actualización.',
+    network:automatic => 'Comprueba tu conexión o prueba con otra red.' + (automatic ? ' QuicNet volverá a intentarlo automáticamente.' : ''),
+    download:() => 'Comprueba tu conexión y vuelve a intentarlo.'
+  };
+  function rememberFailure(detail, kind, title) {
+    const classified = !!kind;
+    kind ||= /\b(?:firma|integridad|sha-?3|sha-?256|hash|verifica|manifiesto)/i.test(detail) ? 'verification' :
+      /permis|acceso denegado/i.test(detail) ? 'permission' : /conexión|red|servidor/i.test(detail) ? 'network' : 'installation';
+    failureState = {kind, detail, title:title || failureTitles[kind] || 'No se pudo actualizar', advice:classified ? failureAdvice[kind] : null};
+  }
+  function clearFailure() { failureState = null; }
+  const failureMessage = status => failureState.advice?.(status?.Automatic) || failureState.detail;
   const notices = ['menuUpdate', 'mobileUpdate'];
   const narrowNotice = window.matchMedia?.('(max-width: 920px)');
   const closeMenuNotice = () => document.getElementById('menuUpdateNotice').hidePopover?.();
   narrowNotice?.addEventListener('change', event => { if (event.matches) closeMenuNotice(); });
-  const labels = { idle: 'Pendiente de comprobar', checking: 'Comprobando', current: 'Al día', available: 'Nueva versión',
-    downloading: 'Descargando', ready: 'Lista para instalar', installing: 'Instalando', error: 'No se pudo actualizar' };
+  const labels = { idle: 'Pendiente de comprobar', checking: 'Buscando actualizaciones', current: 'QuicNet está al día', available: 'Hay una versión nueva',
+    downloading: 'Descargando la actualización', ready: 'Lista para instalar', installing: 'Instalando la actualización', error: 'No se pudo actualizar' };
   const busyStages = ['checking', 'downloading', 'installing'];
   const verifying = status => status.Stage === 'downloading' && status.DownloadPhase === 'verifying';
+  const percentOf = status => status.Total > 0 ? Math.min(100, Math.floor(status.Downloaded * 100 / status.Total)) : null;
+  // With automatic updates off, a pending version is only offered in Settings.
+  const announces = status => status.Automatic !== false && status.LatestBuild > status.CurrentBuild;
   function renderNotices(status) {
+    const blocked = failureState?.kind === 'verification';
     const disconnected = app.state.isWsConnected === false;
     const channelSelect = document.getElementById('updateChannel');
     if (channelSelect) channelSelect.disabled = disconnected || channelPending || actionPending || automaticPending || busyStages.includes(status.Stage);
@@ -18,11 +44,12 @@
     if (automatic) automatic.disabled = disconnected || automaticPending;
     const newer = status.LatestBuild > status.CurrentBuild;
     const android = status.Platform === 'android-arm64';
-    const percent = status.Total > 0 ? Math.min(100, Math.floor(status.Downloaded * 100 / status.Total)) : null;
+    const announced = announces(status);
+    const percent = percentOf(status);
     const title = verifying(status) ? 'Verificando actualización'
       : status.Stage === 'downloading' ? 'Descargando actualización'
       : status.Stage === 'installing' ? (android ? 'Instalando actualización' : 'Reiniciando para actualizar')
-      : status.Stage === 'error' ? 'Actualización pendiente' : 'Actualización disponible';
+      : status.Stage === 'error' ? 'No se pudo actualizar' : 'Actualización disponible';
     const version = 'Versión ' + status.LatestVersion + ((status.LatestChannel || status.Channel) === 'beta' ? ' · Beta' : ' · Estable');
     const detail = verifying(status) ? version
       : status.Stage === 'downloading' ? (percent === null ? 'Preparando descarga…' : percent + ' % descargado')
@@ -31,84 +58,125 @@
       : status.Message ? version + ' · ' + status.Message : version;
     const trigger = document.getElementById('menuUpdateTrigger');
     const announcement = document.getElementById('menuUpdateAnnouncement');
-    trigger.hidden = !newer;
+    trigger.hidden = !announced;
     trigger.title = title;
     trigger.setAttribute('aria-label', title);
-    if (!newer) closeMenuNotice();
-    const message = newer ? title : '';
+    if (!announced) closeMenuNotice();
+    const message = announced ? title : '';
     if (announcement.textContent !== message) announcement.textContent = message;
     for (const prefix of notices) {
-      document.getElementById(prefix + 'Notice').hidden = !newer;
+      document.getElementById(prefix + 'Notice').hidden = !announced;
       document.getElementById(prefix + 'Title').textContent = title;
-      document.getElementById(prefix + 'Detail').textContent = detail || '';
+      document.getElementById(prefix + 'Detail').textContent = failureState && !busyStages.includes(status.Stage) ? failureMessage(status) : detail || '';
       const progress = document.getElementById(prefix + 'Progress');
       progress.hidden = status.Stage !== 'downloading' || verifying(status);
       progress.value = status.Downloaded; progress.max = status.Total || 1;
       const button = document.getElementById(prefix + 'Install');
-      button.disabled = disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
+      button.disabled = blocked || disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
       button.textContent = actionPending ? 'Preparando…' : verifying(status) ? 'Verificando…' : status.Stage === 'downloading' ? 'Descargando…'
         : status.Stage === 'installing' ? 'Instalando…' : android ? 'Instalar actualización' : 'Instalar y reiniciar';
     }
-    document.getElementById('updateInstall').disabled = disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
-    document.getElementById('updateInstall').hidden = !['available', 'ready', 'error'].includes(status.Stage) || !newer;
+    document.getElementById('updateInstall').disabled = blocked || disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
+    document.getElementById('updateInstall').hidden = blocked || !['available', 'ready', 'error'].includes(status.Stage) || !newer;
     const userInstall = document.getElementById('updateInstallForUser');
     if (userInstall) {
-      userInstall.hidden = !status.CanInstallForUser || !newer || !['available', 'ready', 'error'].includes(status.Stage);
+      userInstall.hidden = blocked || !status.CanInstallForUser || !newer || !['available', 'ready', 'error'].includes(status.Stage);
       userInstall.disabled = document.getElementById('updateInstall').disabled;
     }
+    document.getElementById('updateCheck').hidden = ['downloading', 'installing'].includes(status.Stage);
     document.getElementById('updateCheck').disabled = disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
   }
-  function showError(error) {
+  function message(text, failed) {
+    for (const id of ['menuUpdateDetail','mobileUpdateDetail'])
+      document.getElementById(id)?.setAttribute('data-error', String(failed));
+    const node = document.getElementById('updateMessage');
+    node.setAttribute('role',failed ? 'alert' : 'status');
+    if (node.textContent !== text) node.textContent = text;
+  }
+  // The headline, its explanation and the technical details always describe the same state.
+  function renderState(status) {
+    const busy = busyStages.includes(status.Stage), failed = !!failureState && !busy;
+    document.getElementById('updateState').setAttribute('data-state', failed ? 'error' : busy ? 'busy'
+      : ['available', 'ready'].includes(status.Stage) ? 'available' : status.Stage === 'current' ? 'current' : 'idle');
+    const headline = failed ? failureState.title : verifying(status) ? 'Verificando la actualización'
+      : status.Stage === 'available' && status.LatestVersion ? 'QuicNet ' + status.LatestVersion + ' disponible'
+      : status.Stage === 'ready' && status.LatestVersion ? 'QuicNet ' + status.LatestVersion + ' está lista para instalar'
+      : labels[status.Stage] || status.Stage;
+    const title = document.getElementById('updateStatus');
+    if (title.textContent !== headline) title.textContent = headline;
+    message(failed ? failureMessage(status) : status.Stage === 'checking' ? 'Consultando el servidor de QuicNet…'
+      : status.Stage === 'downloading' && !verifying(status) ? 'Puedes seguir usando QuicNet mientras se descarga.' : status.Message || '', failed);
+    const technical = failed && failureState.advice ? failureState.detail : '';
+    document.getElementById('updateErrorRow').hidden = !technical;
+    document.getElementById('updateErrorDetail').textContent = technical;
+    document.getElementById('updateExecutableRow').hidden = !status.ExecutablePath;
+    document.getElementById('updateExecutable').textContent = status.ExecutablePath || '';
+    document.getElementById('updateTechnical').hidden = !technical && !status.ExecutablePath;
+  }
+  function showError(error, title) {
     app.reportError?.(error, 'Actualizaciones');
-    document.getElementById('updateMessage').textContent = error.message;
+    rememberFailure(error.message, null, title);
+    if (!lastStatus) {
+      document.getElementById('updateState').setAttribute('data-state', 'error');
+      document.getElementById('updateStatus').textContent = failureState.title;
+      message(error.message, true);
+      return;
+    }
+    renderNotices(lastStatus);
+    renderState(lastStatus);
     // Keep the available update visible if the connection or installer fails.
-    for (const prefix of notices) document.getElementById(prefix + 'Detail').textContent = error.message;
-    document.getElementById('menuUpdateAnnouncement').textContent = error.message;
+    if (announces(lastStatus)) document.getElementById('menuUpdateAnnouncement').textContent = error.message;
   }
   function render(status) {
       if (!status) return;
+      if (status.Stage !== 'error' && /15 minutos|inactividad/i.test(status.Message || ''))
+        status = {...status,Message:'La actualización se instalará cuando dejes de usar QuicNet.'};
+      if (status.Stage === 'error') rememberFailure(status.Message || labels.error,status.ErrorKind);
+      else if (['current','ready','available','installing'].includes(status.Stage) &&
+        (lastStatus?.Stage === 'error' || lastStatus?.Stage === 'checking' || lastStatus?.Stage === 'downloading' ||
+         lastStatus?.Channel !== status.Channel || lastStatus?.LastCheck !== status.LastCheck)) clearFailure();
       lastStatus = status;
       document.getElementById('updateVersion').textContent = status.CurrentVersion + ' · compilación ' + status.CurrentBuild + (status.CurrentChannel === 'beta' ? ' · Beta' : '');
-      const executable = document.getElementById('updateExecutableRow'), result = document.getElementById('updateInstallResult');
-      if (executable) {
-        executable.hidden = !status.ExecutablePath;
-        document.getElementById('updateExecutable').textContent = status.ExecutablePath || '';
-      }
-      if (result) {
-        result.hidden = !status.LastInstallResult;
-        result.textContent = status.LastInstallResult || '';
-      }
+      document.getElementById('updateInstallResultRow').hidden = !status.LastInstallResult;
+      document.getElementById('updateInstallResult').textContent = status.LastInstallResult || '';
       const channelSelect = document.getElementById('updateChannel');
       if (channelSelect && !channelPending) channelSelect.value = status.Channel || 'stable';
       const channelHelp = document.getElementById('updateChannelHelp');
       if (channelHelp) channelHelp.textContent = status.Channel === 'beta'
-        ? 'Recibirás versiones de prueba y versiones estables más recientes. Seguirás en Beta tras instalar una estable para recibir las próximas pruebas.'
-        : 'Solo versiones estables. Al salir de Beta se conserva la instalación actual hasta que haya una compilación estable superior.';
-      document.getElementById('updateStatus').textContent = verifying(status) ? 'Verificando' : labels[status.Stage] || status.Stage;
-      document.getElementById('updateMessage').textContent = status.Message || 'Se comprueba al abrir y cada 15 minutos.';
+        ? 'Recibes las versiones de prueba y también las estables.'
+        : status.CurrentChannel === 'beta'
+          ? 'Solo versiones estables. Conservas la beta instalada hasta que salga una estable más reciente.' : 'Solo versiones estables.';
+      renderState(status);
+      document.getElementById('updateCheck').textContent = status.Stage === 'error' ? 'Reintentar' : 'Buscar ahora';
       if (!automaticPending) document.getElementById('updateAutomatic').checked = status.Automatic;
+      document.getElementById('updateAutomaticHelp').textContent = status.Automatic
+        ? 'Descarga las versiones nuevas y las instala cuando no estés usando QuicNet.'
+        : 'QuicNet no buscará versiones nuevas ni mostrará avisos. Puedes buscarlas aquí cuando quieras.';
       const publishedChannel = status.LatestChannel || status.Channel;
       document.getElementById('updateLatestLabel').textContent = 'Última publicada en ' + (publishedChannel === 'beta' ? 'Beta' : 'Estable');
       document.getElementById('updateLatest').textContent = status.LatestVersion ? status.LatestVersion + ' · compilación ' + status.LatestBuild : '—';
       const locale = document.documentElement.lang || 'es';
       document.getElementById('updateLastCheck').textContent = status.LastCheck
-        ? new Date(status.LastCheck).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'medium' }) : 'Aún no comprobada';
+        ? new Date(status.LastCheck).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : 'Aún no comprobada';
       const progress = document.getElementById('updateProgress');
       progress.hidden = status.Stage !== 'downloading' || verifying(status);
       progress.value = status.Downloaded; progress.max = status.Total || 1;
+      document.getElementById('updateProgressRow').hidden = progress.hidden;
+      const percent = percentOf(status);
+      document.getElementById('updateProgressText').textContent = percent === null ? '' : percent + ' %';
       document.getElementById('updateInstall').textContent = status.Platform === 'android-arm64' ? 'Instalar actualización' : 'Instalar y reiniciar';
       document.getElementById('updatePlatformHelp').textContent = status.Platform === 'android-arm64'
-        ? 'QuicNet espera 15 minutos con el móvil en reposo. Si Android pide permiso o confirmación, pulsa Instalar actualización.'
-        : 'QuicNet espera 15 minutos de inactividad y a que terminen las llamadas antes de reiniciar para actualizar.';
+        ? 'Si Android pide confirmación, pulsa Instalar actualización.' : '';
       renderNotices(status);
   }
   app.on('update_status', render);
   app.on('ws_status', data => {
     if (lastStatus) renderNotices(lastStatus);
-    if (!data.connected) document.getElementById('updateMessage').textContent = 'Reconectando con la aplicación…';
+    if (!data.connected && !failureState) message('Reconectando con la aplicación…',false);
   });
   async function runAction(path, opener, forUser = false) {
     if (actionPending || channelPending || automaticPending || (lastStatus && busyStages.includes(lastStatus.Stage))) return;
+    if (path === 'install' && failureState?.kind === 'verification') return;
     actionPending = true;
     if (lastStatus) renderNotices(lastStatus);
     document.getElementById('updateCheck').disabled = true;
@@ -171,10 +239,8 @@
         await app.wsRequest('updates.automatic', { enabled });
         feedback.textContent = lastStatus?.Stage === 'installing'
           ? 'La instalación está en curso. El cambio se aplica a futuras actualizaciones.'
-          : enabled ? 'Actualizaciones automáticas activadas.'
-            : lastStatus?.Stage === 'downloading'
-              ? 'La descarga continuará. Podrás instalar la actualización cuando quieras.'
-              : 'Actualizaciones automáticas desactivadas.';
+          : !enabled && lastStatus?.Stage === 'downloading'
+            ? 'La descarga continuará. Podrás instalar la actualización cuando quieras.' : '';
       }
       catch (error) { checkbox.checked = lastStatus?.Automatic ?? previous; failure = error; feedback.textContent = ''; }
       finally {
@@ -182,7 +248,7 @@
         if (lastStatus) renderNotices(lastStatus);
         else checkbox.disabled = true;
       }
-      if (failure) showError(failure);
+      if (failure) showError(failure, 'No se pudo guardar el cambio');
     });
     document.getElementById('updateChannel')?.addEventListener('change', async event => {
       const select = event.target;
@@ -200,7 +266,7 @@
         channelPending = false;
         if (lastStatus) { select.value = lastStatus.Channel || 'stable'; renderNotices(lastStatus); }
       }
-      if (failure) showError(failure);
+      if (failure) showError(failure, 'No se pudo cambiar el canal');
     });
     render(app.state.updates);
     if (!lastStatus) {

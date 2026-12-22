@@ -12,7 +12,9 @@
   <link rel="stylesheet" href="/media-studio.css">
   <script defer src="/diagnostics.js"></script>
   <script defer src="/ui-values.js"></script>
+  <link rel="stylesheet" href="/workflows.css">
   <script defer src="/app.js"></script>
+  <script defer src="/contact-picker.js"></script>
   <script defer src="/notification-history.js"></script>
   <script defer src="/dialogs.js"></script>
   <script defer src="/presence.js"></script>
@@ -28,8 +30,19 @@
   <script defer src="/screen-audio-capture.js"></script>
   <script defer src="/screen-audio-playback.js"></script>
   <script defer src="/native-video.js"></script>
+  <script defer src="/remote-gestures.js"></script>
+  <script defer src="/remote-toolbar.js"></script>
   <script defer src="/remote-input.js"></script>
   <script defer src="/screen-source-picker.js"></script>
+  <script defer src="/call-codecs.js"></script>
+  <script defer src="/call-codec-diagnostics.js"></script>
+  <script defer src="/call-screen-quality.js"></script>
+  <script defer src="/call-capture-setup.js"></script>
+  <script defer src="/call-screen-viewer.js"></script>
+  <script defer src="/call-remote-screen.js"></script>
+  <script defer src="/call-devices.js"></script>
+  <script defer src="/call-floating.js"></script>
+  <script defer src="/call-incoming.js"></script>
   <script defer src="/voice.js"></script>
   <script defer src="/virtual-devices.js"></script>
   <script defer src="/vpn.js"></script>
@@ -49,6 +62,7 @@
   <script type="module" src="/profile-photo.js"></script>
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/dialogs.css">
+  <link rel="stylesheet" href="/settings.css">
 </head>
 <body data-page="dashboard" class="nav-collapsed">
 <script>
@@ -68,7 +82,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><defs>
   <symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
   <symbol id="ui-icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
-  <symbol id="ui-icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="ui-icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+<symbol id="ui-icon-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4L12 4Zm0 6v4.5m0 2.6v.1"/></symbol>
+<symbol id="ui-icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
   <symbol id="ui-icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10m-8 13a2 2 0 0 0 4 0"/></symbol>
   <symbol id="ui-icon-code" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h4m-7 0v4h3m4-1v1"/></symbol>
   <symbol id="ui-icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
@@ -118,13 +134,7 @@
       </a>
     </div>
     </details>
-    <details class="header-dropdown" id="contactCodeMenu">
-      <summary class="header-tool" id="contactCodeTrigger"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-code"/></svg>Código<svg class="icon ui-icon header-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-chevron"/></svg></summary>
-      <div class="header-dropdown-panel">
-        <button id="openShareInvitation" type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Mostrar mi código</button>
-        <button data-focus-connect type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Conectar por código</button>
-      </div>
-    </details>
+    <button class="header-tool" id="contactCodeTrigger" type="button" aria-label="Conectar por código" aria-haspopup="dialog" aria-controls="addContactDialog"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-code"/></svg>Código</button>
     <button class="header-tool notification-trigger" id="openNotificationHistory" type="button" aria-label="Notificaciones" title="Notificaciones" aria-haspopup="dialog" aria-controls="notificationHistory"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-bell"/></svg></button>
     </div>
     <p class="header-network-status" id="headerNetworkStatus" role="status">Consultando modo de conexión…</p>
@@ -181,7 +191,7 @@
   </div>
 </div>
 
-<aside class="nav-wrap" aria-label="Navegación de QuicNet"><a class="brand" href="/" aria-label="QuicNet, inicio"><img class="brand-mark" src="/quicnet-icon.png" width="40" height="40" alt=""><span>QuicNet</span></a><span class="nav-caption">TU ESPACIO</span><nav class="nav" aria-label="Navegación principal"><a class="nav-link" data-page="dashboard" href="/"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="nav-label">Inicio</span><span class="peer-attention-count hidden" id="untrustedNavCount"></span></a><a class="nav-link" data-page="chat" href="/chat.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg><span class="nav-label">Mensajes</span></a><a class="nav-link" data-page="voice" href="/call.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2a15 15 0 0 1-6-6l2-2-2-5z"/></svg><span class="nav-label">Llamadas</span></a><span class="nav-caption nav-tools">HERRAMIENTAS</span><a class="nav-link" data-page="watch" data-workspace-tool href="/watch.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-watch"/></svg><span class="nav-label">Ver juntos</span></a><a class="nav-link" data-page="vpn" data-workspace-tool href="/vpn.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-vpn"/></svg><span class="nav-label">Red privada</span></a><a class="nav-link" data-page="speedtest" data-workspace-tool href="/speedtest.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-speedtest"/></svg><span class="nav-label">Velocidad</span></a>
+<aside class="nav-wrap" aria-label="Navegación de QuicNet"><a class="brand" href="/" aria-label="QuicNet, inicio"><img class="brand-mark" src="/quicnet-icon.png" width="40" height="40" alt=""><span>QuicNet</span></a><span class="nav-caption">TU ESPACIO</span><nav class="nav" aria-label="Navegación principal"><a class="nav-link" data-page="dashboard" href="/"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="nav-label">Inicio</span><span class="peer-attention-count hidden" id="untrustedNavCount"></span></a><a class="nav-link" data-page="chat" href="/chat.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg><span class="nav-label">Mensajes</span></a><a class="nav-link" data-page="voice" href="/call.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-4l-5-2-2 2a15 15 0 0 1-6-6l2-2-2-5z"/></svg><span class="nav-label">Llamadas</span></a><span class="nav-caption nav-tools">HERRAMIENTAS</span><a class="nav-link" data-page="vpn" data-workspace-tool href="/vpn.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-vpn"/></svg><span class="nav-label">Red privada</span></a><a class="nav-link" data-page="speedtest" data-workspace-tool href="/speedtest.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-speedtest"/></svg><span class="nav-label">Velocidad</span></a>
   <a class="nav-link" data-page="virtual-disk" data-workspace-tool href="/virtual-disk.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#nav-icon-virtual-disk"/></svg><span class="nav-label">Disco virtual</span></a>
   <button class="nav-link nav-more" id="navMore" type="button" data-open-tools aria-haspopup="dialog" aria-controls="mobileToolsDialog"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="20" cy="12" r="2.5"/></svg><span class="nav-label">Más</span></button>
   <a class="nav-link" data-page="settings" href="/settings.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span class="nav-label">Ajustes</span></a>
@@ -289,6 +299,9 @@
           </label>
         </div>
       </details>
+      <p class="inline-help" id="savedObserved" style="overflow-wrap:anywhere"></p>
+      <p class="inline-help">Guardar las direcciones conserva tu decisión de confianza. Los contactos nuevos quedan sin confianza hasta que revises su identidad.</p>
+      <p class="inline-help" id="savedDestination" style="overflow-wrap:anywhere"></p>
       <div class="modal-error hidden" id="savedPeerModalError" role="alert" aria-atomic="true"></div>
     </div>
     <div class="modal-foot"><button class="btn" id="cancelSavedPeerBtn">Cancelar</button><button class="btn primary" id="saveSavedPeerBtn">Guardar cambios</button></div>
@@ -315,6 +328,7 @@
       <div>
         <h2 id="mediaSettingsTitle">Ajustes de la llamada</h2>
       </div>
+      <button class="btn sm danger" type="button" id="audioHangup" hidden>Colgar</button>
       <button class="btn sm ghost" id="closeScreenModalBtn" aria-label="Cerrar ajustes">&times;</button>
     </div>
     <div class="modal-body">
@@ -329,7 +343,7 @@
               <div class="audio-device-column">
                 <div class="field">
                   <label for="micSelect">Micrófono</label>
-                  <select class="select" id="micSelect"></select>
+                  <select class="select" id="micSelect"></select><small id="micSelectStatus" role="status"></small>
                 </div>
                 <div class="field">
                   <span>Nivel del micrófono</span>
@@ -345,7 +359,7 @@
               <div class="audio-device-column">
                 <div class="field">
                   <label for="speakerSelect">Altavoces o auriculares</label>
-                  <select class="select" id="speakerSelect"></select>
+                  <select class="select" id="speakerSelect"></select><small id="speakerSelectStatus" role="status"></small>
                 </div>
                 <div class="field">
                   <div class="audio-volume-heading">
@@ -355,6 +369,7 @@
                   <input type="range" id="masterVolumeSlider" min="0" max="200" step="5" value="100">
                   <div class="audio-volume-scale" aria-hidden="true"><span>0 %</span><span>Nivel normal</span><span>200 %</span></div>
                 </div>
+                <div class="toolbar"><button class="btn" type="button" id="testSpeakerBtn">Probar salida</button></div>
               </div>
             </div>
             <div class="audio-device-feedback">
@@ -362,39 +377,29 @@
             </div>
             <button id="virtualDeviceOpen" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-camera"></use></svg>
-              <span>Cámara y micrófono virtuales<small>Usa los de otro dispositivo en este PC sin iniciar una llamada.</small></span>
+              <span>Cámara y micrófono virtuales<small>Elegir dispositivo de origen para este PC…</small></span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
         </section>
-        <section class="studio-section outgoing-tone" aria-labelledby="outgoingToneHeading">
-          <h3 id="outgoingToneHeading">Tono de llamada saliente</h3>
-          <p class="inline-help">Suena al inicio de la espera, cuando el contacto tiene la invitación pendiente.</p>
-          <div class="outgoing-tone-controls">
-            <label><input id="outgoingToneEnabled" type="checkbox" disabled> Activado</label>
-            <button class="btn" id="outgoingTonePreview" type="button" disabled>Escuchar tono</button>
-          </div>
-          <p class="inline-help" id="outgoingToneStatus" role="status"></p>
-        </section>
+        <button type="button" class="btn sm" id="openCallSounds">Tono al llamar y otros sonidos</button>
         <details class="media-block"><summary>Diagnóstico de audio</summary><p class="inline-help">Motor de audio <strong id="audioBackendBadge">Consultando…</strong></p></details>
         <section class="section opus-settings" id="opusModal" aria-labelledby="opusSettingsTitle">
           <div class="opus-settings-copy">
-            <h3 id="opusSettingsTitle">Calidad de voz (Opus)</h3>
+            <h3 id="opusSettingsTitle">Calidad de voz</h3>
             <p class="inline-help" id="opusBitrateHelp">Más calidad consume más datos. La llamada puede adaptarse a tu conexión.</p>
           </div>
           <div class="opus-settings-controls">
             <label class="sr-only" for="opusBitrateSelect">Tasa de bits de Opus</label>
             <select class="select" id="opusBitrateSelect" aria-describedby="opusBitrateHelp">
-              <option value="16000">16 kbps · Ahorro de datos</option>
-              <option value="24000">24 kbps · Voz estándar</option>
-              <option value="32000">32 kbps · Voz clara</option>
-              <option value="48000">48 kbps · Voz de alta calidad</option>
-              <option value="64000">64 kbps · Alta calidad</option>
-              <option value="96000" selected>96 kbps · Máxima calidad</option>
-              <option value="128000">128 kbps · Música y detalle</option>
-              <option value="160000">160 kbps</option>
-              <option value="192000">192 kbps</option>
-              <option value="256000">256 kbps</option>
-              <option value="300000">300 kbps · Máximo para voz mono</option>
+              <option value="96000" selected>Voz recomendada</option>
+              <option value="16000">Ahorrar datos</option>
+              <option value="128000">Más detalle</option>
+              <optgroup label="Avanzado · Opus">
+                <option value="24000">24 kbps</option><option value="32000">32 kbps</option>
+                <option value="48000">48 kbps</option><option value="64000">64 kbps</option>
+                <option value="160000">160 kbps</option><option value="192000">192 kbps</option>
+                <option value="256000">256 kbps</option><option value="300000">300 kbps</option>
+              </optgroup>
             </select>
             <button class="btn primary" type="button" id="saveOpusModalBtn">Aplicar</button>
           </div>
@@ -403,23 +408,29 @@
       <section id="mediaVideoPanel" role="tabpanel" aria-labelledby="mediaVideoTab">
       <section id="ffmpegInstallationGuide" class="capture-setup hidden" aria-labelledby="captureSetupTitle"></section>
       <section class="studio-section playback-settings" id="nativePlaybackSettings" aria-labelledby="nativePlaybackTitle">
-        <div class="studio-section-heading"><div><h3 id="nativePlaybackTitle">Reproducción de vídeo</h3><p>Se aplica en este dispositivo a los vídeos que recibes.</p></div></div>
+        <div class="studio-section-heading"><div><h3 id="nativePlaybackTitle">Reproducción de vídeo</h3><p id="playbackScope">Para todos los vídeos que recibes en este dispositivo.</p></div></div>
         <div class="field"><label for="nativePlaybackPreset">Prioridad de reproducción</label>
           <select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription">
-            <option value="0">Menor latencia</option><option value="80" selected>Equilibrada</option><option value="350">Mayor fluidez</option><option value="custom">Personalizada</option>
+            <option value="0">Menor latencia</option><option value="80" selected>Equilibrada</option><option value="350">Mayor fluidez</option><option value="5000">Película · 5 s de margen</option><option value="custom">Personalizada</option>
           </select>
-          <p class="inline-help" id="nativePlaybackDescription">80 ms de búfer para absorber variaciones breves de la red.</p>
+          <p class="inline-help" id="nativePlaybackDescription">Recomendada para llamadas y presentaciones.</p>
         </div>
         <div class="form-grid space-top" id="nativePlaybackManual" hidden>
           <div class="field"><label for="nativePlaybackBuffer">Búfer de reproducción (ms)</label><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required></div>
           <div class="field"><label for="nativePlaybackFrames">Fotogramas en espera</label><input class="input" id="nativePlaybackFrames" type="number" min="2" max="96" value="16" required></div>
         </div>
-        <details class="playback-advanced"><summary>Decodificación</summary>
-          <div class="field space-top"><label for="screenDecoderAccelerationSelect">Motor de reproducción</label>
-            <select class="select" id="screenDecoderAccelerationSelect"><option value="auto">Automático · hardware o software</option><option value="hardware">Solo hardware</option><option value="software">Software FFmpeg</option></select>
-            <p class="inline-help" id="screenDecoderHelp" role="status">En automático se usa la aceleración disponible para el vídeo recibido.</p>
-          </div>
+        <details class="media-block">
+          <summary>Diagnóstico de reproducción</summary>
+          <label for="playbackDecoder">Decodificación</label>
+          <select class="select" id="playbackDecoder">
+            <option value="auto">Automática · recomendada</option>
+            <option value="software">Solo software</option>
+            <option value="hardware">Solo hardware</option>
+          </select>
+          <p class="inline-help">Forzar un motor incompatible puede dejar el vídeo sin imagen. Elige Automática para recuperar la selección habitual.</p>
         </details>
+        <button id="playbackInherit" type="button" class="btn sm" hidden>Usar mi ajuste general</button>
+        <button id="playbackLive" type="button" class="btn sm" hidden>Volver al directo</button>
         <p id="nativePlaybackStatus" class="inline-help" role="status"></p>
       </section>
       <section class="studio-section space-top"><div class="studio-section-heading"><h3>Calidad de la transmisión</h3></div>
@@ -572,23 +583,32 @@
 <div class="field"><label for="avatarClipStart">Inicio del fragmento <output id="avatarClipStartValue">0,0 s</output></label><input id="avatarClipStart" type="range" min="0" max="0" step="0.05" value="0"></div>
 <div class="field"><label for="avatarClipLength">Duración <output id="avatarClipLengthValue">3,0 s</output></label><input id="avatarClipLength" type="range" min="0.1" max="10" step="0.05" value="3"></div>
 <div class="toolbar"><button class="btn sm" id="avatarClipPlay" type="button">Pausar vista previa</button><label for="avatarAnimationFps">Fluidez</label><select class="select" id="avatarAnimationFps"><option value="6">6 FPS</option><option value="8" selected>8 FPS</option><option value="12">12 FPS</option></select><label for="avatarAnimationBackground">Fondo</label><input id="avatarAnimationBackground" type="color" value="#ffffff"></div>
-<p class="inline-help">Hasta 10 s, sin sonido y en bucle. La calidad y la resolución se ajustan para no superar 512 KB.</p>
+<p class="inline-help">Hasta 10 segundos, en bucle y sin sonido.</p>
 </div>
-<div class="avatar-crop-preview-row"><canvas id="avatarCropPreview" width="80" height="80" aria-label="Vista previa de tu foto"></canvas><div><strong>Así te verán tus contactos</strong><p id="avatarCropSize" class="inline-help">512 × 512 · AVIF</p></div></div>
+<div class="avatar-crop-preview-row"><canvas id="avatarCropPreview" width="80" height="80" aria-label="Vista previa de tu foto"></canvas><div><strong>Así te verán tus contactos</strong><p id="avatarCropSize" class="inline-help">Foto de perfil</p></div></div>
 <p id="avatarCropStatus" class="muted" role="status" aria-live="polite">El original se queda en tu dispositivo.</p>
 </div>
 <div class="modal-foot"><button class="btn" id="avatarCropCancel" type="button">Cancelar</button><button class="btn accent" id="avatarCropSave" type="button">Guardar foto</button></div>
 </div></div>
-<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="add-contact-heading"><h2 id="addContactTitle">Añadir contacto</h2><button class="btn" id="closeAddContact" type="button" autofocus>Cerrar</button></div><div class="invitation-content" id="connectArea"><section class="section connect-card" id="invitationShare" hidden><div class="section-body"><div id="invitationProfile"></div><p>Envía tu invitación a alguien que conozcas para que pueda encontrarte.</p><button class="btn primary" id="shareInvitationBtn" disabled><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-copy"/></svg>Copiar invitación</button><span class="inline-help" id="invitationHint" role="status">Preparando invitación…</span><div class="field space-top" id="invitationManualCopy" hidden><label for="invitationCopyValue">Copia esta invitación manualmente</label><textarea class="input mono" id="invitationCopyValue" readonly rows="3"></textarea></div></div></section>
-<section class="section connect-card" id="invitationReceive" hidden><div class="section-body"><p>Pega el código que te han enviado. Busca su dispositivo y revisa su identidad antes de permitir mensajes. Las llamadas y la red privada tienen permisos propios.</p><label class="invitation-label" for="tokenInput">Código o enlace de invitación</label><div class="manual-connect"><input class="input" id="tokenInput" placeholder="Código QP://…" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn" id="pasteClipboardBtn" type="button">Pegar</button></div><div class="connect-footer"><button class="btn primary" id="connectTokenBtn">Buscar contacto</button><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><span id="connectFeedback" class="inline-help" role="status"></span><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div></div></section></div>
+<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="add-contact-heading"><h2 id="addContactTitle">Códigos de invitación</h2><button class="btn" id="closeAddContact" type="button" autofocus>Cerrar</button></div><div class="invitation-content" id="connectArea">
+<section class="section connect-card" id="invitationReceive"><div class="section-body"><p>Pega o escribe la invitación que recibiste. Buscar no concede confianza.</p><label class="invitation-label" for="tokenInput">Código o enlace de invitación</label><div class="manual-connect"><input class="input" id="tokenInput" placeholder="Código QP://…" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn" id="pasteClipboardBtn" type="button">Pegar</button></div><div class="connect-footer"><button class="btn primary" id="connectTokenBtn">Buscar contacto</button><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><span id="connectFeedback" class="inline-help" role="status"></span><button class="btn" id="reviewInvitation" type="button" hidden>Revisar identidad</button><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div></div></section>
+<section class="section" id="invitationShare" aria-labelledby="shareCodeTitle"><div class="section-body">
+<h3 id="shareCodeTitle">Mi invitación</h3>
+<p class="inline-help">Comparte el código solo con quien quieras conectar. El código WAN incluye tus direcciones de red.</p>
+<div class="own-invitation" data-invitation="wan">
+<label class="invitation-label" for="ownWanCode">WAN · Conexión directa</label>
+<div class="manual-connect"><input id="ownWanCode" class="input selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación WAN" disabled>Copiar</button></div>
+</div>
+<div class="own-invitation" data-invitation="tor">
+<label class="invitation-label" for="ownTorCode">Tor · Servicio onion</label>
+<div class="manual-connect"><input id="ownTorCode" class="input selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación Tor" disabled>Copiar</button></div>
+</div>
+<span id="ownCodeFeedback" class="inline-help" role="status"></span>
+</div></section></div>
 </dialog>
 <dialog id="mobileToolsDialog" class="permission-dialog mobile-tools-dialog" aria-labelledby="mobileToolsTitle">
   <header class="mobile-tools-heading"><h2 id="mobileToolsTitle">Más</h2><button type="button" class="btn" id="closeMobileTools" autofocus>Cerrar</button></header>
   <nav class="mobile-tools-list" aria-label="Herramientas de QuicNet">
-    <a href="/watch.html" data-page="watch" data-workspace-tool>
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-icon-watch"/></svg>
-      <span class="mobile-tool-copy"><strong>Ver juntos</strong><span>Reproduce vídeos en sincronía con tus contactos.</span><span class="mobile-current-tool">Pantalla actual</span></span>
-    </a>
     <a href="/virtual-disk.html" data-page="virtual-disk" data-workspace-tool>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-icon-virtual-disk"/></svg>
       <span class="mobile-tool-copy"><strong>Disco virtual</strong><span>Envía archivos y abre carpetas compartidas.</span><span class="mobile-current-tool">Pantalla actual</span></span>

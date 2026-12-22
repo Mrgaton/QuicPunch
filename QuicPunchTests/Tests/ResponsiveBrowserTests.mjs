@@ -26,9 +26,9 @@ try {
     await page.evaluate(()=>QP.navigate('settings','/settings.html?section=notifications'));await settle();
     if (!await page.locator('#noticeDnd').isChecked()) await page.locator('#noticeDnd').check();
     const geometry=await page.evaluate(()=>{
-      const date=document.getElementById('noticeDndUntil'),box=date.getBoundingClientRect(),parent=date.closest('.field').getBoundingClientRect();
+      const date=document.getElementById('noticeDndUntil'),box=date.getBoundingClientRect(),row=date.closest('.set-row'),style=getComputedStyle(row);
       const toggle=document.getElementById('noticeSound').closest('label').getBoundingClientRect();
-      return {dateWidth:box.width,formWidth:parent.width,toggleHeight:toggle.height,font:parseFloat(getComputedStyle(date).fontSize)};
+      return {dateWidth:box.width,formWidth:row.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),toggleHeight:toggle.height,font:parseFloat(getComputedStyle(date).fontSize)};
     });
     assert.ok(geometry.toggleHeight>=44,'Checkbox labels need a usable touch area');
     if(viewport.width<=680) {assert.ok(geometry.dateWidth>=geometry.formWidth-1,'Mobile date picker is squeezed into half a row');assert.ok(geometry.font>=16);}
@@ -46,7 +46,7 @@ try {
     const input=await page.locator('#messageInput').boundingBox();
     assert.ok(input.y>=0&&input.y+input.height<=viewport.height,'Composer disappeared');
     await page.evaluate(()=>QP.navigate('watch'));await settle();
-    assert.ok(await page.locator('#watchFrame').evaluate(frame=>{const r=frame.getBoundingClientRect(),nav=document.querySelector('.nav-wrap').getBoundingClientRect();return r.height>0&&r.bottom<=(innerWidth<=680?nav.top:innerHeight)+1&&document.scrollingElement.scrollHeight<=innerHeight+1;}),'Video room extends underneath navigation or scrolls the outer page');
+    assert.ok(await page.locator('#legacyCallLink').evaluate(frame=>{const r=frame.getBoundingClientRect(),nav=document.querySelector('.nav-wrap').getBoundingClientRect();return r.height>0&&r.bottom<=(innerWidth<=680?nav.top:innerHeight)+1&&document.scrollingElement.scrollHeight<=innerHeight+1;}),'Legacy route extends underneath navigation or scrolls the outer page');
     if(viewport.width===844) {
       const nav=page.locator('.nav-link[data-page=settings]');await nav.tap();
       assert.equal(await page.locator('body').getAttribute('data-page'),'settings','Settings unreachable in landscape');
@@ -61,8 +61,8 @@ try {
   assert.equal(await page.locator('.message-menu[open]').count(),0,'Rotation leaves a stale floating menu');
   await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>QP.navigate('settings','/settings.html?section=notifications'));await settle();
   for (const [first, second] of [
-    ['.notice-defaults-panel', '.notice-exceptions-panel'],
-    ['.notice-delivery', '.notice-schedule']
+    ['.set-group:has(#noticeSound)', '.set-group:has(#noticeDnd)'],
+    ['.set-group:has(#noticeDnd)', '.set-group:has(#noticeExceptions)']
   ]) {
     const upper = await page.locator(first).boundingBox();
     const lower = await page.locator(second).boundingBox();

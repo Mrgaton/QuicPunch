@@ -96,7 +96,7 @@ try {
   installed = false; platform = 'linux';
   await page.evaluate(() => window.testFfmpeg.open());
   await page.evaluate(() => window.testFfmpeg.load(true));
-  await panel.getByText(/Inicia una sesión X11/).waitFor();
+  await panel.getByText(/Abre QuicNet desde tu sesión de escritorio/).waitFor();
   assert.equal(await panel.getByText('Ver instalación del sistema').count(),0);
   assert.equal(await panel.getByRole('button',{name:'Instalar FFmpeg para mi usuario'}).count(),0);
   linuxSession = 'x11';

@@ -15,9 +15,52 @@ const tool=spawnSync('dotnet',toolArgs,{encoding:'utf8',windowsHide:true,env:{..
 assert.equal(tool.status, 0, tool.error?.message ?? tool.stdout + tool.stderr);
 const packed=readFileSync(resolve(directory,'app.exe.zst')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const pq=generateKeyPairSync('ml-dsa-65');
+const anchor=pq.publicKey.export({type:'spki',format:'der'}).toString('base64');
+const sha3=bytes=>createHash('sha3-384').update(bytes).digest('hex');
 let corrupt=false,badRaw=false,badSignature=false,unsafe=false,challenge=false;
-function manifest(channel){const artifacts={};for(const [platform,extension] of [['win-x64','.exe'],['linux-x64','.bin'],['android-arm64','.apk']])artifacts[platform]={url:'releases/test/app'+extension,sha256:badRaw?'0'.repeat(64):hash(raw),size:raw.length,compressed:{algorithm:'zstd',url:unsafe?'../evil'+extension+'.zst':'releases/test/app'+extension+'.zst',sha256:hash(packed),size:packed.length,windowLog:27}};const payload=Buffer.from(JSON.stringify({schema:1,channel,version:'1.2.3',build:channel==='stable'?14:15,artifacts}));return JSON.stringify({payload:payload.toString('base64'),signature:(badSignature?Buffer.alloc(256):sign('sha256',payload,privateKey)).toString('base64')});}
-const server=createServer((req,res)=>{const path=new URL(req.url,'http://localhost').pathname.replace(/^\/QuicNet\//,'');res.setHeader('Cache-Control','no-store');if(path==='release-public.pem')return res.end(publicKey.export({type:'spki',format:'pem'}));if(path==='latest.json'||path==='latest-beta.json'){if(challenge){res.writeHead(403,{'cf-mitigated':'challenge'});return res.end('Browser verification required');}res.setHeader('Content-Type','application/json');return res.end(manifest(path==='latest.json'?'stable':'beta'));}if(path.endsWith('.zst')){const bytes=Buffer.from(packed);if(corrupt)bytes[bytes.length-1]^=1;res.setHeader('Content-Length',bytes.length);return res.end(bytes);}const file=resolve('scripts/download-page',path||'index.html');if(!file.startsWith(resolve('scripts/download-page'))){res.writeHead(404);return res.end();}try{res.setHeader('Content-Type',({'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css'})[extname(file)]||'text/plain');res.end(extname(file)==='.html'?readFileSync(file,'utf8').replaceAll('__ASSET_PREFIX__','.'):readFileSync(file));}catch{res.writeHead(404);res.end();}});
+let missingStable=false,stripBeta=false,badPq=false,badDigest=false;
+const requests=[];
+function manifest(channel){
+  const artifacts={};
+  for(const [platform,extension] of [['win-x64','.exe'],['linux-x64','.bin'],['android-arm64','.apk']]){
+    artifacts[platform]={url:'releases/test/app'+extension,sha256:badRaw?'0'.repeat(64):hash(raw),
+      sha3_384:sha3(raw),size:raw.length,compressed:{algorithm:'zstd',
+        url:unsafe?'../evil'+extension+'.zst':'releases/test/app'+extension+'.zst',
+        sha256:hash(packed),sha3_384:badDigest?'0'.repeat(96):sha3(packed),size:packed.length,windowLog:27}};
+  }
+  const payload=Buffer.from(JSON.stringify({schema:1,channel,signaturePolicy:'rsa+mldsa65-v2',
+    legacyBridge:true,version:'1.2.3',build:channel==='stable'?14:15,artifacts}));
+  const proof=sign(null,payload,pq.privateKey);
+  if(badPq)proof[0]^=1;
+  return JSON.stringify({payload:payload.toString('base64'),
+    signature:(badSignature?Buffer.alloc(256):sign('sha256',payload,privateKey)).toString('base64'),
+    mlDsa65:stripBeta&&channel==='beta'?undefined:proof.toString('base64')});
+}
+const server=createServer((req,res)=>{
+  const path=new URL(req.url,'http://localhost').pathname.replace(/^\/QuicNet\//,'');
+  requests.push(path);
+  res.setHeader('Cache-Control','no-store');
+  if(path==='release-public.pem')return res.end(publicKey.export({type:'spki',format:'pem'}));
+  if(path==='latest-v2.json'||path==='latest-v2-beta.json'){
+    if(challenge){res.writeHead(403,{'cf-mitigated':'challenge'});return res.end('Browser verification required');}
+    if(missingStable&&path==='latest-v2.json'){res.writeHead(404);return res.end();}
+    res.setHeader('Content-Type','application/json');
+    return res.end(manifest(path==='latest-v2.json'?'stable':'beta'));
+  }
+  if(path.endsWith('.zst')){
+    const bytes=Buffer.from(packed);
+    if(corrupt)bytes[bytes.length-1]^=1;
+    res.setHeader('Content-Length',bytes.length);
+    return res.end(bytes);
+  }
+  const file=resolve('scripts/download-page',path||'index.html');
+  if(!file.startsWith(resolve('scripts/download-page'))){res.writeHead(404);return res.end();}
+  try{
+    res.setHeader('Content-Type',({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[extname(file)]||'text/plain');
+    res.end(readFileSync(file,'utf8').replaceAll('__ASSET_PREFIX__','.').replace('__RELEASE_MLDSA65__',anchor));
+  }catch{res.writeHead(404);res.end();}
+});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let browser;
 try{
@@ -37,7 +80,16 @@ try{
   badRaw=true;await page.reload();await page.waitForFunction(()=>!document.getElementById('download').disabled);await page.locator('#download').click();await page.locator('#status.error').filter({hasText:'descomprimido'}).waitFor();badRaw=false;
   unsafe=true;await page.reload();await page.waitForFunction(()=>!document.getElementById('download').disabled);await page.locator('#download').click();await page.locator('#status.error').filter({hasText:'CDN'}).waitFor();unsafe=false;
   badSignature=true;await page.reload();await page.locator('#status.error').filter({hasText:'Firma'}).waitFor();assert.equal(await page.locator('#download').isDisabled(),true);badSignature=false;
-  challenge=true;await page.reload();await page.locator('#verification').waitFor();assert.match(await page.locator('#verifyBrowser').getAttribute('href'),/latest\.json/);challenge=false;await page.locator('#retry').click();await page.waitForFunction(()=>!document.getElementById('download').disabled);
+  badPq=true;await page.reload();await page.locator('#status.error').filter({hasText:'ML-DSA'}).waitFor();
+  assert.ok(await page.isDisabled('#download'));badPq=false;
+  stripBeta=true;await page.reload();await page.locator('#status.error').filter({hasText:'doble firma'}).waitFor();
+  assert.match(await page.textContent('#release'),/Build 14/);assert.ok(await page.isEnabled('#download'));stripBeta=false;
+  missingStable=true;await page.reload();await page.locator('#release').filter({hasText:'estable v2'}).waitFor();
+  assert.ok(await page.isDisabled('#download'));await page.selectOption('#channel','beta');
+  assert.match(await page.textContent('#release'),/Build 15/);missingStable=false;
+  badDigest=true;await page.reload();await page.click('#download');await page.locator('#status.error').filter({hasText:'SHA3-384'}).waitFor();badDigest=false;
+  assert.ok(!requests.some(path=>['latest.json','latest-beta.json'].includes(path)));
+  challenge=true;await page.reload();await page.locator('#verification').waitFor();assert.match(await page.locator('#verifyBrowser').getAttribute('href'),/latest-v2\.json/);challenge=false;await page.locator('#retry').click();await page.waitForFunction(()=>!document.getElementById('download').disabled);
   for(const colorScheme of ['dark'])for(const width of [1280,390,320]){await page.emulateMedia({colorScheme});await page.setViewportSize({width,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:`.artifacts/cdn-download-${colorScheme}-${width}.png`});}
   assert.deepEqual(errors,[]);console.log('PASS CDN download page: signed stable/beta, all platforms, real WASM Zstandard, both hashes, tamper/path rejection and responsive dark layouts');
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

@@ -72,9 +72,9 @@ try {
   await page.locator('#chatNewCloseBtn').click();
   await page.locator('.nav-link[data-page=dashboard]').click();
   assert.doesNotMatch(await page.locator('#homeContacts').textContent(),/Ana|Mi ordenador|Dispositivo nuevo/);
-  assert.doesNotMatch(await page.locator('#homeContacts').textContent(),/Descubierto Tor/);
-  await page.locator('[data-contact-filter=review]').click();
   assert.match(await page.locator('#homeContacts').textContent(),/Descubierto Tor/);
+  await page.locator('[data-contact-filter=review]').click();
+  assert.doesNotMatch(await page.locator('#homeContacts').textContent(),/Descubierto Tor/);
   await page.locator('[data-contact-filter=all]').click();
   assert.doesNotMatch(await page.locator('#savedPeersBody').textContent(),/Ana|Mi ordenador/);
   await page.evaluate(() => QP.navigate('/settings.html?section=connection'));

@@ -45,13 +45,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function draw() {
     if (!image || !source) return;
-    const { x, y, side, size } = crop(), ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, 512, 512);
+    const { x, y, side } = crop(), ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, 512, 512);
     if (source.animated) { ctx.fillStyle = background(); ctx.fillRect(0, 0, 512, 512); }
     const scaleX = image.width / (rotation % 2 ? source.height : source.width);
     const scaleY = image.height / (rotation % 2 ? source.width : source.height);
     ctx.imageSmoothingQuality = 'high'; ctx.drawImage(image, x * scaleX, y * scaleY, side * scaleX, side * scaleY, 0, 0, 512, 512);
     const small = preview.getContext('2d'); small.clearRect(0, 0, 80, 80); small.drawImage(canvas, 0, 0, 80, 80);
-    $('avatarCropSize').textContent = `Hasta ${size} × ${size} · AVIF${source.animated ? ' animado' : ''} · máximo 512 KB`;
+    $('avatarCropSize').textContent = source.animated ? 'Foto animada' : 'Foto de perfil';
     $('avatarCropZoomValue').textContent = `${Math.round(zoom * 100)} %`;
   }
   function reset() { if (!image) return; zoom = 1; zoomInput.value = '1'; centerX = (rotation % 2 ? source.height : source.width) / 2; centerY = (rotation % 2 ? source.width : source.height) / 2; draw(); }
@@ -169,20 +169,20 @@ document.addEventListener('DOMContentLoaded', () => {
         } finally { frame.release(); }
       }
       if (currentJob !== job) return;
-      status('Comprimiendo en AVIF…');
+      status('Preparando tu foto…');
       const currentWorker = new Worker('/avatar-encode-worker.js', { type: 'module' }); worker = currentWorker;
       const fail = message => { if (worker !== currentWorker) return; currentWorker.terminate(); worker = null; busy(false); status(message); };
-      currentWorker.onerror = event => { QP.reportError?.(event.error || new Error(event.message), 'Worker AVIF'); fail('No se pudo iniciar el codificador AVIF. Vuelve a intentarlo.'); };
+      currentWorker.onerror = event => { QP.reportError?.(event.error || new Error(event.message), 'Worker AVIF'); fail('No se pudo preparar la foto. Vuelve a intentarlo.'); };
       currentWorker.onmessage = async ({ data }) => {
         if (worker !== currentWorker || currentJob !== job) return;
-        if (typeof data.progress === 'number') { status(`Comprimiendo en AVIF: ${Math.round(data.progress * 100)} %${data.attempt > 1 ? ' · ajustando a 512 KB' : ''}`); return; }
-        if (data.error) { const error = new Error(data.error); if (data.stack) error.stack = data.stack; QP.reportError?.(error, 'Codificar AVIF'); fail(data.error); return; }
+        if (typeof data.progress === 'number') { status(`Preparando tu foto · ${Math.round(data.progress * 100)} %`); return; }
+        if (data.error) { const error = new Error(data.error); if (data.stack) error.stack = data.stack; QP.reportError?.(error, 'Codificar AVIF'); fail('No se pudo guardar la foto. Cambia el encuadre o prueba otra imagen.'); return; }
         currentWorker.terminate(); worker = null;
-        if (!(data.buffer instanceof ArrayBuffer) || data.buffer.byteLength > MAX_AVATAR_BYTES) { busy(false); status('El resultado supera los 512 KB. Acorta el fragmento o cambia el encuadre.'); return; }
-        status('Guardando avatar…'); uploading = true; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = true;
+        if (!(data.buffer instanceof ArrayBuffer) || data.buffer.byteLength > MAX_AVATAR_BYTES) { busy(false); status('Acorta el fragmento o cambia el encuadre para guardar la foto.'); return; }
+        status('Guardando foto…'); uploading = true; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = true;
         try {
           const profile = await QP.api(profilePath('/avatar', sourceNetwork), { method: 'POST', headers: { 'Content-Type': 'image/avif' }, body: data.buffer });
-          if (sourceNetwork === selectedNetwork()) { setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = `Avatar guardado · ${(data.buffer.byteLength / 1024).toFixed(1)} KB`; }
+          if (sourceNetwork === selectedNetwork()) { setPhoto(profile.avatarUrl); $('profilePhotoStatus').textContent = 'Foto guardada'; }
           uploading = false; close(); await QP.getStatus(true);
         } catch (error) { uploading = false; busy(false); status(error.message); }
         finally { uploading = false; $('avatarCropCancel').disabled = $('avatarCropClose').disabled = false; }

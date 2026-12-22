@@ -69,7 +69,7 @@ try {
   assert.equal(submitted, undefined);
   await page.getByRole('button', {name: 'Terminar y conectar'}).click();
   await page.waitForURL(url);
-  assert.deepEqual(submitted, {mode: 'wan', displayName: 'Ada', startWithSystem: false, runInBackground: true});
+  assert.deepEqual(submitted, {mode: 'wan', displayName: 'Ada', approveIdentity: false, startWithSystem: false, runInBackground: true});
 
   const reportsHeading = wizard.getByRole('heading', {name: 'Informes automáticos de errores'});
   await reportsHeading.waitFor();

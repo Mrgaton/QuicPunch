@@ -72,12 +72,10 @@ try {
         await modeTrigger.click();
       }
       if (view === 'watch' && (viewport.width === 320 || viewport.height === 375)) {
-        const frame = page.locator('#watchFrame');
-        const prepare = frame.contentFrame().locator('#startWatching');
-        await prepare.waitFor();
-        const frameBox = await frame.boundingBox(), actionBox = await prepare.boundingBox();
-        assert.ok(actionBox.y>=frameBox.y && actionBox.y+actionBox.height<=frameBox.y+frameBox.height+1,
-          label + ': preparing a room requires scrolling the opening screen');
+        assert.equal(await page.locator('#watchFrame').count(),0);
+        const link = page.locator('#legacyCallLink');
+        await link.click({trial:true});
+        assert.equal(await link.getAttribute('href'),'/call.html');
       }
       if (view === 'voice' && viewport.height === 375) {
         const actions = page.locator('.voice-dock button:visible');
@@ -100,7 +98,7 @@ try {
       if (view === 'settings' && viewport.width === 390) {
         await page.locator('#settingsCategory').selectOption('notifications');
         const master = await page.locator('.notification-master').boundingBox();
-        const contacts = await page.locator('.notice-contacts-card').boundingBox();
+        const contacts = await page.locator('#noticeExceptions').boundingBox();
         assert.ok(master.y+master.height<=Math.min(contacts.y,nav.top), 'The global switch is buried below contact overrides');
       }
       if (view === 'vpn' && viewport.width === 320) {
@@ -134,9 +132,11 @@ try {
     const offline = page.locator('.contact-card').filter({hasText:'Mi ordenador'});
     const gear = offline.getByRole('button',{name:'Ajustes de Mi ordenador'});
     const connect = offline.getByRole('button',{name:'Conectar: Mi ordenador'});
-    assert.equal(await connect.isVisible(),false);
+    assert.equal(await connect.isVisible(),true);
+    assert.ok((await gear.boundingBox()).width >= 44,'The settings button needs a touch-sized target');
     await gear.tap();
     assert.ok((await connect.boundingBox()).height >= 44,'Connect must have a touch-sized target');
+    assert.equal(await offline.locator('.contact-settings .contact-connect').count(),0);
     await gear.tap();
     assert.equal(await page.locator('#contactSearch').evaluate(e => parseFloat(getComputedStyle(e).fontSize)),16,'Contact search must not trigger input zoom');
     await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));

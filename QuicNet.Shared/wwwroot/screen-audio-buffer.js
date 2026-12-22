@@ -11,9 +11,10 @@ export class ScreenAudioBuffer {
   }
 
   configure(bufferMs) {
-    const target = Math.round(Math.min(500, Math.max(40, bufferMs)) * 48);
+    const target = Math.round(Math.min(5000, Math.max(40, bufferMs)) * 48);
     if (!Number.isFinite(target) || target === this.targetFrames) return;
     this.targetFrames = target;
+    this.syncFrames = target;
     this.maximumFrames = target + 7680;
     this.samples = new Float32Array(this.maximumFrames * 2);
     this.reset();
@@ -31,7 +32,16 @@ export class ScreenAudioBuffer {
     }
   }
 
+  // Follow the receiver's measured video delay in film mode. Filter jitter
+  // and bound corrections to avoid audible jumps on a single late packet.
+  sync(delayMs) {
+    if (this.targetFrames !== 240000 || !Number.isFinite(delayMs)) return;
+    const goal = Math.max(4800,Math.min(5100,delayMs)) * 48;
+    this.syncFrames += (goal - this.syncFrames) * .25;
+  }
+
   reset() {
+    this.syncFrames = this.targetFrames;
     this.read = this.write = 0; this.playing = false; this.drift = 0;
     this.tail = this.last; this.tailRemaining = this.fadeFrames;
     this.transitionRemaining = 0;
@@ -45,7 +55,7 @@ export class ScreenAudioBuffer {
     }
     // Correct small clock differences gradually, rather than dropping/overlapping
     // whole packets. Keep the correction below 0.2% so pitch stays stable.
-    const correction = Math.max(-.002, Math.min(.002, (this.bufferedFrames - this.targetFrames) / 48000 * .02));
+    const correction = Math.max(-.002, Math.min(.002, (this.bufferedFrames - this.syncFrames) / 48000 * .02));
     this.drift += (correction - this.drift) * .005;
     const step = this.step * (1 + this.drift);
     for (let i = 0; i < output.length; i++) {

@@ -56,6 +56,12 @@ try {
   await original.locator('.reaction-chip').waitFor();
   assert.equal(await original.locator('.reaction-chip').textContent(),'👍 1');
   assert.equal(await original.locator('.reaction-chip').getAttribute('aria-pressed'),'true');
+  const reactionDetails = original.getByRole('button',{name:'Ver quién ha reaccionado'});
+  await reactionDetails.click();
+  assert.match(await page.locator('.reaction-details-row').textContent(),/👍.*Tú/);
+  await page.keyboard.press('Escape');
+  await page.locator('.reaction-details').waitFor({state:'detached'});
+  assert.ok(await reactionDetails.evaluate(node=>node===document.activeElement));
   await page.reload();await original.locator('.reaction-chip').waitFor();await page.locator('#chatPinnedBar').waitFor();
   assert.equal(await page.locator('#messages .message-quote').count(),1,'Reply was lost on reload');
   await page.locator('#chatPinnedButton').click();

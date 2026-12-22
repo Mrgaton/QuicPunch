@@ -13,7 +13,7 @@ try{
  // A bright OS preference and a saved preference from an older installation
  // must have no effect, including before JavaScript runs.
  const noScript=await browser.newContext({javaScriptEnabled:false,colorScheme:'light'});
- for(const route of ['', 'settings.html','call.html','watch/','updates-help.html']){
+ for(const route of ['', 'settings.html','call.html','watch/']){
   const page=await noScript.newPage();await page.goto(url+route);
   assert.equal(await page.locator('html').evaluate(n=>getComputedStyle(n).colorScheme),'dark',route+' depends on JavaScript to become dark');
   assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),wanBackground,route+' starts with the wrong background');
@@ -35,8 +35,8 @@ try{
    assert.equal(await page.locator('body').evaluate(n=>getComputedStyle(n).backgroundColor),wanBackground,view);
   }
  }
- const frame=page.frameLocator('#watchFrame');await frame.locator('body').waitFor();
- assert.equal(await frame.locator('html').evaluate(n=>getComputedStyle(n).colorScheme),'dark');
+ assert.equal(await page.locator('#watchFrame').count(),0);
+ assert.equal(await page.locator('#legacyCallLink').evaluate(n=>getComputedStyle(n).colorScheme),'dark');
  await page.emulateMedia({colorScheme:'dark'});await page.emulateMedia({colorScheme:'light'});
  assert.equal(await page.locator('html').evaluate(n=>getComputedStyle(n).colorScheme),'dark','OS changes switched the palette');
  await page.evaluate(()=>QP.navigate('settings','/settings.html?section=appearance'));

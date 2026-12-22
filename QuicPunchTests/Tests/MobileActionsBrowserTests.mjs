@@ -39,12 +39,10 @@ try {
       assert.deepEqual(header.order, ['connectionMenu','contactCodeTrigger','openNotificationHistory']);
       assert.ok(header.height === 52 && header.aligned, mode + ' at ' + width + 'px ' + JSON.stringify(header));
       if ([320,375,412].includes(width)) {
-        for (const menu of ['connectionMenu','contactCodeMenu']) {
-          await page.click('#' + menu + ' summary');
-          const rect = await page.locator('#' + menu + ' .header-dropdown-panel').boundingBox();
-          assert.ok(rect.x >= 0 && rect.x + rect.width <= width, menu + ' outside viewport');
-          await page.keyboard.press('Escape');
-        }
+        await page.click('#connectionMenu summary');
+        const rect = await page.locator('#connectionMenu .header-dropdown-panel').boundingBox();
+        assert.ok(rect.x >= 0 && rect.x + rect.width <= width, 'Connection menu outside viewport');
+        await page.keyboard.press('Escape');
       }
     }
   }
@@ -74,14 +72,14 @@ try {
   for (const width of [...widths, 768, 1024, 1440]) {
     await page.setViewportSize({width,height:915});
     const result = await page.evaluate(() => {
-      const field = document.getElementById('diskRecipient');
+      const field = document.getElementById('diskRecipientChoose');
       const style = getComputedStyle(field);
       const canvas = document.createElement('canvas').getContext('2d');
       canvas.font = style.font;
       const available = field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
       const buttons = ['diskSend','diskReceive'].map(id => document.getElementById(id).getBoundingClientRect());
       return {
-        readable:field.selectedOptions[0].text === 'Elige un contacto' && canvas.measureText(field.selectedOptions[0].text).width <= available,
+        readable:field.textContent === 'Elige un contacto' && canvas.measureText(field.textContent).width <= available,
         horizontal:buttons.every(r => r.height >= 44 && r.width > r.height * 2 && r.right <= innerWidth),
         overflow:document.documentElement.scrollWidth > innerWidth
       };

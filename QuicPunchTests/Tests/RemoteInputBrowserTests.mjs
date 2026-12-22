@@ -102,8 +102,46 @@ try {
     { name: 'Pantalla 1', x: 0, y: 0, width: 0.5, height: 1 },
     { name: 'Pantalla 2', x: 0.5, y: 0, width: 0.5, height: 1 }
   ] });
-  await tile.getByRole('button', { name: 'Controlar', exact: true }).click();
-  await tile.getByRole('button', { name: 'Vista y zoom' }).waitFor();
+  const action = name => tile.getByRole('button', { name, exact: true });
+  const bar = tile.locator('.remote-bar');
+  const settings = action('Ajustes de control');
+  assert.equal(await page.getByRole('button', { name: 'Detener control', exact: true }).count(), 1);
+  await action('Controlar').click();
+  await bar.waitFor();
+  assert.equal(await tile.locator('.screen-tile-header').isVisible(), false);
+  assert.equal(await page.getByRole('button', { name: 'Detener control', exact: true }).count(), 1);
+  await action('Plegar controles').tap();
+  for (const [width, height] of [[700,318], [800,360], [1400,636], [360,800], [430,860]]) {
+    await page.setViewportSize({width,height});
+    const area = await body.boundingBox(), tools = await bar.boundingBox();
+    assert.ok(area.width >= width - 2 && area.height >= height - 2, 'The viewport should fill the device');
+    assert.ok(tools.width * tools.height < width * height * 0.05, 'Collapsed controls must cover less than 5%');
+    assert.ok(tools.x >= 0 && tools.x + tools.width <= width && tools.y >= 0 && tools.y + tools.height <= height);
+  }
+  await action('Mostrar controles').tap();
+  const layouts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/native-video/layout')) layouts.push(request.postDataJSON());
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: points.map(([x,y],id) => ({x,y,id}))
+  });
+  const inputs = () => posts.flatMap(p => p.inputs || []);
+  await touch('touchStart', [150,430]);
+  await touch('touchStart', [150,430], [280,430]);
+  await touch('touchMove', [90,430], [340,430]);
+  await touch('touchEnd');
+  await page.waitForFunction(() => document.querySelector('.screen-tile-body.is-zoomed'));
+  await page.waitForTimeout(80);
+  assert.deepEqual(inputs(), [], 'A pinch must not send a remote press');
+  await settings.tap();
+  await action('Ajustar a pantalla').tap();
+  const downAt = inputs().length;
+  await touch('touchStart', [215,430]);
+  await touch('touchCancel');
+  await page.waitForTimeout(80);
+  assert.equal(inputs().length, downAt);
   const downRequest = inputRequest('down'), clickRequest = inputRequest('up');
   await body.tap();
   const click = await clickRequest;
@@ -111,28 +149,85 @@ try {
   assert.ok(Math.abs(up.x - 0.5) < 0.02 && Math.abs(up.y - 0.5) < 0.02, 'Touch must be normalized to the displayed video');
   assert.equal(up.button, 0);
   assert.equal((await downRequest).inputs.find(event => event.kind === 'down').button, 0);
-  await tile.getByRole('button', { name: 'Clic derecho', exact: true }).tap();
-  const rightRequest = inputRequest('down');
-  await body.tap();
-  assert.equal((await rightRequest).inputs.find(event => event.kind === 'down').button, 2);
+  const wheel = inputRequest('scroll');
+  await touch('touchStart', [150,430], [280,430]);
+  await page.waitForTimeout(410);
+  await touch('touchMove', [150,475], [280,475]);
+  await touch('touchEnd');
+  assert.ok((await wheel).inputs.some(e => e.kind === 'scroll' && e.delta > 0));
+  const startDrag = inputRequest('down');
+  await touch('touchStart', [180,430]);
+  await touch('touchMove', [230,430]);
+  await startDrag;
+  const cancelledDrag = inputRequest('release');
+  await touch('touchCancel');
+  await cancelledDrag;
+  const beforeHold = inputs().length;
+  const rightRequest = inputRequest('up');
+  await touch('touchStart', [215,430]);
+  await rightRequest;
+  await touch('touchEnd');
+  await page.waitForTimeout(80);
+  assert.deepEqual(inputs().slice(beforeHold).map(e => [e.kind,e.button]), [['down',2],['up',2]]);
+  await action('Usar trackpad').tap();
+  const moveRequest = inputRequest('move');
+  await touch('touchStart', [80,430]);
+  await touch('touchMove', [140,430]);
+  const moved = (await moveRequest).inputs.find(e => e.kind === 'move');
+  await touch('touchEnd');
+  assert.ok(moved.x > 0.6 && moved.x < 0.7);
+  await page.waitForTimeout(80);
+  const projected = layouts.findLast(l => l.peerId === peerId && l.visible && l.overlays?.some(o => o.cursor));
+  assert.ok(projected && projected.clipY === 0 && projected.clipHeight === projected.height, 'Android must display video behind the toolbar');
+  const padRequest = inputRequest('up');
+  await page.touchscreen.tap(60,400);
+  const pad = (await padRequest).inputs.find(e => e.kind === 'up');
+  assert.equal(pad.x, moved.x);
+  assert.equal(pad.y, moved.y);
+  await action('Usar toque directo').tap();
   const keyRequest = inputRequest('text');
   await body.press('a');
   assert.equal((await keyRequest).inputs.find(event => event.kind === 'text').text, 'a');
   await tile.getByRole('button', { name: 'Teclado', exact: true }).click();
   const textRequest = inputRequest('text');
-  await tile.getByRole('textbox', { name: 'Escribir en el equipo remoto' }).fill('¡Hola! ☃');
+  const editor = tile.getByRole('textbox', { name: 'Escribir en el equipo remoto' });
+  assert.equal(await editor.evaluate(el => document.activeElement === el && el.offsetWidth <= 2), true);
+  await page.keyboard.insertText('¡Hola! ☃');
   assert.equal((await textRequest).inputs.find(event => event.kind === 'text').text, '¡Hola! ☃');
+  const cursorClick = inputRequest('up');
+  await body.tap();
+  await cursorClick;
+  assert.equal(await editor.evaluate(el => document.activeElement === el), true, 'Positioning the caret must keep the IME focused');
+  const compose = inputRequest('text');
+  await editor.evaluate(el => {
+    el.value = 'ñ';
+    el.dispatchEvent(new CompositionEvent('compositionend', {data:'ñ'}));
+    el.dispatchEvent(new InputEvent('input', {data:'ñ'}));
+  });
+  assert.equal((await compose).inputs.filter(e => e.text === 'ñ').length, 1);
+  await action('Teclas').tap();
+  await action('Ctrl').tap();
+  const shortcut = inputRequest('keyup');
+  await action('C').tap();
+  assert.deepEqual((await shortcut).inputs.map(e => [e.kind,e.key]), [
+    ['keydown','ControlLeft'],['keydown','KeyC'],['keyup','KeyC'],['keyup','ControlLeft']
+  ]);
+  assert.equal(await editor.evaluate(el => el === document.activeElement), true);
+  await settings.click();
   await tile.getByRole('combobox', { name: 'Pantalla remota' }).selectOption({ label: 'Pantalla 2' });
+  await settings.click();
   const selectedMonitor = inputRequest('up');
   await body.tap();
   const monitorPoint = (await selectedMonitor).inputs.find(event => event.kind === 'up');
   assert.ok(Math.abs(monitorPoint.x - 0.75) < 0.02, 'The selected monitor must map into the original desktop');
 
+  await settings.click();
   await tile.getByRole('button', { name: 'Teclado completo', exact: true }).click();
   const physicalDown = inputRequest('keydown'), physicalUp = inputRequest('keyup');
   await page.keyboard.press('Control+a');
   assert.ok((await physicalDown).inputs.some(event => event.kind === 'keydown' && event.key === 'ControlLeft'));
   assert.ok((await physicalUp).inputs.some(event => event.kind === 'keyup' && event.key === 'KeyA'));
+  await settings.click();
   await tile.getByRole('button', { name: 'Portapapeles', exact: true }).click();
   await page.evaluate(() => { window.testClipboard = 'texto local'; });
   const clipboardSent = page.waitForResponse(response => response.request().method() === 'POST' &&
@@ -142,8 +237,13 @@ try {
   await page.evaluate(requestId => QP.emit('remote_input_clipboard', { id: requestId, text: 'texto remoto' }), id);
   await page.waitForFunction(() => window.testClipboard === 'texto remoto');
 
+  await page.evaluate(() => QP.dismissRemoteViewer());
+  assert.equal(await tile.locator('.remote-panel').isVisible(), false);
+  await action('Plegar controles').tap();
+  await touch('touchStart', [215,430]);
   await emit(null);
-  await tile.getByRole('button', { name: 'Vista y zoom' }).waitFor({ state: 'hidden' });
+  await bar.waitFor({ state: 'hidden' });
+  await touch('touchEnd');
   const inputCount = posts.filter(post => post.action === 'input').length;
   await body.tap();
   await page.waitForTimeout(100);

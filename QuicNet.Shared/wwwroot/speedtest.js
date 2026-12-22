@@ -4,7 +4,22 @@
   let stages = [], liveUploadMbps = null, liveDownloadMbps = null;
   let liveUploadedBytes = 0, liveDownloadedBytes = 0, cancelIntent = false, revision = 0;
   let requestVersion = 0, clearingHistory = false;
-  let phaseElapsedSeconds = 0;
+  let phaseElapsedSeconds = 0, testedDuration = 0;
+  const narrow = window.matchMedia?.('(max-width: 1100px)');
+  let editing = false;
+  function placeActions() {
+    const measuring = state !== 'idle' && !editing;
+    const layout = el('speedTestLayout');
+    layout?.classList?.toggle('focused-result', measuring);
+    const change = el('speedChange');
+    if (change) change.hidden = !measuring || isRunning;
+    const target = el(measuring ? 'speedTestResultActions' : 'speedTestSetupActions');
+    const actions = el('speedTestActions');
+    if (!target || !actions || actions.parentElement === target) return;
+    const focused = document.activeElement;
+    target.appendChild(actions);
+    if (focused && actions.contains(focused)) focused.focus({preventScroll:true});
+  }
   const history = [];
   const labels = { All: 'Prueba completa', Both: 'Subida y bajada simultáneas', Upload: 'Solo subida', Download: 'Solo bajada', 'Latencia en reposo': 'Latencia inicial' };
   const stateLabels = { idle: 'Sin iniciar', connecting: 'Conectando', running: 'En curso', completed: 'Completada', interrupted: 'Interrumpida', cancelled: 'Cancelada', error: 'No iniciada' };
@@ -25,11 +40,26 @@
     return node;
   };
 
+  function openLog(id) {
+    window.DiagnosticEvents?.showRecent({category:'speedtest', search:id});
+    QP.navigate('settings', '/settings.html?section=diagnostics&tab=tab-activity-logs');
+  }
+
   function init() {
+    narrow?.addEventListener('change', placeActions);
+    el('speedChange')?.addEventListener('click', () => {
+      editing = true;
+      placeActions();
+      (el('speedTestPeerSelectChoose') || el('speedTestPeerSelect')).focus();
+    });
+    el('speedTestLogLink')?.addEventListener('click', () => openLog(testId));
     el('startSpeedTestBtn')?.addEventListener('click', startTest);
     el('cancelSpeedTestBtn')?.addEventListener('click', cancelTest);
-    el('speedTestPeerSelect')?.addEventListener('change', updateReadiness);
-    for (const id of ['speedTestDuration', 'speedTestMode']) el(id)?.addEventListener('change', updateEstimate);
+    for (const id of ['speedTestPeerSelect', 'speedTestDuration', 'speedTestMode']) el(id)?.addEventListener('change', () => {
+      editing = true;
+      placeActions();
+      updateEstimate();
+    });
     el('clearSpeedTestHistoryBtn')?.addEventListener('click', async () => {
       if (clearingHistory || !history.length) return;
       clearingHistory = true;
@@ -81,7 +111,7 @@
         revision++;
         const result = { ...data, state: 'completed' };
         showResult(result); remember(result);
-        QP.toast('Prueba completada.', 'ok');
+        if (document.body?.dataset.page !== 'speedtest') QP.toast('Prueba completada.', 'ok');
       });
       QP.on('speedtest_error', data => {
         if (!matches(data)) return;
@@ -99,7 +129,7 @@
         }
       });
     }
-    updateEstimate(); updateReadiness(); renderHistory();
+    updateEstimate(); renderHistory();
     if (document.body?.dataset.page === 'speedtest' || !document.readyState) syncStatus();
   }
   if (document.readyState && document.readyState !== 'loading') init();
@@ -119,6 +149,8 @@
         const a = status.active;
         resetResults(a.peerId, a.peerName, a.mode);
         stages = a.stages || []; baseline = a.baseline;
+        testedDuration = a.durationSeconds;
+        restoreSettings();
         startPhase(a.phase);
         updateTelemetry({ ...a, direction: a.phase, uploadMbps: a.lastUploadMbps,
           downloadMbps: a.lastDownloadMbps, currentMbps: a.phase === 'Upload' ? a.lastUploadMbps : a.lastDownloadMbps,
@@ -151,22 +183,29 @@
     const option = [...(select?.options || [])].find(o => o.value && o.value === select.value);
     const hasContacts = [...(select?.options || [])].some(o => o.value);
     if (el('startSpeedTestBtn')) el('startSpeedTestBtn').disabled = isRunning || !option;
-    setText('speedTestStartHelp', !hasContacts ? 'Añade un contacto de confianza en Inicio para hacer una prueba.' : !option ? 'Selecciona un contacto para habilitar la prueba.' : 'Todo listo. Conectaremos con el contacto si hace falta.');
-    hide('speedTestStartHelp', isRunning);
+    const help = !hasContacts ? 'Añade un contacto de confianza en Inicio para hacer una prueba.' :
+      !option && state !== 'idle' ? 'Elige un contacto para iniciar otra prueba.' : '';
+    setText('speedTestStartHelp', help);
+    hide('speedTestStartHelp', isRunning || !help);
+    const changed = select?.value !== activePeerId || selectedMode() !== planMode || Number(el('speedTestDuration')?.value) !== testedDuration;
+    setText('startSpeedTestBtn', state === 'idle' || changed ? 'Iniciar prueba' : 'Repetir prueba');
     if (state === 'idle') {
       setText('speedTestResultContext', option ? 'Este equipo ↔ ' + option.textContent.replace(/ \([\d.]+ ms\)$/, '') : '');
-      setText('speedTestStatusNotice', option ? 'Todo listo. Pulsa «Iniciar prueba» para medir tu conexión.' : !hasContacts ? 'Necesitas un contacto de confianza para medir la conexión.' : 'Selecciona un contacto e inicia tu primera prueba.');
+      setText('speedTestStatusNotice', option ? 'QuicNet conectará con el contacto si hace falta.' : !hasContacts ? 'Sin contactos disponibles' : 'Selecciona un contacto para empezar.');
     }
   }
 
   function updateEstimate() {
     const seconds = Number(el('speedTestDuration')?.value || 10) * modes(selectedMode()).length;
-    setText('speedTestEstimate', 'Unos ' + seconds + ' segundos, más la conexión y la medición inicial de latencia.');
+    setText('speedTestEstimate', seconds + ' segundos más la conexión y la latencia inicial.');
+    updateReadiness();
     if (state === 'idle') { planMode = selectedMode(); renderPhaseList(); renderMeasurements(); }
   }
 
   function resetResults(peerId, name, mode) {
     activePeerId = peerId; peerName = name || ''; planMode = mode || selectedMode(); testId = null;
+    testedDuration = Number(el('speedTestDuration')?.value);
+    hide('speedTestLogLink', true);
     phase = ''; stages = []; baseline = null; cancelIntent = false;
     phaseElapsedSeconds = 0;
     liveUploadedBytes = liveDownloadedBytes = 0; liveUploadMbps = liveDownloadMbps = null;
@@ -178,17 +217,17 @@
 
   function setState(next) {
     const actionHadFocus = document.activeElement === el('startSpeedTestBtn') || document.activeElement === el('cancelSpeedTestBtn');
+    editing = false;
     state = next; isRunning = next === 'connecting' || next === 'running';
     el('speedTestResults')?.setAttribute('data-state', next);
     el('speedTestLayout')?.setAttribute('data-state', next);
-    if (next !== 'idle' && el('speedTestActions')) el('speedTestResultActions')?.appendChild(el('speedTestActions'));
+    placeActions();
     hide('startSpeedTestBtn', isRunning); hide('cancelSpeedTestBtn', !isRunning);
     for (const id of ['speedTestPeerSelect', 'speedTestDuration', 'speedTestMode']) if (el(id)) el(id).disabled = isRunning;
     if (el('cancelSpeedTestBtn')) el('cancelSpeedTestBtn').disabled = cancelIntent;
-    setText('startSpeedTestBtn', next === 'idle' ? 'Iniciar prueba' : 'Repetir prueba');
     setText('cancelSpeedTestBtn', cancelIntent ? 'Cancelando…' : 'Cancelar prueba');
     setText('speedTestActiveBadge', stateLabels[next]);
-    setText('speedTestResultTitle', isRunning ? 'Prueba en curso' : 'Resultado de la prueba');
+    setText('speedTestResultTitle', isRunning ? 'Mediciones en directo' : 'Resultado');
     setText('speedTestResultContext', peerName ? 'Este equipo ↔ ' + peerName : 'Conexión con el contacto seleccionado');
     updateReadiness();
     if (actionHadFocus) el(isRunning ? 'cancelSpeedTestBtn' : 'startSpeedTestBtn')?.focus();
@@ -245,7 +284,10 @@
       liveUploadMbps = liveDownloadMbps = null; setProgress(null);
     }
     setState('running');
-    setText('speedTestStatusNotice', next === 'Latencia en reposo' ? 'Midiendo la latencia antes de generar tráfico…' : 'Midiendo: ' + (labels[next] || next) + '.');
+    const order = modes(planMode);
+    if (order.includes(next)) setText('speedTestResultTitle', (order.indexOf(next)+1) + ' de ' + order.length + ' · ' +
+      ({Download:'Bajada',Upload:'Subida',Both:'Simultánea'})[next]);
+    setText('speedTestStatusNotice', next === 'Latencia en reposo' ? 'Midiendo la latencia inicial…' : 'Midiendo ' + (labels[next] || next).toLowerCase());
     setText('speedTestGaugeHelp', labels[next] || next);
     renderMeasurements(); renderStages(); renderPhaseList();
   }
@@ -292,14 +334,29 @@
   }
 
   function renderMeasurements() {
+    const compare = el('speedComparison');
+    const both = stages.find(s => s.mode === 'Both');
+    if (compare) {
+      compare.hidden = !both || stages.length === 1 || isRunning;
+      if (!compare.hidden) compare.replaceChildren(make('strong','En simultáneo'),
+        make('span','Bajada · '+speed(both.downloadMbps)),make('span','Subida · '+speed(both.uploadMbps)));
+    }
     for (const [direction, live] of [['Download', liveDownloadMbps], ['Upload', liveUploadMbps]]) {
       const stage = rateFor(stages, direction);
       const included = modes(planMode).some(mode => mode === direction || mode === 'Both');
-      const value = isRunning && live != null ? speed(live) : stage ? speed(direction === 'Download' ? stage.downloadMbps : stage.uploadMbps) : !included ? 'No incluida' : state === 'idle' ? '—' : isRunning ? 'Pendiente' : 'Sin resultado';
-      setText('speedTestMetric' + direction, value);
-      el('speedTestMetric' + direction)?.setAttribute('data-measured', String(value.endsWith(' Mbps')));
-      el('speedTestMetric' + direction)?.setAttribute('aria-label', (direction === 'Download' ? 'Bajada: ' : 'Subida: ') + (value === '—' ? 'sin medir' : value));
-      setText('speedTest' + direction + 'Help', isRunning && live != null ? 'En directo · ' + (labels[phase] || phase) : stage ? 'Fase completada · ' + labels[stage.mode] : direction === 'Download' ? 'Recibir en este equipo' : 'Enviar desde este equipo');
+      const value = isRunning && phase === 'Both' && live == null ? 'Midiendo…' : isRunning && live != null ? speed(live) : stage ? speed(direction === 'Download' ? stage.downloadMbps : stage.uploadMbps) : !included ? 'No incluida' : state === 'idle' ? '—' : isRunning ? 'Pendiente' : 'Sin resultado';
+      const metric = el('speedTestMetric' + direction);
+      if (metric.textContent !== value) {
+        if (value.endsWith(' Mbps')) metric.replaceChildren(value.slice(0, -5), make('span', ' Mbps', 'speed-rate-unit'));
+        else metric.textContent = value;
+      }
+      metric.setAttribute('data-measured', String(value.endsWith(' Mbps')));
+      metric.setAttribute('data-empty', String(value === '—'));
+      metric.setAttribute('aria-label', (direction === 'Download' ? 'Bajada: ' : 'Subida: ') + (value === '—' ? 'sin medir' : value));
+      const simultaneous = stages.find(s => s.mode === 'Both');
+      const comparison = simultaneous && stage !== simultaneous ? 'Por separado' : '';
+      setText('speedTest' + direction + 'Help', isRunning && live != null ? 'En directo · ' + (labels[phase] || phase) :
+        stage ? comparison || labels[stage.mode] : direction === 'Download' ? 'Recibir en este equipo' : 'Enviar desde este equipo');
     }
     setText('speedTestMetricIdleRtt', baseline ? ms(baseline.rttAverageMs) : state === 'idle' ? '—' : isRunning ? 'Pendiente' : 'Sin resultado');
     const last = stages.at(-1);
@@ -307,7 +364,6 @@
     setText('speedTestRttHelp', last ? 'Durante: ' + labels[last.mode] : 'Tiempo de ida y vuelta');
     const total = stages.reduce((sum, s) => sum + (s.totalBytes || 0), 0) + (isRunning ? liveUploadedBytes + liveDownloadedBytes : 0);
     setText('speedTestMetricBytes', stages.length || isRunning ? bytes(total) : '—');
-    renderQuality('speedTestBaseline', baseline, 'En reposo');
   }
 
   function renderPhaseList() {
@@ -325,43 +381,102 @@
       }
       const item = make('li', null, 'speed-phase ' + kind);
       if (kind === 'running') item.setAttribute('aria-current', 'step');
-      item.append(make('span', labels[mode] || mode), make('strong', label)); host.appendChild(item);
+      const name = mode === 'Latencia en reposo' ? 'Latencia inicial' :
+        (list.indexOf(mode) + '. ' + (mode === 'Both' ? 'Simultánea' : labels[mode]));
+      item.append(make('span', name), make('strong', label, done || kind === 'pending' ? 'sr-only' : ''));
+      host.appendChild(item);
     }
   }
 
-  function qualityText(q, waiting = false) {
-    if (!q) return waiting ? 'Pendiente de medir.' : 'Sin resultado.';
-    const loss = Number.isFinite(q.lossPercent) ? q.lossPercent.toFixed(2) + '%' : 'No disponible';
-    return 'RTT mín./medio/máx.: ' + ms(q.rttMinMs) + ' / ' + ms(q.rttAverageMs) + ' / ' + ms(q.rttMaxMs) +
-      ' · Jitter: ' + ms(q.jitterMs) + ' · Pérdida: ' + loss + ' · Sondas respondidas: ' + q.received + '/' + q.sent +
-      ' · Fallos de envío: ' + q.sendFailures + ' · ' + q.method;
-  }
-  function renderQuality(id, quality, label) { setText(id, label + ': ' + qualityText(quality, isRunning)); }
-
-  function stageDetails(result) {
-    const section = make('section', null, 'speed-stage-detail');
-    section.appendChild(make('h3', labels[result.mode] || result.mode));
-    const metrics = make('dl', null, 'speed-detail-metrics');
-    const values = [
-      ...(result.mode !== 'Upload' ? [['Bajada', speed(result.downloadMbps)]] : []),
-      ...(result.mode !== 'Download' ? [['Subida', speed(result.uploadMbps)]] : []),
-      ['Datos transferidos', bytes(result.totalBytes)], ['Duración', result.durationSeconds + ' s'],
-      ['Latencia con tráfico', ms(result.quality?.rttAverageMs)], ['Jitter', ms(result.quality?.jitterMs)],
-      ['Pérdida', Number.isFinite(result.quality?.lossPercent) ? result.quality.lossPercent.toFixed(2) + '%' : 'No disponible'],
-      ['RTT mínimo / máximo', ms(result.quality?.rttMinMs) + ' / ' + ms(result.quality?.rttMaxMs)],
-      ['Sondas respondidas', result.quality ? result.quality.received + '/' + result.quality.sent : 'No disponible'],
-      ['Fallos de envío', result.quality?.sendFailures ?? 'No disponible'], ['Método', result.quality?.method || 'No disponible']
-    ];
-    for (const [label, value] of values) {
-      const pair = make('div'); pair.append(make('dt', label), make('dd', value)); metrics.appendChild(pair);
+  // The result and the history report use the same phase order and units.
+  function renderComparison(host, idle, results, waiting) {
+    const phases = [];
+    if (idle) phases.push({ mode: 'Idle', quality: idle });
+    phases.push(...results);
+    if (!phases.length) {
+      host.replaceChildren(make('p', waiting ? 'Pendiente de medir.' : 'Sin mediciones disponibles.', 'speed-help'));
+      return;
     }
-    section.appendChild(metrics); return section;
+    const names = { Idle: 'En reposo', Download: 'Solo bajada', Upload: 'Solo subida', Both: 'Simultánea' };
+    const previous = host.querySelector?.('select');
+    const selected = previous && !previous.hidden && phases.some(p => p.mode === previous.value)
+      ? previous.value : (results[0] || phases[0]).mode;
+    const picker = make('select', null, 'select speed-phase-picker');
+    picker.setAttribute('aria-label', 'Fase de la prueba');
+    picker.hidden = phases.length === 1;
+    const table = make('table', null, 'speed-matrix');
+    table.append(make('caption', 'Mediciones por fase', 'sr-only'));
+    const head = make('thead'), headings = make('tr');
+    const column = make('th', 'Medición');
+    column.setAttribute('scope', 'col');
+    headings.append(column);
+    const cells = [];
+    function addCell(row, cell, mode) {
+      cell.setAttribute('data-mode', mode);
+      cells.push({ mode, cell });
+      row.append(cell);
+    }
+    for (const {mode} of phases) {
+      const option = make('option', names[mode] || mode);
+      option.value = mode;
+      picker.append(option);
+      const heading = make('th', names[mode] || mode);
+      heading.setAttribute('scope', 'col');
+      addCell(headings, heading, mode);
+    }
+    head.append(headings);
+    table.append(head);
+    function showPhase() {
+      for (const {mode, cell} of cells) cell.classList.toggle('other-phase', mode !== picker.value);
+    }
+    picker.value = selected;
+    picker.addEventListener('change', showPhase);
+    const missing = 'No disponible';
+    function group(rows) {
+      const body = make('tbody');
+      for (const [label, format, kind] of rows) {
+        const values = phases.map(p => format(p, p.quality));
+        if (values.every(v => v === null)) continue;
+        const row = make('tr', null, kind);
+        const title = make('th', label);
+        title.setAttribute('scope', 'row');
+        row.append(title);
+        values.forEach((value, i) => {
+          const cell = make('td', value ?? '—', value === null ? 'not-applicable' : '');
+          if (value === null) cell.setAttribute('aria-label', 'No se aplica');
+          addCell(row, cell, phases[i].mode);
+        });
+        body.append(row);
+      }
+      table.append(body);
+    }
+    if (results.length) group([
+      ['Bajada', p => ['Download','Both'].includes(p.mode) ? speed(p.downloadMbps) : null, 'rate-down'],
+      ['Subida', p => ['Upload','Both'].includes(p.mode) ? speed(p.uploadMbps) : null, 'rate-up'],
+      ['Datos transferidos', p => p.mode === 'Idle' ? null : Number.isFinite(p.totalBytes) ? bytes(p.totalBytes) : missing],
+      ['Duración', p => p.mode === 'Idle' ? null : Number.isFinite(p.durationSeconds) ? p.durationSeconds + ' s' : missing]
+    ]);
+    group([
+      ['Latencia media', (_, q) => ms(q?.rttAverageMs)],
+      ['RTT mínimo', (_, q) => ms(q?.rttMinMs)],
+      ['RTT máximo', (_, q) => ms(q?.rttMaxMs)],
+      ['Jitter', (_, q) => ms(q?.jitterMs)]
+    ]);
+    group([
+      ['Sondas sin respuesta', (_, q) => Number.isFinite(q?.lossPercent) ? q.lossPercent.toFixed(2) + '%' : missing],
+      ['Sondas respondidas', (_, q) => Number.isFinite(q?.received) && Number.isFinite(q?.sent) ? q.received + '/' + q.sent : missing],
+      ['Fallos de envío', (_, q) => q?.sendFailures ?? missing],
+      ['Método', (_, q) => q?.method || missing]
+    ]);
+    showPhase();
+    const refocus = previous && previous === document.activeElement;
+    host.replaceChildren(picker, table);
+    if (refocus) picker.focus({preventScroll:true});
   }
 
   function renderStages() {
-    const host = el('speedTestPhaseResults'); if (!host) return;
-    host.replaceChildren();
-    for (const result of stages) host.appendChild(stageDetails(result));
+    const host = el('speedTestPhaseResults');
+    if (host) renderComparison(host, baseline, stages, isRunning || state === 'idle');
   }
 
   function completedStages(data) {
@@ -374,6 +489,7 @@
   }
 
   function showResult(data) {
+    if (data.testId && data.testId !== testId && !isRunning) testedDuration = 0;
     activePeerId = data.peerId; peerName = data.peerName || peerName; testId = data.testId || testId;
     planMode = data.mode || planMode;
     stages = completedStages(data); baseline = data.baseline;
@@ -381,20 +497,26 @@
     const next = cancelled(data.error) || data.state === 'cancelled' ? 'cancelled' : data.state === 'error' ? 'error' : data.state === 'interrupted' || data.error ? 'interrupted' : 'completed';
     setState(next);
     const partial = next !== 'completed';
-    setText('speedTestStatusNotice', partial ? (stages.length ? 'Resultados parciales · ' : 'Sin resultados de velocidad · ') + stages.length + ' de ' + modes(planMode).length + ' fases completadas.' : 'Prueba completada · ' + stages.length + ' de ' + modes(planMode).length + ' fases completadas.');
+    setText('speedTestStatusNotice', partial ? (stages.length ? 'Resultados parciales · ' : 'Sin resultados de velocidad · ') + stages.length + ' de ' + modes(planMode).length + ' fases completadas.' : labels[planMode] + ' · ' + stages.length + ' de ' + modes(planMode).length + ' fases de velocidad');
     hide('speedTestError', !partial || next === 'cancelled');
     if (next === 'cancelled') setText('speedTestStatusNotice', 'Prueba cancelada. ' + (stages.length ? 'Se conservan las fases completadas (' + stages.length + ').' : 'No se ha completado ninguna fase de velocidad.'));
     setText('speedTestErrorTitle', next === 'error' ? 'No se pudo iniciar la prueba' : 'La prueba se ha interrumpido');
-    setText('speedTestErrorMessage', (stages.length ? 'Se conservan las fases completadas. ' : 'No hay mediciones de velocidad completas. ') + 'Comprueba que el contacto esté disponible y pulsa «Repetir prueba».');
+    setText('speedTestErrorMessage', 'Comprueba que el contacto esté disponible y vuelve a intentarlo.');
     setText('speedTestErrorTechnical', data.error || 'No se recibió un diagnóstico técnico.');
     renderMeasurements(); renderStages(); renderPhaseList();
-    // Retry must keep the same contact and options, including after restoring a result.
-    if (el('speedTestPeerSelect') && [...el('speedTestPeerSelect').options].some(o => o.value === data.peerId)) el('speedTestPeerSelect').value = data.peerId;
+    hide('speedTestLogLink', !testId && !partial);
+    setText('speedTestLogLink', testId ? 'Ver prueba en el registro' : 'Ver eventos de velocidad');
+    if (!testedDuration) testedDuration = Math.round(stages[0]?.durationSeconds) || 10;
+    restoreSettings();
+  }
+
+  function restoreSettings() {
+    const select = el('speedTestPeerSelect');
+    if (select) select.value = [...select.options].some(o => o.value === activePeerId) ? activePeerId : '';
     if (el('speedTestMode')) el('speedTestMode').value = planMode.toLowerCase();
-    const duration = Math.round(stages[0]?.durationSeconds);
-    if (el('speedTestDuration') && [...el('speedTestDuration').options].some(o => Number(o.value) === duration)) el('speedTestDuration').value = String(duration);
+    const duration = el('speedTestDuration');
+    if (duration && [...duration.options].some(o => Number(o.value) === testedDuration)) duration.value = String(testedDuration);
     updateEstimate();
-    updateReadiness();
   }
 
   function withTime(data) {
@@ -432,14 +554,70 @@
         const cell = make('td', value); cell.setAttribute('data-label', label); row.appendChild(cell);
       }
       const cell = make('td'); cell.setAttribute('data-label', 'Estado y fases');
-      const details = make('details', null, 'speed-history-details');
+      const details = make('button', null, 'speed-history-details');
+      details.type = 'button';
+      details.setAttribute('aria-haspopup','dialog');
       const label = cancelled(item.error) ? 'Cancelada' : stateLabels[item.state] || 'Completada';
-      details.appendChild(make('summary', label + ' · ' + results.length + ' de ' + modes(item.mode).length + ' fases'));
-      details.appendChild(make('p', labels[item.mode] || item.mode, 'speed-help'));
-      details.appendChild(make('p', 'En reposo: ' + qualityText(item.baseline, !terminal), 'speed-help'));
-      for (const result of results) details.appendChild(stageDetails(result));
-      if (item.error) details.appendChild(make('pre', item.error));
+      details.setAttribute('data-state', cancelled(item.error) ? 'cancelled' : item.state);
+      details.textContent = label + ' · ' + results.length + ' de ' + modes(item.mode).length + ' fases';
+      details.setAttribute('aria-label','Ver detalle de ' + (item.peerName || 'la prueba') + ' · ' + item.time + ' · ' + label);
+      details.addEventListener('click', () => showHistory(item, results, details));
       cell.appendChild(details); row.appendChild(cell); host.appendChild(row);
     }
+  }
+
+  function showHistory(item, results, opener) {
+    const panel = make('dialog',null,'speed-report');
+    panel.setAttribute('aria-labelledby','speedReportTitle');
+    const head = make('header', null, 'speed-report-head');
+    const identity = make('div');
+    const title = make('h2', item.peerName || 'Resultado');
+    title.id = 'speedReportTitle';
+    title.title = title.textContent;
+    const state = cancelled(item.error) ? 'cancelled' : item.state || 'completed';
+    const status = make('span', stateLabels[state] || 'Completada', 'speed-state');
+    status.setAttribute('data-state', state);
+    const metadata = make('div', null, 'speed-report-meta');
+    metadata.append(status, make('span', [item.time, labels[item.mode] || item.mode].filter(Boolean).join(' · ')));
+    identity.append(title, metadata);
+    const close = make('button', 'Cerrar', 'btn sm');
+    close.type = 'button';
+    close.addEventListener('click', () => panel.close());
+    head.append(identity, close);
+    const content = make('div', null, 'speed-report-content');
+    content.tabIndex = 0;
+    content.setAttribute('role', 'region');
+    content.setAttribute('aria-label', 'Mediciones y diagnóstico');
+    if (state !== 'completed') {
+      const count = results.length + ' de ' + modes(item.mode).length;
+      content.append(make('p', 'Fases de velocidad completadas · ' + count, 'speed-help'));
+    }
+    const metrics = make('div', null, 'speed-report-data');
+    renderComparison(metrics, item.baseline, results, false);
+    content.append(metrics);
+    if (item.error) {
+      const error = make('details', null, 'speed-method-help');
+      error.append(make('summary', state === 'cancelled' ? 'Detalle de la cancelación' : 'Detalle de la interrupción'), make('pre', item.error));
+      content.append(error);
+    }
+    const help = document.querySelector('.speed-details .speed-method-help').cloneNode(true);
+    help.open = false;
+    content.append(help);
+    panel.append(head, content);
+    if (item.testId) {
+      const footer = make('footer');
+      const link = make('button', 'Ver prueba en el registro', 'btn sm ghost');
+      link.type = 'button';
+      link.onclick = () => { panel.close(); openLog(item.testId); };
+      footer.append(link);
+      panel.append(footer);
+    }
+    panel.onclose = () => {
+      panel.remove();
+      if (opener.isConnected && QP.currentPage === 'speedtest') opener.focus({preventScroll:true});
+    };
+    document.body.append(panel);
+    panel.showModal();
+    close.focus({preventScroll:true});
   }
 })();

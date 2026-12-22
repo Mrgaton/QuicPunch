@@ -24,6 +24,32 @@
       </ol>
     </header>
     <form class="onboarding-form" novalidate>
+      <section class="onboarding-stage onboarding-upgrade" id="onboarding-upgrade" aria-labelledby="onboarding-upgrade-title" hidden>
+        <h1 id="onboarding-upgrade-title" tabindex="-1">Esta versión no es compatible con la anterior</h1>
+        <p>QuicNet ha cambiado su identidad y su cifrado, así que empezarás con un perfil nuevo. Conservamos tu nombre, tu foto y tus ajustes, pero tus contactos y conversaciones de antes no aparecerán aquí. Para volver a conectar, la otra persona también debe actualizar y tendréis que añadiros de nuevo.</p>
+        <div class="onboarding-upgrade-advice">
+          <h2 id="onboarding-upgrade-advice-title">De momento puedes seguir con la versión anterior</h2>
+          <div id="onboarding-upgrade-desktop" hidden>
+            <p>Tus datos anteriores siguen guardados. Cierra QuicNet y abre la versión que usabas. Hemos desactivado sus actualizaciones automáticas para que no se sustituya por esta.</p>
+            <a class="btn" href="https://cdn.gato.ovh/QuicNet/versiones-anteriores.html" target="_blank" rel="noopener noreferrer">Descargar una versión anterior</a>
+          </div>
+          <p id="onboarding-upgrade-android" hidden>Tus datos anteriores siguen en este dispositivo, pero Android no permite volver a una versión antigua sin desinstalar QuicNet, y al desinstalar se borran. No desinstales la app si quieres conservarlos.</p>
+          <details id="onboarding-upgrade-location" hidden>
+            <summary>Ver dónde están tus datos</summary>
+            <dl>
+              <div>
+                <dt>Perfil anterior</dt>
+                <dd><code id="onboarding-upgrade-path"></code></dd>
+              </div>
+              <div id="onboarding-upgrade-version" hidden>
+                <dt>Copia de la versión que usabas</dt>
+                <dd><code id="onboarding-upgrade-executable"></code></dd>
+                <dd>Copia ese archivo para usarlo. En Windows, haz que el nombre de la copia termine en <strong>.exe</strong>.</dd>
+              </div>
+            </dl>
+          </details>
+        </div>
+      </section>
       <section class="onboarding-stage onboarding-connect" aria-labelledby="onboarding-connect-title">
         <h1 id="onboarding-connect-title" tabindex="-1">¿Cómo quieres conectar?</h1>
         <p>Elige cómo se conectará QuicNet con tus contactos.</p>
@@ -108,6 +134,8 @@
       </div>
       <p class="onboarding-error" role="alert" hidden></p>
       <footer class="onboarding-actions">
+        <button class="btn" id="onboarding-upgrade-exit" type="button" hidden>Cerrar QuicNet</button>
+        <button class="btn primary" id="onboarding-upgrade-continue" type="button" hidden>Configurar perfil nuevo</button>
         <button class="btn" id="onboarding-back" type="button" hidden>Volver</button>
         <button class="btn" id="onboarding-reload" type="button" hidden>Reintentar</button>
         <button class="btn accent" id="onboarding-next" type="submit" disabled>Continuar</button>

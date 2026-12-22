@@ -31,8 +31,15 @@ try {
     }
     return route.fulfill({json:{success:true,settings,startupSupported:true,platformHelp:'Prueba aislada'}});
   });
+  // Keep the preview server's periodic snapshot from replacing the 1,000-contact fixture.
+  let synthetic = false;
+  await page.routeWebSocket(/\/ws\?/, socket => {
+    const backend = socket.connectToServer();
+    backend.onMessage(message => { if (!synthetic) socket.send(message); });
+  });
   await page.goto(url+'settings.html?section=notifications');
   await page.waitForFunction(()=>!document.getElementById('appBehaviorFields').disabled);
+  await page.click('#noticeExceptions > summary');
   const applied = () => page.locator('#appBehaviorStatus').filter({hasText:'Todos los cambios aplicados'}).waitFor();
   const contact = page.locator(`[data-contact="${hash}"]`);
   const setting = field => page.locator(`#noticeContact-${hash}-${field}`);
@@ -51,6 +58,7 @@ try {
   assert.equal(await contact.locator('.notice-contact-copy small').textContent(), 'Solo ventanas');
   await setting('sound').selectOption('true'); await applied();
   await page.reload(); await page.waitForFunction(()=>!document.getElementById('appBehaviorFields').disabled);
+  await page.click('#noticeExceptions > summary');
   await contact.locator('summary').click();
   assert.equal(await setting('enabled').inputValue(), 'true');
   assert.equal(await setting('sound').inputValue(), 'true');
@@ -68,7 +76,7 @@ try {
   reject = true; await setting('popup').selectOption('false');
   await page.locator('#retryAppBehavior').waitFor({state:'visible'});
   assert.equal(settings.notifications.contacts[hash].popup, undefined);
-  assert.equal(await setting('popup').inputValue(), 'false', 'Keep the pending edit after failure');
+  assert.equal(await setting('popup').inputValue(), 'inherit', 'The failed edit rolls back until retry');
   await page.locator('#retryAppBehavior').click(); await applied();
   assert.equal(settings.notifications.contacts[hash].popup, false);
   await setting('popup').selectOption('inherit'); await applied();
@@ -77,16 +85,18 @@ try {
   await page.locator('#noticeOnlyCustom').uncheck();
   await page.locator('#noticeDnd').check(); await applied();
   assert.match(await page.locator('#noticeGlobalWarning').innerText(), /No molestar/);
-  await page.locator('#noticeDnd').uncheck(); await applied();
+  assert.equal(await page.locator('#noticeEffective').innerText(),'No molestar');
+  await page.locator('#noticeResume').click(); await applied();
+  assert.equal(await page.locator('#noticeDnd').isChecked(),false);
   for (const width of [1920,1280,390,320]) {
     await page.setViewportSize({width,height:1000});
-    await page.locator('.notice-contacts-card').scrollIntoViewIfNeeded();
+    await page.locator('#noticeExceptions').scrollIntoViewIfNeeded();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth), 'Page overflows at '+width);
     for (const select of await contact.locator('select').all()) {
       const rect = await select.boundingBox();
       assert.ok(rect.width>120 && rect.x>=0 && rect.x+rect.width<=width, 'Contact selector is clipped at '+width);
     }
-    await page.locator('.notice-contacts-card').screenshot({path:`.artifacts/notification-defaults/contacts-${width}.png`});
+    await page.locator('#noticeExceptions').screenshot({path:`.artifacts/notification-defaults/contacts-${width}.png`});
   }
   await contact.getByRole('button', {name:'Usar todos los predeterminados'}).click(); await applied();
   assert.equal(settings.notifications.contacts[hash], undefined);
@@ -115,6 +125,21 @@ try {
   await page.evaluate(() => window.receiveNativeMessage('quicnet:navigate:/settings.html?section=notifications'));
   await page.waitForURL('**/settings.html?section=notifications');
   await page.locator('#settings-notifications').waitFor();
+  await page.locator('#noticeOnlyCustom').uncheck();
+  synthetic = true;
+  await page.evaluate(() => {
+    const savedPeers = Array.from({length:1000}, (_,i) => ({
+      id:'test-'+i, name:i===999?'Ángeles':'Amigo '+i, certHash:String(i+1).padStart(64,'0')
+    }));
+    QP.state.status = {...QP.state.status, savedPeers, peers:[]};
+    QP.emit('status_updated', QP.state.status);
+  });
+  assert.equal(await page.locator('.notice-contact').count(),30);
+  await page.locator('#noticeMore').click();
+  assert.equal(await page.locator('.notice-contact').count(),60);
+  await page.locator('#noticeContactSearch').fill('angeles');
+  assert.equal(await page.locator('.notice-contact').count(),1);
+  assert.equal(await page.locator('.notice-contact-copy strong').textContent(),'Ángeles');
   assert.deepEqual(errors, []);
   console.log('PASS notification defaults: one-contact allow list, per-field inheritance, explicit true, persistence, reset, search/filter, save retry, global limits and 320–1920px layouts');
 } finally { await closeBrowserFixture(browser, server); }

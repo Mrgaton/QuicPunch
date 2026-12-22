@@ -83,6 +83,13 @@
     }
   }
 
+  const torDescriptions = {
+    AutoCascade:'Recomendado. Prueba Directa, Snowflake y después obfs4 hasta conectar.',
+    Direct:'Conecta a Tor sin puente si tu red lo permite.',
+    Snowflake:'Utiliza intermediarios voluntarios cuando falla la conexión directa.',
+    Obfs4:'Usa un puente que disimula el tráfico de Tor en redes restrictivas.'
+  };
+
   function renderTorTransport(state) {
     const select = document.getElementById('torTransportMode');
     if (!select) return;
@@ -99,12 +106,22 @@
     button.disabled = select.disabled || select.selectedOptions[0]?.disabled || (select.value === saved && !state?.lastError);
     button.textContent = enabledTor ? 'Aplicar y reconectar Tor' : 'Guardar conexión Tor';
     const detail = document.getElementById('torTransportStatus');
+    detail.dataset.error = String(!!torTransportError);
     const active = torTransportLabels[state?.activeTransport] ?? '';
-    const text = torTransportError || (savingTorTransport ? 'Aplicando…' : started(state) && active ? `Conectado por ${active}` : '');
+    const pending = state && select.value !== saved;
+    const cancel = document.getElementById('torTransportCancel');
+    cancel.hidden = !pending && !torTransportError;
+    cancel.disabled = savingTorTransport;
+    const text = [
+      state && 'Guardado · ' + torTransportLabels[saved],
+      started(state) && active && 'En uso · ' + active,
+      pending && 'Pendiente · ' + torTransportLabels[select.value],
+      torTransportError || (savingTorTransport && 'Aplicando…')
+    ].filter(Boolean).join(' — ');
     if (detail.textContent !== text) detail.textContent = text;
-    document.getElementById('torTransportHelp').textContent = bridges
-      ? 'Puedes usar un puente si tu red bloquea la conexión directa a Tor.'
-      : 'Este paquete de QuicNet solo incluye la conexión directa a Tor.';
+    const help = document.getElementById('torTransportHelp');
+    const hint = bridges ? torDescriptions[select.value] : 'Este paquete de QuicNet solo incluye la conexión directa a Tor.';
+    if (help.textContent !== hint) help.textContent = hint;
   }
 
   async function saveTorTransport(event) {
@@ -294,6 +311,21 @@
       torTransportDraft = event.currentTarget.value;
       torTransportError = '';
       renderTorTransport(snapshot?.tor);
+    });
+    const descriptions = document.getElementById('torTransportDescriptions');
+    if (descriptions && !descriptions.childElementCount) {
+      for (const [mode, hint] of Object.entries(torDescriptions)) {
+        const row = document.createElement('p'), label = document.createElement('strong');
+        label.textContent = torTransportLabels[mode];
+        row.append(label, ' · ' + hint);
+        descriptions.append(row);
+      }
+    }
+    document.getElementById('torTransportCancel')?.addEventListener('click', () => {
+      torTransportDraft = null;
+      torTransportError = '';
+      renderTorTransport(snapshot?.tor);
+      document.getElementById('torTransportMode').focus();
     });
     document.getElementById('torTransportForm')?.addEventListener('submit', saveTorTransport);
     document.querySelectorAll('button[data-connection-mode]').forEach(button => button.addEventListener('click', () => select(button)));

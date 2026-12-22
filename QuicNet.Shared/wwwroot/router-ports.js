@@ -34,6 +34,16 @@
 
     function renderControls() {
       mode.disabled = !current || saving;
+      const help = get('routerPortsHelp');
+      const descriptions = {
+        automatic:'Recomendado. Prueba PCP, NAT-PMP y UPnP en ese orden.',
+        pcp:'Usa PCP si tu router lo admite y quieres evitar los métodos alternativos.',
+        natpmp:'Para routers que admiten NAT-PMP y no responden a PCP.',
+        upnp:'Elige UPnP si es el método de apertura disponible en tu router.',
+        disabled:'QuicNet dejará de pedir al router que abra puertos. Puede costar más establecer una conexión directa.'
+      };
+      if (help) help.textContent = (descriptions[mode.value] || descriptions.automatic) +
+        (draft ? ' Al guardar podrían interrumpirse las conexiones directas.' : '');
       apply.disabled = !current || saving || !draft || draft === current.mode;
       retry.disabled = saving || current?.state !== 'unavailable' || (draft !== null && draft !== current.mode);
     }

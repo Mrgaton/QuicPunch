@@ -26,7 +26,7 @@ try {
     }
     return route.fulfill({json:{success:true}});
   });
-  await page.goto(url+'watch.html');
+  await page.goto(url+'watch/');
   const frame=page.frames().find(f=>f.url().includes('/watch/'));
   assert.ok(frame);
   await frame.locator('#connectionText').filter({hasText:'Listo para compartir'}).waitFor();

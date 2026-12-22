@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const source=fs.readFileSync(new URL('../../QuicNet.Shared/wwwroot/updates.js',import.meta.url),'utf8');
 const nodes=new Map();
-for(const id of ['updateVersion','updateStatus','updateMessage','updateAutomatic','updateAutomaticFeedback','updateLatest','updateLatestLabel','updateLastCheck','updateProgress','updateCheck','updateInstall','updatePlatformHelp','menuUpdateTrigger','menuUpdateAnnouncement',
+for(const id of ['updateState','updateErrorRow','updateErrorDetail','updateExecutableRow','updateExecutable','updateTechnical','updateInstallResultRow','updateInstallResult','updateAutomaticHelp','updateProgressRow','updateProgressText','updateVersion','updateStatus','updateMessage','updateAutomatic','updateAutomaticFeedback','updateLatest','updateLatestLabel','updateLastCheck','updateProgress','updateCheck','updateInstall','updatePlatformHelp','menuUpdateTrigger','menuUpdateAnnouncement',
  ...['menuUpdate','mobileUpdate'].flatMap(prefix=>['Notice','Title','Detail','Progress','Install'].map(suffix=>prefix+suffix))])
  nodes.set(id,{textContent:'',checked:true,hidden:false,disabled:false,listeners:{},setAttribute(name,value){this[name]=value;},addEventListener(type,fn){this.listeners[type]=fn;}});
 let status={CurrentVersion:'1.1.0',CurrentBuild:2,Platform:'android-arm64',Automatic:true,Stage:'ready',LatestVersion:'1.2.0',LatestBuild:3,Message:'Lista',Downloaded:10,Total:10};
@@ -16,7 +16,7 @@ const poll=async()=>appEvents.update_status(status);
 vm.runInNewContext(source,sandbox);
 events.DOMContentLoaded();
 await new Promise(r=>setImmediate(r));
-assert.equal(nodes.get('updateStatus').textContent,'Lista para instalar');
+assert.equal(nodes.get('updateStatus').textContent,'QuicNet 1.2.0 está lista para instalar');
 assert.equal(nodes.get('updateInstall').hidden,false);
 assert.match(nodes.get('updatePlatformHelp').textContent,/Android/);
 for(const prefix of ['menuUpdate','mobileUpdate']) {
@@ -27,6 +27,14 @@ for(const prefix of ['menuUpdate','mobileUpdate']) {
 nodes.get('updateAutomatic').checked=false;
 await nodes.get('updateAutomatic').listeners.change({target:nodes.get('updateAutomatic')});
 assert.equal(status.Automatic,false);
+for(const id of ['menuUpdateTrigger','menuUpdateNotice','mobileUpdateNotice'])
+ assert.equal(nodes.get(id).hidden,true,'A pending update is not announced with automatic updates off');
+assert.equal(nodes.get('menuUpdateAnnouncement').textContent,'');
+assert.match(nodes.get('updateAutomaticHelp').textContent,/ni mostrará avisos/);
+assert.equal(nodes.get('updateInstall').hidden,false,'Settings still offers the pending update');
+nodes.get('updateAutomatic').checked=true;
+await nodes.get('updateAutomatic').listeners.change({target:nodes.get('updateAutomatic')});
+assert.equal(nodes.get('menuUpdateTrigger').hidden,false,'The notice returns with automatic updates');
 await nodes.get('updateInstall').listeners.click();
 assert.ok(calls.some(([command])=>command==='updates.install'));
 await nodes.get('mobileUpdateInstall').listeners.click();
@@ -35,17 +43,19 @@ assert.equal(calls.filter(([command])=>command==='updates.install').length,3,'Bo
 status={...status,Stage:'current',CurrentBuild:4,LatestBuild:3,LatestChannel:'stable',Message:'No hay una actualización posterior.',LastCheck:'2026-11-20T08:39:04Z'};
 await nodes.get('updateCheck').listeners.click();
 assert.equal(nodes.get('updateInstall').hidden,true);
-assert.equal(nodes.get('updateStatus').textContent,'Al día');
+assert.equal(nodes.get('updateStatus').textContent,'QuicNet está al día');
+assert.equal(nodes.get('updateState')['data-state'],'current');
 assert.equal(nodes.get('updateMessage').textContent,status.Message);
 assert.equal(nodes.get('updateLatestLabel').textContent,'Última publicada en Estable');
 assert.match(nodes.get('updateLatest').textContent,/compilación 3/);
-assert.equal(nodes.get('updateLastCheck').textContent,new Date(status.LastCheck).toLocaleString('es',{dateStyle:'medium',timeStyle:'medium'}));
+assert.equal(nodes.get('updateLastCheck').textContent,new Date(status.LastCheck).toLocaleString('es',{dateStyle:'medium',timeStyle:'short'}));
 assert.equal(nodes.get('mobileUpdateNotice').hidden,true);
 assert.equal(nodes.get('menuUpdateNotice').hidden,true);
 status={...status,Stage:'downloading',CurrentBuild:2,LatestBuild:3,Downloaded:3,Total:10};
 await poll();
 assert.equal(nodes.get('updateProgress').hidden,false);
 assert.equal(nodes.get('updateProgress').value,3);
+assert.equal(nodes.get('updateProgressText').textContent,'30 %');
 assert.equal(nodes.get('updateCheck').disabled,true);
 assert.equal(nodes.get('mobileUpdateProgress').value,3);
 assert.match(nodes.get('mobileUpdateDetail').textContent,/30 %/);
@@ -56,9 +66,11 @@ await nodes.get('updateAutomatic').listeners.change({target:nodes.get('updateAut
 nodes.get('updateAutomatic').checked=false;
 await nodes.get('updateAutomatic').listeners.change({target:nodes.get('updateAutomatic')});
 assert.match(nodes.get('updateAutomaticFeedback').textContent,/La descarga continuará/);
+nodes.get('updateAutomatic').checked=true;
+await nodes.get('updateAutomatic').listeners.change({target:nodes.get('updateAutomatic')});
 status={...status,DownloadPhase:'verifying',Downloaded:10};
 await poll();
-assert.equal(nodes.get('updateStatus').textContent,'Verificando');
+assert.equal(nodes.get('updateStatus').textContent,'Verificando la actualización');
 assert.equal(nodes.get('mobileUpdateTitle').textContent,'Verificando actualización');
 assert.equal(nodes.get('menuUpdateProgress').hidden,true);
 assert.equal(nodes.get('updateAutomatic').disabled,false);
@@ -90,11 +102,19 @@ assert.equal(nodes.get('mobileUpdateDetail').textContent,failure,'Action errors 
 assert.equal(nodes.get('mobileUpdateInstall').disabled,false,'Failed action can be retried');
 await poll();
 assert.equal(nodes.get('mobileUpdateNotice').hidden,false,'Failed poll preserves the notice');
+assert.equal(nodes.get('updateMessage').textContent,failure,'Repeated status cleared the pending error');
 failure=null;
 status={...status,Stage:'error',Message:'La descarga falló'};
 await poll();
 assert.equal(nodes.get('mobileUpdateDetail').textContent,status.Message);
 assert.equal(nodes.get('mobileUpdateInstall').disabled,false);
+status={...status,ErrorKind:'network',Message:'The SSL connection could not be established, see inner exception.'};
+await poll();
+assert.equal(nodes.get('updateStatus').textContent,'No se pudo conectar con el servidor');
+assert.doesNotMatch(nodes.get('updateMessage').textContent,/SSL/,'Exception text is not the main explanation');
+assert.equal(nodes.get('updateErrorDetail').textContent,status.Message,'The original error stays available');
+assert.equal(nodes.get('updateTechnical').hidden,false);
+status={...status,ErrorKind:null};
 sandbox.document.hidden=true;
 status={...status,Stage:'current',LatestBuild:2};
 const paused=calls.length;await poll();assert.equal(calls.length,paused);

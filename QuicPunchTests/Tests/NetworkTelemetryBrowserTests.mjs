@@ -10,6 +10,12 @@ try {
   page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(new URL(request.url()).pathname==='/api/telemetry')telemetryRequests.push(request.url());});
   await page.goto(url+'settings.html');await page.waitForFunction(()=>window.NetworkTelemetry&&typeof renderQuicTelemetry==='function');
   await page.evaluate(()=>{
+    renderQuicMobility({authenticated:1,recent:[{state:'changing'}],p50Ms:null,p95Ms:25,peakBytes:0,settings:[]});
+    if (document.querySelector('#quicPathState').textContent!=='Cambiando de red' ||
+        !document.querySelector('#quicSecurityState').textContent.includes('ML-DSA-65') ||
+        !document.querySelector('#quicPathTimes').textContent.includes('sin muestras')) throw Error('Mobility diagnostics');
+    renderQuicMobility({authenticated:0,recent:[{state:'uncertain'}]});
+    if (document.querySelector('#quicSecurityState').textContent.includes('verificada')) throw Error('Stale authorization');
     window.seedNetworkCharts=()=>{
       const start=Date.now()-300000;
       let sessions;

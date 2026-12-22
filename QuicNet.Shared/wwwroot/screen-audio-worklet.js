@@ -7,6 +7,7 @@ class ScreenAudioPlayback extends AudioWorkletProcessor {
     this.port.onmessage = event => {
       if (event.data === 'reset') this.queue.reset();
       else if (typeof event.data === 'number') this.queue.configure(event.data);
+      else if (Number.isFinite(event.data?.playoutDelayMs)) this.queue.sync(event.data.playoutDelayMs);
       else if (event.data instanceof Float32Array) this.queue.push(event.data);
     };
   }

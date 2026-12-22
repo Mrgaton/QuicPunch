@@ -50,7 +50,16 @@ try {
   const start = page.locator('#chatNewBtn');
   assert.equal(await page.getByRole('button',{name:'Nueva conversación',exact:true}).count(),1);
   await start.focus();
-  await page.evaluate(() => QP.emit('status_updated', overviewSnapshot));
+  assert.ok(await page.evaluate(() => {
+    const peer=overviewSnapshot.peers[2];
+    peer.isQuicConnected=false;
+    peer.connectionState='connecting';
+    QP.emit('status_updated',overviewSnapshot);
+    const selector='#chatPeers [data-peer-id="'+peer.id+'"] .ci-avatar';
+    const avatar=document.querySelector(selector);
+    for(let i=0;i<30;i++)QP.emit('status_updated',overviewSnapshot);
+    return avatar && avatar.isConnected && avatar===document.querySelector(selector);
+  }),'Repeated status updates replaced the connecting avatar');
   assert.equal(await start.evaluate(node => node === document.activeElement), true, 'Status refresh loses welcome focus');
   await start.press('Enter');
   const picker = page.locator('#chatNewDialog');

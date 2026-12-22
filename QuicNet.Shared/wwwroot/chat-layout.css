@@ -160,21 +160,57 @@
 }
 .direct-composer .textarea { scrollbar-width:thin; border-radius:12px; caret-color:var(--accent); }
 .direct-composer .textarea:focus { border-color:var(--accent); }
-.direct-messages .chat-file-card {
-  gap:12px;
-  min-width:0;
-  width:min(390px, 100%);
-  max-width:100%;
-  margin:0;
-  padding:4px 0;
-  background:none;
-  border:0;
+.direct-messages .chat-file-wrapper {
+  width:360px; min-width:0; max-width:100%; container:attachment / inline-size;
 }
-.direct-messages .file-card-icon { color:var(--accent); background:var(--accent-soft); }
-.file-card-icon .icon { width:21px; height:21px; }
-.direct-messages .file-card-name { font-size:14px; }
-.direct-messages .file-card-meta { font-size:12px; overflow-wrap:anywhere; }
-.direct-messages .file-card-actions .btn { min-height:36px; border-radius:8px; }
+#chatContainer .chat-file-card {
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+  gap:10px; min-width:0; width:100%; max-width:none; margin:0; padding:3px 0;
+  overflow:visible; background:transparent; border:0;
+}
+#chatContainer .file-card-icon { width:36px; height:40px; color:var(--accent); background:transparent; }
+.file-card-icon .icon { width:30px; height:30px; stroke-width:1.55; }
+#chatContainer .cat-pdf .file-card-icon { color:var(--danger); }
+#chatContainer .cat-zip .file-card-icon { color:var(--warn); }
+#chatContainer .file-card-name {
+  display:flex; min-width:0; font-size:15px; line-height:1.4; font-weight:600; color:var(--text-strong);
+}
+.file-stem { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.file-extension { flex:none; }
+#chatContainer .file-card-meta {
+  color:var(--muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere; text-wrap:pretty; font-variant-numeric:tabular-nums;
+}
+#chatContainer [data-status=error] .file-card-meta { color:var(--danger); }
+.file-open-error { color:var(--danger); font-size:13px; overflow-wrap:anywhere; }
+.file-open-error:empty { display:none; }
+.file-card-actions[data-opening] .file-action { cursor:wait; opacity:.65; }
+.file-card-info .file-card-progress { height:4px; background:var(--line-strong); }
+[data-status=paused] .file-card-progress-fill { background:var(--muted); }
+.file-card-actions .btn.file-action {
+  min-height:38px; min-width:38px; padding:0 10px; gap:6px; border:0; border-radius:9px;
+  background:var(--surface); color:var(--text); box-shadow:none; font-size:13px;
+}
+.file-card-actions .file-action .icon, .chat-file-link .icon { width:19px; height:19px; flex:none; }
+.file-card-actions .btn.icon-only { padding:0; color:var(--muted); background:transparent; }
+.file-card-actions .file-action:hover:not(:disabled) { background:var(--surface-3); color:var(--text-strong); }
+.file-card-actions .btn.primary { color:var(--on-accent); background:var(--accent); }
+.file-card-actions .primary:hover:not(:disabled) { background:var(--accent-hover); color:var(--on-accent); }
+.file-card-actions .discard:hover:not(:disabled) { background:var(--danger-soft); color:var(--danger); }
+.file-card-actions .btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.message .chat-file-link { white-space:normal; overflow-wrap:anywhere; min-width:0; }
+@media (max-width:680px), (pointer:coarse) {
+  .file-card-actions .btn.file-action { min-height:44px; min-width:44px; }
+}
+@container attachment (max-width:320px) {
+  #chatContainer .chat-file-card { gap:6px; }
+  #chatContainer .file-card-icon { width:28px; }
+  .file-card-actions .btn.file-action { padding:0; gap:0; font-size:0; }
+}
+@container attachment (max-width:235px) {
+  #chatContainer .file-card-icon { display:none; }
+  #chatContainer .chat-file-card { grid-template-columns:minmax(0,1fr) auto; }
+}
+
 .message-menu[open] > summary { background:var(--surface-3); }
 .message-row:has(.message.pending) .message-menu > summary { opacity:1; }
 .chat-workspace :is(.dm-list, .direct-messages) { scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
@@ -187,6 +223,19 @@
 .chat-attachment-upload-status { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .chat-attachment-upload-info progress { width:100%; height:6px; accent-color:var(--accent); }
 .chat-attachment-upload-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.chat-attachment-upload-actions .icon, .voice-recording-actions .icon { width:18px; height:18px; flex:none; }
+.conversation-pane .voice-recording-bar { background:var(--surface-2); border-top-color:var(--line); }
+.voice-recording-bar .voice-recording-label { min-width:0; font-size:13px; overflow-wrap:anywhere; }
+.voice-recording-bar .voice-timer { font-family:inherit; font-size:14px; font-weight:600; font-variant-numeric:tabular-nums; color:var(--danger); }
+.voice-recording-bar .voice-recording-pulse { background:var(--danger); flex:none; }
+@media (max-width:480px) {
+  .voice-recording-bar .voice-recording-actions { flex-basis:100%; }
+  .voice-recording-actions .btn { flex:1; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .voice-recording-bar .voice-recording-pulse { animation:none; }
+  .file-card-progress-fill { transition:none; }
+}
 
 /* Empty tools have no action to perform. Preserve their DOM/state for reopening. */
 .has-no-conversation .conversation-head,
@@ -219,12 +268,6 @@
   .chat-history-settings-panel { inset-inline:0 auto; }
 }
 @media(max-width:680px) {
-  .direct-messages .chat-file-card { display:grid; grid-template-columns:36px minmax(0,1fr); align-items:start; gap:8px; }
-  .direct-messages .file-card-icon { width:36px; height:36px; }
-  .direct-messages .file-card-name { white-space:normal; overflow-wrap:anywhere; line-height:1.4; }
-  .direct-messages .file-card-meta { overflow-wrap:anywhere; line-height:1.5; }
-  .direct-messages .file-card-actions { grid-column:1 / -1; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
-  .direct-messages .file-card-actions .btn { min-height:44px; }
   .conversation-pane > .conversation-head { min-height:56px; padding:5px 10px; gap:4px; }
   .conversation-head .chat-header-actions { gap:2px; }
   .conversation-contact { column-gap:6px; }
@@ -233,6 +276,5 @@
   #chatPeerMeta:has(> span:not(.sr-only)) { padding-inline:4px; }
 }
 @media(max-height:600px) {
-  .chat-idle-illustration { width:114px; height:102px; margin-bottom:16px; }
   .chat-idle { padding:12px 0; }
 }

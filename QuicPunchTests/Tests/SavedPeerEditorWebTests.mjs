@@ -3,7 +3,7 @@ import {Script, createContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {attachApp} from '../Fixtures/WebAppRuntime.mjs';
 
-const ids = ['savedCertHash', 'savedPorts', 'savedPortsHelp', 'savedPortMode', 'savedPeerModalError', 'savedName', 'savedAddresses', 'savedAddressesHelp', 'savedAddressMode', 'savedAddressFields', 'savedOnion', 'savedOnionField', 'savedNetworkType', 'savedAutoConnect', 'savedContinuousWanSearch', 'savedContinuousWanOption', 'savedLockEndpoints', 'savedPeerAdvanced', 'saveSavedPeerBtn', 'savedPeerModal', 'savedPeerModalTitle'];
+const ids = ['savedObserved', 'savedDestination', 'savedCertHash', 'savedPorts', 'savedPortsHelp', 'savedPortMode', 'savedPeerModalError', 'savedName', 'savedAddresses', 'savedAddressesHelp', 'savedAddressMode', 'savedAddressFields', 'savedOnion', 'savedOnionField', 'savedNetworkType', 'savedAutoConnect', 'savedContinuousWanSearch', 'savedContinuousWanOption', 'savedLockEndpoints', 'savedPeerAdvanced', 'saveSavedPeerBtn', 'savedPeerModal', 'savedPeerModalTitle'];
 const nodes = new Map(ids.map(id => {
   const classes = new Set();
   return [id, {value: '', textContent: '', disabled: false,

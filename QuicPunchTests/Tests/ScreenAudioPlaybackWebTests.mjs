@@ -52,3 +52,37 @@ queue.configure(0);
 assert.equal(queue.targetFrames,1920,'The interactive option must still smooth short PCM bursts');
 assert.equal(queue.bufferedFrames,0,'Changing profiles kept stale audio');
 console.log('PASS screen audio playout: mixed packet sizes, 45ms jitter, 300ms outage/rebuffer, bounded bursts, smooth transitions, stable pitch/volume, 44.1/48/96kHz and reset');
+
+// Thirty minutes of synthetic PCM per profile, with a burst every minute.
+// This checks the queue and drift correction, not physical AV synchronisation.
+function sustained(ms) {
+  const pcm = new ScreenAudioBuffer(48000,ms), packet = new Float32Array(480).fill(.25);
+  const out = new Float32Array(480);
+  let gaps = 0, pending = 0;
+  const deviations = [];
+  for (let tick = 0; tick < 180000; tick++) {
+    pending++;
+    const inMinute = tick % 6000;
+    const stallTicks = [30,130,330][Math.floor(tick/6000) % 3];
+    if (inMinute < 3000 || inMinute >= 3000 + stallTicks) {
+      while (pending > 0) { pcm.push(packet); pending--; }
+    }
+    if (tick % 100 === 0) pcm.sync(ms + Math.sin(tick) * 10);
+    // Compare the queued PCM position to the ideal sample timeline. This
+    // excludes capture, video presentation and audio device latency.
+    if (tick > 510 && tick % 10 === 0 && pcm.playing)
+      deviations.push(Math.abs((pcm.bufferedFrames + pending*480) / 48 - ms));
+    pcm.render(out);
+    if (tick > 510 && !pcm.playing) gaps++;
+    assert.ok(pcm.bufferedFrames <= pcm.maximumFrames);
+  }
+  pcm.configure(350);
+  assert.equal(pcm.bufferedFrames,0);
+  deviations.sort((a,b)=>a-b);
+  return {ms, gaps, queueErrorP95Ms:deviations[Math.floor(deviations.length*.95)]};
+}
+const trace = [80,1000,3000,5000].map(sustained);
+assert.ok(trace[0].gaps > trace[1].gaps && trace[1].gaps > trace[2].gaps && trace[2].gaps > 0);
+assert.equal(trace[3].gaps,0);
+assert.ok(trace[3].queueErrorP95Ms < 80);
+console.log('30 min synthetic trace, silent 10 ms blocks after precharge:',trace);

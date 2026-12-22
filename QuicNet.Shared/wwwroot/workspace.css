@@ -25,8 +25,7 @@ h2 { font-weight: 600; letter-spacing: -.025em; }
 ::selection { color: var(--on-accent); background: var(--accent); }
 :is(input, textarea) { caret-color: var(--accent); }
 .tabular, .filter-count, .message-timestamp, .voice-room-count,
-.contact-card-signals, .summary-item strong, .metric-val,
-.speed-detail-metrics dd, .speed-history td, #notificationHistoryList time { font-variant-numeric: tabular-nums; }
+.contact-card-signals, .summary-item strong, .speed-history td, #notificationHistoryList time { font-variant-numeric: tabular-nums; }
 .ui-icon { fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 :is(select, [role="combobox"], [role="listbox"], [role="option"], .input, .textarea):focus-visible {
@@ -132,7 +131,6 @@ body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
 .search-field input::placeholder { color: var(--muted-2); opacity: 1; }
 .contact-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: none; padding: 22px; }
 .contact-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
-.contact-grid { gap: 18px; }
 .contact-filters { gap: 8px; }
 .filter-chip { min-height: 40px; padding: 8px 14px; border-radius: 999px; }
 .filter-chip.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
@@ -150,19 +148,11 @@ body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
 .conversation-head, .dm-head { border-color: var(--line); background: var(--surface); }
 .conversation-head { padding: 18px 22px; }
 .direct-composer { background: var(--surface); border-color: var(--line); }
-.dm-contact.active { background: var(--accent-soft); }
 .data-table th { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .025em; background: var(--surface-2); }
 .data-table td { border-color: var(--line); }
 .data-table tbody tr:hover { background: var(--surface-2); }
-.summary-item, .speed-metric-tile, .kpi-card { border-radius: 14px; background: var(--surface); border-color: var(--line); }
-
-
-
-
-.settings-nav { background: var(--surface); border-color: var(--line); border-radius: 14px; }
-.settings-nav-item { border-radius: 10px; }
+.summary-item, .kpi-card { border-radius: 14px; background: var(--surface); border-color: var(--line); }
 .incoming-call-banner { border-radius: 12px; }
-body[data-page=watch] .watch-workspace { max-width: none; }
 #watchFrame { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
 .toast { border-radius: 12px; box-shadow: var(--shadow-md); }
 .chat-jump-latest { right: 64px; }
@@ -276,7 +266,6 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
   .header-tool { padding-inline:6px; gap:4px; white-space:nowrap; }
   .header-dropdown { position:static; }
   #connectionMenu .header-dropdown-panel { inset-inline:0 auto; }
-  #contactCodeMenu .header-dropdown-panel { inset-inline-end:44px; }
   .header-tools .header-chevron { display:none; }
 }
 @media (max-width:374px) {
@@ -303,7 +292,6 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
   .home-workspace .contact-list .contact-card .btn { min-height: 44px; }
   .home-workspace .contact-controls .filter-chip { gap: 4px; padding-inline: 4px; font-size: 12px; }
   .home-workspace .contact-controls .filter-count { min-width: 18px; font-size: 11px; }
-  .home-workspace .contact-page-actions > .btn { padding-inline: 6px; }
   .home-workspace .search-field input,
   .contact-controls .contact-order .select,
   .dm-search .input,
@@ -382,8 +370,6 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
 .contact-options[open] { flex-basis:100%; }
 .contact-options-body { display:flex; flex-wrap:wrap; gap:8px; padding:0 0 8px; }
 .contact-options .home-network-summary { width:100%; margin:0; background:transparent; }
-.updates-help pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
-.updates-help code,.updates-help a { overflow-wrap:anywhere; }
 #masterVolumeSlider { height:44px; min-height:44px; padding:0; background:transparent; }
 #masterVolumeSlider::-webkit-slider-runnable-track { height:6px; border-radius:3px; background:var(--line); }
 #masterVolumeSlider::-webkit-slider-thumb { margin-top:-7px; }
@@ -397,8 +383,6 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
  .mobile-tools-trigger { display:inline-flex; padding:8px; font-size:12px; margin-left:auto; }
 }
 @media(max-width:760px){
- .contact-page-head .contact-page-actions { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; }
- .contact-page-head .contact-page-actions > .btn { flex:1; width:auto; min-width:0; white-space:normal; }
  .contact-controls { gap:8px; }
  .untrusted-alert { gap:8px; }
  .untrusted-alert strong { font-size:12px; }

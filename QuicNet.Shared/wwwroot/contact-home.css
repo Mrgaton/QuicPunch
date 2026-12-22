@@ -2,7 +2,6 @@
 .home-workspace .page-head h1{font-size:30px}
 .home-network-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-10px 0 22px;font-size:14px;color:var(--muted)}
 .home-network-summary a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-.contacts-toolbar{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:16px 24px;padding:0 24px 16px}
 .contact-order{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--muted)}
 .contact-order .select{width:auto;min-width:180px;font-size:14px;min-height:40px}
 .home-workspace .filter-chip{font-size:14px;min-height:40px}
@@ -24,12 +23,12 @@
 .add-contact-heading h2{margin:0}
 .invitation-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px}
 .add-contact-dialog .section{margin:0;min-width:0}
+.add-contact-dialog #invitationShare{margin-top:12px}
+#invitationShare h3{margin:0;font-size:16px}
+.own-invitation{margin-top:12px}
+.own-invitation input{font-family:monospace;user-select:text}
+#ownCodeFeedback:not(:empty){display:block;margin-top:8px}
 .add-contact-dialog .section-body{padding:20px}
-.add-contact-dialog #invitationShare{border:0;background:transparent;box-shadow:none;overflow:visible}
-.add-contact-dialog #invitationShare .section-body{padding:12px 0 0}
-#invitationProfile{margin-bottom:12px}
-#shareInvitationBtn[data-copied=true] .icon{animation:status-icon-in var(--motion-feedback)}
-#shareInvitationBtn[data-copied=true] + #invitationHint{color:var(--ok)}
 .add-contact-dialog .connect-card p,.add-contact-dialog .inline-help,.add-contact-dialog .input,.add-contact-dialog .btn{font-size:14px}
 .invitation-label{display:block;font-size:14px;font-weight:600;margin-bottom:8px}
 .add-contact-dialog .manual-connect{display:flex;gap:8px}
@@ -37,4 +36,4 @@
 .add-contact-dialog .connect-footer{flex-wrap:wrap}
 .add-contact-dialog .connect-footer .inline-help{flex-basis:100%;margin:0}
 .add-contact-dialog .input,.contact-order .select,.home-workspace .search-field{border-color:var(--line-strong)}
-@media(max-width:680px){.home-network-summary{align-items:flex-start;flex-direction:column;gap:6px}.contacts-toolbar{padding:0 16px 12px;justify-content:flex-start}.contact-order{flex-wrap:wrap}.add-contact-dialog .section-body{padding:12px}}
+@media(max-width:680px){.home-network-summary{align-items:flex-start;flex-direction:column;gap:6px}.contact-order{flex-wrap:wrap}.add-contact-dialog .section-body{padding:12px}}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
 import {createServer} from 'node:http';
-import {generateKeyPairSync,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 const server=startPreviewServer(),output=resolve('.artifacts/design-fixes-2026-11-06');let browser,downloads;
 const passed=[];const ok=name=>{passed.push(name);console.log('OK',name);};
 try{
@@ -12,9 +12,9 @@ try{
  await page.goto(url+'settings.html?section=contacts');const adminSwitch=page.locator('#savedPeersBody').getByRole('switch',{name:/Administrador/}).first();await adminSwitch.waitFor();
  assert.ok(await page.locator('#tab-saved-peers').isVisible());
  assert.ok(await page.locator('#tab-saved-peers').evaluate(e=>e.getBoundingClientRect().top<600));ok('16: Guardados aparece primero');
- await page.locator('#savedPeersBody summary').first().click();const permission=page.locator('#savedPeersBody > li').first().getByRole('checkbox',{name:'Llamadas',exact:true});await permission.focus();
+ await page.locator('#savedPeersBody .peer-permissions summary').first().click();const permission=page.locator('#savedPeersBody > li').first().getByRole('checkbox',{name:'Llamadas',exact:true});await permission.focus();
  await page.evaluate(()=>{window.auditFocused=document.activeElement;const s=structuredClone(QP.state.status);s.savedPeers[0].name+=' actualizado';QP.emit('status_updated',s);});
- assert.ok(await page.evaluate(()=>auditFocused===document.activeElement&&auditFocused.isConnected));assert.ok(await page.locator('#savedPeersBody details').first().evaluate(e=>e.open));ok('03: permisos conservan apertura y foco al actualizar datos');
+ assert.ok(await page.evaluate(()=>auditFocused===document.activeElement&&auditFocused.isConnected));assert.ok(await page.locator('#savedPeersBody .peer-permissions').first().evaluate(e=>e.open));ok('03: permisos conservan apertura y foco al actualizar datos');
  const profiles=[];await page.route('**/api/peer/profile',r=>{profiles.push(r.request().postDataJSON().profile);return r.fulfill({json:{success:true}});});
  const adminDialog=page.getByRole('dialog',{name:'Conceder acceso de administrador'});
  await adminSwitch.focus();await page.keyboard.press('Space');await adminDialog.waitFor();assert.equal(profiles.length,0);assert.equal(await adminSwitch.isChecked(),false);
@@ -53,16 +53,41 @@ try{
  for(const viewport of [{width:844,height:390},{width:667,height:375},{width:320,height:568}]){await page.setViewportSize(viewport);await page.goto(url+'call.html');await page.waitForFunction(()=>QP.state.status);await page.evaluate(()=>auditVoice());const reachable=await page.locator('#voiceLeaveBtn').evaluate(e=>{const b=e.getBoundingClientRect();return !e.disabled&&b.top>=0&&b.bottom<=innerHeight&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));});assert.ok(reachable,'Colgar inaccesible a '+viewport.width);await page.screenshot({path:resolve(output,'call-'+viewport.width+'.png')});}ok('05: colgar visible y sin obstáculos en tres ventanas');
  await page.locator('#voiceScreenSettingsBtn').click();await page.locator('#mediaAudioTab').click();assert.ok(await page.locator('#masterVolumeSlider').evaluate(e=>e.getBoundingClientRect().height>=44));ok('18: volumen con objetivo táctil de 44 px');
  await page.locator('#mediaVideoTab').click();assert.ok(await page.locator('#screenResolutionSelect').isVisible());assert.equal(await page.locator('#screenBackendSelect').count(),0);assert.ok(await page.locator('#screenCodecOptions').isHidden());await page.locator('#videoFormatDetails > summary').click();assert.ok(await page.locator('#screenCodecOptions').isVisible());ok('19: calidad primero y códecs en ajustes avanzados');await page.keyboard.press('Escape');
- await page.goto(url+'updates-help.html');assert.ok(await page.locator('pre').evaluateAll(es=>es.every(e=>e.scrollWidth<=e.clientWidth)));assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));ok('06: comandos completos a 320 px');
  await page.setViewportSize({width:390,height:844});await page.goto(url);const contactSettings=page.locator('.contact-settings-toggle').first();await contactSettings.waitFor();assert.ok(await contactSettings.evaluate(e=>e.getBoundingClientRect().bottom<innerHeight-70));ok('15: primeros ajustes de contacto visibles sin desplazamiento');
  await page.locator('#navMore').click();await page.locator('#mobileToolsDialog').getByRole('link',{name:'Prueba de velocidad'}).click();assert.ok(await page.locator('#view-speedtest').isVisible());ok('17: herramientas accesibles desde navegación móvil');
  await page.goto(url+'chat.html?peer=00000000-0000-0000-0000-000000000001');await page.locator('#messageInput:not([disabled])').waitFor();assert.equal(await page.locator('#messageInput').getAttribute('aria-expanded'),null);ok('12: textarea sin estado ARIA incompatible');
  assert.ok(await page.getByRole('heading',{level:1,name:'Conversaciones'}).count());assert.equal(await page.locator('th:empty').count(),0);assert.equal(await page.locator('article[role=listitem]').count(),0);assert.equal(await page.locator('#diskFiles').getAttribute('role'),'region');assert.ok(await page.locator('aside.nav-wrap').getAttribute('aria-label'));assert.ok(await page.locator('aside.dm-pane').getAttribute('aria-label'));assert.ok(await page.locator('aside.settings-sidebar').getAttribute('aria-label'));ok('13: encabezado, regiones, tablas y listas con semántica válida');
  const wp=await browser.newPage();let state={local:{name:'Mi equipo',token:'Ejemplo'},peers:[{peerId:'demo',name:'Ana',connected:true,inRoom:true,role:'Viewer'}],room:{roomId:'demo-room',name:'Sala',isOwner:true,myRole:'Owner',media:null}};
  await wp.route('**/watch/api/status',r=>r.fulfill({json:state}));await wp.routeWebSocket(/\/watch\/ws/,()=>{});await wp.route('**/watch/api/permission',r=>r.fulfill({status:403,json:{success:false,error:'No se pudo guardar'}}));await wp.goto(url+'watch/');await wp.locator('.role-select').selectOption('Controller');await wp.locator('#toast').filter({hasText:'No se pudo guardar'}).waitFor();assert.equal(await wp.locator('.role-select').inputValue(),'Viewer');await wp.waitForTimeout(4100);assert.equal(await wp.locator('.role-select').inputValue(),'Viewer');ok('04: rol rechazado vuelve al valor confirmado');
- // An ephemeral signing identity is generated only in memory for these fixtures.
- const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});let fail=true,partial=false;
- downloads=createServer(async(req,res)=>{const path=new URL(req.url,'http://localhost').pathname.slice(1);res.setHeader('Content-Type',({'.css':'text/css','.js':'text/javascript','.html':'text/html'})[extname(path||'index.html')]||'text/plain');if(path==='release-public.pem')return res.end(publicKey.export({type:'spki',format:'pem'}));if(path.startsWith('latest')){if(fail||partial&&path.includes('beta')){res.writeHead(503);return res.end('Unavailable');}const channel=path.includes('beta')?'beta':'stable';const payload=Buffer.from(JSON.stringify({schema:1,channel,version:'1.0.0',build:1,artifacts:{'win-x64':{compressed:{size:123},size:456}}}));return res.end(JSON.stringify({payload:payload.toString('base64'),signature:sign('sha256',payload,privateKey).toString('base64')}));}try{let data=await readFile(resolve('scripts/download-page',path||'index.html'));if(!path||path.endsWith('.html'))data=data.toString().replaceAll('__ASSET_PREFIX__','.');res.end(data);}catch{res.writeHead(404);res.end('Not found');}});await new Promise(r=>downloads.listen(0,'127.0.0.1',r));
+ // Use ephemeral signing keys for the v2 feeds served by the fixture.
+ const rsa=generateKeyPairSync('rsa',{modulusLength:2048}),pq=generateKeyPairSync('ml-dsa-65');
+ const anchor=pq.publicKey.export({type:'spki',format:'der'}).toString('base64');
+ const digest=createHash('sha3-384').update('design audit fixture').digest('hex');
+ let fail=true,partial=false;
+ downloads=createServer(async(req,res)=>{
+   const path=new URL(req.url,'http://localhost').pathname.slice(1);
+   res.setHeader('Content-Type',({'.css':'text/css','.js':'text/javascript','.html':'text/html'})[extname(path||'index.html')]||'text/plain');
+   if(path==='release-public.pem')return res.end(rsa.publicKey.export({type:'spki',format:'pem'}));
+   if(path==='latest-v2.json'||path==='latest-v2-beta.json'){
+     const channel=path==='latest-v2.json'?'stable':'beta';
+     if(fail||(partial&&channel==='beta')){res.writeHead(503);return res.end('Unavailable');}
+     const payload=Buffer.from(JSON.stringify({
+       schema:1,channel,version:'1.0.0',build:1,signaturePolicy:'rsa+mldsa65-v2',
+       artifacts:{'win-x64':{compressed:{size:123,sha3_384:digest},size:456,sha3_384:digest}}
+     }));
+     return res.end(JSON.stringify({
+       payload:payload.toString('base64'),
+       signature:sign('sha256',payload,rsa.privateKey).toString('base64'),
+       mlDsa65:sign(null,payload,pq.privateKey).toString('base64')
+     }));
+   }
+   try{
+     let data=await readFile(resolve('scripts/download-page',path||'index.html'));
+     if(!path||path.endsWith('.html'))data=data.toString().replaceAll('__ASSET_PREFIX__','.');
+     if(path==='download.js')data=data.toString().replace('__RELEASE_MLDSA65__',anchor);
+     res.end(data);
+   }catch{res.writeHead(404);res.end('Not found');}
+ });await new Promise(r=>downloads.listen(0,'127.0.0.1',r));
  const dp=await browser.newPage({viewport:{width:390,height:844}});await dp.goto('http://127.0.0.1:'+downloads.address().port);await dp.locator('#retry').waitFor();assert.match(await dp.locator('#release').innerText(),/No se pudo comprobar/);assert.equal(await dp.locator('#status').evaluate(e=>getComputedStyle(e).color),'rgb(255, 167, 179)');ok('08: texto de error con contraste corregido');await dp.locator('#platform').selectOption('win-x64');fail=false;partial=true;await dp.locator('#retry').click();await dp.locator('#status').filter({hasText:'Consulta incompleta'}).waitFor();assert.ok(await dp.locator('#download').isEnabled());partial=false;await dp.locator('#retry').click();await dp.waitForFunction(()=>document.getElementById('retry').hidden&&!document.getElementById('download').disabled);assert.ok(await dp.locator('#download').isEnabled());ok('07: error 503 y consulta parcial recuperables');
  assert.ok(await dp.locator('#windowsHelp').isVisible());await dp.locator('#platform').selectOption('android-arm64');assert.ok(await dp.locator('#androidHelp').isVisible());assert.equal(await dp.getByRole('link',{name:'Publicar actualizaciones'}).isVisible(),false);ok('20: instrucciones de instalación por plataforma');
  assert.deepEqual(errors,[]);await writeFile(resolve(output,'regressions.json'),JSON.stringify(passed,null,2));

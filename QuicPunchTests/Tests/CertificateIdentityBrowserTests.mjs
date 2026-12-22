@@ -29,10 +29,18 @@ try {
     window.pushIdentity = () => {QP.state.status = identityFixture; QP.emit('status_updated', identityFixture);};
     pushIdentity();
   }, hashes);
-  const card = index => page.locator(`[data-contact-key="${hashes[index]}"]`);
-  const waitMarks = (count = 5) => page.waitForFunction(count => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === count, count);
+  const card = index => page.locator(`#homeContacts [data-contact-key="${hashes[index]}"]`);
+  const waitMarks = (count = 6) => page.waitForFunction(count => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === count, count);
   const all = page.locator('[data-contact-filter=all]');
   const review = page.locator('[data-contact-filter=review]');
+  await page.waitForFunction(()=>document.querySelectorAll('#homeContacts .ci[data-identity-state=ready]').length===6);
+  await card(0).locator('.contact-select').click();
+  assert.equal(await page.locator('#homeContactDetail').getAttribute('data-contact-key'), hashes[0]);
+  await page.locator('.contact-detail-profile.identity-mark').click();
+  await page.locator('dialog.identity-dialog[open]').waitFor();
+  await page.keyboard.press('Escape');
+  // In the single-column layout the identity button lives directly in each row.
+  await page.setViewportSize({width:1000,height:900});
   await waitMarks();
   const capsuleSignature = locator => locator.evaluate(node => JSON.stringify([node.dataset.identityVersion,node.dataset.edge,node.dataset.pattern,node.getAttribute('style')]));
   const signature = index => capsuleSignature(card(index).locator('.ci'));

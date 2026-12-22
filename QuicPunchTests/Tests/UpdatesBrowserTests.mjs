@@ -203,6 +203,23 @@ try {
   await page.getByRole('dialog', { name:'Más', exact:true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await more.evaluate(node=>node===document.activeElement), true);
+  // Turning automatic updates off removes every notice; Settings still offers the update.
+  status = { ...status, Automatic:false };
+  await refresh();
+  await mobile.waitFor({ state:'hidden' });
+  await page.setViewportSize({ width:1280, height:900 });
+  assert.equal(await trigger.isVisible(), false);
+  await page.evaluate(() => QP.navigate('/settings.html?section=updates'));
+  await page.locator('#updateInstall').waitFor();
+  assert.equal(await page.locator('#settings-updates a[href*="updates-help"]').count(), 0);
+  const automatic = page.getByRole('switch', { name:'Actualizar automáticamente' });
+  assert.equal(await automatic.isChecked(), false);
+  await automatic.click();
+  await trigger.waitFor();
+  await automatic.click();
+  await trigger.waitFor({ state:'hidden' });
+  await automatic.click();
+  await trigger.waitFor();
   await page.setViewportSize({width:667,height:375});
   status = { ...status, Stage: 'downloading', Downloaded: 4 };
   await refresh();
@@ -255,6 +272,8 @@ try {
   status = { ...status, Platform:'linux-x64', Stage:'error', CanInstallForUser:true,
     ExecutablePath:'/home/demo/Descargas/QuicNet (1).bin', LastInstallResult:'Se conserva la versión anterior.' };
   await refresh();
+  assert.equal(await page.locator('#updateExecutable').isVisible(), false);
+  await page.locator('.update-technical > summary').click();
   await page.locator('#updateExecutable').filter({hasText:'QuicNet (1).bin'}).waitFor();
   assert.equal(await page.locator('#updateInstallResult').textContent(), 'Se conserva la versión anterior.');
   const beforeMigration = status.Revision;
@@ -264,6 +283,13 @@ try {
   await page.waitForFunction(revision => QP.state.updates?.Revision > revision, beforeMigration);
   await page.waitForFunction(() => !document.getElementById('updateInstallForUser').disabled);
   assert.equal(userInstalls, 1);
+  status = {...status, Stage:'error', ErrorKind:'verification',Message:'La firma no es válida.'};
+  await refresh();
+  await page.locator('#updateStatus').filter({hasText:'verificar'}).waitFor();
+  assert.equal(await page.locator('#updateInstall').isVisible(),false);
+  assert.equal(await page.locator('#updateInstallForUser').isVisible(),false);
+  assert.equal(await page.locator('#mobileUpdateInstall').isDisabled(),true);
+  assert.equal(await page.locator('#updateCheck').isEnabled(),true);
   assert.deepEqual(errors, [], 'Shared application scripts produced no uncaught errors');
   console.log('PASS WebSocket updates: push/progress, commands, reconnect/replay, stale revision, zero HTTP polling, channel guards and responsive notices');
 } finally {

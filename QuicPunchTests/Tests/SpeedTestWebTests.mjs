@@ -18,7 +18,10 @@ function element() {
     listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; }, focus() { this.focused = true; },
     setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
     appendChild(item) { this.children.push(item); this.options = this.children; }, append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; this.options = this.children; }
+    replaceChildren(...items) {
+      this.children = items; this.options = this.children;
+      this.textContent = items.map(item => typeof item === 'string' ? item : item.textContent).join('');
+    }
   };
 }
 async function fixture(status = {}) {
@@ -34,6 +37,17 @@ async function fixture(status = {}) {
   return { get, QP, requests, toasts, emit: (name, data) => handlers.get(name)(data), text: id => get(id).textContent,
     state: () => get('speedTestResults').attributes['data-state'],
     async start() { get('speedTestPeerSelect').value = 'a'; return get('startSpeedTestBtn').listeners.click(); } };
+}
+function matrix(f) {
+  const [, table] = f.get('speedTestPhaseResults').children;
+  const [, head, ...bodies] = table.children;
+  return {
+    modes: head.children[0].children.slice(1).map(th => th.attributes['data-mode']),
+    values(label) {
+      return bodies.flatMap(b => b.children).find(row => row.children[0].textContent === label)
+        .children.slice(1).map(cell => cell.textContent);
+    }
+  };
 }
 const f = await fixture();
 assert.equal(f.get('startSpeedTestBtn').disabled, true, 'A contact is required before starting');
@@ -71,7 +85,7 @@ assert.equal(f.get('speedTestHistoryBody').children.length, 1);
 assert.equal(f.text('speedTestMetricBytes'), '200 B', 'Completed bytes must not be counted twice');
 f.emit('speedtest_phase', {peerId:'a',phase:'Upload'});
 f.emit('speedtest_started', {peerId:'a',mode:'All'});
-assert.equal(f.get('speedTestPhaseResults').children.length, 1, 'Late started events must preserve completed phases');
+assert.equal(matrix(f).modes.length, 2, 'Late started events must preserve completed phases');
 f.emit('speedtest_phase_completed', {testId:'one',peerId:'a',...stages[1],state:'running'});
 f.emit('speedtest_phase', {peerId:'a',phase:'Both'});
 f.emit('speedtest_progress', {peerId:'a',direction:'Upload',currentMbps:2,bytesTransferred:20,elapsedSeconds:3,totalSeconds:10});
@@ -99,12 +113,15 @@ assert.equal(f.state(), 'completed');
 assert.equal(f.text('speedTestMetricDownload'), '100.0 Mbps', 'Summary uses labelled isolated measurement; simultaneous result remains in details');
 assert.equal(f.text('speedTestMetricUpload'), '80.0 Mbps');
 assert.equal(f.text('speedTestMetricBytes'), '530 B');
-assert.equal(f.get('speedTestPhaseResults').children.length, 3);
+assert.equal(matrix(f).modes.length, 4);
 assert.equal(f.get('speedTestHistoryBody').children.length, 1, 'History groups phases into one test');
 assert.equal(f.get('speedTestHistoryBody').children[0].children[1].textContent, '<img src=x onerror=alert(1)>', 'Names render as safe text');
 for (const cell of f.get('speedTestHistoryBody').children[0].children) assert.ok(cell.attributes['data-label'], 'Narrow history needs visible column labels');
-assert.ok(f.text('speedTestBaseline').includes('Pérdida: 0.00%'));
-assert.ok(f.text('speedTestBaseline').includes('Jitter: 0.00 ms'));
+assert.deepEqual(matrix(f).modes, ['Idle', 'Download', 'Upload', 'Both']);
+assert.deepEqual(matrix(f).values('Bajada'), ['—','100.0 Mbps','—','40.0 Mbps']);
+assert.deepEqual(matrix(f).values('Subida'), ['—','—','80.0 Mbps','30.0 Mbps']);
+assert.equal(matrix(f).values('Sondas sin respuesta')[0], '0.00%');
+assert.equal(matrix(f).values('Jitter')[0], '0.00 ms');
 assert.equal(f.get('speedTestProgress').classList.contains('hidden'), true);
 assert.equal(f.get('speedTestHistory').attributes['data-empty'], 'false');
 assert.equal(f.text('speedTestHistoryCount'), '1');
@@ -124,7 +141,7 @@ assert.ok(p.text('speedTestStatusNotice').includes('1 de 3'));
 assert.equal(p.get('speedTestError').classList.contains('hidden'), false);
 assert.ok(!p.text('speedTestErrorMessage').includes('QUIC_'));
 assert.equal(p.text('speedTestErrorTechnical'), partial.error);
-assert.ok(p.text('speedTestBaseline').includes('Pérdida: No disponible'));
+assert.equal(matrix(p).values('Sondas sin respuesta')[0], 'No disponible');
 await p.emit('view_changed', {page:'speedtest'});
 assert.equal(p.get('speedTestHistoryBody').children.length, 1, 'Reloading must not duplicate tests');
 await p.start();
@@ -135,7 +152,7 @@ p.emit('speedtest_phase', {peerId:'a',phase:'Upload'});
 p.emit('speedtest_error', {peerId:'a',error:'Operation aborted.'});
 assert.equal(p.state(), 'interrupted');
 assert.equal(p.text('speedTestMetricUpload'), 'Sin resultado', 'Incomplete live measurements cannot become final results');
-assert.equal(p.get('speedTestPhaseResults').children.length, 1, 'Errors without a result still preserve completed phases');
+assert.equal(matrix(p).modes.length, 2, 'Errors without a result still preserve completed phases');
 assert.equal(p.get('speedTestHistoryBody').children.length, 2);
 
 const progress = await fixture();

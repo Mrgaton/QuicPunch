@@ -14,10 +14,17 @@ try {
   let probes = 0, cameraInstall = null;
   const installs = [];
   const pending = Promise.withResolvers();
+  const trial = Promise.withResolvers(), trials = [];
+  await page.route('**/api/voice/virtual-devices/rdp-audio', async r => {
+    trials.push(r.request().postDataJSON());
+    await trial.promise;
+    await r.fulfill({json:{success:false,message:'Se restauró el ajuste de RDP. Sigue sin aparecer VB-CABLE.'}});
+  });
   await page.route('**/api/voice/virtual-devices/support', r => ++probes === 1
     ? r.fulfill({status:503, json:{error:'Prueba de disponibilidad'}})
     : r.fulfill({json:{receiver:true, cameraError:cameraInstall && 'Falta ' + cameraInstall, cameraInstall,
-      microphoneError, microphoneInstall:microphoneError ? 'vbcable' : null}}));
+      microphoneError, canTestRdpAudio:!!microphoneError?.startsWith('RDP'),
+      microphoneInstall:microphoneError === 'Instala VB-CABLE' ? 'vbcable' : null}}));
   await page.route('**/api/voice/virtual-devices/install', async r => {
     const body = r.request().postDataJSON();
     installs.push(body);
@@ -39,6 +46,14 @@ try {
       revision++;
     }
     await r.fulfill({json:{revision,session}});
+  });
+  let previews = 0;
+  await page.route('**/api/voice/virtual-devices/preview?*', route => {
+    assert.equal(new URL(route.request().url()).searchParams.get('session'), 'local');
+    if (!previews++) return route.fulfill({status:204});
+    const body = Buffer.alloc(session?.camera ? 57601 : 1, 255);
+    body[0] = 62;
+    return route.fulfill({contentType:'application/octet-stream',body});
   });
   const emit = async value => {
     session = value;
@@ -62,27 +77,67 @@ try {
     await page.click('#virtualDeviceOpen');
     await page.waitForSelector('#virtualDevicePicker[open]');
     assert(await page.isDisabled('#virtualDeviceRequest'));
+    assert.equal(await page.inputValue('#virtualDevicePeer'),'');
+    await page.selectOption('#virtualDevicePeer',{index:1});
     if (camera) await page.check('#virtualCamera');
     if (microphone) await page.check('#virtualMicrophone');
     await page.click('#virtualDeviceRequest');
     await page.waitForSelector('#virtualDeviceBar');
     assert(await page.isHidden('#screenShareSettingsModal'));
-    assert.deepEqual(sent.at(-1), {action:'request',peerId:await page.inputValue('#virtualDevicePeer'),camera,microphone});
+    assert.deepEqual(sent.at(-1), {action:'request',peerId:await page.inputValue('#virtualDevicePeer'),camera,microphone,...(microphone?{defaultMicrophone:true}:{})});
     await emit({...session,phase:'active'});
+    if (camera) await page.waitForSelector('#virtualPreview');
+    if (microphone) await page.waitForFunction(()=>document.getElementById('virtualLevel').value===62);
+    assert.equal(await page.isVisible('#virtualPreview'),camera);
+    assert.equal(await page.isVisible('#virtualLevel'),microphone);
     const detail = await page.textContent('#virtualDeviceDetail');
     assert.equal(detail.includes('OBS Virtual Camera'),camera);
     assert.equal(detail.includes('CABLE Output'),microphone);
     await page.click('#virtualDeviceStop');
     await page.waitForSelector('#virtualDeviceBar',{state:'hidden'});
     assert.deepEqual(sent.at(-1),{action:'stop',id:'local'});
+    assert.equal(await page.locator('#virtualLevel').evaluate(el=>el.value),0);
+    assert.equal(await page.locator('#virtualPreview').evaluate(el=>el.getContext('2d').getImageData(0,0,1,1).data[3]),0);
   }
-  microphoneError = 'Instala VB-CABLE';
+  microphoneError = 'RDP solo muestra una salida y ningún micrófono.';
   await settings();
+  await page.click('#virtualDeviceOpen');
+  await page.waitForSelector('#virtualDevicePicker[open]');
+  assert(await page.isDisabled('#virtualMicrophone'));
+  assert(await page.isHidden('#virtualMicrophoneInstall'));
+  assert(await page.isVisible('#virtualDeviceRecheck'));
+  await page.check('#virtualCamera');
+  const testRdp = page.getByRole('button',{name:'Probar al reconectar'});
+  await testRdp.click();
+  await page.waitForSelector('body > dialog[open]');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('body > dialog[open]', {state:'detached'});
+  assert.deepEqual(trials, []);
+  await testRdp.click();
+  await page.getByRole('button',{name:'Probar 60 segundos'}).click();
+  await page.waitForSelector('#virtualRdpTrial[aria-busy=true]');
+  assert(await testRdp.isDisabled());
+  assert(await page.isDisabled('#virtualDeviceRequest'));
+  trial.resolve();
+  await page.waitForSelector('#virtualDeviceHelp[data-error=true]');
+  assert.deepEqual(trials,[{confirmed:true}]);
+  assert.match(await page.textContent('#virtualDeviceHelp'), /Se restauró/);
+  assert(await page.isDisabled('#virtualMicrophone'));
+  microphoneError = null;
+  await page.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
+  await page.waitForSelector('#virtualMicrophone:enabled');
+  assert(!(await page.isChecked('#virtualMicrophone')));
+  assert(await page.isChecked('#virtualCamera'));
+  assert(await page.isHidden('#virtualDeviceRecheck'));
+  assert(await page.isHidden('#virtualRdpTrial'));
+  await page.keyboard.press('Escape');
+  microphoneError = 'Instala VB-CABLE';
   await page.click('#virtualDeviceOpen');
   await page.waitForSelector('#virtualDevicePicker[open]');
   assert(await page.isDisabled('#virtualMicrophone'));
   assert(await page.isEnabled('#virtualCamera'));
   assert(await page.isHidden('#virtualCameraInstall'));
+  await page.selectOption('#virtualDevicePeer',{index:1});
   await page.check('#virtualCamera');
   const installCable = page.getByRole('button',{name:'Instalar VB-CABLE'});
   const confirm = page.locator('body > dialog[open] .primary');
@@ -151,7 +206,7 @@ try {
   await page.check('#virtualMicrophone');
   await page.click('#virtualDeviceRequest');
   await page.waitForSelector('#virtualDeviceBar');
-  assert.deepEqual(sent.at(-1),{action:'request',peerId,camera:false,microphone:true});
+  assert.deepEqual(sent.at(-1),{action:'request',peerId,camera:false,microphone:true,defaultMicrophone:true});
   await page.click('#virtualDeviceStop');
   await page.waitForSelector('#virtualDeviceBar',{state:'hidden'});
   await page.evaluate(() => QP.emit('voice_state', {activeCalls:[]}));
@@ -178,5 +233,14 @@ try {
   await page.click('#virtualDeviceStop');
   await page.waitForSelector('#virtualDeviceBar',{state:'hidden'});
   assert.deepEqual(sent.at(-1),{action:'stop',id:'admin'});
+  await page.goto(url+'settings.html?section=media');
+  await page.click('[data-open-media="virtual"]');
+  await page.waitForSelector('#virtualDevicePicker[open]');
+  assert.equal(await page.inputValue('#virtualDevicePeer'),'');
+  await page.click('#virtualDevicePeerChoose');
+  await page.locator('.peer-picker input').press('Enter');
+  assert.ok(await page.inputValue('#virtualDevicePeer'));
+  await page.click('#virtualDeviceCancel');
+  assert.ok(await page.isHidden('#screenShareSettingsModal'));
   assert.deepEqual(errors,[]);
 } finally { await closeBrowserFixture(browser,server); }

@@ -47,9 +47,19 @@ try {
   await card('first').getByRole('button', {name:'Seleccionar a Ana'}).click();
   const settings = controls('first').getByRole('button',{name:'Ajustes de Ana'});
   const connect = controls('first').getByRole('button',{name:'Conectar: Ana',exact:true});
-  assert.equal(await connect.isVisible(),false);
+  assert.equal(await connect.isVisible(),true);
+  assert.equal(await controls('first').getByRole('button',{name:'Llamar'}).count(),0);
   await settings.press('Enter');
   assert.equal(await settings.getAttribute('aria-expanded'),'true');
+  const panel = controls('first').locator('.contact-settings');
+  assert.equal(await panel.locator('.contact-connect,.contact-call').count(),0);
+  const edit = panel.getByRole('button',{name:'Editar conexión'});
+  await edit.press('Enter');
+  await page.locator('#savedAddresses:focus').waitFor();
+  assert.equal(await page.locator('#savedCertHash').inputValue(), hashes.first);
+  await page.keyboard.press('Escape');
+  await page.locator('#savedPeerModal').waitFor({state:'hidden'});
+  assert.ok(await edit.evaluate(button => button === document.activeElement));
   const auto = controls('first').getByRole('switch',{name:'Conexión automática'});
   const continuous = controls('first').getByRole('switch',{name:'Búsqueda continua por WAN'});
   const administrator = controls('first').getByRole('switch',{name:'Administrador'});
@@ -95,7 +105,32 @@ try {
   await card('third').locator('.contact-select').click();
   await controls('third').getByRole('button',{name:/^Ajustes de /}).click();
   assert.equal(await controls('third').getByRole('switch',{name:'Búsqueda continua por WAN'}).count(),0);
-  await controls('third').getByRole('button',{name:/^Ajustes de /}).click();
+  await controls('third').getByText('Dirección Tor y puertos').waitFor();
+  const remove = controls('third').getByRole('button',{name:'Eliminar contacto'});
+  const deleteDialog = page.getByRole('dialog',{name:'¿Eliminar el contacto guardado?'});
+  await page.evaluate(() => {
+    const api = QP.api;
+    window.removals = [];
+    QP.api = async (path,options) => {
+      if (path !== '/api/saved-peer-delete') return api(path,options);
+      const {certHash} = JSON.parse(options.body);
+      removals.push(certHash);
+      homeSnapshot.savedPeers = homeSnapshot.savedPeers.filter(item => item.certHash !== certHash);
+      return {success:true,removed:true};
+    };
+  });
+  await remove.click();
+  assert.match(await deleteDialog.textContent(), /Mismo nombre.*Tor/);
+  await deleteDialog.getByRole('button',{name:'Cancelar'}).click();
+  await deleteDialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>removals),[]);
+  const original = await page.evaluate(()=>homeSnapshot.savedPeers);
+  await remove.click();
+  await deleteDialog.getByRole('button',{name:'Eliminar contacto'}).click();
+  await card('third').waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(()=>removals),[hashes.third]);
+  assert.deepEqual(await keys(),['first','second']);
+  await page.evaluate(saved=>{homeSnapshot.savedPeers=saved;pushHome();},original);
   await page.evaluate(() => { QP.api = previousContactApi; QP.getStatus = previousContactStatus; });
   await page.locator('.contact-options > summary').click();
   await page.locator('#contactSort').selectOption('usage');assert.deepEqual(await keys(),['first','second','third']);
@@ -106,36 +141,10 @@ try {
   await page.locator('#contactSearch').fill('Ana');assert.deepEqual(await keys(),['first']);
   await page.locator('#contactSearch').fill('');
   const codeTrigger = page.locator('#contactCodeTrigger');
-  const openCode = async action => {
-    await codeTrigger.click();
-    await action.click();
-  };
-  const add = page.locator('[data-focus-connect]');
-  const share = page.locator('#openShareInvitation');
-  await openCode(add);
+  await codeTrigger.click();
   assert.equal(await page.locator('#addContactDialog').evaluate(d=>d.open),true);
   assert.equal(await page.locator('#tokenInput').evaluate(e=>e===document.activeElement),true);
-  assert.equal(await page.locator('#shareInvitationBtn').isVisible(),false);
-  await page.keyboard.press('Escape');
-  await openCode(share);
-  assert.equal(await page.locator('#tokenInput').isVisible(),false);
-  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}}));
-  const copyButton = page.locator('#shareInvitationBtn');
-  await copyButton.click();
-  await page.locator('#invitationHint').filter({hasText:'Invitación copiada'}).waitFor();
-  assert.equal(await copyButton.locator('use').getAttribute('href'),'#ui-icon-check');
-  assert.equal(await page.locator('.toast').filter({hasText:'Copiado al portapapeles'}).count(),0);
-  await page.evaluate(()=>pushHome());
-  assert.match(await page.locator('#invitationHint').textContent(),/Invitación copiada/);
-  await page.keyboard.press('Escape');
-  await openCode(share);
-  assert.equal(await copyButton.locator('use').getAttribute('href'),'#ui-icon-copy');
-  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('Clipboard denied for fixture');}}}));
-  await page.locator('#shareInvitationBtn').click();
-  assert.equal(await page.locator('#invitationManualCopy').isVisible(),true);
-  assert.match(await page.locator('#invitationCopyValue').inputValue(),/^QP:\/\//);
-  await page.keyboard.press('Escape');
-  await openCode(add);
+  assert.equal(await page.locator('#shareInvitationBtn').count(),0);
   await page.locator('#connectTokenBtn').click();assert.match(await page.locator('#connectFeedback').textContent(),/Pega una invitación/);
   await page.locator('#tokenInput').fill('invitation-invalid');await page.locator('#connectTokenBtn').click();
   await page.waitForFunction(()=>document.querySelector('#tokenInput').getAttribute('aria-invalid')==='true'&&!document.querySelector('#connectTokenBtn').disabled);
@@ -166,40 +175,20 @@ try {
       await settings.click();
     }
     await page.screenshot({path:'.artifacts/contact-home-'+width+'.png',fullPage:true});
-    await openCode(add);
+    await codeTrigger.click();
+    if (width === 390) {
+      await page.fill('#tokenInput','');
+      await page.focus('#closeAddContact');
+      await page.keyboard.type('ab');
+      await page.focus('#closeAddContact');
+      await page.keyboard.press('Backspace');
+      assert.equal(await page.inputValue('#tokenInput'),'a','Losing focus swallowed typing or backspace');
+      await page.fill('#tokenInput','');
+    }
     assert.ok(await page.locator('#addContactDialog').evaluate(d=>d.scrollWidth<=d.clientWidth),'Invitation overflow at '+width);
     await page.screenshot({path:'.artifacts/contact-invitation-'+width+'.png'});
     await page.locator('#closeAddContact').click();
-    if (width === 390 || width === 320) {
-      await openCode(share);
-      const profile = page.locator('#invitationProfile .identity-mark');
-      await profile.click();
-      const identity = page.locator('.identity-dialog[open]');
-      const fingerprint = identity.locator('.identity-fingerprint');
-      assert.equal((await fingerprint.textContent()).replaceAll(' ',''), 'A7'.repeat(32));
-      assert.deepEqual(await fingerprint.locator('span').evaluateAll(groups =>
-        [...new Set(groups.map(group => group.offsetTop))].map(top => groups.filter(group => group.offsetTop === top).length)
-      ), [4,4,4,4]);
-      assert.ok(await fingerprint.evaluate(node => node.scrollWidth <= node.clientWidth));
-      await page.screenshot({path:'.artifacts/contact-fingerprint-'+width+'.png'});
-      await identity.getByRole('button',{name:'Cerrar',exact:true}).click();
-      assert.ok(await profile.evaluate(node => node === document.activeElement));
-      await page.screenshot({path:'.artifacts/contact-my-code-'+width+'.png'});
-      await page.locator('#closeAddContact').click();
-    }
   }
-  await page.evaluate(() => {
-    homeSnapshot.node = {...homeSnapshot.node, torToken:'PREVIEW-TOR'};
-    homeSnapshot.wan = {...homeSnapshot.wan, isStarted:false, desiredEnabled:false};
-    pushHome();
-  });
-  await openCode(share);
-  await page.locator('#invitationProfile').getByText('Mi perfil Tor').click();
-  assert.equal((await page.locator('.identity-fingerprint').textContent()).replaceAll(' ',''), 'B8'.repeat(32));
-  await page.locator('.identity-dialog').getByRole('button',{name:'Cerrar',exact:true}).click();
-  await page.locator('#shareInvitationBtn').click();
-  assert.equal(await page.locator('#invitationCopyValue').inputValue(), 'QP://PREVIEW-TOR');
-  await page.locator('#closeAddContact').click();
   await page.reload();await page.waitForFunction(()=>QP.state.status);assert.equal(await page.locator('#contactSort').inputValue(),'name');
   assert.deepEqual(errors,[]);
   console.log('PASS contact home: per-contact connection and permissions, persisted sorting, history/location, identity, search, invitation focus and 320–2560px layouts');

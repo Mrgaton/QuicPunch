@@ -9,6 +9,8 @@ try {
   const page = await browser.newPage({viewport:{width:1440,height:960}});
   page.setDefaultTimeout(5000);
   const errors = [], queries = [];
+  let disabled = false;
+  const delayed = Promise.withResolvers();
   page.on('pageerror', e => errors.push(e.message));
   const events = [
     '[10:52:01.123] [#abcd1234-00001] [info/discovery] [HELLO HANDLER] Node received a new message from 192.0.2.31',
@@ -22,6 +24,13 @@ try {
   await page.route('**/api/diagnostics/history', route => {
     const body = route.request().postDataJSON();
     queries.push(body);
+    if (disabled) return route.fulfill({json:{files:[],entries:[],before:0,notice:'Historial desactivado'}});
+    if (body.search === 'lenta') {
+      delayed.resolve(route);
+      return;
+    }
+    if (body.search === '"Replay rejected" -timeout')
+      return route.fulfill({json:{entries:body.file === '2026-03-20' ? [events[2]] : [], before:0}});
     return route.fulfill({json:body.file ? {entries:body.before ? events.slice(0,1) : events.slice(-2), before:body.before ? 0 : 7}
       : {files:['2026-03-20_001','2026-03-20']}});
   });
@@ -51,6 +60,19 @@ try {
   await page.setViewportSize({width:1440,height:960});
   await page.getByRole('button',{name:'Errores',exact:true}).click();
   assert.equal(await rows.count(),2);
+  await page.click('button[data-level="warn"]');
+  assert.equal(await rows.count(),3);
+  await page.click('#logDiscovery');
+  assert.equal(await rows.count(),2);
+  await page.fill('#logSearch','"Replay rejected" -timeout');
+  assert.equal(await rows.count(),1);
+  await page.fill('#logSearch','"Replay rejected" -replay');
+  assert.equal(await rows.count(),0);
+  await page.fill('#logSearch','"at Main"');
+  assert.match(await rows.locator('.log-message').textContent(),/at Main/);
+  await page.click('#logDiscovery');
+  await page.fill('#logSearch','');
+  await page.click('button[data-level="warn"]');
   await page.selectOption('#logCategory','discovery');
   assert.equal(await rows.count(),1);
   await page.fill('#logSearch','[::1] FALLO');
@@ -85,6 +107,15 @@ try {
   assert.equal(queries.at(-1).before,7);
   await page.click('#logNewer');
   await page.locator('#logOlder:enabled').waitFor();
+  await page.click('button[data-level="error"]');
+  await page.click('button[data-level="warn"]');
+  await page.fill('#logSearch','"Replay rejected" -timeout');
+  await page.locator('#logSearch').press('Enter');
+  await page.locator('[data-id="abcd1234-00003"]').waitFor();
+  assert.equal(queries.at(-2).file,'2026-03-20_001');
+  assert.equal(queries.at(-1).file,'2026-03-20');
+  assert.equal(queries.at(-1).level,'error,warn');
+  await page.click('#logReset');
   await page.selectOption('#logFile','2026-03-20');
   await page.selectOption('#logCategory','apps');
   await page.fill('#logSearch','archivo');
@@ -97,6 +128,25 @@ try {
   await page.click('#logReset');
   await page.click('#logRestore');
   assert.equal(await rows.count(),8);
+  await page.fill('#logSearch','lenta');
+  await page.getByRole('button',{name:'Buscar en el historial'}).click();
+  await page.getByText(/Buscando en 20\/03\/2026/).waitFor();
+  const delayedRoute = await delayed.promise;
+  await page.click('#logStop');
+  await delayedRoute.fulfill({json:{entries:events, before:0}});
+  assert.match(await page.locator('#logs').textContent(),/Búsqueda detenida/);
+  disabled = true;
+  await page.click('#logRefresh');
+  await page.getByText('Historial desactivado').waitFor();
+  assert.equal(await page.isDisabled('#logFile'),true);
+  await page.click('#logLive');
+  await page.click('#logReset');
+  await page.evaluate(() => renderLogs(Array.from({length:180},(_,i) =>
+    '[11:00:00.000] [#abcd3456-' + i + '] [info/system] Evento ' + i)));
+  assert.equal(await rows.count(),150);
+  await page.click('#logShowAll');
+  assert.equal(await rows.count(),188);
+  assert.equal(await page.locator('#logPause').textContent(),'Reanudar');
   assert.deepEqual(errors,[]);
   console.log('PASS event log filtering, identity, live pause, clear/restore, archive navigation and responsive layout');
 } finally { await closeBrowserFixture(browser, server); }

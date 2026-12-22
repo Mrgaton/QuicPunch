@@ -59,5 +59,17 @@ try{
  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('qp_native_playback'))?.bufferMs===350);
  const detached=await nextLayout(()=>page.evaluate(()=>QuicNetNativeVideo.detach('local')));
  assert.equal(detached.visible,false);
+ const id='10000000-0000-0000-0000-000000000001';
+ await page.evaluate(id=>QP.selectPlaybackTarget(id,'Ana'),id);
+ const film=page.waitForRequest(r=>r.url().includes('playback?peer='+id)&&r.postDataJSON().bufferMs===5000);
+ await page.evaluate(()=>{const preset=document.getElementById('nativePlaybackPreset');preset.value='5000';preset.dispatchEvent(new Event('change'));});
+ await film;
+ assert.ok(await page.evaluate(id=>QP.returnToLive(id),id));
+ assert.equal(await page.inputValue('#nativePlaybackPreset'),'80');
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_native_playback')).bufferMs),350);
+ const reset=page.waitForRequest(r=>r.url().endsWith('playback?peer='+id+'&inherit=1'));
+ await page.evaluate(()=>document.getElementById('playbackInherit').click());
+ await reset;
+ await page.waitForFunction(()=>document.getElementById('nativePlaybackPreset').value==='350');
  assert.deepEqual(errors,[]);console.log('PASS native surface bridge: clipped geometry, ordered changes, no idle polling, modal visibility, truthful telemetry, escaped capability matrix and playback buffer.');
 }finally{await closeBrowserFixture(browser,server);}

@@ -84,11 +84,9 @@ try {
  await page.locator('#screenQualitySaveStatus').getByText(/Perfil anterior restaurado · 1280×720 · 30 FPS/).waitFor();
  assert.equal(starts[2].expectedGeneration,2);
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')).fps),30);
- await page.evaluate(()=>tuningTest.open());await page.locator('#mediaVideoTab').click();await page.locator('#screenDecoderAccelerationSelect').evaluate(el=>el.closest('details').open=true);
+ await page.evaluate(()=>tuningTest.open());await page.locator('#mediaVideoTab').click();assert.equal(await page.locator('#screenDecoderAccelerationSelect').count(),0);
  await page.evaluate(()=>tuningTest.decode());
- const decoder=page.locator('#screenDecoderAccelerationSelect');
- await decoder.selectOption('software');await page.waitForFunction(()=>JSON.parse(localStorage.getItem('qp_native_playback')||'{}').decoder==='software');
- await decoder.selectOption('hardware');await page.waitForFunction(()=>JSON.parse(localStorage.getItem('qp_native_playback')||'{}').decoder==='hardware');
+ await page.evaluate(()=>localStorage.setItem('qp_native_playback',JSON.stringify({decoder:'software',bufferMs:350,maxQueueFrames:64})));
  await page.locator('#mediaVideoTab').click();
  await page.locator('#screenCodecOptions [data-value="h264:cpu"]').click();await page.waitForFunction(()=>document.getElementById('screenEncoderSelect').value==='libx264');
  assert.equal(await preset.inputValue(),'','An encoder switch must clear an incompatible native preset');
@@ -99,7 +97,8 @@ try {
  await page.reload();await page.waitForFunction(()=>window.tuningTest);await page.evaluate(()=>tuningTest.setup());await page.evaluate(()=>tuningTest.open());
  await page.waitForFunction(()=>document.getElementById('screenEncoderPresetSelect').value==='medium');
  assert.equal(await page.locator('#screenResolutionSelect option[value="1080"]').count(),1,'An idle settings panel must not keep the resolution limit of the last captured window');
- assert.equal(await decoder.inputValue(),'hardware');
+ await page.waitForFunction(()=>JSON.parse(localStorage.getItem('qp_native_playback')).decoder==='auto');
+ assert.equal(await page.inputValue('#nativePlaybackPreset'),'350');
  mkdirSync('.artifacts/ffmpeg-tuning',{recursive:true});
  await page.evaluate(()=>document.getElementById('screenEncoderPresetSelect').closest('details').open=true);
  for(const width of [1366,390]){
@@ -107,7 +106,7 @@ try {
   await page.screenshot({path:`.artifacts/ffmpeg-tuning/presets-${width}.png`,animations:'disabled'});
  }
  await page.setViewportSize({width:1366,height:900});
- await page.locator('#mediaVideoTab').click();await page.locator('#screenDecoderAccelerationSelect').evaluate(el=>el.closest('details').open=true);
+ await page.locator('#mediaVideoTab').click();assert.equal(await page.locator('#screenDecoderAccelerationSelect').count(),0);
  await page.evaluate(()=>QP.emit('screen_decoder_diagnostic',{peerId:'00000000-0000-0000-0000-000000000001',config:{supported:true,
   diagnostic:{codec:'avc1.640028',width:1920,height:1080,mode:'prefer-software',reason:'GPU no disponible. CPU aceptada para este perfil.'}}}));
  assert.equal(await page.locator('#mediaReceptionTab,#mediaReceptionPanel').count(),0);
@@ -128,5 +127,5 @@ try {
  assert.match(await page.locator('[data-stream-peer-id="00000000-0000-0000-0000-000000000001"] .screen-tile-codec').textContent(),/Perfil nativo no compatible/);
  await page.evaluate(()=>QP.emit('screen_share_stopped',{peerId:'00000000-0000-0000-0000-000000000001'}));
  assert.deepEqual(errors,[]);
- console.log('PASS FFmpeg tuning: encoder presets, persistence, source selection only when sharing, in-call reconfiguration, decoder preference/rejection and mobile layout');
+ console.log('PASS FFmpeg tuning: encoder presets, persistence, source selection only when sharing, in-call reconfiguration, automatic decoder migration/rejection and mobile layout');
 }finally{await closeBrowserFixture(browser, server);}

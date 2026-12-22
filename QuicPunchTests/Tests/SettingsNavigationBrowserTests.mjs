@@ -50,7 +50,7 @@ try {
   await identity.waitFor({state: 'hidden'});
   assert.ok(await identities.first().evaluate(button => document.activeElement === button));
   const sections=await page.locator('[data-settings-section]').evaluateAll(tabs=>tabs.map(tab=>tab.dataset.settingsSection));
-  assert.deepEqual(sections,['profile','notifications','startup','updates','privacy','feedback','connection','contacts','diagnostics']);
+  assert.deepEqual(sections,['profile','notifications','media','startup','updates','privacy','feedback','connection','contacts','diagnostics']);
   assert.deepEqual(await page.locator('#settingsCategory option').evaluateAll(options=>options.map(option=>option.value)),sections);
   assert.deepEqual(await page.locator('[data-settings-panel]').evaluateAll(panels=>panels.map(panel=>panel.dataset.settingsPanel)).then(panels=>panels.sort()),[...sections].sort());
   for(const section of sections) {
@@ -103,11 +103,15 @@ try {
   await page.reload();
   await page.locator('#settings-feedback').waitFor();
   assert.equal(await feedback.inputValue(), draft);
+  assert.equal(await page.textContent('#feedbackCount'), draft.length + ' / 1000');
   await page.setViewportSize({width:1440,height:1000});
   await page.getByRole('button', {name: 'Enviar comentario', exact: true}).click();
   await feedbackStatus.filter({hasText: 'Servidor no disponible'}).waitFor();
   assert.equal(await feedback.inputValue(), draft);
+  // The submit button sits next to the message; the privacy notice follows it.
   await feedback.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#sendFeedback').evaluate(button => button === document.activeElement), true);
   await page.keyboard.press('Tab');
   const privacyLink = page.getByRole('link', {name: 'Consulta el aviso de privacidad'});
   assert.equal(await privacyLink.evaluate(link => link === document.activeElement), true);
@@ -120,7 +124,7 @@ try {
   await page.locator('#privacyOverlayContent:not([src])').waitFor({state: 'attached'});
   assert.equal(await privacyLink.evaluate(link => link === document.activeElement), true);
   assert.equal(await feedback.inputValue(), draft);
-  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
   assert.equal(await page.locator('#sendFeedback').evaluate(button => button === document.activeElement), true);
   await page.keyboard.press('Enter');
   await feedbackStatus.filter({hasText: 'Comentario recibido'}).waitFor();

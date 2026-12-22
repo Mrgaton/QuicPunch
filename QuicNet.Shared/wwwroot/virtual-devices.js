@@ -14,12 +14,16 @@
     const microphone = byId('virtualMicrophone');
     const help = byId('virtualDeviceHelp');
     const request = byId('virtualDeviceRequest');
+    const useDefault = byId('virtualDefault');
+    try { useDefault.checked = localStorage.getItem('qp_virtual_default') !== 'off'; } catch {}
+    useDefault.onchange = () => { try { localStorage.setItem('qp_virtual_default', useDefault.checked ? 'on' : 'off'); } catch {} };
     const form = byId('virtualDeviceForm');
     const recheck = byId('virtualDeviceRecheck');
+    const rdpTrial = byId('virtualRdpTrial');
     const installers = {
       obs: { name:'OBS Studio', message:'WinGet instalará OBS Studio en este PC para crear la cámara virtual. Windows puede pedirte permisos de administrador.' },
       ffmpeg: { name:'FFmpeg', message:'WinGet instalará FFmpeg para tu usuario de Windows. QuicNet lo necesita para recibir el vídeo.' },
-      vbcable: { name:'VB-CABLE', message:'QuicNet descargará y verificará el controlador oficial de VB-Audio. Autoriza el instalador de Windows, pulsa «Install Driver» y reinicia el PC al terminar. VB-CABLE se financia con donaciones en www.vb-cable.com.' }
+      vbcable: { name:'VB-CABLE', message:'QuicNet descargará y verificará el controlador oficial de VB-Audio. Windows puede cambiar tus dispositivos de sonido. QuicNet guardará la selección para restaurarla al terminar. Autoriza el instalador de Windows, pulsa «Install Driver» y reinicia el PC al terminar. VB-CABLE se financia con donaciones en www.vb-cable.com.' }
     };
     let installing = null;
     // Platform support comes with the page. A failed driver probe must not hide the control.
@@ -27,10 +31,54 @@
     let revision = -1, session = null, sending = false;
     open.hidden = !receiver;
     const media = s => s.camera && s.microphone ? 'la cámara y el micrófono' : s.camera ? 'la cámara' : 'el micrófono';
+    const preview = byId('virtualPreview'), level = byId('virtualLevel');
+    let previewRequest;
+    function updatePreview() {
+      previewRequest?.abort();
+      preview.hidden = level.hidden = true;
+      level.value = 0;
+      preview.getContext('2d').clearRect(0,0,160,90);
+      if (document.hidden || session?.phase !== 'active' || session.incoming) return;
+      const {id, camera, microphone} = session;
+      level.hidden = !microphone;
+      previewRequest = new AbortController();
+      const {signal} = previewRequest;
+      function clearPreview() {
+        level.value = 0;
+        preview.hidden = true;
+        preview.getContext('2d').clearRect(0,0,160,90);
+      }
+      async function read() {
+        if (signal.aborted) return;
+        try {
+          const response = await fetch(api + '/preview?session=' + encodeURIComponent(id), {
+            cache:'no-store', signal:AbortSignal.any([signal,AbortSignal.timeout(2500)])
+          });
+          if (signal.aborted) return;
+          if (!response.ok || response.status === 204) {
+            clearPreview();
+            if (response.status === 403 || response.status === 401) previewRequest.abort();
+            return;
+          }
+          const data = await response.arrayBuffer();
+          if (signal.aborted) return;
+          if (data.byteLength !== 1 && data.byteLength !== 57601) return clearPreview();
+          level.value = new Uint8Array(data)[0];
+          if (camera && data.byteLength > 1) {
+            preview.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data,1),160,90),0,0);
+            preview.hidden = false;
+          }
+        } catch { if (!signal.aborted) clearPreview(); }
+        finally { if (!signal.aborted) setTimeout(read,250); }
+      }
+      void read();
+    }
     function render(status) {
       if (!Number.isInteger(status?.revision) || status.revision <= revision) return;
       revision = status.revision;
+      const temporaryMicrophone = session?.defaultMicrophone === true && !session.incoming;
       session = status.session;
+      updatePreview();
       open.hidden = !receiver || !!session;
       for (const action of document.querySelectorAll('.voice-person-menu[open] [aria-controls="virtualDevicePicker"]'))
         action.hidden = open.hidden;
@@ -44,6 +92,7 @@
       bar.hidden = !session || pending;
       if (!session) {
         if (status.message) QP.toast(status.message, 'error');
+        else if (temporaryMicrophone) QP.toast('Ha terminado el uso temporal del micrófono en Windows.', 'success');
         return;
       }
       const s = session;
@@ -57,14 +106,25 @@
       bar.dataset.sharing = String(s.incoming);
       byId('virtualDeviceState').textContent = active
         ? (s.incoming ? 'Compartiendo con ' : 'Recibiendo de ') + s.peerName
-        : ({connecting:'Conectando con ', waiting:'Esperando permiso de ', starting:'Preparando dispositivos con '})[s.phase] + s.peerName;
+        : ({connecting:'Conectando con ', waiting:'Conectando con ', starting:'Preparando dispositivos con '})[s.phase] + s.peerName;
       byId('virtualDeviceDetail').textContent = s.incoming
         ? (s.administrator ? 'Acceso de administrador a ' : 'Acceso a ') + media(s)
         : active ? 'Selecciona ' + [s.camera && 'OBS Virtual Camera', s.microphone && 'CABLE Output'].filter(Boolean).join(' y ') + ' en tu aplicación.'
+        : s.phase === 'waiting' ? 'Si compartes desde un móvil, abre QuicNet allí y comprueba los permisos del sistema.'
         : 'Solicitud para usar ' + media(s) + '.';
+      if (s.defaultMicrophone != null) byId('virtualDeviceDetail').textContent =
+        (s.defaultMicrophone ? 'CABLE Output es tu micrófono de Windows hasta que desconectes.' : 'Elige CABLE Output como micrófono en tu aplicación.') +
+        (s.camera ? ' Cámara: OBS Virtual Camera.' : '');
       stop.textContent = active || s.incoming ? 'Detener' : 'Cancelar';
     }
     function validate() {
+      rdpTrial.disabled = sending || !!installing || recheck.disabled;
+      rdpTrial.setAttribute('aria-busy', String(installing === 'rdp'));
+      byId('virtualDefaultRow').hidden = !microphone.checked || byId('virtualDefaultRow').dataset.available === 'false';
+      const summary = byId('virtualSourceSummary');
+      summary.hidden = !peer.value;
+      summary.textContent = peer.value ? peer.selectedOptions[0].textContent + ' → Este PC' : '';
+      request.textContent = peer.value && (microphone.checked || camera.checked) ? 'Solicitar ' + media({camera:camera.checked,microphone:microphone.checked}) + ' a ' + peer.selectedOptions[0].textContent : 'Solicitar acceso';
       request.disabled = sending || !!installing || !peer.value || !(camera.checked || microphone.checked);
       byId('virtualDeviceCancel').textContent = installing ? 'Cerrar' : 'Cancelar';
       for (const button of form.querySelectorAll('.virtual-install')) {
@@ -90,16 +150,20 @@
       } else delete button.dataset.component;
     }
     function applySupport(support) {
+      byId('virtualCheckSound').hidden = !support.canOpenSound;
+      byId('virtualDefaultRow').dataset.available = String(support.canUseDefault !== false);
+      rdpTrial.hidden = support.canTestRdpAudio !== true || !support.microphoneError;
       updateDevice(camera, support.cameraError, support.cameraInstall, 'OBS Virtual Camera');
       updateDevice(microphone, support.microphoneError, support.microphoneInstall, 'CABLE Output (VB-CABLE)');
       const needsManualSetup = (camera.disabled && !support.cameraInstall) ||
         (microphone.disabled && !support.microphoneInstall);
       recheck.hidden = !!installing || !needsManualSetup;
-      showHelp(installing ? progressMessage() : !peer.value ? 'Añade un contacto de confianza para solicitar acceso.' :
-        camera.disabled && microphone.disabled ? '' : 'El otro dispositivo pedirá permiso salvo que te haya marcado como administrador.');
+      showHelp(installing ? progressMessage() : peer.options.length === 1 && !peer.value ? 'Añade un contacto de confianza para solicitar acceso.' :
+        camera.disabled && microphone.disabled ? '' : 'Si este PC es administrador en el otro dispositivo, QuicNet acepta automáticamente. El sistema puede pedir permisos.');
       validate();
     }
     function progressMessage() {
+      if (installing === 'rdp') return 'Acepta el aviso de Windows. Espera 5 segundos, desconecta RDP y vuelve a entrar antes de un minuto sin cerrar sesión. La prueba continuará aunque cierres este panel.';
       return installing === 'vbcable' ? 'Autoriza el instalador de VB-Audio y pulsa «Install Driver» cuando se abra. Si cierras esta ventana, el asistente de Windows seguirá abierto.' :
         'WinGet está instalando ' + installers[installing].name + '…';
     }
@@ -113,10 +177,48 @@
         return false;
       }
     }
-    recheck.addEventListener('click', async () => {
-      recheck.disabled = true;
-      await detect();
-      recheck.disabled = false;
+    async function recheckDevices() {
+      if (!picker.open || installing || sending || recheck.disabled) return;
+      recheck.disabled = rdpTrial.disabled = true;
+      try { await detect(); }
+      finally { recheck.disabled = false; validate(); }
+    }
+    byId('virtualCheckSound').addEventListener('click', async () => {
+      try {
+        await QP.api(api + '/sound-settings',{method:'POST'});
+        showHelp('En Sonido elige tus altavoces y tu micrófono habituales. Vuelve aquí para comprobar el cable.');
+        recheck.hidden = false;
+      } catch { showHelp('Abre Configuración de Windows → Sistema → Sonido para revisar la entrada y la salida.',true); }
+    });
+    recheck.addEventListener('click', recheckDevices);
+    rdpTrial.addEventListener('click', async () => {
+      const confirmed = await QP.confirmAction({
+        title:'¿Probar el audio del PC al reconectar?',
+        message:'Durante 60 segundos Windows bloqueará la redirección de audio para las conexiones RDP de este PC. Requiere permisos de administrador. Desconecta y vuelve a entrar sin cambiar tu perfil. QuicNet restaurará el ajuste y comprobará si aparece VB-CABLE. No apagues ni reinicies el PC durante la prueba.',
+        confirmLabel:'Probar 60 segundos'
+      });
+      if (!confirmed || !picker.open || rdpTrial.hidden || rdpTrial.disabled) return;
+      installing = 'rdp';
+      recheck.hidden = true;
+      validate();
+      showHelp(progressMessage());
+      let result;
+      try {
+        result = await QP.api(api + '/rdp-audio', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({confirmed:true})});
+      } catch (error) {
+        result = {success:false, message:error.details?.message || 'No se pudo verificar el resultado. Comprueba el audio de RDP en Windows.'};
+      } finally { installing = null; }
+      if (picker.open) {
+        await detect();
+        showHelp(result.message, !result.success);
+      } else QP.toast(result.message, result.success ? 'success' : 'error');
+      validate();
+    });
+    // RDP can replace the whole audio inventory while the dialog stays open.
+    navigator.mediaDevices?.addEventListener?.('devicechange', recheckDevices);
+    window.addEventListener('focus', () => {
+      if (microphone.disabled && !recheck.hidden) void recheckDevices();
     });
     for (const button of form.querySelectorAll('.virtual-install')) {
       button.addEventListener('click', async () => {
@@ -164,27 +266,36 @@
     function respond(action) {
       if (session) void send({action, id:session.id});
     }
+    function sourceOptions(peers) {
+      const counts = new Map();
+      for (const p of peers) counts.set(p.name,(counts.get(p.name) || 0) + 1);
+      return peers.map(p => new Option((p.name || 'Contacto') +
+        (counts.get(p.name) > 1 ? ' · ' + p.id.slice(-6) : ''), p.id));
+    }
     QP.openVirtualDevices = async (peerId = null) => {
-      if (!receiver || session || open.disabled || picker.open) return;
+      if (session) return QP.toast('Detén la sesión de dispositivos actual antes de iniciar otra.', 'warning');
+      if (!receiver || open.disabled || picker.open) return;
+      const origin = QP.currentPage;
       open.disabled = true;
       try {
         const [support, status] = await Promise.all([QP.api(api + '/support'), QP.getStatus()]);
         const settings = open.closest('.modal-backdrop:not(.hidden)');
-        if (session || (!peerId && !settings)) return;
+        if (session || QP.currentPage !== origin || (!peerId && !settings && origin !== 'settings')) return;
         if (!support.receiver) throw new Error('Los dispositivos virtuales requieren un PC con Windows.');
         const peers = QP.trusted(status).slice().sort((a,b) => (a.name || '').localeCompare(b.name || ''));
         if (peerId && !peers.some(p => p.id === peerId)) {
           QP.toast('Este dispositivo ya no figura entre tus contactos de confianza.', 'error');
           return;
         }
-        peer.replaceChildren(...peers.map(p => new Option(p.name || 'Contacto', p.id)));
+        peer.replaceChildren(...sourceOptions(peers));
         if (peerId) peer.value = peerId;
+        else if (peers.length) peer.prepend(new Option('Elegir dispositivo…', '', true, true));
         if (!peers.length) peer.add(new Option('Sin contactos disponibles', ''));
         peer.disabled = !peers.length;
         camera.checked = microphone.checked = false;
         applySupport(support);
         // Settings makes the rest of the app inert. Keep the picker in the active branch.
-        (settings || byId('view-voice')).append(picker);
+        (settings || document.body).append(picker);
         if (settings) {
           open.disabled = false;
           open.focus({preventScroll:true});
@@ -198,7 +309,7 @@
     form.addEventListener('change', validate);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!request.disabled) void send({action:'request', peerId:peer.value, camera:camera.checked, microphone:microphone.checked});
+      if (!request.disabled) void send({action:'request', peerId:peer.value, camera:camera.checked, microphone:microphone.checked, ...(microphone.checked && !byId('virtualDefaultRow').hidden && useDefault.checked ? {defaultMicrophone:true} : {})});
     });
     consent.addEventListener('cancel', event => { event.preventDefault(); respond('deny'); });
     byId('virtualDeviceAccept').addEventListener('click', () => respond('accept'));
@@ -207,9 +318,20 @@
     async function refresh() {
       try { render(await QP.api(api)); } catch { /* Reconnect and foreground events retry. */ }
     }
+    QP.on('status_updated', snapshot => {
+      if (!picker.open || !Array.isArray(snapshot?.peers)) return;
+      const peers = QP.trusted(snapshot);
+      const previous = peer.value;
+      const options = sourceOptions(peers);
+      peer.replaceChildren(new Option(peers.length ? 'Elegir dispositivo…' : 'Sin contactos disponibles',''), ...options);
+      peer.disabled = !peers.length;
+      peer.value = peers.some(p => p.id === previous) ? previous : '';
+      validate();
+      if (previous && !peer.value) showHelp('El dispositivo elegido ya no está disponible. Selecciona otro.',true);
+    });
     QP.on('virtual_devices', render);
     QP.on('ws_status', state => { if (state.connected) void refresh(); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+    document.addEventListener('visibilitychange', () => { updatePreview(); if (!document.hidden) void refresh(); });
     void refresh();
   });
 })();

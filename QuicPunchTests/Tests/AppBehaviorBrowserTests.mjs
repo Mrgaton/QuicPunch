@@ -50,6 +50,8 @@ try {
   await page.locator('#startWithSystem').check(); await page.locator('#runInBackground').check();
   assert.equal(await elevated.isChecked(),false);
   await page.locator('#settings-tab-notifications').click();
+  await page.click('#noticeExceptions > summary');
+  await page.click('#noticeTypes > summary');
   await page.getByLabel('Sonido: Mensajes', {exact:true}).uncheck();
   await page.locator('#noticeContactRules summary').filter({hasText:'Ana · Portátil'}).click();
   await page.getByLabel('Sonido: Ana · Portátil', {exact:true}).selectOption('false');
@@ -66,7 +68,7 @@ try {
   assert.ok(new Date(settings.notifications.doNotDisturbUntil).getTime() > Date.now() + 3500000);
   reject = true; await page.locator('#noticePreview').uncheck();
   await page.locator('#appBehaviorStatus').filter({hasText:'Fallo simulado'}).waitFor();
-  assert.equal(await page.locator('#noticePreview').isChecked(), false);
+  assert.equal(await page.locator('#noticePreview').isChecked(), true, 'Restore the last confirmed choice on failure');
   assert.equal(settings.notifications.preview,true,'Failed save was silently accepted');
   await page.locator('#retryAppBehavior').click();await applied();
   slow=true;

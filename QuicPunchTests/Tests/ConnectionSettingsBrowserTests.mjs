@@ -127,32 +127,38 @@ try {
   for(const width of [1920,1536,1280,1201,844,390,320]) {
     await page.setViewportSize({width,height:1080});await page.evaluate(()=>scrollTo(0,0));
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Overflow at '+width);
-    if (width >= 1201) {
-      for (const [wanAction, torAction] of [
-        ['#homeWanToggleBtn', '#homeTorToggleBtn'],
-        ['#copyWanInline', '#copyTorInline']
-      ]) {
-        const direct = await page.locator(wanAction).boundingBox();
-        const tor = await page.locator(torAction).boundingBox();
-        assert.equal(direct.y, tor.y, 'Matching actions should be on the same row at '+width);
-        assert.equal(direct.height, tor.height, 'Matching actions should be the same height at '+width);
-        assert.equal(direct.width, tor.width, 'Matching actions should be the same width at '+width);
-      }
-    } else {
-      const direct = await page.locator('#wanConnectionCard').boundingBox();
-      const tor = await page.locator('#torConnectionCard').boundingBox();
-      assert.ok(tor.y >= direct.y + direct.height, 'Connection cards should stack at '+width);
+    // Settings uses a single ordered list on desktop and phones.
+    const direct = await page.locator('#wanConnectionCard').boundingBox();
+    const torCard = await page.locator('#torConnectionCard').boundingBox();
+    assert.ok(torCard.y >= direct.y + direct.height, 'Connection sections overlap at '+width);
+    assert.equal(direct.x,torCard.x);
+    assert.equal(direct.width,torCard.width);
+    for(const id of ['homeWanToggleBtn','homeTorToggleBtn','copyWanInline','copyTorInline']) {
+      const action = await page.locator('#'+id).boundingBox();
+      assert.ok(action.width > 0 && action.x >= direct.x && action.x + action.width <= direct.x + direct.width,
+        id+' must fit its section at '+width);
     }
     await page.screenshot({path:`.artifacts/connection-settings/connection-${width}.png`,fullPage:true});
     const transport = page.locator('.connection-transport > summary');
-    const cards = page.locator('.connection-cards');
-    const cardGeometry = () => cards.evaluate(el => {
-      const {x, y, width, height} = el.getBoundingClientRect();
-      return {x, y: y + scrollY, width, height};
-    });
+    const cards = page.locator('#wanConnectionCard, #torConnectionCard');
+    const cardGeometry = () => cards.evaluateAll(nodes => nodes.map(el => {
+      const {x, y, width} = el.getBoundingClientRect();
+      return {x, y: Math.round(y + scrollY), width};
+    }));
     const closedCards = await cardGeometry();
     await transport.click();
-    await page.locator('#torTransportMode').waitFor();
+    const mode = page.locator('#torTransportMode');
+    await mode.waitFor();
+    const savedMode = await mode.inputValue();
+    await mode.selectOption(savedMode === 'Direct' ? 'AutoCascade' : 'Direct');
+    assert.match(await page.locator('#torTransportStatus').innerText(),/Guardado.*Pendiente/);
+    await page.locator('#torTransportCompare summary').click();
+    assert.equal(await page.locator('#torTransportDescriptions p').count(),4);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.locator('#torTransportCompare summary').click();
+    await page.locator('#torTransportCancel').click();
+    assert.equal(await mode.inputValue(),savedMode);
+    assert.ok(await mode.evaluate(el=>document.activeElement===el));
     assert.deepEqual(await cardGeometry(), closedCards, 'Opening the Tor method must leave the cards in place');
     await transport.click();
     for (const service of ['wan', 'tor']) {

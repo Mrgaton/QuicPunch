@@ -84,9 +84,30 @@ try {
  await card.locator('.chat-audio-volume input').fill('0.5');
  assert.equal(await card.locator('audio').evaluate(audio=>audio.volume),.5);
  await card.locator('.chat-audio-volume summary').click();
+ const speed=card.getByRole('button',{name:/Cambiar velocidad/});
+ for(const rate of [1.5,2,1]){
+   await speed.click();
+   assert.equal(await card.locator('audio').evaluate(audio=>audio.playbackRate),rate);
+ }
+ await range.press('Home');
+ await range.press('ArrowRight');
+ assert.ok(Math.abs(await card.locator('audio').evaluate(audio=>audio.currentTime)-total/10)<.02);
+ await page.evaluate(({peerId,recording})=>onRealtimeMessage({peerId,msgId:'second-note',message:JSON.stringify({type:'audio',name:'Voice note',mime:recording.mime,data:recording.data}),timestampMs:Date.now(),sender:'Ana',isMe:false}),{peerId,recording});
+ const second=page.locator('[data-message-id="second-note"] .chat-voice-card');
+ await second.locator('.chat-audio-play').waitFor();
+ await card.locator('.chat-audio-play').click();
+ await second.locator('.chat-audio-play').click();
+ await page.waitForFunction(()=>document.querySelector('[data-message-id="legacy-webm"] audio').paused && !document.querySelector('[data-message-id="second-note"] audio').paused);
+ await second.locator('audio').evaluate(audio=>audio.pause());
+ await card.locator('.chat-audio-volume summary').click();
+ await card.locator('.chat-audio-volume input').fill('0');
+ assert.equal(await card.locator('.chat-audio-volume use').getAttribute('href'),'#chat-icon-muted');
+ await page.keyboard.press('Escape');
+ assert.equal(await card.locator('.chat-audio-volume').evaluate(el=>el.open),false);
  // Equal actual outer dimensions, including their box model and focusable hit area.
  for(const viewport of [{width:2560,height:1200},{width:1440,height:900},{width:390,height:844},{width:320,height:568}]){
   await page.setViewportSize(viewport);
+  assert.ok(await page.locator('#messages').evaluate(box=>box.scrollWidth<=box.clientWidth+1),'Audio overflow at '+viewport.width);
   assert.ok((await waveform.boundingBox()).width>=64,`Waveform is too narrow at ${viewport.width}px`);
   const size=await page.evaluate(()=>{
    const search=document.getElementById('chatSearchToggleBtn').getBoundingClientRect();

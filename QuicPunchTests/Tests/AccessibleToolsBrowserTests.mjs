@@ -102,7 +102,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), 'closeMobileTools');
   assert.equal(await tools.locator('[aria-current=page]').count(), 0);
   assert.deepEqual(await tools.locator('a strong, #mobilePresenceButton strong').allTextContents(),
-    ['Ver juntos','Disco virtual','Red privada','Prueba de velocidad','Tu estado']);
+    ['Disco virtual','Red privada','Prueba de velocidad','Tu estado']);
   const toolIcons = await tools.locator('.mobile-tools-list > :is(a,button)').evaluateAll(rows => rows.map(row => {
     const icon = row.querySelector('svg[aria-hidden="true"]');
     if (!icon) return null;
@@ -197,11 +197,11 @@ try {
   assert.deepEqual(await previousState(),deepLink,'Selecting the current tool preserves a deep link');
 
   await more.click();
-  await tools.getByRole('link', {name:/Ver juntos/}).click();
-  assert.equal(new URL(page.url()).pathname, '/watch.html');
-  assert.equal(await more.getAttribute('aria-description'), 'Pantalla actual: Ver juntos');
+  await tools.getByRole('link', {name:/Prueba de velocidad/}).click();
+  assert.equal(new URL(page.url()).pathname, '/speedtest.html');
+  assert.equal(await more.getAttribute('aria-description'), 'Pantalla actual: Prueba de velocidad');
   await more.click();
-  assert.equal(await tools.locator('[aria-current=page]').getAttribute('data-page'), 'watch');
+  assert.equal(await tools.locator('[aria-current=page]').getAttribute('data-page'), 'speedtest');
   await page.keyboard.press('Escape');
   await page.goBack();
   assert.equal(await more.getAttribute('aria-description'), 'Pantalla actual: Disco virtual');

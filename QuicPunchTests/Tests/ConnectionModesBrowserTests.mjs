@@ -108,11 +108,12 @@ try {
   assert.equal(await page.evaluate(()=>QP.state.status.wan.desiredEnabled),false);
   const torPalette = await checkPalette(page, 'tor');
   for (const token of ['bg', 'surface', 'accent', 'on-accent']) assert.notEqual(torPalette[token], wanPalette[token]);
-  await page.locator('.nav-link[data-page=watch]').click();
-  const watch = page.frameLocator('#watchFrame');
-  const watchRoot = watch.locator('html[data-connection-mode=tor]');
-  await watchRoot.waitFor();
-  assert.equal(await watch.locator('body').evaluate(body => getComputedStyle(body).getPropertyValue('--bg').trim()), torPalette.bg);
+  assert.equal(await page.locator('.nav-link[data-page=watch]').count(),0);
+  await page.evaluate(() => QP.navigate('/watch.html'));
+  const watch = page.locator('#view-watch');
+  await watch.locator('#legacyCallLink').waitFor();
+  assert.equal(await page.locator('#watchFrame').count(),0);
+  assert.equal(await watch.evaluate(node => getComputedStyle(node).getPropertyValue('--bg').trim()), torPalette.bg);
   await page.evaluate(() => QP.navigate('/settings.html?section=connection'));
   await page.locator('#view-settings button[data-connection-mode=both]').click();
   await page.waitForFunction(()=>document.documentElement.dataset.connectionMode==='both');
@@ -138,7 +139,7 @@ try {
       assertContrast(combinedSamples[wanPalette['muted-2']].channels, combinedSamples[background].channels, `combined ${selector} muted contrast`);
     }
   }
-  assert.equal(await watch.locator('body').evaluate(body => getComputedStyle(body).backgroundImage), combinedGradient.image);
+  assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).backgroundImage), combinedGradient.image);
   await page.locator('.nav-link[data-page=dashboard]').click();
   assert.equal(await page.locator('#headerModeLabel').textContent(), 'WAN y Tor');
   const combined = modes.getByRole('button', {name:'WAN y Tor',exact:true});
@@ -159,7 +160,8 @@ try {
   assert.equal(await status.textContent(), '', 'The label already identifies the combined mode');
   assert.equal(await status.evaluate(node => getComputedStyle(node).position), 'absolute');
   for (const view of ['chat', 'voice', 'watch']) {
-    await page.locator(`.nav-link[data-page=${view}]`).click();
+    if (view === 'watch') await page.evaluate(() => QP.navigate('/watch.html'));
+    else await page.locator(`.nav-link[data-page=${view}]`).click();
     assert.equal(await page.locator(`#view-${view}`).isVisible(), true);
     assert.ok(await page.evaluate(() => document.body.offsetHeight >= innerHeight),
       `${view} keeps its gradient across the full viewport`);
@@ -179,13 +181,12 @@ try {
   await page.locator('.nav-link[data-page=dashboard]').click();
   assert.deepEqual(await checkPalette(page, 'wan'), wanPalette);
   assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).backgroundImage), 'none');
-  assert.equal(await watch.locator('body').evaluate(body => getComputedStyle(body).getPropertyValue('--bg').trim()), wanPalette.bg);
+  assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).getPropertyValue('--bg').trim()), wanPalette.bg);
   // Token connection remains visible and usable with automatic discovery disabled.
   await page.evaluate(()=>{const s=structuredClone(QP.state.status);s.discovery={enabled:false,running:false};QP.state.status=s;QP.emit('status_updated',s);});
   await page.locator('#contactCodeTrigger').click();
-  await page.getByRole('button',{name:'Conectar por código',exact:true}).click();
   let requests=0;
-  await page.route('**/api/connect-token',async route=>{requests++;await route.fulfill({status:requests===1?409:200,contentType:'application/json',body:JSON.stringify(requests===1?{success:false,error:'Este código utiliza Tor.',requiredTransport:'tor'}:{success:true})});});
+  await page.route('**/api/connect-token',async route=>{requests++;await route.fulfill({status:requests===1?409:200,contentType:'application/json',body:JSON.stringify(requests===1?{success:false,error:'Este código utiliza Tor.',requiredTransport:'tor'}:{success:true,certHash:'fixture-tor-pin'})});});
   await page.locator('#tokenInput').fill('fixture-tor-token');await page.locator('#connectTokenBtn').click();
   await page.locator('#activateTokenTransport').waitFor({state:'visible'});
   assert.equal(await page.locator('#tokenInput').inputValue(),'fixture-tor-token');

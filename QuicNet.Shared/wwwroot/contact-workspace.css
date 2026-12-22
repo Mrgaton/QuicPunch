@@ -9,17 +9,52 @@
   .home-workspace .contact-page-head h1{font-size:1.625rem;gap:var(--space-2)}
   .home-workspace .contact-controls .search-field{flex-basis:8rem;min-width:0}
 }
-.notification-history{--dialog-width:560px}
-.notification-history > header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
-.notification-history > header h2{margin:0}
-.notification-history-filter{display:flex;align-items:center;gap:10px;margin-bottom:12px}
-.notification-history .btn,.notification-history .select{min-height:44px}
-#notificationHistoryEmpty{color:var(--muted)}
-#notificationHistoryList{display:grid;gap:8px;margin:0;padding:0;list-style:none}
-#notificationHistoryList li{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);overflow-wrap:anywhere}
-#notificationHistoryList li > div{display:flex;align-items:baseline;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}
-#notificationHistoryList li p{margin:4px 0 0}
-#notificationHistoryList [data-kind=error] strong{color:var(--danger)}
+.notification-history{--dialog-width:520px;--dialog-padding:0;--history-inset:clamp(14px,4vw,24px)}
+dialog.notification-history[open]{display:flex;flex-direction:column;max-height:min(640px,var(--dialog-height))}
+.notification-history :is(header,footer,#notificationHistoryFilter){display:flex;align-items:center;flex:none;padding-inline:var(--history-inset)}
+.notification-history > header{justify-content:space-between;gap:8px;padding-block:12px 4px}
+.notification-history :is(h2,p){margin:0}
+.notification-history button{
+  display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;
+  padding:0;border:0;background:transparent;color:var(--muted);font-size:13px;font-weight:600;
+  transition:color var(--motion-feedback),background-color var(--motion-feedback)
+}
+.notification-history button:focus-visible{outline-offset:-3px}
+.notification-history :is(header,li) button{border-radius:var(--radius-sm);margin-inline-end:-10px}
+.notification-history header button .icon{width:24px;height:24px}
+#notificationHistoryFilter{gap:22px;border-bottom:1px solid var(--line)}
+#notificationHistoryFilter button{gap:6px;position:relative;font-size:14px}
+#notificationHistoryFilter button[aria-pressed=true]{color:var(--accent)}
+#notificationHistoryFilter button[aria-pressed=true]::after{content:"";position:absolute;inset:auto 0 -1px;height:3px;background:currentColor;border-radius:3px 3px 0 0}
+#notificationHistoryFilter span{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+#notificationHistoryEmpty{padding:36px 12px;color:var(--muted);text-align:center}
+#notificationHistoryList{overflow-y:auto;overscroll-behavior:contain;min-height:64px;margin:0;padding:0 var(--history-inset);list-style:none}
+#notificationHistoryList li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding-block:14px}
+#notificationHistoryList li+li{border-top:1px solid var(--line)}
+#notificationHistoryList p{color:var(--text);line-height:1.45;overflow-wrap:anywhere}
+#notificationHistoryList time{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.notice-symbol{align-self:start;margin-top:1px;color:var(--accent)}
+.notice-symbol.is-warning{color:var(--warn)}
+[data-kind=error] .notice-symbol{color:var(--danger)}
+.notification-history li button .icon{width:19px;height:19px}
+.notification-history > footer{border-top:1px solid var(--line);padding-block:3px;gap:12px}
+.notification-history > footer:not(:has(button:not([hidden]))){display:none}
+#clearNotifications{margin-inline-start:auto}
+#undoNotificationDelete{color:var(--accent)}
+@media(hover:hover){
+  .notification-history header button:hover{color:var(--text-strong);background:var(--surface-3)}
+  #notificationHistoryFilter button:hover{color:var(--accent-hover)}
+  .notification-history li button:hover{background:var(--danger-soft);color:var(--danger)}
+  #clearNotifications:hover{color:var(--danger)}
+  #undoNotificationDelete:hover{text-decoration:underline}
+}
+@media(max-width:420px){
+  #notificationHistoryFilter{justify-content:space-between;gap:4px}
+  #notificationHistoryList li{gap:8px;padding-block:12px}
+}
+@media(max-height:440px){
+  .notification-history > header,.notification-history > footer{padding-block:0}
+}
 #settingsConnectionModeStatus[data-error=true]{color:var(--danger)}
 .connection-mode-selector{display:inline-flex;padding:3px;border:1px solid var(--line-strong);border-radius:9px;gap:3px;background:var(--surface)}
 .connection-mode-selector button{border:0;border-radius:6px;padding:8px 14px;min-height:36px;background:transparent;color:var(--muted);font-size:14px;font-weight:600}
@@ -46,7 +81,7 @@
   display:flex;width:100%;
 }
 .home-workspace .contact-card-name > .ci > .ci-body{padding-inline-start:11px}
-.home-workspace .contact-card-name:has(.contact-settings-toggle,.contact-select) > .ci > .ci-body{padding-inline-end:48px}
+.home-workspace .contact-card-name:has(.contact-select) > .ci > .ci-body{padding-inline-end:48px}
 .home-workspace .contact-card-name > .ci{border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--surface) 44%,var(--bg));}
 .home-workspace .contact-card-name > .ci > .ci-body{background:none;clip-path:none}
 .home-workspace .contact-card-name > .ci::before,.home-workspace .contact-card-name > .ci > .ci-body::before{display:none}
@@ -69,28 +104,73 @@
 .home-workspace .contact-list .contact-card-meta{margin:0}
 .home-workspace .contact-list .contact-card-actions{margin:0;padding:0;display:flex;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .home-workspace .contact-list .contact-card .btn{font-size:13px;min-height:36px;padding:7px 10px}
-.home-workspace .contact-list .contact-card :is(.contact-settings-toggle,.contact-select){
-  position:absolute;inset-inline-end:7px;inset-block-start:50%;transform:translateY(-50%);
-  display:grid;place-items:center;inline-size:44px;min-block-size:44px;padding:0;color:var(--muted);
-}
 .home-workspace .contact-list .contact-card .contact-select {
-  inset:0;transform:none;width:100%;height:100%;display:flex;justify-content:flex-end;padding-inline:12px;
+  position:absolute;inset:0;width:100%;height:100%;display:flex;justify-content:flex-end;padding-inline:12px;
   background:none;color:var(--text);border-radius:8px;
 }
+.home-workspace .contact-card-name:has(.contact-quick-actions) {
+  display:flex;align-items:center;gap:4px;padding-right:4px;
+  border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 44%,var(--bg));
+}
+.home-workspace .contact-card-name:has(.contact-quick-actions) > .ci {
+  border:none;background:transparent;flex:1;min-width:0;
+}
+.home-workspace .contact-card-name:has(.contact-quick-actions) > .ci > .ci-body {padding-inline-end:0}
+.contact-quick-actions {display:flex;align-items:center;gap:4px}
+.home-workspace .btn.contact-disconnect {color:var(--danger);background:transparent;border-color:transparent}
+.home-workspace .btn.contact-disconnect:hover:not(:disabled) {background:var(--danger-soft);color:var(--danger)}
+.home-workspace .contact-card .contact-quick-actions .btn {min-height:44px;min-width:44px;padding:0 10px;gap:6px}
+.home-workspace .contact-card .contact-quick-actions .contact-settings-toggle {padding:0;color:var(--muted);width:44px}
+@media(max-width:680px){
+  .home-workspace .contact-card .contact-quick-actions .btn:is(.contact-call,.contact-disconnect) {
+    font-size:0;gap:0;padding:0;width:44px;
+  }
+  .home-workspace .contact-card .contact-quick-actions .btn.contact-connect {
+    max-width:82px;padding-inline:6px;white-space:normal;line-height:1.25;
+  }
+  .home-workspace .contact-card .contact-quick-actions .contact-connect .icon {display:none}
+  .home-workspace .contact-card .contact-quick-actions .contact-connect.primary:not(:hover) {
+    background:var(--accent-soft);color:var(--accent);border-color:transparent;
+  }
+  .home-workspace .contact-card-name:has(.contact-quick-actions) > .ci {--ci-gap:7px;--ci-avatar-size:34px}
+}
+
 .home-workspace .contact-card-name:has(.contact-select:hover) > .ci { background:var(--surface-2); }
 .home-workspace .contact-card[data-selected] .contact-card-name:has(.contact-select:hover) > .ci { background:var(--accent-soft); }
 .contact-trust-label { font-weight:400; }
-.contact-settings-toggle .icon{width:18px;height:18px}
-.home-workspace .contact-list .contact-settings-toggle:is(:hover,[aria-expanded=true]){color:var(--text-strong);background:var(--surface-3)}
-.contact-settings{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:0 12px}
-.contact-settings-actions{display:flex;flex-wrap:wrap;gap:8px;padding:10px 0}
-.contact-settings > * + *{border-top:1px solid var(--line)}
-.contact-settings .contact-setting{margin:0;padding:10px 0;gap:16px;min-height:48px}
-.contact-setting-copy{display:grid;gap:3px;overflow-wrap:anywhere}
-.contact-setting-copy strong{font-weight:600}
-.contact-setting-copy span{font-size:12px;color:var(--muted);line-height:1.4}
-.contact-setting:has(input:disabled) strong{color:var(--muted)}
-.contact-setting > input{flex-shrink:0}
+.contact-quick-actions .icon,.contact-detail .btn .icon,.contact-settings .btn .icon {width:18px;height:18px;flex:none}
+.home-workspace .contact-quick-actions .contact-settings-toggle:is(:hover,[aria-expanded=true]),
+.contact-detail .btn.contact-settings-toggle[aria-expanded=true] {color:var(--text-strong);background:var(--surface-3)}
+.contact-settings {text-align:start;min-width:0;margin-top:8px}
+.contact-settings > h3 {font-size:16px;line-height:1.35;margin:22px 0 9px;color:var(--text-strong)}
+.contact-settings > h3:first-child {margin-top:0}
+.contact-setting-group {background:var(--surface);border-radius:12px;padding:0 16px}
+.contact-setting-group > * + * {border-top:1px solid var(--line)}
+.contact-setting-group .contact-setting {margin:0;padding:13px 0;gap:16px;min-height:52px}
+.contact-setting-copy {display:grid;min-width:0;gap:4px;overflow-wrap:anywhere}
+.contact-setting-group .contact-setting-copy strong {font-size:14px;font-weight:600;line-height:1.35}
+.contact-setting-copy span {font-size:13px;font-weight:400;color:var(--muted);line-height:1.45}
+.contact-setting:has(input:disabled) strong {color:var(--muted)}
+.contact-setting > input {flex-shrink:0}
+.home-workspace .contact-settings .contact-setting-group .btn.contact-edit {
+  width:calc(100% + 32px);max-width:none;margin-inline:-16px;display:flex;justify-content:start;align-items:center;
+  gap:12px;min-height:54px;padding:13px 16px;border:0;border-radius:12px 12px 0 0;
+  background:transparent;color:var(--text-strong);text-align:left;white-space:normal;
+}
+.home-workspace .contact-settings .contact-setting-group .contact-edit:hover {background:var(--surface-2)}
+.contact-edit .icon:first-child {color:var(--accent)}
+.contact-edit .icon:last-child {margin-inline-start:auto;color:var(--muted)}
+.contact-settings > .btn {margin-top:14px;min-height:44px}
+.home-workspace .contact-settings .btn.contact-delete {
+  display:flex;gap:9px;min-height:44px;color:var(--danger);padding:8px 12px;
+  font-size:14px;white-space:normal;
+}
+.home-workspace .contact-settings .btn.contact-delete:hover {background:var(--danger-soft);color:var(--danger)}
+.home-workspace :is(.contact-settings,.contact-detail,.contact-quick-actions) .btn:focus-visible {
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+.contact-list .contact-settings {margin:8px 2px 10px}
+
 .home-workspace .contact-list .contact-error{font-size:12px;margin:0 0 0 12px}
 .home-workspace .contact-list>.empty-state{padding:var(--space-6) var(--space-4)}
 .home-workspace .contact-list>.empty-state p{font-size:14px;text-wrap:pretty}
@@ -103,32 +183,38 @@
 .home-workspace .workspace-footer{justify-content:flex-start;padding-block:var(--space-2);font-size:12px}
 .home-workspace .workspace-footer a{margin:0;text-underline-offset:3px}
 .home-workspace .contacts-section > .untrusted-alert{align-items:center;border:1px solid var(--warn-border);border-radius:var(--radius-sm);margin-top:var(--space-3);padding:var(--space-3) var(--space-4)}
-.add-contact-dialog #invitationCopyValue{width:100%;font-size:13px}
-@media(max-width:680px){.contact-controls .contact-filters{width:100%;gap:3px}.contact-controls .filter-chip{font-size:12px;padding:7px}.contact-controls .search-field{min-width:0}.contact-controls .contact-order{flex:1 1 120px}.contact-controls .contact-order .select{width:100%}.home-workspace .contact-list .contact-settings-actions .btn{min-height:44px}}
+@media(max-width:680px){.contact-controls .contact-filters{width:100%;gap:3px}.contact-controls .filter-chip{font-size:12px;padding:7px}.contact-controls .search-field{min-width:0}.contact-controls .contact-order{flex:1 1 120px}.contact-controls .contact-order .select{width:100%}}
 
 .contact-detail {
-  min-width:0;padding:clamp(24px,4vw,60px) clamp(18px,3vw,44px);
-  text-align:center;
+  min-width:0;padding:clamp(20px,3vw,44px) max(22px,calc((100% - 38rem) / 2));
 }
-.contact-detail .contact-detail-profile.ci { background:none;border:0;--ci-avatar-size:84px;--ci-text-size:clamp(22px,2.4vw,32px); }
-.contact-detail .contact-detail-profile.ci::before,.contact-detail .contact-detail-profile > .ci-body::before { display:none; }
-.contact-detail .contact-detail-profile > .ci-body { flex-direction:column;background:none;clip-path:none;padding:0;gap:14px; }
-.contact-detail .contact-detail-profile .ci-avatar { border-radius:50%;font-size:26px; }
-.contact-detail-profile .ci-name { text-wrap:balance;overflow-wrap:anywhere; }
-.contact-detail-badges,.contact-detail .contact-card-meta,.contact-detail .contact-card-actions { justify-content:center; }
-.contact-detail-badges { display:flex;flex-wrap:wrap;gap:8px;margin-block:12px; }
-.contact-detail-badges .badge { font-size:12px;min-height:27px;border-radius:20px; }
-.contact-detail-context { margin:16px auto 0;color:var(--muted);max-width:45ch;line-height:1.55; }
-.contact-detail .contact-card-actions { margin:18px 0;padding:0; }
-.contact-detail .contact-card-actions .btn { min-height:40px;padding:7px 12px; }
-.contact-detail .contact-card-actions .contact-settings-toggle { display:inline-flex;gap:6px;min-width:44px; }
-.contact-detail .contact-settings { text-align:start;max-width:36rem;margin-inline:auto; }
-.contact-detail .contact-error { margin:12px auto; }
-.contact-detail-activity {
-  max-width:32rem;margin:20px auto 0;padding-top:12px;border-top:1px solid var(--line);
-  color:var(--muted);font-size:13px;
+.contact-detail .contact-detail-profile.ci {background:none;border:0;--ci-avatar-size:64px;--ci-text-size:24px;--ci-gap:16px}
+.contact-detail .contact-detail-profile.ci::before,.contact-detail .contact-detail-profile > .ci-body::before {display:none}
+.contact-detail .contact-detail-profile > .ci-body {background:none;clip-path:none;padding:0}
+.contact-detail .contact-detail-profile .ci-avatar {border-radius:50%;font-size:21px}
+.contact-detail-profile .ci-name {text-wrap:balance;overflow-wrap:anywhere}
+.contact-detail .ci-caption,.contact-detail .ci:disabled .ci-caption {display:block;font-size:14px;font-weight:400}
+.contact-detail-badges {display:flex;flex-wrap:wrap;gap:8px;margin-block:12px}
+.contact-detail-badges .badge {font-size:12px;min-height:27px;border-radius:20px}
+.contact-detail-context {margin:16px 0 0;color:var(--muted);max-width:45ch;line-height:1.55}
+.contact-detail .contact-card-actions {margin:18px 0 26px;padding:0;gap:10px}
+.contact-detail .contact-card-actions .btn {min-height:44px;padding:8px 16px;gap:8px;font-size:14px}
+@media(min-width:1040px) and (max-width:1180px){
+  .contact-detail .contact-card-actions .btn {padding-inline:8px;gap:5px}
 }
-.contact-detail .contact-card-meta:empty { display:none; }
+.contact-detail .contact-card-actions .contact-settings-toggle {display:inline-flex;color:var(--text);background:var(--surface-2);margin-inline-start:auto}
+.contact-detail .contact-settings-toggle .icon:last-child {width:14px;height:14px;transform:rotate(90deg)}
+.contact-detail .contact-settings-toggle[aria-expanded=true] .icon:last-child {transform:rotate(-90deg)}
+.contact-detail .contact-error {margin:12px 0}
+.contact-detail-activity {color:var(--muted);font-size:13px;font-weight:400}
+.contact-detail .contact-card-meta:empty {display:none}
+@media(max-height:780px){
+  .contact-detail {padding-block:14px}
+  .contact-detail .contact-detail-profile.ci {--ci-avatar-size:50px;--ci-text-size:21px}
+  .contact-detail .contact-card-actions {margin:12px 0 16px}
+  .contact-settings > h3 {margin:14px 0 6px}
+  .contact-setting-group .contact-setting {padding-block:10px}
+}
 
 @media(min-width:1040px){
   .home-workspace {

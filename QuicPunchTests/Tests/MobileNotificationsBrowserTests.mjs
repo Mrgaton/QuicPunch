@@ -115,13 +115,13 @@ try {
       button.y >= header.y && button.y + button.height <= header.y + header.height);
     assert.ok(button.width >= 44 && button.height >= 44);
     await opener.click();
-    const filter = history.getByLabel('Mostrar');
-    await filter.selectOption('error');
+    const filter = history.getByRole('group',{name:'Filtrar notificaciones'});
+    await filter.getByRole('button',{name:'Errores'}).click();
     assert.equal(await entries.count(), 3);
     assert.equal(await entries.filter({hasText:'No se pudo guardar el contacto.'}).count(), 1);
     assert.equal(await entries.filter({hasText:'No se pudo abrir el instalador.'}).count(), 1);
     assert.equal(await entries.filter({hasText:'Se interrumpió la conexión anterior.'}).count(), 1);
-    await filter.selectOption('notice');
+    await filter.getByRole('button',{name:'Avisos'}).click();
     assert.equal(await entries.filter({hasText:'Contacto por revisar'}).count(), 1);
     assert.equal(await entries.filter({hasText:'No se pudo'}).count(), 0);
     assert.ok(await history.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
@@ -129,6 +129,22 @@ try {
     assert.equal(await history.isVisible(), false);
     assert.equal(await opener.evaluate(node => node === document.activeElement), true);
   }
+  await opener.click();
+  await history.getByRole('button',{name:'Errores',exact:true}).click();
+  await entries.filter({hasText:'No se pudo abrir el instalador.'}).getByRole('button',{name:'Eliminar notificación'}).click();
+  await page.evaluate(() => QP.emit('status_updated', {...QP.state.status, notifications:[
+    {id:'fixture-error', type:'error', message:'No se pudo abrir el instalador.'}
+  ]}));
+  assert.equal(await entries.count(), 2);
+  await history.getByRole('button',{name:'Deshacer'}).click();
+  assert.equal(await entries.count(), 3);
+  await history.getByRole('button',{name:'Borrar errores'}).click();
+  assert.equal(await entries.count(), 0);
+  await history.getByRole('button',{name:'Todas',exact:true}).click();
+  assert.equal(await entries.filter({hasText:'Contacto por revisar'}).count(), 1);
+  await history.getByRole('button',{name:'Borrar todo'}).click();
+  await history.getByText('No hay notificaciones.',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
   await page.evaluate(() => QP.navigate('/settings.html'));
   assert.equal(await page.getByText('A TU MANERA',{exact:true}).count(), 0);
   console.log('PASS notifications: warning toasts, unread messages, silent errors and filterable history on phone and desktop');

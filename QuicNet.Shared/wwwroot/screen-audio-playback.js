@@ -2,12 +2,14 @@
 (globalThis.QuicNetMedia ??= {}).createScreenAudioPlayback = function({getStreams, normalizePeerId, toast}) {
   let bufferMs = 80;
 
-  function configure(nextBufferMs) {
-    if (nextBufferMs === bufferMs) return;
-    bufferMs = nextBufferMs;
-    for (const entry of getStreams().values()) {
+  function configure(nextBufferMs, peerId, inherit) {
+    if (!peerId && nextBufferMs === bufferMs) return;
+    if (!peerId) bufferMs = nextBufferMs;
+    for (const [id, entry] of getStreams()) {
+      if (peerId ? normalizePeerId(id) !== peerId : entry.audioBufferMs != null) continue;
+      entry.audioBufferMs = peerId && !inherit ? nextBufferMs : null;
       entry.audioPending = []; entry.audioPendingFrames = 0;
-      entry.audioPlayer?.configure(bufferMs);
+      entry.audioPlayer?.configure(entry.audioBufferMs ?? bufferMs);
     }
   }
   function updateScreenAudioGain(entry) {
@@ -37,19 +39,19 @@
       try {
         await context.audioWorklet.addModule('/screen-audio-worklet.js');
         if (entry.audioContext !== context || context.state === 'closed') return;
-        const node = new AudioWorkletNode(context, 'quicnet-screen-audio', {numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[1], processorOptions:{bufferMs}});
+        const node = new AudioWorkletNode(context, 'quicnet-screen-audio', {numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[1], processorOptions:{bufferMs:entry.audioBufferMs ?? bufferMs}});
         player = {node, push:samples=>node.port.postMessage(samples, [samples.buffer]), reset:()=>node.port.postMessage('reset'),
-          configure:ms=>node.port.postMessage(ms),
+          configure:ms=>node.port.postMessage(ms), sync:playoutDelayMs=>node.port.postMessage({playoutDelayMs}),
           destroy:()=>{node.disconnect();node.port.close();}};
       } catch (error) { console.warn('AudioWorklet no disponible; usando reproducción PCM con búfer:', error); }
     }
     if (!player) {
       const {ScreenAudioBuffer} = await import('/screen-audio-buffer.js');
       if (entry.audioContext !== context || context.state === 'closed') return;
-      const queue = new ScreenAudioBuffer(context.sampleRate, bufferMs);
+      const queue = new ScreenAudioBuffer(context.sampleRate, entry.audioBufferMs ?? bufferMs);
       const node = context.createScriptProcessor(1024, 0, 1);
       node.onaudioprocess = event => queue.render(event.outputBuffer.getChannelData(0));
-      player = {node, push:samples=>queue.push(samples), reset:()=>queue.reset(), configure:ms=>queue.configure(ms), destroy:()=>{node.onaudioprocess=null;node.disconnect();}};
+      player = {node, push:samples=>queue.push(samples), reset:()=>queue.reset(), configure:ms=>queue.configure(ms), sync:ms=>queue.sync(ms), destroy:()=>{node.onaudioprocess=null;node.disconnect();}};
     }
     if (entry.audioContext !== context || context.state === 'closed') { player.destroy(); return; }
     player.node.connect(entry.gainNode);
@@ -60,17 +62,7 @@
   function playScreenAudioChunk(peerId, pcmBytes) {
     if (!pcmBytes || pcmBytes.byteLength < 2) return;
     const normId = normalizePeerId(peerId);
-    let entry = getStreams().get(normId);
-
-    if (!entry) {
-      for (const [k, v] of getStreams().entries()) {
-        if (k.includes(normId) || normId.includes(k)) {
-          entry = v;
-          break;
-        }
-      }
-    }
-
+    const entry = getStreams().get(normId);
     if (!entry || entry.isLocal || entry.audioFailed) return;
     if (entry.audioMuted || entry.audioVolume === 0) return;
 
@@ -113,7 +105,7 @@
     if (entry.audioPlayer && entry.audioContext.state === 'running') entry.audioPlayer.push(channel);
     else {
       entry.audioPending.push(channel); entry.audioPendingFrames += channel.length;
-      while (entry.audioPendingFrames > Math.max(11520, bufferMs * 48 + 7680) && entry.audioPending.length > 1)
+      while (entry.audioPendingFrames > Math.max(11520, (entry.audioBufferMs ?? bufferMs) * 48 + 7680) && entry.audioPending.length > 1)
         entry.audioPendingFrames -= entry.audioPending.shift().length;
     }
   }

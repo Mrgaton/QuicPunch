@@ -99,7 +99,7 @@ try {
   await touchToggle.tap();
   assert.equal(await touchToggle.getAttribute('aria-expanded'), 'true');
   await touch.close();
-  // Pages use the available width; Speed keeps its intentional 1500px reading limit.
+  // Pages use the available width, with reading limits for Speed and VPN.
   for (const width of [2560,1280,920,390,320]) {
     await page.setViewportSize({width,height:900});
     for (const view of ['dashboard','voice','vpn','speedtest','settings']) {
@@ -110,7 +110,7 @@ try {
         const style = getComputedStyle(document.querySelector(`#view-${view} .workspace`));
         return {gap:host.width-main.width,hostWidth:host.width,padding:parseFloat(style.paddingLeft),overflow:document.documentElement.scrollWidth-innerWidth};
       }, view);
-      const expectedGap = view === 'speedtest' ? Math.max(0, bounds.hostWidth - 1500) : view === 'vpn' ? Math.max(0, bounds.hostWidth - 1600) : 0;
+      const expectedGap = view === 'speedtest' ? Math.max(0, bounds.hostWidth - 1260) : view === 'vpn' ? Math.max(0, bounds.hostWidth - 1600) : 0;
       assert.ok(Math.abs(bounds.gap - expectedGap) <= 1 && bounds.padding <= 40, `${view} wastes horizontal space at ${width}px: ${JSON.stringify(bounds)}`);
       assert.ok(bounds.overflow <= 1, `${view} overflows horizontally at ${width}px`);
       assert.equal(await page.locator('.topbar').isVisible(), view === 'dashboard');
@@ -118,7 +118,7 @@ try {
   }
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({width,height:900});
-    for (const [view, surface] of [['chat','.direct-chat'], ['voice','.voice-stage'], ['watch','#watchFrame']]) {
+    for (const [view, surface] of [['chat','.direct-chat'], ['voice','.voice-stage'], ['watch','#view-watch']]) {
       await page.evaluate(view => QP.navigate(view), view); await settle();
       assert.equal(await page.locator('#headerNetworkSwitch').isVisible(), false, `${view} has no mode selector`);
       assert.equal(await page.locator('.workspace-top').evaluate(node => node.offsetHeight), 0, `${view} has no reserved header space`);

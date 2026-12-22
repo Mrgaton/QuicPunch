@@ -6,7 +6,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const draftKey = 'quicnet.feedbackDraft';
 
   try { message.value = sessionStorage.getItem(draftKey) ?? message.value; } catch { }
+  function updateCount() {
+    document.getElementById('feedbackCount').textContent = message.value.length + ' / ' + message.maxLength;
+  }
+  updateCount();
   function saveDraft() {
+    updateCount();
     try {
       if (message.value) sessionStorage.setItem(draftKey, message.value);
       else sessionStorage.removeItem(draftKey);

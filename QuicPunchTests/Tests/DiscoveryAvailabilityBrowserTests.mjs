@@ -36,14 +36,14 @@ try {
     pushAvailability();
   });
   const hash = id => Buffer.from(id.padEnd(32, '_')).toString('base64');
-  const card = id => page.locator(`[data-contact-key="${hash(id)}"]`);
+  const card = id => page.locator(`.contact-card[data-contact-key="${hash(id)}"]`);
   const groupFor = id => card(id).locator('..').locator('..').getAttribute('data-contact-state');
   assert.equal(await groupFor('Reciente'), 'available');
   assert.equal(await groupFor('Antiguo'), 'disconnected');
   assert.equal(await groupFor('Conectado'), 'connected');
   assert.equal(await card('Conectado').locator('.ci-avatar').getAttribute('data-user-presence'), 'available');
   assert.equal(await card('Reciente').locator('.ci-avatar').getAttribute('data-user-presence'), 'discovered');
-  assert.equal(await card('Reciente').locator('.identity-mark').getAttribute('aria-description'), 'Anuncio reciente');
+  assert.equal(await card('Reciente').locator('.contact-discovery-signal').textContent(), 'Anuncio reciente');
   assert.equal(await card('Reciente').getByText('Anuncio reciente', {exact: true}).isVisible(), true);
   assert.equal(await card('Buscando').getByText('Conectando…', {exact: true}).isVisible(), true);
   assert.equal(await card('Buscando').locator('.contact-discovery-signal').count(), 0);
@@ -54,15 +54,17 @@ try {
   }
   await page.setViewportSize({width: 1280, height: 900});
   await page.locator('[data-contact-filter="review"]').click();
+  assert.equal(await card('Nuevo').count(), 0, 'An announcement alone cannot authorize an identity decision');
+  await page.locator('[data-contact-filter="all"]').click();
   assert.equal(await groupFor('Nuevo'), 'available');
   assert.equal(await card('Nuevo').locator('.ci-avatar').getAttribute('data-user-presence'), 'discovered');
   assert.equal(await card('Nuevo').getByText('Anuncio reciente', {exact: true}).isVisible(), true);
   await page.locator('[data-contact-filter="all"]').click();
   assert.equal(await page.locator('#homeConnectedFilterCount').textContent(), 'Conectados (1)');
-  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (1)');
+  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (2)');
   await page.locator('.contact-options > summary').click();
   await page.selectOption('#contactConnectionFilter', 'available');
-  assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Reciente')]);
+  assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Nuevo'), hash('Reciente')]);
   await page.selectOption('#contactConnectionFilter', 'disconnected');
   assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Antiguo')]);
   await page.selectOption('#contactConnectionFilter', 'all');
@@ -72,8 +74,8 @@ try {
   });
   await card('Reciente').locator('.ci-avatar[data-user-presence="offline"]').waitFor();
   assert.equal(await groupFor('Reciente'), 'disconnected');
-  assert.equal(await card('Reciente').locator('.identity-mark').getAttribute('aria-description'), 'Sin conexión');
-  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (0)');
+  assert.equal(await card('Reciente').locator('.contact-discovery-signal').count(), 0);
+  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (1)');
   await page.evaluate(() => {
     availabilityFixture.discoveredPeers[0].discoveryAvailableUntilUtc = new Date(Date.now() + 1000).toISOString();
     availabilityFixture.activeInterrogations.push({id: 'attempt', certHash: availabilityFixture.discoveredPeers[0].certHash});
@@ -81,10 +83,10 @@ try {
   });
   assert.equal(await groupFor('Reciente'), 'connecting');
   assert.equal(await card('Reciente').locator('.ci-avatar').getAttribute('data-user-presence'), 'connecting');
-  assert.match(await card('Reciente').locator('.identity-mark').getAttribute('aria-description'), /Conectando… · Anuncio reciente/);
+  assert.equal(await card('Reciente').locator('.contact-connection-signal').textContent(), 'Conectando…');
   await card('Reciente').locator('.contact-discovery-signal').waitFor({state: 'detached'});
   assert.equal(await groupFor('Reciente'), 'connecting');
-  assert.equal(await card('Reciente').locator('.identity-mark').getAttribute('aria-description'), 'Conectando…');
+  assert.equal(await card('Reciente').locator('.contact-connection-signal').textContent(), 'Conectando…');
   assert.deepEqual(errors, []);
   console.log('PASS Nostr availability: saved/discovered/live merge, available group/filter/count, original expiry without refresh, offline indicator, real connection precedence');
 } finally {await closeBrowserFixture(browser, server);}

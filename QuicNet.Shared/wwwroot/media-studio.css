@@ -22,7 +22,6 @@
 .media-studio .media-tabs .btn { padding:12px 22px; }
 .media-studio .voice-camera-options { display:grid; gap:12px; margin-bottom:20px; }
 .media-studio .voice-camera-options select { min-height:44px; background:var(--surface-2); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; }
-.studio-columns { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:start; }
 .studio-section { padding:24px; min-width:0; border:1px solid var(--line); border-radius:14px; background:var(--surface-2); }
 .studio-section-heading { display:flex; align-items:flex-start; gap:12px; margin-bottom:14px; }
 .studio-section h3 { margin:0 0 6px; font-size:17px; color:var(--text-strong); }
@@ -114,12 +113,6 @@
   font:inherit; font-family:monospace; field-sizing:content; overflow-wrap:anywhere;
   color:var(--text-strong); background:var(--surface); border:1px solid var(--line-strong); border-radius:8px; resize:none;
 }
-#screenDecoderDiagnostics { display:grid; gap:12px; margin-top:16px; font-size:13px; color:var(--muted); }
-.decoder-diagnostic { padding:16px; border-radius:10px; background:var(--surface-2); overflow-wrap:anywhere; }
-.decoder-diagnostic strong { color:var(--text-strong); }
-.decoder-diagnostic p { margin:8px 0 0; line-height:1.6; }
-.decoder-ok { color:var(--accent); }
-.decoder-unavailable { color:var(--warn); }
 .capture-encoding { display:grid; gap:10px; min-width:0; padding:14px; border:1px solid var(--line); border-radius:16px; background:var(--surface-2); }
 .capture-encoding > .btn { width:100%; }
 .capture-encoding #screenCaptureEncodingSummary { margin:0; }
@@ -130,8 +123,6 @@
 #nativePlaybackManual[hidden] { display:none; }
 .playback-settings .select { width:100%; min-height:44px; }
 .playback-settings #nativePlaybackDescription { min-height:2.8em; }
-.media-studio .playback-advanced { margin-top:12px; padding:4px 0 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }
-.playback-advanced summary { min-height:44px; align-content:center; }
 #nativePlaybackStatus { margin:0; }
 #nativePlaybackStatus:not(:empty) { margin-top:10px; }
 #nativePlaybackStatus[data-error] { color:var(--danger); }
@@ -188,7 +179,6 @@
   .media-studio > .modal-head h2 { font-size:22px; }
   .media-studio > .modal-body { padding:16px 16px 24px; }
   .media-studio > .modal-foot { padding:14px 16px max(14px,env(safe-area-inset-bottom)); }
-  .studio-columns { grid-template-columns:1fr; gap:16px; }
   .studio-section { padding:18px; }
   .audio-device-column + .audio-device-column { padding-top:16px; border-top:1px solid var(--line); }
   .media-studio .select,.media-studio .input { font-size:16px; }

@@ -55,7 +55,12 @@ try {
     },render:renderVoice,vad:onVoiceVad,state:patch=>onVoiceStateUpdated({...voiceState,...patch}),settings:()=>openScreenSettingsModal('audio'),
     stream(){createOrUpdateScreenTile('10000000-0000-0000-0000-000000000000','Ana · Pantalla',1280,720,1,30,false);},
     localStream(){createOrUpdateScreenTile('local','Tú · Pantalla',1280,720,1,30,true);},
-    photos(version='a',isTor=false){roomFixtureStatus.avatars={[voiceStatus.peers[0].id]:version.repeat(64),[voiceStatus.node.id]:'b'.repeat(64)};voiceStatus.peers[0].isTor=isTor;QP.emit('status_updated',{...voiceStatus,avatars:roomFixtureStatus.avatars});},
+    photos(version='a',isTor=false){
+      const {peers:[peer],node}=roomFixtureStatus;
+      roomFixtureStatus.avatars={[peer.id]:version.repeat(64),[node.id]:'b'.repeat(64)};
+      peer.isTor=isTor;
+      QP.emit('status_updated',roomFixtureStatus);
+    },
     clearStreams(){for(const id of [...activeScreenStreams.keys()])removeScreenTile(id);},
     many(){voiceStatus.activeVoiceCalls=voiceStatus.peers.map(p=>({peerId:p.id,peerName:p.name}));renderVoice();},
     connect(peerId){
@@ -64,6 +69,9 @@ try {
       QP.emit('status_updated',roomFixtureStatus);
     }
   };})();`;
+  await page.route('**/api/app/preferences',route=>route.fulfill({json:{startupSupported:false,
+    settings:{runInBackground:true, notifications:{enabled:true,desktop:true,inApp:true,sound:true,
+      volume:60,tone:'soft',quietStart:1320,quietEnd:480,features:{},contacts:{}}}}}));
   await page.route('**/voice.js',route=>route.fulfill({contentType:'text/javascript',body:readVoiceSource().replace(/\}\)\(\);\s*$/,bridge)}));
   await page.route('**/api/profile/avatar/**',route=>route.fulfill({contentType:'image/avif',body:readFileSync(new URL('../Fixtures/profile-avatar.avif',import.meta.url))}));
   await page.goto(url+'call.html');await page.waitForFunction(()=>window.testRoom);await page.evaluate(()=>testRoom.setup());
@@ -77,8 +85,8 @@ try {
   await page.evaluate(()=>testRoom.render());
   assert.ok(await page.evaluate(()=>roomSlider===document.querySelector('.voice-person-menu[open] input')),'Status updates replaced the volume control');
   assert.equal(await slider.inputValue(),'135');
-  await menu.getByRole('button',{name:'Silenciar a esta persona',exact:true}).click();
-  assert.equal(await menu.getByRole('button',{name:'Silenciar a esta persona',exact:true}).getAttribute('aria-pressed'),'true');
+  await menu.getByRole('button',{name:'Silenciar a Ana García',exact:true}).click();
+  assert.equal(await menu.getByRole('button',{name:'Volver a oír a Ana García',exact:true}).getAttribute('aria-pressed'),'true');
   await page.keyboard.press('Escape');assert.equal(await page.locator('.voice-person-menu[open]').count(),0);
   assert.ok(await summary.evaluate(node=>node===document.activeElement));
   await page.click('#voicePanelMicBtn');assert.equal(await page.locator('#voicePanelMicBtn').getAttribute('aria-pressed'),'true');
@@ -118,7 +126,7 @@ try {
   await page.evaluate(()=>{testRoom.vad({peerId:'10000000-0000-0000-0000-000000000000',speaking:true});testRoom.vad({isLocal:true,speaking:true,level:.5});});
   assert.equal(await page.locator('.screen-tile.is-speaking').count(),2,'Local and remote speech must highlight their stream');
   await remoteTile.locator('.voice-person-menu > summary').click();
-  assert.ok(await remoteTile.getByRole('button',{name:'Silenciar a esta persona',exact:true}).isVisible(),'Participant controls must move into the stream');
+  assert.ok(await remoteTile.getByRole('button',{name:/^(Silenciar a|Volver a oír a) Ana García/}).isVisible(),'Participant controls must move into the stream');
   await page.keyboard.press('Escape');
   await page.evaluate(()=>{testRoom.vad({peerId:'10000000-0000-0000-0000-000000000000',speaking:false});testRoom.vad({isLocal:true,speaking:false,level:0});testRoom.render();});
   assert.equal(await page.locator('.screen-tile.is-speaking').count(),0);
@@ -148,11 +156,12 @@ try {
   await page.evaluate(()=>testRoom.photos('c',true));
   assert.equal(await remoteTile.locator('.screen-tile-user img').count(),0,'Tor profile visibility must follow the shared avatar rules');
   await page.evaluate(()=>testRoom.photos('c',false));
-  await page.route('**/api/profile/avatar/**',route=>route.fulfill({status:404,body:''}));
+  const missingAvatar = route=>route.fulfill({status:404,body:''});
+  await page.route('**/api/profile/avatar/**',missingAvatar);
   await page.evaluate(()=>testRoom.photos('d'));
   await remoteTile.locator('.screen-tile-user img').waitFor({state:'detached'});
   assert.match(await remoteTile.locator('.screen-tile-user .avatar').textContent(),/AG/);
-  await page.unroute('**/api/profile/avatar/**');
+  await page.unroute('**/api/profile/avatar/**',missingAvatar);
   await page.evaluate(()=>{testRoom.clearStreams();});
   assert.equal(await page.locator('.voice-participant:visible').count(),3,'Stopping video must restore participant cards');
   assert.equal(await page.locator('#activeCalls .voice-person-menu').count(),2,'Participant controls return when video ends');
@@ -262,10 +271,14 @@ try {
   await page.click('#voiceScreenSettingsBtn');
   assert.ok(await page.locator('#mediaVideoTab').isEnabled());
   assert.equal(await page.locator('#mediaAudioTab').getAttribute('aria-selected'),'true');
+  await page.click('#openCallSounds');
+  await page.locator('#settings-notifications').waitFor();
   await page.locator('#outgoingToneEnabled').uncheck();
   await page.locator('#outgoingToneStatus').getByText('Preferencia guardada.').waitFor();
   await page.locator('#outgoingTonePreview').click();
   await page.locator('#outgoingToneStatus').getByText('Muestra finalizada.').waitFor();
+  await page.evaluate(async()=>{QP.navigate('voice');await testRoom.setup(0);});
+  await page.click('#voiceScreenSettingsBtn');
   await page.focus('#mediaAudioTab');await page.keyboard.press('ArrowLeft');
   assert.equal(await page.locator('#mediaVideoTab').getAttribute('aria-selected'),'true');
   assert.ok(await page.locator('#screenResolutionSelect').isVisible());

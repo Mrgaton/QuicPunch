@@ -1,109 +1,115 @@
 <div id="view-settings" class="spa-view hidden"><main class="workspace">
-<header class="page-head"><div><h1>Ajustes de QuicNet</h1></div></header>
 <div class="settings-layout">
-<aside class="settings-sidebar" aria-label="Categorías de ajustes"><div class="settings-tabs" role="tablist" aria-label="Categorías de ajustes" aria-orientation="vertical">
-<span class="settings-nav-group" role="presentation">TU CUENTA</span>
-<button type="button" id="settings-tab-profile" role="tab" data-settings-section="profile" aria-controls="settings-profile" aria-selected="true" tabindex="0">Mi perfil</button>
-<button type="button" id="settings-tab-notifications" role="tab" data-settings-section="notifications" aria-controls="settings-notifications" aria-selected="false" tabindex="-1">Notificaciones</button>
-<span class="settings-nav-group" role="presentation">APLICACIÓN</span>
-<button type="button" id="settings-tab-startup" role="tab" data-settings-section="startup" aria-controls="settings-startup" aria-selected="false" tabindex="-1">Inicio y segundo plano</button>
-<button type="button" id="settings-tab-updates" role="tab" data-settings-section="updates" aria-controls="settings-updates" aria-selected="false" tabindex="-1">Actualizaciones</button>
-<button type="button" id="settings-tab-privacy" role="tab" data-settings-section="privacy" aria-controls="settings-privacy" aria-selected="false" tabindex="-1">Privacidad</button>
-<button type="button" id="settings-tab-feedback" role="tab" data-settings-section="feedback" aria-controls="settings-feedback" aria-selected="false" tabindex="-1">Enviar comentarios</button>
-<span class="settings-nav-group" role="presentation">AVANZADO</span>
-<button type="button" id="settings-tab-connection" role="tab" data-settings-section="connection" aria-controls="settings-connection" aria-selected="false" tabindex="-1">Conexión y Tor</button>
-<button type="button" id="settings-tab-contacts" role="tab" data-settings-section="contacts" aria-controls="settings-contacts" aria-selected="false" tabindex="-1">Contactos y permisos</button>
-<button type="button" id="settings-tab-diagnostics" role="tab" data-settings-section="diagnostics" aria-controls="settings-diagnostics" aria-selected="false" tabindex="-1">Diagnóstico de red</button>
-</div><div class="settings-mobile-nav"><label for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="TU CUENTA"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option></optgroup><optgroup label="APLICACIÓN"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="AVANZADO"><option value="connection">Conexión y Tor</option><option value="contacts">Contactos y permisos</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
+<aside class="settings-sidebar" aria-label="Categorías de ajustes"><h1>Ajustes</h1><div class="settings-tabs" role="tablist" aria-label="Categorías de ajustes" aria-orientation="vertical">
+<span class="settings-nav-group" role="presentation">Tu cuenta</span>
+<button type="button" id="settings-tab-profile" role="tab" data-settings-section="profile" aria-controls="settings-profile" aria-selected="true" tabindex="0"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>Mi perfil</button>
+<button type="button" id="settings-tab-notifications" role="tab" data-settings-section="notifications" aria-controls="settings-notifications" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10m-8 13a2 2 0 0 0 4 0"/></svg>Notificaciones</button>
+<button type="button" id="settings-tab-media" role="tab" data-settings-section="media" aria-controls="settings-media" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3"/></svg>Voz y vídeo</button>
+<span class="settings-nav-group" role="presentation">Aplicación</span>
+<button type="button" id="settings-tab-startup" role="tab" data-settings-section="startup" aria-controls="settings-startup" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/></svg>Inicio y segundo plano</button>
+<button type="button" id="settings-tab-updates" role="tab" data-settings-section="updates" aria-controls="settings-updates" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>Actualizaciones</button>
+<button type="button" id="settings-tab-privacy" role="tab" data-settings-section="privacy" aria-controls="settings-privacy" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.6 2.9 8.300 7 10 4.1-1.7 7-5.400 7-10V6l-7-3Z"/></svg>Privacidad</button>
+<button type="button" id="settings-tab-feedback" role="tab" data-settings-section="feedback" aria-controls="settings-feedback" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/></svg>Enviar comentarios</button>
+<span class="settings-nav-group" role="presentation">Avanzado</span>
+<button type="button" id="settings-tab-connection" role="tab" data-settings-section="connection" aria-controls="settings-connection" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>Conexión y Tor</button>
+<button type="button" id="settings-tab-contacts" role="tab" data-settings-section="contacts" aria-controls="settings-contacts" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.800a3.5 3.5 0 0 1 0 6.400m2 3.300a6.5 6.5 0 0 1 3.500 5.500"/></svg>Contactos y permisos</button>
+<button type="button" id="settings-tab-diagnostics" role="tab" data-settings-section="diagnostics" aria-controls="settings-diagnostics" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Diagnóstico de red</button>
+</div><div class="settings-mobile-nav"><label class="sr-only" for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="Tu cuenta"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option><option value="media">Voz y vídeo</option></optgroup><optgroup label="Aplicación"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="Avanzado"><option value="connection">Conexión y Tor</option><option value="contacts">Contactos y permisos</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
 <div class="settings-content">
-<div id="settings-profile" data-settings-panel="profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0"><section class="section"><div class="section-head"><div><h2>Tu perfil</h2><p>El nombre con el que te verán tus contactos.</p></div></div>
-<div class="section-body">
-  <fieldset id="profileNetwork" aria-describedby="profileNetworkHelp">
-    <legend>Perfil de red</legend>
-    <div class="profile-network-options">
-      <label><input type="radio" name="profileScope" value="wan" checked>
-        <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>WAN</label>
-      <label><input type="radio" name="profileScope" value="tor">
-        <svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>Tor</label>
-    </div>
-    <p class="inline-help" id="profileNetworkHelp">El nombre y la foto que usas en WAN.</p>
-  </fieldset>
+<div id="settings-profile" data-settings-panel="profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0">
+<header class="set-head"><div><h2>Mi perfil</h2><p>El nombre y la foto con los que te verán tus contactos.</p></div></header>
+<div class="set-list">
+<fieldset class="set-row" id="profileNetwork" aria-describedby="profileNetworkHelp">
+  <legend class="sr-only">Perfil de red</legend>
+  <div class="set-copy"><strong aria-hidden="true">Perfil de red</strong><small id="profileNetworkHelp">El nombre y la foto que usas en WAN.</small></div>
+  <div class="profile-network-options">
+    <label><input type="radio" name="profileScope" value="wan" checked><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>WAN</label>
+    <label><input type="radio" name="profileScope" value="tor"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>Tor</label>
+  </div>
+</fieldset>
+<div class="set-row profile-photo-row">
+  <div id="profilePhotoPreview" class="avatar profile-photo-preview" aria-label="Tu foto de perfil"></div>
+  <div class="set-copy"><strong>Foto</strong><small>Una imagen o un vídeo corto.</small><small id="profilePhotoStatus" role="status"></small></div>
+  <div class="set-actions"><button class="btn ghost" id="profileRemovePhoto" type="button" disabled>Quitar foto</button><button class="btn" id="profileChoosePhoto" type="button">Elegir imagen o vídeo</button></div>
+  <input id="profilePhotoFile" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif,video/*" hidden>
 </div>
-<div class="section-body profile-photo-row">
-<div id="profilePhotoPreview" class="avatar profile-photo-preview" aria-label="Tu foto de perfil"></div>
-<div class="profile-photo-actions"><div class="toolbar"><button class="btn" id="profileChoosePhoto" type="button">Elegir imagen o vídeo</button><button class="btn ghost" id="profileRemovePhoto" type="button" disabled>Quitar foto</button></div>
-<p class="inline-help">Recorta tu imagen o vídeo aquí. Se convierte a AVIF de hasta 512 KB. Las imágenes fijas pueden medir hasta 512 × 512 píxeles y las animadas hasta 320 × 320.</p>
-<p id="profilePhotoStatus" class="muted" role="status"></p></div>
-<input id="profilePhotoFile" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif,video/*" hidden>
+<div class="set-row">
+  <div class="set-copy"><strong>Estado</strong><small id="profilePresenceText">Tu estado</small></div>
+  <div class="set-actions"><button class="btn" id="profilePresenceButton" type="button" aria-haspopup="dialog" aria-controls="userPresenceDialog">Configurar estado</button></div>
 </div>
-<form id="profileForm" class="section-body profile-form">
-<div class="toolbar"><button class="btn ghost" id="profilePresenceButton" type="button" aria-haspopup="dialog" aria-controls="userPresenceDialog">Configurar estado</button><span id="profilePresenceText" class="muted">Tu estado</span></div>
-<div class="field"><label for="profileDisplayName">Nombre de usuario</label><input class="input" id="profileDisplayName" type="text" maxlength="64" autocomplete="nickname" aria-describedby="profileNameHelp" disabled>
-<p class="inline-help" id="profileNameHelp">Por defecto usamos el nombre de tu equipo.</p></div>
-<p class="muted"><span id="profileDefaultNameLabel">Nombre del equipo</span> <strong id="profileDeviceName">—</strong></p>
-<div class="toolbar"><button class="btn accent" id="profileSave" type="submit" disabled>Guardar nombre</button><button class="btn" id="profileReset" type="button" disabled>Usar nombre del equipo</button></div>
-<p id="profileSaveStatus" class="muted" role="status">Consultando perfil…</p>
-<button class="btn" id="profileRetry" type="button" hidden>Reintentar carga del perfil</button>
-</form></section></div>
+<form id="profileForm" class="set-row profile-name">
+  <div class="set-copy"><label for="profileDisplayName">Nombre de usuario</label><small id="profileNameHelp">Por defecto usamos el nombre de tu equipo.</small><small><span id="profileDefaultNameLabel">Nombre del equipo</span>: <b id="profileDeviceName">—</b></small></div>
+  <div class="profile-name-edit">
+    <input class="input" id="profileDisplayName" type="text" maxlength="64" autocomplete="nickname" aria-describedby="profileNameHelp" disabled>
+    <div class="set-actions"><button class="btn ghost" id="profileReset" type="button" disabled>Usar nombre del equipo</button><button class="btn accent" id="profileSave" type="submit" disabled>Guardar nombre</button></div>
+    <p id="profileSaveStatus" class="set-note" role="status">Consultando perfil…</p>
+    <button class="btn" id="profileRetry" type="button" hidden>Reintentar carga del perfil</button>
+  </div>
+</form>
+</div>
+</div>
+<div id="settings-media" data-settings-panel="media" role="tabpanel" aria-labelledby="settings-tab-media" tabindex="0" hidden>
+<header class="set-head"><div><h2>Voz y vídeo</h2></div></header>
+<div class="set-list media-shortcuts">
+<button type="button" class="set-row set-link" data-open-media="audio"><span class="set-copy"><strong>Micrófono y altavoces</strong><small>Elegir dispositivos, probar el sonido y ajustar la voz</small></span></button>
+<button type="button" class="set-row set-link" data-open-media="video"><span class="set-copy"><strong>Pantalla y cámara</strong><small>Elegir cómo compartir vídeo</small></span></button>
+<button type="button" class="set-row set-link" data-open-media="playback"><span class="set-copy"><strong>Cómo veo las transmisiones</strong><small>Respuesta rápida, fluidez o película</small></span></button>
+<button type="button" class="set-row set-link" data-open-media="virtual" hidden><span class="set-copy"><strong>Usar otro dispositivo en este PC</strong><small>Elegir quién comparte su cámara o micrófono</small></span></button>
+</div>
+</div>
 <form id="appBehaviorForm" class="app-behavior-settings" hidden>
-<div class="behavior-heading"><div><h2 id="settingsBehaviorTitle">Notificaciones</h2><p>Cada cambio se aplica automáticamente.</p></div><span class="behavior-save-state" id="appBehaviorStatus" role="status" aria-live="polite">Cargando ajustes…</span><button class="btn sm hidden" id="retryAppBehavior" type="button">Reintentar</button></div>
+<header class="set-head"><div><h2 id="settingsBehaviorTitle">Notificaciones</h2><p>Cada cambio se aplica automáticamente.</p></div><div class="set-save"><span class="behavior-save-state" id="appBehaviorStatus" role="status" aria-live="polite">Cargando ajustes…</span><button class="btn hidden" id="retryAppBehavior" type="button">Reintentar</button></div></header>
 <fieldset id="appBehaviorFields" disabled>
 <div id="settings-startup" data-settings-panel="startup" role="tabpanel" aria-labelledby="settings-tab-startup" tabindex="0" hidden>
-<section class="behavior-card"><div class="behavior-card-head"><h3>Siempre disponible</h3><p>Cómo se inicia y se cierra QuicNet.</p></div>
-<div class="settings-options">
-<label class="check-line"><input id="startWithSystem" type="checkbox" role="switch"><span><strong>Iniciar con el sistema</strong><small>Listo cuando enciendas tu equipo.</small></span></label>
-<div id="elevatedStartupOption" hidden><label class="check-line"><input id="elevatedStartup" type="checkbox" role="switch" aria-describedby="elevatedStartupHelp"><span><strong>Iniciar con permisos adicionales</strong><small id="elevatedStartupHelp"></small></span></label></div>
-<label class="check-line"><input id="runInBackground" type="checkbox" role="switch"><span><strong>Continuar en segundo plano</strong><small>Mantén tus conexiones al cerrar la ventana.</small></span></label>
-</div><p id="appPlatformHelp" class="inline-help behavior-platform-help"></p><div class="behavior-card-foot">
-<button class="btn ghost sm" type="button" id="openBatterySettings" hidden>Batería en Android</button>
-<button class="btn ghost sm danger" type="button" id="quitAppBtn">Salir de QuicNet</button></div>
-</section>
+<section class="set-group"><div class="set-list">
+<label class="set-row check-line"><input id="startWithSystem" type="checkbox" role="switch"><span><strong>Iniciar con el sistema</strong><small>Listo cuando enciendas tu equipo.</small></span></label>
+<div id="elevatedStartupOption" hidden><label class="set-row check-line"><input id="elevatedStartup" type="checkbox" role="switch" aria-describedby="elevatedStartupHelp"><span><strong>Iniciar con permisos adicionales</strong><small id="elevatedStartupHelp"></small></span></label>
+</div>
+<label class="set-row check-line"><input id="runInBackground" type="checkbox" role="switch"><span><strong>Continuar en segundo plano</strong><small>Mantén tus conexiones al cerrar la ventana.</small></span></label>
+</div><p id="appPlatformHelp" class="set-note"></p></section>
+<section class="set-group"><div class="set-list">
+<div class="set-row startup-actions"><div class="set-copy"><strong>Cerrar la aplicación</strong><small>También detiene las conexiones.</small></div><div class="set-actions"><button class="btn" type="button" id="openBatterySettings" hidden>Batería en Android</button><button class="btn danger" type="button" id="quitAppBtn">Salir de QuicNet</button></div></div>
+</div></section>
 </div>
 <div id="settings-notifications" data-settings-panel="notifications" role="tabpanel" aria-labelledby="settings-tab-notifications" tabindex="0" hidden>
-<div class="behavior-card notification-master"><label class="check-line"><input id="noticeEnabled" type="checkbox" role="switch"><strong>Activar notificaciones</strong></label></div>
-<section class="behavior-card notice-contacts-card" aria-labelledby="noticeContactsTitle">
-<div class="behavior-card-head"><h3 id="noticeContactsTitle">Quién puede avisarte</h3><p>Una regla para todos. Excepciones para quien tú elijas.</p></div>
-<div class="notice-contact-layout">
-<div class="notice-defaults-panel"><h4>Predeterminados de los contactos</h4><p class="inline-help">Se aplican también a los nuevos contactos.</p>
-<div id="noticeContactDefaults" class="settings-options"></div>
-<p class="notice-defaults-tip">¿Solo quieres avisos de alguien? Desactiva <strong>Avisos</strong> aquí y actívalos en ese contacto.</p>
-</div>
-<div class="notice-exceptions-panel"><div class="notice-contacts-heading"><h4>Excepciones por contacto</h4><span id="noticeContactCount" class="muted"></span></div>
-<p class="inline-help">Abre un contacto para cambiar solo lo que necesites.</p>
+<section class="set-group"><div class="set-list">
+<label class="set-row check-line notification-master"><input id="noticeEnabled" type="checkbox" role="switch"><span><strong>Activar notificaciones</strong></span></label>
+<div class="set-row notice-effective"><div class="set-copy"><strong id="noticeEffective" role="status"></strong><small id="noticeGlobalWarning" role="status" hidden></small></div><button class="btn" type="button" id="noticeResume" hidden>Reactivar avisos</button></div>
+<div id="notificationSystemStatus" class="set-row notice-system-status" hidden><div class="set-copy"><p id="notificationSystemMessage" role="status"></p><small id="notificationSystemSoundHelp" hidden>Android controla el tono, el volumen y la vibración de los avisos del sistema. El volumen de aquí se aplica al timbre de las llamadas pendientes.</small></div><div class="set-actions"><button class="btn primary" type="button" id="requestNotificationPermission" hidden>Permitir avisos</button><button class="btn" type="button" id="openNotificationSettings">Ajustes de Android</button></div></div>
+</div></section>
+<section class="set-group"><h3>Dónde y cómo avisarme</h3><div class="set-list">
+<label class="set-row check-line"><input id="noticeDesktop" type="checkbox" role="switch"><span><strong>Notificaciones del sistema</strong></span></label>
+<label class="set-row check-line"><input id="noticeInApp" type="checkbox" role="switch"><span><strong>Avisos dentro de QuicNet</strong></span></label>
+<label class="set-row check-line"><input id="noticePreview" type="checkbox" role="switch"><span><strong>Mostrar nombre y contenido</strong></span></label>
+<label class="set-row check-line"><input id="noticeWhileFocused" type="checkbox" role="switch"><span><strong>Avisar mientras uso la aplicación</strong></span></label>
+</div><p id="notificationBackgroundHelp" class="set-note" hidden>Para seguir recibiendo avisos al salir de la aplicación, activa <a href="/settings.html?section=startup">Continuar en segundo plano</a>.</p></section>
+<section class="set-group"><h3>Sonido</h3><div class="set-list">
+<label class="set-row check-line"><input id="noticeSound" type="checkbox" role="switch"><span><strong>Reproducir sonidos</strong></span></label>
+<div class="set-row"><div class="set-copy"><label for="noticeTone">Sonido de aviso</label></div><div class="set-actions"><button class="btn ghost" type="button" id="previewNoticeSound" aria-pressed="false">Escuchar sonido</button><select class="select" id="noticeTone"><option value="soft">Suave</option><option value="bell">Campana</option><option value="digital">Digital</option></select></div></div>
+<div class="set-row"><div class="set-copy"><label for="noticeVolume" id="noticeVolumeLabel">Volumen</label></div><div class="set-range"><input id="noticeVolume" type="range" min="0" max="100" value="60"><output id="noticeVolumeValue" for="noticeVolume">60 %</output></div></div>
+<div class="set-row outgoing-tone-controls"><label class="set-copy" for="outgoingToneEnabled"><strong>Tono al llamar</strong><small id="outgoingToneQuiet"></small><small id="outgoingToneStatus" role="status"></small></label><div class="set-actions"><button class="btn ghost" id="outgoingTonePreview" type="button" disabled>Escuchar tono</button><input id="outgoingToneEnabled" type="checkbox" role="switch" aria-label="Tono al llamar" disabled></div></div>
+<div class="set-row"><div class="set-copy"><strong>Comprobar los avisos</strong><small id="noticeTestResult" role="status">Las muestras se reproducen incluso en No molestar.</small></div><div class="set-actions"><button class="btn" type="button" id="testAppNotification">Probar notificación</button><button class="btn" type="button" id="testCallRingtone" aria-pressed="false">Probar tono de llamada</button></div></div>
+</div><audio id="notificationRingtonePreview" preload="none" hidden></audio></section>
+<section class="set-group"><h3>Silencio y horarios</h3><div class="set-list">
+<label class="set-row check-line"><input id="noticeDnd" type="checkbox" role="switch" aria-controls="noticeDndOptions"><span><strong>No molestar</strong><small>Silenciar todos los avisos y sonidos.</small></span></label>
+<div class="set-row" id="noticeDndOptions" hidden><div class="set-copy"><label for="noticeDndUntil">Silenciar hasta</label><small>Déjalo vacío para silenciar indefinidamente.</small></div><input class="input set-control" id="noticeDndUntil" type="datetime-local"></div>
+<div class="set-row"><div class="set-copy"><strong>Silenciar un rato</strong></div><div class="set-actions"><button class="btn" type="button" data-notice-snooze="1">Durante 1 hora</button><button class="btn" type="button" data-notice-snooze="8">Durante 8 horas</button><button class="btn" type="button" data-notice-snooze="tomorrow">Hasta mañana a las 8</button></div></div>
+<label class="set-row check-line"><input id="noticeQuietHours" type="checkbox" role="switch" aria-controls="noticeQuietOptions"><span><strong>Horario silencioso</strong><small>Repetir cada día a las mismas horas.</small></span></label>
+<div class="set-row" id="noticeQuietOptions" hidden><div class="set-copy"><strong>Horas de silencio</strong><small>Hora de este dispositivo. Si ambas coinciden, se silencia todo el día.</small></div><div class="set-actions set-times"><label for="noticeQuietStart">Desde</label><input class="input" id="noticeQuietStart" type="time" value="22:00" required><label for="noticeQuietEnd">Hasta</label><input class="input" id="noticeQuietEnd" type="time" value="08:00" required></div></div>
+</div><p class="set-note">Silenciar una llamada oculta sus avisos; no la rechaza.</p></section>
+<section class="set-group"><h3>Excepciones</h3><div class="set-list">
+<details class="set-more" id="noticeExceptions"><summary id="noticeContactsTitle"><span>Avisos por contacto <span id="noticeExceptionsCount" class="muted"></span></span></summary>
+<div class="set-more-body">
+<h4>Para todos los contactos</h4><p class="set-note">Se aplica también a los nuevos. ¿Solo quieres avisos de alguien? Desactiva <b>Avisos</b> aquí y actívalos en ese contacto.</p>
+<div id="noticeContactDefaults" class="set-sublist"></div>
+<div class="notice-contacts-heading"><h4>Excepciones por contacto</h4><span id="noticeContactCount" class="muted"></span></div>
 <div class="notice-contact-toolbar"><label class="sr-only" for="noticeContactSearch">Buscar contacto para configurar sus avisos</label><input class="input" id="noticeContactSearch" type="search" placeholder="Buscar contacto…"><label class="notice-custom-filter"><input id="noticeOnlyCustom" type="checkbox">Solo personalizados</label></div>
-<div id="noticeContactRules" class="notice-rules"></div>
-</div></div>
-<p id="noticeGlobalWarning" class="notice-global-warning" role="status" hidden></p>
-<p class="inline-help behavior-rules-help">Las excepciones sustituyen los valores predeterminados. Los controles generales, No molestar, el horario silencioso y las reglas por función siguen teniendo prioridad.</p>
-</section>
-<div class="behavior-layout"><section class="behavior-card notice-delivery"><div class="behavior-card-head"><h3>Cómo recibir los avisos</h3><p>Controles generales para todos los contactos y la aplicación.</p></div>
-<div class="settings-options">
-<label class="check-line"><input id="noticeDesktop" type="checkbox">Notificaciones del sistema</label>
-<label class="check-line"><input id="noticeInApp" type="checkbox">Avisos dentro de QuicNet</label>
-<label class="check-line"><input id="noticeSound" type="checkbox">Sonido</label>
-<label class="check-line"><input id="noticePreview" type="checkbox">Mostrar nombre y contenido</label>
-<label class="check-line"><input id="noticeWhileFocused" type="checkbox">Avisar mientras uso la aplicación</label>
-</div>
-<div class="behavior-sound-controls">
-<div class="field"><label for="noticeTone">Sonido de aviso</label><select class="select" id="noticeTone"><option value="soft">Suave</option><option value="bell">Campana</option><option value="digital">Digital</option></select></div>
-<div class="field"><label for="noticeVolume"><span id="noticeVolumeLabel">Volumen</span> <output id="noticeVolumeValue">60 %</output></label><input id="noticeVolume" type="range" min="0" max="100" value="60"></div>
-</div>
-<div id="notificationSystemStatus" class="notice-system-status" hidden><p id="notificationSystemMessage" role="status"></p><button class="btn primary" type="button" id="requestNotificationPermission" hidden>Permitir avisos</button> <button class="btn" type="button" id="openNotificationSettings">Ajustes de Android</button><p id="notificationSystemSoundHelp" class="inline-help" hidden>Android controla el tono, el volumen y la vibración de los avisos del sistema. El volumen de aquí se aplica al timbre de las llamadas pendientes.</p></div>
-<p id="notificationBackgroundHelp" class="inline-help" hidden>Para seguir recibiendo avisos al salir de la aplicación, activa <a href="/settings.html?section=startup">Ejecutar en segundo plano</a>.</p>
-<div class="behavior-card-foot"><button class="btn sm" type="button" id="testAppNotification">Probar notificación</button><button class="btn sm" type="button" id="testCallRingtone" aria-pressed="false">Probar tono de llamada</button></div>
-<p class="inline-help">La prueba de tono reproduce una muestra al volumen elegido, incluso en No molestar.</p>
-<audio id="notificationRingtonePreview" preload="none" hidden></audio></section>
-<section class="behavior-card notice-schedule"><div class="behavior-card-head"><h3>Tu tiempo, sin interrupciones</h3><p>Silencia los avisos cuando lo necesites.</p></div>
-<label class="check-line"><input id="noticeDnd" type="checkbox" role="switch" aria-controls="noticeDndOptions"><span><strong>No molestar</strong><small>Silenciar todos los avisos y sonidos.</small></span></label>
-<div class="toolbar"><button class="btn" type="button" data-notice-snooze="1">Durante 1 hora</button><button class="btn" type="button" data-notice-snooze="8">Durante 8 horas</button></div>
-<div id="noticeDndOptions" class="field space-top" hidden><label for="noticeDndUntil">Silenciar hasta</label><input class="input" id="noticeDndUntil" type="datetime-local"><small>Déjalo vacío para silenciar indefinidamente.</small></div>
-<label class="check-line space-top"><input id="noticeQuietHours" type="checkbox" role="switch" aria-controls="noticeQuietOptions"><span><strong>Horario silencioso</strong><small>Repetir cada día a las mismas horas.</small></span></label>
-<div id="noticeQuietOptions" hidden><div class="behavior-quiet-times"><div class="field"><label for="noticeQuietStart">Desde</label><input class="input" id="noticeQuietStart" type="time" value="22:00" required></div><div class="field"><label for="noticeQuietEnd">Hasta</label><input class="input" id="noticeQuietEnd" type="time" value="08:00" required></div></div><p class="inline-help">Hora de este dispositivo. Si ambas horas coinciden, se silencia todo el día.</p></div>
-<p class="inline-help behavior-platform-help">Silenciar una llamada oculta sus avisos; no la rechaza.</p>
-</section></div>
-<div class="behavior-rules-layout"><section class="behavior-card"><div class="behavior-card-head"><h3>Por función</h3><p>Limita los tipos de aviso, incluso para contactos personalizados.</p></div><div class="notice-rule-header" aria-hidden="true"><span>Función</span><span>Avisos</span><span>Ventanas</span><span>Sonido</span></div>
-<div id="noticeFeatureRules" class="notice-rules"></div></section>
-</div>
+<div id="noticeContactRules" class="set-sublist"></div><button type="button" class="btn" id="noticeMore" hidden>Ver más contactos</button>
+</div></details>
+<details class="set-more" id="noticeTypes"><summary><span>Avisos por función <span id="noticeTypeCount" class="muted"></span></span></summary>
+<div class="set-more-body"><div class="notice-rule-header" aria-hidden="true"><span>Función</span><span>Avisos</span><span>Ventanas</span><span>Sonido</span></div>
+<div id="noticeFeatureRules" class="set-sublist"></div></div></details>
+</div><p class="set-note">Las excepciones respetan No molestar, el horario silencioso y los ajustes generales.</p></section>
 </div>
 </fieldset>
 </form>
@@ -111,175 +117,154 @@
 <h2 id="notificationTestTitle">Prueba de notificaciones</h2><p id="notificationTestMessage"></p>
 <div class="dialog-actions"><button class="btn primary" type="button" id="notificationTestClose" autofocus>Entendido</button></div>
 </dialog>
-<div id="settings-updates" data-settings-panel="updates" role="tabpanel" aria-labelledby="settings-tab-updates" tabindex="0" hidden><section class="section"><div class="section-head"><div><h2>Actualizaciones</h2><p>Mantén QuicNet al día con descargas verificadas.</p></div><span class="badge" id="updateStatus" role="status">Pendiente</span></div>
-<div class="section-body">
-<p>Instalada · <strong id="updateVersion">—</strong></p>
-<p id="updateExecutableRow" class="inline-help" hidden>Ejecutable en uso · <bdi id="updateExecutable" style="overflow-wrap:anywhere"></bdi></p>
-<p id="updateInstallResult" class="inline-help" role="status" style="overflow-wrap:anywhere" hidden></p>
-<div class="field space-top"><label for="updateChannel">Canal de actualizaciones</label><select class="select" id="updateChannel" aria-describedby="updateChannelHelp" disabled><option value="stable">Estable · versiones publicadas</option><option value="beta">Beta · incluye versiones de prueba</option></select><p class="inline-help" id="updateChannelHelp">Estable recibe versiones publicadas. Beta incluye versiones de prueba más recientes.</p></div>
-<label class="checkbox-row"><input type="checkbox" id="updateAutomatic" checked> Descargar e instalar actualizaciones automáticamente</label>
-<p class="inline-help" id="updateAutomaticFeedback" role="status"></p>
-<p id="updateMessage" role="status">Se comprueba al abrir y cada 15 minutos.</p>
-<progress id="updateProgress" max="1" value="0" hidden style="width:100%" aria-label="Descarga de actualización"></progress>
-<p class="muted"><span id="updateLatestLabel">Última publicada en Estable</span> · <span id="updateLatest">—</span></p>
-<p class="muted">Última comprobación · <span id="updateLastCheck">—</span></p>
-<p class="inline-help" id="updatePlatformHelp"></p>
-<div class="toolbar"><button class="btn" id="updateCheck">Buscar ahora</button><button class="btn accent" id="updateInstall" hidden>Instalar y reiniciar</button><button class="btn" id="updateInstallForUser" hidden>Instalar para mi usuario</button><a class="btn" href="/updates-help.html" target="_blank" rel="noopener">Ayuda con las actualizaciones</a></div>
-</div></section></div>
-<div id="settings-privacy" class="privacy-settings" data-settings-panel="privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" tabindex="0" hidden>
-  <header class="connection-heading">
-    <div><h2>Privacidad</h2><p>Elige qué comparte QuicNet y qué conservas en este dispositivo.</p></div>
-    <div class="toolbar">
-      <button class="btn sm" type="button" id="privacyReview" hidden>Revisar novedades de privacidad</button>
-      <a href="/privacy.html" data-privacy-page>Consultar el aviso de privacidad</a>
+<div id="settings-updates" data-settings-panel="updates" role="tabpanel" aria-labelledby="settings-tab-updates" tabindex="0" hidden>
+  <header class="set-head"><div><h2>Actualizaciones</h2></div></header>
+  <section class="set-list update-card" aria-labelledby="updateStatus">
+    <div class="update-state" id="updateState" data-state="idle">
+      <span class="update-state-icon" aria-hidden="true">
+        <svg class="ui-icon" viewBox="0 0 24 24" data-icon="current"><use href="#ui-icon-check"/></svg>
+        <svg class="ui-icon" viewBox="0 0 24 24" data-icon="idle busy"><use href="#ui-icon-retry"/></svg>
+        <svg class="ui-icon" viewBox="0 0 24 24" data-icon="available"><use href="#ui-icon-download"/></svg>
+        <svg class="ui-icon" viewBox="0 0 24 24" data-icon="error"><use href="#ui-icon-alert"/></svg>
+      </span>
+      <div class="update-state-copy">
+        <h3 id="updateStatus" role="status">Pendiente de comprobar</h3>
+        <p id="updateMessage" role="status"></p>
+      </div>
+      <div class="update-actions">
+        <button class="btn accent" id="updateInstall" type="button" hidden>Instalar y reiniciar</button>
+        <button class="btn" id="updateInstallForUser" type="button" hidden>Instalar para mi usuario</button>
+        <button class="btn" id="updateCheck" type="button">Buscar ahora</button>
+      </div>
+      <div class="update-progress" id="updateProgressRow" hidden>
+        <progress id="updateProgress" max="1" value="0" hidden aria-label="Descarga de actualización"></progress>
+        <span id="updateProgressText" aria-hidden="true"></span>
+      </div>
     </div>
-  </header>
-  <div class="privacy-settings-list">
-    <section class="behavior-card" aria-labelledby="errorReportingTitle">
-      <div class="behavior-card-head"><h3 id="errorReportingTitle">Informes automáticos de errores</h3></div>
-      <label class="connection-switch-row" for="sendErrorReports">
-        <span><strong>Enviar informes de errores automáticamente</strong><small id="errorReportingHelp">Incluyen la versión, la plataforma y detalles del fallo. Se ocultan datos sensibles reconocibles. En Solo Tor se suspende el envío.</small></span>
-        <input id="sendErrorReports" type="checkbox" role="switch" aria-label="Enviar informes de errores automáticamente" aria-describedby="errorReportingHelp errorReportingStatus" disabled>
-      </label>
-      <p id="errorReportingStatus" class="inline-help" role="status"></p>
-    </section>
-    <section class="behavior-card" aria-labelledby="privacyDiscoveryTitle">
-      <div class="behavior-card-head"><h3 id="privacyDiscoveryTitle">Descubrimiento público en Nostr</h3><p>Puedes conectar mediante códigos de invitación con el descubrimiento desactivado.</p></div>
-      <label class="connection-switch-row" for="discoveryToggle">
-        <span><strong>Descubrir contactos por conexión directa</strong><small id="wanDiscoveryPrivacyHelp">El anuncio puede incluir tu IP pública, puertos, nombre e identificadores. Los relés pueden conservar copias.</small></span>
-        <input id="discoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por conexión directa" aria-describedby="wanDiscoveryPrivacyHelp discoveryMeta" disabled>
-      </label>
-      <p class="connection-detail" id="discoveryMeta" role="status"></p>
-      <label class="connection-switch-row" for="torDiscoveryToggle">
-        <span><strong>Descubrir contactos por Tor</strong><small id="torDiscoveryPrivacyHelp">Publica tu dirección .onion y tu seudónimo. Si también publicas por WAN, los horarios pueden facilitar que se relacionen ambas identidades.</small></span>
-        <input id="torDiscoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por Tor" aria-describedby="torDiscoveryPrivacyHelp torDiscoveryMeta" disabled>
-      </label>
-      <p class="connection-detail" id="torDiscoveryMeta" role="status"></p>
-    </section>
-    <section class="behavior-card" aria-labelledby="privacyLocalTitle">
-      <div class="behavior-card-head"><h3 id="privacyLocalTitle">Datos de este dispositivo</h3></div>
-      <p>Para borrar mensajes y sus adjuntos guardados en QuicNet, abre una conversación y elige <strong>Borrar historial local…</strong> en su menú. El historial de cada contacto se gestiona desde su dispositivo.</p>
-      <a href="/chat.html">Abrir Mensajes</a>
-    </section>
-    <section class="behavior-card" aria-labelledby="privacyScreenTitle">
-      <div class="behavior-card-head"><h3 id="privacyScreenTitle">Pantalla y control remoto</h3></div>
-      <p>Los participantes de la llamada a quienes envíes tu pantalla pueden ver la fuente que compartas. Para retirar el acceso, pulsa <strong>Dejar de compartir pantalla</strong>.</p>
-      <p>El control remoto se concede al contacto que autorizas. Pulsa <strong>Detener control</strong> en la sesión para revocar su acceso al ratón y al teclado.</p>
-    </section>
-  </div>
+    <p class="set-note" id="updatePlatformHelp"></p>
+    <dl class="set-facts">
+      <div><dt>Versión instalada</dt><dd id="updateVersion">—</dd></div>
+      <div><dt id="updateLatestLabel">Última publicada en Estable</dt><dd id="updateLatest">—</dd></div>
+      <div><dt>Última comprobación</dt><dd id="updateLastCheck">—</dd></div>
+      <div id="updateInstallResultRow" hidden><dt>Última instalación</dt><dd id="updateInstallResult"></dd></div>
+    </dl>
+    <details class="set-more update-technical" id="updateTechnical" hidden>
+      <summary><span>Detalles técnicos</span></summary>
+      <dl class="set-facts">
+        <div id="updateErrorRow" hidden><dt>Error</dt><dd id="updateErrorDetail"></dd></div>
+        <div id="updateExecutableRow" hidden><dt>Ejecutable en uso</dt><dd><bdi id="updateExecutable"></bdi></dd></div>
+      </dl>
+    </details>
+  </section>
+  <section class="set-group update-preferences" aria-label="Preferencias de actualización">
+    <div class="set-list">
+    <label class="set-row check-line" for="updateAutomatic"><input type="checkbox" role="switch" id="updateAutomatic" aria-label="Actualizar automáticamente" aria-describedby="updateAutomaticHelp updateAutomaticFeedback" checked>
+      <span><strong>Actualizar automáticamente</strong><small id="updateAutomaticHelp">Descarga las versiones nuevas y las instala cuando no estés usando QuicNet.</small><small id="updateAutomaticFeedback" role="status"></small></span></label>
+    <div class="set-row"><div class="set-copy"><label for="updateChannel">Canal</label><small id="updateChannelHelp">Solo versiones estables.</small></div>
+      <select class="select set-control" id="updateChannel" aria-describedby="updateChannelHelp" disabled><option value="stable">Estable</option><option value="beta">Beta</option></select></div>
+    </div>
+  </section>
+</div>
+<div id="settings-privacy" data-settings-panel="privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" tabindex="0" hidden>
+<header class="set-head"><div><h2>Privacidad</h2><p>Elige qué comparte QuicNet y qué conservas en este dispositivo.</p></div><div class="set-actions"><button class="btn" type="button" id="privacyReview" hidden>Revisar novedades de privacidad</button><a href="/privacy.html" data-privacy-page>Consultar el aviso de privacidad</a></div></header>
+<section class="set-group"><div class="set-list">
+<label class="set-row check-line" for="sendErrorReports"><input id="sendErrorReports" type="checkbox" role="switch" aria-label="Enviar informes de errores automáticamente" aria-describedby="errorReportingHelp errorReportingStatus" disabled><span><strong>Enviar informes de errores automáticamente</strong><small id="errorReportingHelp">Incluyen la versión, la plataforma y detalles del fallo. Se ocultan datos sensibles reconocibles. En Solo Tor se suspende el envío.</small><small class="set-state" id="errorReportingStatus" role="status"></small></span></label>
+</div></section>
+<section class="set-group" aria-labelledby="privacyDiscoveryTitle"><h3 id="privacyDiscoveryTitle">Descubrimiento público en Nostr</h3><div class="set-list">
+<label class="set-row check-line" for="discoveryToggle"><input id="discoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por conexión directa" aria-describedby="wanDiscoveryPrivacyHelp discoveryMeta" disabled><span><strong>Descubrir contactos por conexión directa</strong><small id="wanDiscoveryPrivacyHelp">El anuncio puede incluir tu IP pública, puertos, nombre e identificadores. Los relés pueden conservar copias.</small><small class="set-state" id="discoveryMeta" role="status"></small></span></label>
+<label class="set-row check-line" for="torDiscoveryToggle"><input id="torDiscoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por Tor" aria-describedby="torDiscoveryPrivacyHelp torDiscoveryMeta" disabled><span><strong>Descubrir contactos por Tor</strong><small id="torDiscoveryPrivacyHelp">Publica tu dirección .onion y tu seudónimo. Si también publicas por WAN, los horarios pueden facilitar que se relacionen ambas identidades.</small><small class="set-state" id="torDiscoveryMeta" role="status"></small></span></label>
+</div><p class="set-note">Puedes conectar mediante códigos de invitación con el descubrimiento desactivado.</p></section>
+<section class="set-group"><h3>Cómo retirar lo que compartes</h3><div class="set-list">
+<div class="set-row"><div class="set-copy"><strong>Mensajes guardados</strong><small>Abre una conversación y elige <b>Borrar historial local…</b> en su menú. Cada contacto gestiona su historial desde su dispositivo.</small></div><div class="set-actions"><a class="btn" href="/chat.html">Abrir Mensajes</a></div></div>
+<div class="set-row"><div class="set-copy"><strong>Pantalla compartida</strong><small>La ven los participantes de la llamada a quienes la envíes. Para retirar el acceso, pulsa <b>Dejar de compartir pantalla</b>.</small></div></div>
+<div class="set-row"><div class="set-copy"><strong>Control remoto</strong><small>Se concede al contacto que autorizas. Pulsa <b>Detener control</b> en la sesión para revocar su acceso al ratón y al teclado.</small></div></div>
+</div></section>
 </div>
 <div id="settings-feedback" data-settings-panel="feedback" role="tabpanel" aria-labelledby="settings-tab-feedback" tabindex="0" hidden>
-<section class="section">
-  <div class="section-head"><div><h2>Enviar comentarios</h2><p>Cuéntanos qué mejorarías o qué problema has encontrado.</p></div></div>
-  <form id="feedbackForm" class="section-body">
-    <div class="field">
-      <label for="feedbackMessage">Mensaje</label>
-      <textarea class="textarea" id="feedbackMessage" rows="5" maxlength="1000" required aria-describedby="feedbackHelp"></textarea>
-      <p class="inline-help" id="feedbackHelp">Puedes escribir hasta 1000 caracteres. Tu mensaje incluye la versión, la plataforma y el estado de actualización de QuicNet. Si tienes Tor activado, solo puedes enviarlo a través de Tor. <a href="/privacy.html?from=feedback" data-privacy-page>Consulta el aviso de privacidad</a>.</p>
-    </div>
-    <div class="toolbar space-top"><button class="btn primary" id="sendFeedback" type="submit">Enviar comentario</button></div>
-    <p id="feedbackStatus" class="inline-help space-top" role="status"></p>
-  </form>
-</section>
+<header class="set-head"><div><h2>Enviar comentarios</h2><p>Cuéntanos qué mejorarías o qué problema has encontrado.</p></div></header>
+<form id="feedbackForm" class="set-list set-form">
+  <label for="feedbackMessage">Mensaje</label>
+  <textarea class="textarea" id="feedbackMessage" rows="7" maxlength="1000" required aria-describedby="feedbackHelp"></textarea>
+  <div class="feedback-actions"><span id="feedbackCount">0 / 1000</span><button class="btn primary" id="sendFeedback" type="submit">Enviar comentario</button></div>
+  <p id="feedbackStatus" class="set-note" role="status"></p>
+</form>
+<p class="set-note" id="feedbackHelp">Se incluye la versión, la plataforma y el estado de actualización. Con Tor activo el mensaje solo viaja por Tor. <a href="/privacy.html?from=feedback" data-privacy-page>Consulta el aviso de privacidad</a>.</p>
 </div>
 <div id="settings-connection" data-settings-panel="connection" role="tabpanel" aria-labelledby="settings-tab-connection" tabindex="0" hidden>
-<header class="connection-heading"><div><h2>Conexión y Tor</h2><p>Elige cómo conectar con tus contactos. Puedes usar ambas conexiones a la vez.</p></div><div class="router-ports-actions"><button class="btn ghost sm" id="showRouterPorts" type="button">Puertos del router</button><a class="btn ghost sm" href="/settings.html?section=diagnostics">Diagnóstico de red</a></div></header>
-<div class="connection-mode-bar">
+<header class="set-head"><div><h2>Conexión y Tor</h2><p>Elige cómo conectar con tus contactos. Puedes usar ambas conexiones a la vez.</p></div><button class="btn ghost" id="showRouterPorts" type="button">Puertos del router</button></header>
+<div class="set-list">
+<div class="set-row"><div class="set-copy"><strong>Modo de conexión</strong><small id="settingsConnectionModeStatus" role="status"></small><small id="settingsDirectNetworkSummary" role="status"></small></div>
   <div class="connection-mode-selector" role="group" aria-label="Modo de conexión">
     <button type="button" data-connection-mode="wan" aria-pressed="false">Solo WAN</button>
     <button type="button" data-connection-mode="tor" aria-pressed="false">Solo Tor</button>
     <button type="button" data-connection-mode="both" aria-pressed="false">Ambas</button>
-  </div>
-  <div class="connection-mode-summary">
-    <p id="settingsConnectionModeStatus" role="status"></p>
-    <p id="settingsDirectNetworkSummary" role="status"></p>
-  </div>
+  </div></div>
 </div>
-<div class="connection-cards">
-<section class="connection-card" id="wanConnectionCard" aria-labelledby="wanConnectionTitle">
-<div class="connection-card-heading"><span class="connection-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></span><div><h3 id="wanConnectionTitle">Conexión directa</h3><p>Conecta directamente con tus contactos por Internet.</p></div></div>
-<div>
-<div class="connection-service-control"><span class="connection-status" id="homeWanServiceStatus" role="status">Consultando…</span><button class="btn" id="homeWanToggleBtn" type="button" aria-pressed="false" aria-describedby="homeWanServiceStatus" disabled>Activar WAN</button></div>
-<button type="button" class="btn ghost sm connection-error" id="wanErrorLogs" hidden>Ver error en el registro</button>
+<section class="set-group set-list" id="wanConnectionCard" aria-labelledby="wanConnectionTitle">
+<div class="set-row connection-service"><span class="connection-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></span><div class="set-copy"><h3 id="wanConnectionTitle">Conexión directa</h3><small>Conecta directamente con tus contactos por Internet.</small><button type="button" class="connection-error" id="wanErrorLogs" hidden>Ver error en el registro</button></div><div class="set-actions"><span class="connection-status" id="homeWanServiceStatus" role="status">Consultando…</span><button class="btn" id="homeWanToggleBtn" type="button" aria-pressed="false" aria-describedby="homeWanServiceStatus" disabled>Activar WAN</button></div></div>
+<div class="set-row" id="localNetworkPermission" hidden>
+  <p class="set-copy" id="localNetworkPermissionMessage" role="status" tabindex="-1"></p>
+  <div class="set-actions"><button class="btn" id="requestLocalNetworkPermission" type="button" hidden>Permitir acceso a la red local</button><button class="btn" id="openLocalNetworkPermissionSettings" type="button" hidden>Ajustes de Android</button></div>
 </div>
-<div id="localNetworkPermission" hidden>
-  <p class="connection-detail" id="localNetworkPermissionMessage" role="status" tabindex="-1"></p>
-  <button class="btn sm" id="requestLocalNetworkPermission" type="button" hidden>Permitir acceso a la red local</button>
-  <button class="btn sm" id="openLocalNetworkPermissionSettings" type="button" hidden>Ajustes de Android</button>
-</div>
-<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo directamente.</p></div><button class="btn sm" id="copyWanInline" type="button" disabled>Copiar código</button></div><button class="btn ghost sm connection-token" type="button" data-connection-code="wan" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> WAN</span></button></div>
-<a href="/settings.html?section=privacy">Descubrimiento y privacidad</a>
-<details class="connection-advanced" id="wanConnectionDetails">
-  <summary>Opciones de conexión directa</summary>
-  <div class="connection-advanced-body">
-    <div class="connection-preferences">
-      <label class="connection-switch-row">
-        <span><strong>Bloqueo por reputación IP</strong><small id="reputationBlockingHelp">Bloquea el tráfico entrante de las IP incluidas en la lista de reputación.</small></span>
-        <input id="reputationBlocking" type="checkbox" role="switch" aria-label="Bloqueo por reputación IP" aria-describedby="reputationBlockingHelp" checked disabled>
-      </label>
-      <p class="connection-detail" id="wanPreferencesFeedback" role="status"></p>
-    </div>
-    <dl class="connection-facts"><div><dt>Estado del servicio</dt><dd id="wanMeta">Consultando…</dd></div><div><dt>Tipo de red detectado</dt><dd id="nodeNetwork">—</dd></div></dl>
-    <div class="connection-share">
-      <button class="btn sm" id="localInvitationCodes" type="button">Ver invitaciones para la red local</button>
-      <p class="connection-detail" id="localInvitationFeedback" role="status"></p>
-      <div id="localInvitationList"></div>
-    </div>
+<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo directamente.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="wan" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> WAN</span></button><button class="btn" id="copyWanInline" type="button" disabled>Copiar código</button></div></div>
+<a class="set-row set-link" href="/settings.html?section=privacy"><span class="set-copy"><strong>Descubrimiento y privacidad</strong></span></a>
+<details class="set-more" id="wanConnectionDetails">
+  <summary><span>Opciones de conexión directa</span></summary>
+  <div class="set-more-body set-sublist">
+    <label class="set-row check-line"><input id="reputationBlocking" type="checkbox" role="switch" aria-label="Bloqueo por reputación IP" aria-describedby="reputationBlockingHelp" checked disabled><span><strong>Bloqueo por reputación IP</strong><small id="reputationBlockingHelp">Bloquea el tráfico entrante de las IP incluidas en la lista de reputación.</small><small id="wanPreferencesFeedback" role="status"></small></span></label>
+    <div class="set-row"><div class="set-copy"><label for="listenerPortInput">Puerto de escucha</label><small>Cámbialo solo si necesitas usar un puerto concreto.</small><small id="listenerPortFeedback" role="status"></small></div><div class="set-actions"><input class="input mono short-input" id="listenerPortInput" type="number" min="1" max="65535" step="1" aria-label="Puerto de escucha" aria-describedby="listenerPortFeedback"><button class="btn" id="applyPortBtn" type="button">Aplicar</button><button class="btn ghost" id="discardPortBtn" type="button" hidden>Descartar</button></div></div>
+    <div class="set-row"><div class="set-copy"><strong>Red local</strong><small id="localInvitationFeedback" role="status"></small></div><div class="set-actions"><button class="btn" id="localInvitationCodes" type="button">Ver invitaciones para la red local</button></div></div>
+    <div id="localInvitationList"></div>
+    <dl class="set-facts"><div><dt>Estado del servicio</dt><dd id="wanMeta">Consultando…</dd></div><div><dt>Tipo de red detectado</dt><dd id="nodeNetwork">—</dd></div></dl>
     <div id="directNetworkDiagnostics" hidden>
-      <dl class="connection-facts"><div><dt>Escucha de descubrimiento local</dt><dd id="lanSocketStatus"></dd></div></dl>
-      <button class="btn sm" id="checkHostFirewall" type="button" hidden>Consultar firewall de Windows</button>
-      <p class="connection-detail" id="hostFirewallStatus" role="status"></p>
+      <dl class="set-facts"><div><dt>Escucha de descubrimiento local</dt><dd id="lanSocketStatus"></dd></div></dl>
+      <button class="btn" id="checkHostFirewall" type="button" hidden>Consultar firewall de Windows</button>
+      <p class="set-note" id="hostFirewallStatus" role="status"></p>
     </div>
-    <div class="field"><label for="listenerPortInput">Puerto de escucha</label><p class="inline-help">Cámbialo solo si necesitas usar un puerto concreto.</p><div class="inline-form"><input class="input mono short-input" id="listenerPortInput" type="number" min="1" max="65535" step="1" aria-label="Puerto de escucha" aria-describedby="listenerPortFeedback"><button class="btn sm" id="applyPortBtn" type="button">Aplicar</button><button class="btn sm ghost" id="discardPortBtn" type="button" hidden>Descartar</button></div><p class="inline-help" id="listenerPortFeedback" role="status"></p></div>
   </div>
 </details>
 </section>
-<section class="connection-card" id="torConnectionCard" aria-labelledby="torConnectionTitle">
-<div class="connection-card-heading">
-  <span class="connection-icon">
-    <!-- https://styleguide.torproject.org/static/images/tor-browser/stable/stable.svg -->
-    <img src="/tor-browser-onion.svg" alt="" width="28" height="28">
-  </span>
-  <div><h3 id="torConnectionTitle">Conexión por Tor</h3><p>Usa la red Tor para conectar. El inicio puede tardar un poco.</p></div>
-</div>
-<div>
-<div class="connection-service-control"><span class="connection-status" id="homeTorServiceStatus" role="status">Consultando…</span><button class="btn" id="homeTorToggleBtn" type="button" aria-pressed="false" aria-describedby="homeTorServiceStatus" disabled>Activar Tor</button></div>
-<button type="button" class="btn ghost sm connection-error" id="torErrorLogs" hidden>Ver error en el registro</button>
-</div>
-<div class="connection-share"><div class="connection-row-heading"><div><h4>Código de invitación</h4><p>Compártelo para que puedan conectar contigo por Tor.</p></div><button class="btn sm" id="copyTorInline" type="button" disabled>Copiar código</button></div><button class="btn ghost sm connection-token" type="button" data-connection-code="tor" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> Tor</span></button></div>
-<a href="/settings.html?section=privacy">Descubrimiento y privacidad</a>
-<details class="connection-advanced" id="torConnectionDetails"><summary>Circuitos y detalles de Tor</summary><div class="connection-advanced-body"><dl class="connection-facts"><div><dt>Estado del servicio</dt><dd id="torMeta">Consultando…</dd></div></dl><div class="connection-row-heading"><div><h4>Renovar circuitos</h4><p>Solicita nuevos circuitos a Tor.</p></div><button class="btn sm" id="torNewNymBtn" type="button" disabled>Nuevos circuitos</button></div></div></details>
+<section class="set-group set-list" id="torConnectionCard" aria-labelledby="torConnectionTitle">
+<div class="set-row connection-service"><span class="connection-icon" aria-hidden="true"><!-- https://styleguide.torproject.org/static/images/tor-browser/stable/stable.svg --><img src="/tor-browser-onion.svg" alt="" width="24" height="24"></span><div class="set-copy"><h3 id="torConnectionTitle">Conexión por Tor</h3><small>Usa la red Tor para conectar. El inicio puede tardar un poco.</small><button type="button" class="connection-error" id="torErrorLogs" hidden>Ver error en el registro</button></div><div class="set-actions"><span class="connection-status" id="homeTorServiceStatus" role="status">Consultando…</span><button class="btn" id="homeTorToggleBtn" type="button" aria-pressed="false" aria-describedby="homeTorServiceStatus" disabled>Activar Tor</button></div></div>
+<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo por Tor.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="tor" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> Tor</span></button><button class="btn" id="copyTorInline" type="button" disabled>Copiar código</button></div></div>
+<a class="set-row set-link" href="/settings.html?section=privacy"><span class="set-copy"><strong>Descubrimiento y privacidad</strong></span></a>
+<details class="set-more connection-transport">
+  <summary><span>Método de conexión a Tor</span><span class="muted" id="torTransportCurrent">Consultando…</span></summary>
+  <form id="torTransportForm" class="set-more-body">
+    <label class="sr-only" for="torTransportMode">Método de conexión a Tor</label>
+    <div class="connection-transport-controls">
+      <select class="select" id="torTransportMode" aria-describedby="torTransportHelp" disabled>
+        <option value="AutoCascade">Automático</option><option value="Direct">Directa</option><option value="Snowflake">Snowflake</option><option value="Obfs4">obfs4</option>
+      </select>
+      <button type="submit" class="btn" id="torTransportSave" disabled>Guardar conexión Tor</button>
+    </div>
+    <p class="set-note" id="torTransportHelp" aria-live="polite"></p>
+    <div class="tor-transport-feedback">
+      <p class="set-note" id="torTransportStatus" role="status"></p>
+      <button type="button" class="btn" id="torTransportCancel" hidden>Cancelar</button>
+    </div>
+    <details id="torTransportCompare">
+      <summary>Comparar métodos</summary>
+      <div id="torTransportDescriptions"></div>
+      <a href="https://support.torproject.org/tor-browser/circumvention/unblocking-tor/" target="_blank" rel="noopener noreferrer">Más información en el Proyecto Tor</a>
+    </details>
+  </form>
+</details>
+<details class="set-more" id="torConnectionDetails"><summary><span>Circuitos y detalles de Tor</span></summary><div class="set-more-body set-sublist">
+<dl class="set-facts"><div><dt>Estado del servicio</dt><dd id="torMeta">Consultando…</dd></div></dl>
+<div class="set-row"><div class="set-copy"><strong>Renovar circuitos</strong><small>Solicita nuevos circuitos a Tor.</small></div><div class="set-actions"><button class="btn" id="torNewNymBtn" type="button" disabled>Nuevos circuitos</button></div></div>
+</div></details>
 </section>
-</div>
 <dialog id="connectionCodeDialog" class="chat-dialog" aria-labelledby="connectionCodeTitle">
   <h2 id="connectionCodeTitle">Código de invitación</h2>
   <div class="connection-code-value code-box selectable" id="wanTokenBox" tabindex="0" hidden>Preparando código…</div>
   <div class="connection-code-value code-box selectable" id="torTokenBox" tabindex="0" hidden>Tor está desactivado.</div>
   <form method="dialog" class="dialog-actions"><button class="btn" type="submit" autofocus>Cerrar</button></form>
 </dialog>
-<details class="connection-transport">
-  <summary>Método de conexión a Tor <span id="torTransportCurrent">Consultando…</span></summary>
-  <form id="torTransportForm">
-    <label class="sr-only" for="torTransportMode">Método de conexión a Tor</label>
-    <p class="inline-help" id="torTransportHelp">Puedes usar un puente si tu red bloquea la conexión directa a Tor.</p>
-    <div class="connection-transport-controls">
-      <select class="select" id="torTransportMode" aria-describedby="torTransportHelp" disabled>
-        <option value="AutoCascade">Automático</option><option value="Direct">Directa</option><option value="Snowflake">Snowflake</option><option value="Obfs4">obfs4</option>
-      </select>
-      <button type="submit" class="btn sm" id="torTransportSave" disabled>Guardar conexión Tor</button>
-    </div>
-    <p class="connection-detail" id="torTransportStatus" role="status"></p>
-  </form>
-</details>
-<section class="section router-ports" aria-labelledby="routerPortsTitle">
-  <header class="section-head">
-    <div>
-      <h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3>
-      <p>Consulta y configura los mapeos UDP que QuicNet solicita para la conexión directa.</p>
-    </div>
-    <p id="routerPortsState" class="connection-status" role="status">Consultando…</p>
-  </header>
-  <div class="section-body">
+<section class="set-group router-ports" aria-labelledby="routerPortsTitle">
+  <header class="set-group-head"><div><h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3><p class="set-note">Consulta y configura los mapeos UDP que QuicNet solicita para la conexión directa.</p></div>
+    <p id="routerPortsState" class="connection-status" role="status">Consultando…</p></header>
+  <div class="set-list set-form">
     <form id="routerPortsForm" class="router-ports-controls">
       <div>
         <label for="routerPortsMode">Método de apertura</label>
@@ -295,7 +280,7 @@
           <button class="btn" id="retryRouterPorts" type="button" disabled>Reintentar apertura</button>
         </div>
       </div>
-      <p class="router-ports-note" id="routerPortsHelp">Automático prueba PCP, NAT-PMP y UPnP en ese orden. Cambiar el método puede interrumpir conexiones directas activas.</p>
+      <p class="router-ports-note" id="routerPortsHelp" aria-live="polite">Automático prueba PCP, NAT-PMP y UPnP en ese orden. Cambiar el método puede interrumpir conexiones directas activas.</p>
       <p class="router-ports-note" id="routerPortsFeedback" role="status"></p>
     </form>
     <div class="router-ports-details">
@@ -317,14 +302,12 @@
     </div>
   </div>
 </section>
-<footer class="connection-footer"><p>Configuración de <strong id="nodeName">este dispositivo</strong></p><a href="/settings.html?section=contacts">Gestionar contactos y permisos</a></footer>
-<section class="section mobile-tools"><div class="section-head"><div><h2>Herramientas</h2><p>Conecta tus equipos y comprueba su rendimiento.</p></div></div><div class="section-body toolbar"><a class="btn" href="/vpn.html">Red privada</a><a class="btn" href="/speedtest.html">Prueba de velocidad</a></div></section>
+<footer class="connection-footer"><p>Configuración de <strong id="nodeName">este dispositivo</strong></p><a href="/settings.html?section=contacts">Gestionar contactos y permisos</a><a href="/settings.html?section=diagnostics">Diagnóstico de red</a></footer>
+<section class="set-group mobile-tools"><h3>Herramientas</h3><div class="set-list"><a class="set-row set-link" href="/vpn.html"><span class="set-copy"><strong>Red privada</strong></span></a><a class="set-row set-link" href="/speedtest.html"><span class="set-copy"><strong>Prueba de velocidad</strong></span></a></div></section>
 </div>
 <div id="settings-contacts" data-settings-panel="contacts" role="tabpanel" aria-labelledby="settings-tab-contacts" tabindex="0" hidden>
+      <header class="set-head"><div><h2 id="contactsDirectoryTitle">Contactos y permisos</h2><p>Quién puede conectar contigo y qué acepta QuicNet sin preguntar.</p></div></header>
       <section class="section" id="advancedContacts" aria-labelledby="contactsDirectoryTitle">
-        <div class="section-head">
-          <h2 id="contactsDirectoryTitle">Gestión avanzada de contactos</h2>
-        </div>
         <div class="subtabs-bar">
           <button class="subtab-btn active" data-group="peerdir" data-subtab="tab-saved-peers">Guardados</button>
           <button class="subtab-btn" data-group="peerdir" data-subtab="tab-discovered-peers">Descubiertos</button>
@@ -334,19 +317,22 @@
 
         <div id="tab-saved-peers" data-group-target="peerdir">
           <div class="contact-directory-toolbar">
+            <input id="savedContactSearch" class="input" type="search" aria-label="Buscar contacto guardado" placeholder="Nombre o dirección">
             <label for="savedContactNetwork">Red</label><select class="select" id="savedContactNetwork"><option value="all">Todas</option><option value="wan">WAN</option><option value="tor">Tor</option></select>
-            <button class="btn sm ghost" id="clearOfflineSavedBtn">Eliminar desconectados</button>
-            <button class="btn sm primary" id="addSavedPeerBtn">Añadir contacto</button>
+            <button class="btn ghost" id="clearOfflineSavedBtn">Eliminar desconectados</button>
+            <button class="btn primary" id="addSavedPeerBtn">Añadir contacto</button>
           </div>
           <p class="saved-contacts-empty" id="savedPeersLoading" role="status">Cargando contactos…</p>
           <p class="saved-contacts-empty" id="savedPeersEmpty" hidden>Todavía no has guardado contactos.</p>
+          <p class="saved-results" id="savedContactCount" role="status" hidden></p>
           <ul class="saved-contacts" id="savedPeersBody" role="list" aria-label="Contactos guardados"></ul>
+          <button type="button" class="btn" id="moreSavedContacts" hidden>Ver más contactos</button>
         </div>
 
         <!-- 2. Discovered Contactos Table -->
         <div id="tab-discovered-peers" data-group-target="peerdir" class="hidden">
           <div class="contact-directory-toolbar">
-            <button class="btn sm primary" id="connectAllDiscoveredBtn">Conectar todos</button>
+            <button class="btn" id="connectAllDiscoveredBtn">Conectar todos</button>
           </div>
           <div class="table-wrap borderless no-pad">
             <table class="data-table">
@@ -411,7 +397,7 @@
             <p>Contactos con un túnel QUIC establecido.</p>
           </div>
           <div class="toolbar">
-            <button class="btn sm" id="saveAllBtn" type="button" aria-labelledby="saveAllLabel" title="Guardar todos los contactos conectados en la base de datos local"><span id="saveAllLabel">Guardar todos en libreta</span></button>
+            <button class="btn" id="saveAllBtn" type="button" aria-labelledby="saveAllLabel" title="Guardar todos los contactos conectados en la base de datos local"><span id="saveAllLabel">Guardar todos en libreta</span></button>
           </div>
         </div>
         <div class="section-body no-pad">
@@ -470,7 +456,8 @@
   </div>
 </details>
 </div>
-<div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><details class="section settings-disclosure" id="networkDiagnostics"><summary><span><strong>Diagnóstico de red</strong></span></summary><div class="disclosure-body">
+<div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><header class="set-head"><div><h2>Diagnóstico de red</h2><p>Rendimiento, direcciones detectadas y registro de este dispositivo.</p></div></header>
+<details class="settings-disclosure" id="networkDiagnostics"><summary hidden>Diagnóstico de red</summary><div class="disclosure-body">
       <section class="section network-diagnostics-panel">
         <div class="subtabs-bar diagnostics-tabs" role="group" aria-label="Vistas de diagnóstico">
           <button type="button" class="subtab-btn active" data-group="diagtabs" data-subtab="quicTelemetrySection" aria-controls="quicTelemetrySection" aria-pressed="true" aria-label="Rendimiento QUIC">
@@ -488,6 +475,15 @@
               <h2 id="quicSessionsTitle">Conexiones por contacto</h2>
               <span class="badge" id="quicTelemetryStatusBadge"><span class="status-dot"></span>0 conexiones activas</span>
             </header>
+            <div id="quicMobility" hidden>
+              <p id="quicPathState" role="status"></p>
+              <details><summary>Movilidad y seguridad del transporte</summary>
+                <p id="quicSecurityState"></p>
+                <p id="quicPathTimes"></p>
+                <p id="quicBufferState"></p>
+                <p id="quicSettingState"></p>
+              </details>
+            </div>
             <p class="diagnostics-empty" id="quicSessionsEmpty">Las métricas aparecerán cuando haya una conexión QUIC activa.</p>
             <ul id="quicTelemetryBody" class="quic-sessions" role="list"></ul>
             <template id="quicSessionTemplate">
@@ -626,33 +622,39 @@
               </div>
               <label class="log-search">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-                <input class="input" type="search" id="logSearch" aria-label="Buscar por mensaje, ID, hora o dirección" placeholder="Buscar por mensaje, ID, hora o IP" maxlength="160" spellcheck="false" autocomplete="off">
+                <input class="input" type="search" id="logSearch" aria-label="Buscar por mensaje, ID, hora o dirección" aria-describedby="logSearchTips" placeholder="Buscar mensaje, ID, hora o IP" maxlength="160" spellcheck="false" autocomplete="off">
               </label>
               <select id="logCategory" aria-label="Categoría de eventos" class="select">
                 <option value="">Todas las categorías</option><option value="discovery">Descubrimiento</option>
                 <option value="network">Conexiones</option><option value="stun">STUN / NAT</option><option value="tor">Tor</option>
-                <option value="apps">Aplicaciones</option><option value="web">Interfaz web</option><option value="system">Sistema y otros</option>
+                <option value="speedtest">Velocidad</option><option value="apps">Aplicaciones</option><option value="web">Interfaz web</option><option value="system">Sistema y otros</option>
               </select>
             </div>
+            <p class="diag-caption" id="logSearchTips">Combina palabras, usa “comillas” para frases o escribe -palabra para excluirla.</p>
             <div id="logArchive" hidden>
               <select id="logFile" class="select" aria-label="Fecha y parte del registro"></select>
-              <button type="button" id="logRefresh" class="btn sm">Actualizar</button>
-              <span class="diag-caption">Archivos locales de transporte. Algunos avisos solo aparecen en directo.</span>
+              <button type="button" id="logRefresh" class="btn sm" aria-label="Actualizar" title="Actualizar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-retry"/></svg><span>Actualizar</span></button>
+              <button type="button" class="btn sm" id="logStop" aria-label="Detener búsqueda" title="Detener búsqueda" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg><span>Detener búsqueda</span></button>
+              <span class="diag-caption">Archivos locales. Algunos eventos solo se muestran en directo.</span>
             </div>
             <div class="log-controls">
               <div class="log-levels" role="group" aria-label="Nivel de los eventos">
                 <button type="button" data-level="" aria-pressed="true">Todos</button>
                 <button type="button" data-level="error" aria-pressed="false">Errores</button>
                 <button type="button" data-level="warn" aria-pressed="false">Avisos</button>
-                <button type="button" data-level="info" aria-pressed="false">Información</button>
+                <button type="button" data-level="info" aria-label="Información" aria-pressed="false">Info<span>rmación</span></button>
               </div>
+              <button type="button" class="btn sm ghost" id="logDiscovery" aria-pressed="false">Descubrimiento</button>
               <button type="button" class="btn sm ghost" id="logReset" hidden>Quitar filtros</button>
               <div class="log-actions">
                 <button type="button" class="btn sm" id="logPause">Pausar</button>
                 <button type="button" class="btn sm ghost" id="clearLogsBtn">Limpiar vista</button>
               </div>
             </div>
-            <div class="log-meta"><span id="logCount" role="status"></span><button type="button" class="btn sm ghost" id="logRestore" hidden>Restaurar vista</button></div>
+            <div class="log-meta"><span id="logCount" role="status"></span><button type="button" class="btn sm ghost" id="logRestore" hidden>Restaurar vista</button>
+              <button type="button" class="btn sm ghost" id="logShowAll" hidden>Ver todos los eventos cargados</button>
+            </div>
+            <div class="log-columns" aria-hidden="true"><span>Hora</span><span>Nivel</span><span>Categoría</span><span>Mensaje</span><span>ID del evento</span></div>
             <div class="log-list" id="logs" tabindex="0" role="region" aria-label="Registro de eventos"></div>
             <div class="log-pages" hidden><button type="button" class="btn sm" id="logOlder">Anteriores</button><button type="button" class="btn sm" id="logNewer">Más recientes</button></div>
           </div>

@@ -45,7 +45,7 @@ try {
      result={success:true,shares:[{id:share.id,name:delay && !writable?'Proyecto nuevo':'Proyectos',writable}]};
    }
    else if(operation==='shares')result={success:true,canExplore:administrator,shares:granted&&!revoked?[share]:[]};
-   else if(operation==='explore') result={success:true,canExplore:true,entries:body.request.path?[{name:'Proyecto',path:'C:\\Documentos\\Proyecto',directory:true},{name:'Nota local.txt',path:'C:\\Nota local.txt',directory:false}]:[{name:'C:\\',path:'C:\\',directory:true}]};
+   else if(operation==='explore') result={success:true,canExplore:true,version:'usb123',entries:body.request.path?[{name:'Proyecto',path:'C:\\Documentos\\Proyecto',directory:true},{name:'Nota local.txt',path:'C:\\Nota local.txt',directory:false}]:[{name:'C:\\',path:'C:\\',directory:true}]};
    else if(operation==='grant'){granted=true;share.recipient=body.request.recipient;result={success:true,shares:[share]};}
    else if(operation==='update-grant'){Object.assign(share, {writable:body.request.writable,allowDelete:body.request.allowDelete,expiresUtc:body.request.expiresUtc});}
    else if(operation==='outbox' || operation==='deposit-inbox'){granted=true;share.recipient=body.request.recipient;share.writable=share.uploadOnly=operation==='deposit-inbox';result={success:true,shares:[share]};}
@@ -66,7 +66,10 @@ try {
  await page.waitForFunction(()=>document.getElementById('diskPath').value==='C:\\');
  assert.equal(await page.locator('#diskPath').inputValue(),'C:\\');
  await page.getByRole('button',{name:'Elegir archivo',exact:true}).click();
- await page.locator('#diskGrantRecipient').selectOption({index:1});
+ await page.click('#diskGrantRecipientChoose');
+ await page.locator('.peer-picker input').fill('ana');
+ await page.locator('.peer-picker input').press('Enter');
+ assert.ok(await page.inputValue('#diskGrantRecipient'));
  await page.locator('#diskGrant').click();
  await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('Archivo compartido'));
  assert.ok(operations.some(o=>o.request?.operation==='grant-file' && o.request.path==='C:\\Nota local.txt' && !o.request.writable));
@@ -76,6 +79,7 @@ try {
  await page.locator('#diskGrantRecipient').selectOption({index:1});
  await page.locator('#diskPermission').selectOption('write');
  await page.locator('#diskGrant').click();
+ await page.getByRole('button',{name:'Compartir unidad',exact:true}).click();
  await page.getByRole('button',{name:/Documentos <img/}).click();
  assert.equal(await page.locator('#diskFiles script').count(),0,'Untrusted filename executed markup');
  assert.equal(await page.locator('#diskShares img').count(),0,'Untrusted share name created markup');
@@ -84,6 +88,7 @@ try {
  await page.locator('#diskUpload').setInputFiles({name:'upload.txt',mimeType:'text/plain',buffer:Buffer.from('file contents')});
  await page.waitForFunction(()=>document.getElementById('diskTransfer').textContent.includes('verificado'));
  const writes=operations.filter(o=>o.request?.operation==='write'); assert.equal(Buffer.from(writes[0].request.data,'base64').toString(),'file contents');
+ assert.equal(operations.find(o=>o.request?.operation==='grant').request.version,'usb123');
  assert.equal(operations.find(o=>o.request?.operation==='grant').request.writable,true);
  assert.equal(operations.find(o=>o.request?.operation==='grant').request.allowDelete,false);
  const beforeMultiple=operations.length;

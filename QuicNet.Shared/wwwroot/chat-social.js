@@ -94,12 +94,36 @@
     const actions=states(peerId,item.msgId).filter(state=>state.kind==='reaction'&&state.active);
     if (actions.length) {
       const bar=QP.el('div','message-reactions'); bar.setAttribute('aria-label','Reacciones al mensaje');
+      const status = bridge?.status();
+      const contact = [...(status?.peers || []), ...(status?.savedPeers || [])].find(peer => peer.id === peerId);
+      const nameOf = user => user.mine ? 'Tú' : user.name || contact?.name || 'Contacto';
       for (const symbol of emoji) {
         const users=actions.filter(state=>state.key===symbol); if (!users.length) continue;
         const mine=users.some(state=>state.mine);
         const button=QP.button(`${symbol} ${users.length}`,`reaction-chip${mine?' mine':''}`,()=>change(item,'reaction',symbol,!mine,button));
+        button.title = users.map(nameOf).join(', ');
         button.setAttribute('aria-pressed',String(mine)); button.setAttribute('aria-label',`${mine?'Quitar':'Añadir'} reacción ${symbol}, ${users.length}`);bar.append(button);
       }
+      const details = QP.button('…','reaction-details-button', () => {
+        const dialog = QP.el('dialog','chat-pins-dialog reaction-details');
+        dialog.setAttribute('aria-label','Reacciones');
+        dialog.append(QP.el('h2','','Reacciones'));
+        for (const symbol of emoji) {
+          const names = actions.filter(user => user.key === symbol).map(nameOf);
+          if (!names.length) continue;
+          const row = QP.el('div','reaction-details-row');
+          row.append(QP.el('span','',symbol),QP.el('span','',names.join(', ')));
+          dialog.append(row);
+        }
+        dialog.append(QP.button('Cerrar','btn',()=>dialog.close()));
+        dialog.addEventListener('close',()=>{ dialog.remove(); if (details.isConnected) details.focus(); }, {once:true});
+        document.body.append(dialog);
+        dialog.showModal();
+      });
+      details.setAttribute('aria-label','Ver quién ha reaccionado');
+      details.setAttribute('aria-haspopup','dialog');
+      details.title = 'Ver quién ha reaccionado';
+      bar.append(details);
       body.append(bar);
     }
     if (!item.isMe&&data.mentions.length) body.querySelector('.message').classList.add('mentioned');
@@ -109,12 +133,14 @@
     const answer=QP.button('Responder','',()=>{parent.open=false;reply(item);}); answer.disabled=!enabled;
     const pin=QP.button(pinned(item.peerId,item.msgId)?'Desfijar mensaje':'Fijar mensaje','',()=>{parent.open=false;change(item,'pin','',!pinned(item.peerId,item.msgId));});pin.disabled=!enabled;
     const choices=QP.el('div','message-reaction-picker hidden');choices.setAttribute('aria-label','Elegir reacción');
-    const react=QP.button('Añadir reacción','',()=>{choices.classList.toggle('hidden');parent.dispatchEvent(new Event('toggle'));});react.disabled=!enabled;
+    const react=QP.button('Añadir reacción','',()=>{const hidden=choices.classList.toggle('hidden');react.setAttribute('aria-expanded',String(!hidden));parent.dispatchEvent(new Event('toggle'));});react.disabled=!enabled;
     answer.prepend(chatSymbol('chat-icon-reply'));
     pin.prepend(chatSymbol('ui-icon-pin'));
+    react.setAttribute('aria-expanded','false');
     react.prepend(chatSymbol('chat-icon-reaction'));
     for (const symbol of emoji) {
       const button=QP.button(symbol,'',()=>{parent.open=false;change(item,'reaction',symbol,!states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active));});
+      button.setAttribute('aria-pressed',String(states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active)));
       button.setAttribute('aria-label','Reaccionar con '+symbol);choices.append(button);
     }
     fragment.append(answer,pin,react,choices);return fragment;

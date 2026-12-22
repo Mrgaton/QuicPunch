@@ -43,8 +43,16 @@ try {
     if(path.endsWith('/room/leave')){snapshot.room=null;snapshot.peers[0].inRoom=false;result=snapshot;}
     await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
   });
-  await page.goto(url+'watch.html');
-  const frame=page.frameLocator('#watchFrame');
+  await page.goto(url+'watch.html?peer=friend');
+  await page.locator('#legacyCallLink').waitFor();
+  assert.equal(await page.locator('#watchFrame').count(),0);
+  assert.equal(requests.length,0);
+  await page.locator('#legacyCallLink').click();
+  await page.locator('#view-voice').waitFor();
+  await page.goBack();
+  await page.locator('#legacyCallLink').waitFor();
+  await page.goto(url+'watch/');
+  const frame=page;
   await frame.locator('#connectionText').filter({hasText:'Listo para compartir'}).waitFor();
   await frame.locator('#startWatching').click();
   assert.equal(await frame.locator('#roomName').evaluate(el=>el===document.activeElement),true);
@@ -116,16 +124,14 @@ try {
     const button=await frame.locator('#startWatching').boundingBox();
     assert.ok(button.height>=44,'Touch targets must be at least 44px high');
     if (height<=430) {
-      const viewport = await page.locator('#watchFrame').boundingBox();
+      const viewport = {y:0,height};
       assert.ok(button.y + button.height <= viewport.y + viewport.height, `Prepare room is below the fold at ${width}×${height}`);
     }
     if(width===1440||width===390)await page.screenshot({path:`.artifacts/ui-review/watch-${width}.png`,fullPage:true});
   }
   await page.setViewportSize({width:1440,height:1050});
-  await page.locator('.nav-link[data-page=dashboard]').click();
-  await page.screenshot({path:'.artifacts/ui-review/home-1440.png',fullPage:true});
-  await page.locator('.nav-link[data-page=watch]').click();
-  assert.equal(await frame.locator('#connectionText').textContent(),'Listo para compartir');
+  await page.getByRole('link',{name:'Ir a Llamadas'}).click();
+  await page.locator('#view-voice').waitFor();
   assert.deepEqual(errors,[]);
   console.log('OK Watch room: Android capabilities, creation, selection, cancellation, errors, viewer permissions, responsive shell and navigation.');
 } finally { await closeBrowserFixture(browser,server); }

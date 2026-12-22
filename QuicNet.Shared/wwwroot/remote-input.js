@@ -146,14 +146,15 @@ globalThis.QuicNetRemoteInput = (() => {
     }
   }
 
-  function attach(entry, body, actions, openFullscreen, frameGeometry) {
+  function attach(entry, body, actions, openFullscreen, frameGeometry, icon) {
+    const mobile = android || matchMedia("(pointer:coarse)").matches;
     if (entry.isLocal) return null;
     const control = QP.el('button', 'btn ghost sm screen-input-btn');
     const stopControl = QP.el('button', 'btn danger sm screen-input-btn', 'Detener control');
     const keyboard = QP.el('button', 'btn ghost sm screen-input-btn', 'Teclado');
     const fullKeyboard = QP.el('button', 'btn ghost sm screen-input-btn', 'Teclado completo');
     fullKeyboard.title = 'Enviar atajos · Ctrl + Alt + Mayús + Escape para salir del modo';
-    const rightClick = QP.el('button', 'btn ghost sm screen-input-btn screen-input-touch', 'Clic derecho');
+    const authorized = QP.el('span', 'remote-authorized', 'Control autorizado');
     const monitors = QP.el('select', 'screen-input-monitors');
     monitors.setAttribute('aria-label', 'Pantalla remota');
     const clipToggle = QP.el('button', 'btn ghost sm screen-input-btn', 'Portapapeles');
@@ -162,13 +163,21 @@ globalThis.QuicNetRemoteInput = (() => {
     const field = QP.el('input', 'screen-input-field');
     field.type = 'text'; field.autocomplete = 'off'; field.autocapitalize = 'off'; field.spellcheck = false;
     field.setAttribute('aria-label', 'Escribir en el equipo remoto');
+    field.setAttribute('autocorrect', 'off');
+    field.inputMode = 'text';
     field.placeholder = 'Escribir en el equipo remoto';
-    for (const button of [control, stopControl, keyboard, fullKeyboard, rightClick, clipToggle, clipSend, clipReceive]) button.type = 'button';
-    actions.append(control, keyboard, fullKeyboard, rightClick, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
-    let pointer = null, secondary = false, showKeyboard = false, captureKeys = false, monitor = null, monitorList = null, monitorSignature = '';
+    for (const button of [control, stopControl, keyboard, fullKeyboard, clipToggle, clipSend, clipReceive]) button.type = 'button';
+    actions.append(control, keyboard, fullKeyboard, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
+    let gestures, tools;
+    let pointer = null, showKeyboard = false, captureKeys = false, monitor = null, monitorList = null, monitorSignature = '';
     const heldKeys = new Set();
 
+    if (mobile) entry.headerEl.querySelector('.screen-tile-meta').append(authorized);
     const viewer = {
+      mobile,
+      back() { return viewer.driving && tools?.back(); },
+      refreshCursor() { gestures?.project(false, false); },
+      refreshStats() { if (viewer.driving) tools?.stats(); },
       get driving() { return driving === viewer; },
       get monitor() { return monitor; },
       capturesKeyboard(event) {
@@ -188,11 +197,14 @@ globalThis.QuicNetRemoteInput = (() => {
         keyboard.hidden = !viewer.driving || session?.keyboardAvailable === false;
         fullKeyboard.hidden = keyboard.hidden || !session?.fullKeyboard;
         fullKeyboard.setAttribute('aria-pressed', String(captureKeys));
-        rightClick.hidden = !viewer.driving;
-        rightClick.setAttribute('aria-pressed', String(secondary));
+        authorized.hidden = !approved;
+        entry.cardEl.classList.toggle('has-remote-permission', !!approved && mobile);
+        if (mobile && ours && entry.cardEl.isConnected && entry.kind !== 'camera' && !entry.cardEl.closest('[hidden]')) banner.hidden = true;
         stopControl.hidden = !ours;
         stopControl.textContent = approved ? 'Detener control' : 'Cancelar solicitud';
+        if (keyboard.hidden) showKeyboard = false;
         field.hidden = !viewer.driving || !showKeyboard;
+        if (mobile && viewer.driving) control.textContent = 'Solo ver';
         const nextMonitors = approved ? session.monitors ?? null : null;
         const signature = JSON.stringify(nextMonitors);
         if (monitorSignature !== signature) {
@@ -201,7 +213,14 @@ globalThis.QuicNetRemoteInput = (() => {
           const wasCropped = monitor != null;
           monitor = null;
           monitors.replaceChildren(new Option('Todas las pantallas', ''), ...(monitorList || []).map((item, index) => new Option(item.name, String(index))));
-          if (wasCropped) entry.viewer.reset();
+          if (wasCropped) {
+            entry.viewer.reset();
+            if (approved && viewer.driving) {
+              viewer.pause();
+              QP.toast('Han cambiado las pantallas. Vuelve a pulsar Controlar.', 'warning');
+            }
+          }
+          gestures?.reset();
         }
         monitors.hidden = !monitorList || monitorList.length < 2;
         clipToggle.hidden = !approved || !clipboardCanToggle();
@@ -209,32 +228,75 @@ globalThis.QuicNetRemoteInput = (() => {
         clipSend.hidden = !approved || !clipboardActive();
         clipReceive.hidden = !approved || !clipboardActive() || pendingClipboard == null;
         entry.cardEl.classList.toggle('is-driving-screen', viewer.driving);
+        tools?.render(!!session?.fullKeyboard);
       },
       pause(release = true) {
         if (!viewer.driving) return false;
+        driving = null;
+        gestures?.cancel(false);
         if (release) enqueue({ kind: 'release' });
         stopKeyboard(false);
-        driving = null;
+        entry.cardEl.classList.remove('has-hidden-stream-header');
+        entry.cardEl.closest('#view-voice')?.classList.remove('is-media-idle');
         if (pointer && body.hasPointerCapture(pointer.id)) body.releasePointerCapture(pointer.id);
-        pointer = null; secondary = false; showKeyboard = false; field.value = '';
+        pointer = null; showKeyboard = false; field.value = '';
         viewer.render();
         return true;
       },
       destroy() {
         viewer.pause();
+        tools?.destroy();
+        window.removeEventListener('blur', deactivate);
+        window.removeEventListener('orientationchange', deactivate);
+        if (mobile && session?.peerId === entry.peerId && !session.incoming) banner.hidden = false;
         viewers.delete(viewer);
       }
     };
 
+    function releaseInput() {
+      if (!viewer.driving) return;
+      gestures?.cancel();
+      if (pointer && body.hasPointerCapture(pointer.id)) body.releasePointerCapture(pointer.id);
+      if (pointer || captureKeys) enqueue({ kind: 'release' });
+      pointer = null;
+      stopKeyboard(false);
+      tools?.clearModifiers();
+    }
+    function closeKeyboard() {
+      showKeyboard = false;
+      field.value = '';
+      viewer.render();
+      body.focus({ preventScroll: true });
+    }
+    function deactivate() {
+      if (!viewer.driving) return;
+      releaseInput();
+      if (showKeyboard) closeKeyboard();
+    }
+    if (mobile) {
+      gestures = createRemoteGestures({
+        body, entry, geometry: frameGeometry, point, send: enqueue,
+        active: () => viewer.driving && !tools?.open,
+        feedback: text => tools.feedback(text)
+      });
+      tools = createRemoteToolbar({ entry, viewer, body, gestures, keyboard, fullKeyboard, field, monitors,
+        clipToggle, clipSend, clipReceive, stop: endOutgoing, send: enqueue, closeKeyboard, release: releaseInput, icon });
+      window.addEventListener('blur', deactivate);
+      window.addEventListener('orientationchange', deactivate);
+    }
     control.addEventListener('click', async () => {
       if (viewer.pause()) return;
-      if (!session) { await act('request', { peerId: entry.peerId }); return; }
+      if (!session) {
+        if (QP.returnToLive && !await QP.returnToLive(entry.peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
+        await act('request', { peerId: entry.peerId }); return; }
       if (session.peerId !== entry.peerId || !session.active || session.incoming) return;
       if (!entry.loadingEl.classList.contains('hidden')) {
         QP.toast('Espera a que se vea la pantalla para empezar a controlarla.', 'warning');
         return;
       }
+      const id = session.id;
       if (!entry.cardEl.classList.contains('is-tile-fullscreen')) await openFullscreen();
+      if (session?.id !== id) return;
       if (!session?.active || session.incoming || session.peerId !== entry.peerId ||
           !entry.cardEl.classList.contains('is-tile-fullscreen')) return;
       driving = viewer;
@@ -243,8 +305,10 @@ globalThis.QuicNetRemoteInput = (() => {
     });
     stopControl.addEventListener('click', endOutgoing);
     keyboard.addEventListener('click', () => {
-      stopKeyboard();
+      if (!viewer.driving) return;
+      releaseInput();
       showKeyboard = !showKeyboard;
+      field.value = '';
       viewer.render();
       (showKeyboard ? field : body).focus({ preventScroll: true });
     });
@@ -260,14 +324,15 @@ globalThis.QuicNetRemoteInput = (() => {
       } catch { /* Forward the keys delivered to the focused viewer. */ }
     });
     monitors.addEventListener('change', () => {
-      if (pointer) { enqueue({ kind: 'release' }); pointer = null; }
+      releaseInput();
       monitor = monitors.value === '' ? null : monitorList?.[Number(monitors.value)] ?? null;
       entry.viewer.reset();
+      gestures?.reset();
     });
     clipToggle.addEventListener('click', setClipboard);
     clipSend.addEventListener('click', sendCurrentClipboard);
     clipReceive.addEventListener('click', receiveClipboard);
-    rightClick.addEventListener('click', () => { secondary = !secondary; viewer.render(); });
+
 
     function point(event, clamp) {
       const { rect, clip } = frameGeometry();
@@ -290,18 +355,16 @@ globalThis.QuicNetRemoteInput = (() => {
     body.addEventListener('blur', event => { if (event.relatedTarget !== fullKeyboard) stopKeyboard(); });
 
     body.addEventListener('pointerdown', event => {
-      if (!viewer.driving || pointer || event.button < 0 || event.button > 2) return;
+      if (!viewer.driving || tools?.open || mobile && event.pointerType === 'touch' || pointer || event.button < 0 || event.button > 2) return;
       const position = point(event, false);
       if (!position) return;
-      pointer = { id: event.pointerId, button: secondary && event.pointerType === 'touch' ? 2 : event.button };
-      secondary = false;
-      rightClick.setAttribute('aria-pressed', 'false');
+      pointer = { id: event.pointerId, button: event.button };
       body.focus({ preventScroll: true });
       body.setPointerCapture(event.pointerId);
       enqueue({ kind: 'down', button: pointer.button, ...position });
     });
     body.addEventListener('pointermove', event => {
-      if (!viewer.driving || pointer && pointer.id !== event.pointerId || !pointer && event.pointerType === 'touch') return;
+      if (!viewer.driving || tools?.open || pointer && pointer.id !== event.pointerId || !pointer && event.pointerType === 'touch') return;
       const position = point(event, !!pointer);
       if (position) enqueue({ kind: 'move', ...position });
     });
@@ -316,7 +379,7 @@ globalThis.QuicNetRemoteInput = (() => {
     });
     body.addEventListener('contextmenu', event => { if (viewer.driving) event.preventDefault(); });
     body.addEventListener('wheel', event => {
-      if (!viewer.driving || !event.deltaY) return;
+      if (!viewer.driving || tools?.open || !event.deltaY) return;
       const position = point(event, false);
       if (!position) return;
       event.preventDefault();
@@ -324,7 +387,7 @@ globalThis.QuicNetRemoteInput = (() => {
       enqueue({ kind: 'scroll', delta, ...position });
     }, { passive: false });
     body.addEventListener('keydown', event => {
-      if (!viewer.driving || session?.keyboardAvailable === false || event.isComposing) return;
+      if (!viewer.driving || tools?.open || session?.keyboardAvailable === false || event.isComposing) return;
       if (captureKeys) {
         if (isPhysical(event.code)) { heldKeys.add(event.code); enqueue({ kind: 'keydown', key: event.code }); }
         event.preventDefault();
@@ -341,7 +404,13 @@ globalThis.QuicNetRemoteInput = (() => {
       event.preventDefault();
       enqueue({ kind: 'keyup', key: event.code });
     });
+    const canType = () => viewer.driving && showKeyboard && !field.hidden && session?.keyboardAvailable !== false && document.activeElement === field;
+    field.addEventListener('blur', () => {
+      field.value = '';
+      tools?.clearModifiers();
+    });
     function commitText(value) {
+      if (!canType()) { field.value = ''; return; }
       let text = '';
       for (const character of value) {
         if (character === '\n') { if (text) enqueue({ kind: 'text', text }); text = ''; enqueue({ kind: 'key', key: 'Enter' }); }
@@ -353,15 +422,29 @@ globalThis.QuicNetRemoteInput = (() => {
       if (text) enqueue({ kind: 'text', text });
       field.value = '';
     }
-    field.addEventListener('input', event => { if (!event.isComposing) commitText(field.value); });
-    field.addEventListener('compositionend', () => { if (field.value) commitText(field.value); });
+    // Some IMEs finish with both compositionend and input. Consume the final
+    // editor contents once, after the current event sequence has completed.
+    let compositionTimer;
+    field.addEventListener('input', event => {
+      if (event.isComposing) return;
+      clearTimeout(compositionTimer);
+      commitText(field.value);
+    });
+    field.addEventListener('compositionend', () => {
+      clearTimeout(compositionTimer);
+      compositionTimer = setTimeout(() => { if (field.value) commitText(field.value); }, 0);
+    });
+    field.addEventListener('blur', () => clearTimeout(compositionTimer));
     field.addEventListener('beforeinput', event => {
-      if (event.inputType === 'deleteContentBackward' && !event.isComposing) {
+      if (!canType() || event.isComposing) return;
+      if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
+        enqueue({ kind: 'key', key: 'Enter' }); event.preventDefault();
+      } else if (event.inputType === 'deleteContentBackward') {
         enqueue({ kind: 'key', key: 'Backspace' }); event.preventDefault();
       }
     });
     field.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.isComposing) { enqueue({ kind: 'key', key: 'Enter' }); event.preventDefault(); }
+      if (canType() && event.key === 'Enter' && !event.isComposing) { enqueue({ kind: 'key', key: 'Enter' }); event.preventDefault(); }
     });
     viewers.add(viewer);
     viewer.render();
@@ -424,7 +507,7 @@ globalThis.QuicNetRemoteInput = (() => {
     QP.on('view_changed', data => { if (data?.page !== 'voice') endOutgoing(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) endOutgoing(); });
     document.addEventListener('fullscreenchange', () => {
-      banner.hidden = !session || !!document.fullscreenElement && !session.incoming;
+      banner.hidden = !session || !session.incoming && (!!document.fullscreenElement || !!document.querySelector('.has-remote-permission'));
     });
     void refresh();
     setInterval(() => {
@@ -437,6 +520,7 @@ globalThis.QuicNetRemoteInput = (() => {
   });
 
   async function requestWithCapture(peerId) {
+    if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
     if (capturePending || busy) return;
     if (session) {
       QP.toast('Ya hay una solicitud o sesión de control remoto.', 'warning');

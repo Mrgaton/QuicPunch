@@ -24,13 +24,6 @@
 }
 html:has(dialog.privacy-overlay[open], dialog.tor-discovery-warning[open]) { overflow: hidden; }
 
-
-.app-behavior-settings fieldset { border: 0; margin: 0; min-width: 0; }
-.settings-options { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); margin-bottom: 14px; }
-.notice-rules { display: grid; gap: 8px; max-height: 360px; overflow: auto; }
-.notice-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
-.notice-rule > strong { flex: 1 1 180px; overflow-wrap: anywhere; }
-.notice-rule .check-line { font-size: 12px; }
 /* Private network: compact status, readable controls and separate chart space. */
 #view-vpn .workspace { max-width: 1600px; }
 #view-vpn .vpn-page-head { margin-bottom: 22px; }
@@ -201,7 +194,6 @@ body[data-page=watch] > .connection-notice,
 body[data-page=watch] > .incoming-call-banner { flex-shrink: 0; }
 body[data-page=watch] #spaContainer,
 body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; }
-body[data-page=watch] .watch-workspace { flex: 1 1 0; height: auto; min-height: 0; padding: 0; }
 #watchFrame { min-height: 0; }
 
 .field, .conversation-identity > div:last-child { min-width: 0; }
@@ -212,7 +204,7 @@ body[data-page=watch] .watch-workspace { flex: 1 1 0; height: auto; min-height: 
 @media (max-width: 680px) {
   .form-grid.two-col, .form-row { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   /* 16px prevents automatic zoom when focusing a field in mobile browsers. */
-  .input, .select, .textarea, .search-field input, .chat-expiry-control select { font-size: 16px; }
+  .input, .select, .textarea, .search-field input { font-size: 16px; }
   .direct-messages { padding: 12px; }
   .message-body { max-width: calc(100% - 36px); }
   .message-row.me .message-body { max-width: 92%; }
@@ -231,8 +223,7 @@ body[data-page=watch] .watch-workspace { flex: 1 1 0; height: auto; min-height: 
 
 /* Give touch controls real hit areas, including the message overflow menu. */
 @media (max-width: 680px), (any-pointer: coarse) {
-  .check-line, .inline-toggle, .checkbox-row { min-height: 44px; cursor: pointer; }
-  .checkbox-row { display: flex; align-items: center; gap: 8px; }
+  .check-line { min-height: 44px; cursor: pointer; }
   .message-menu > summary { width: 44px; height: 44px; }
   .message-menu-actions .btn { min-height: 44px; font-size: 12px; }
   .message-reaction-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -243,70 +234,11 @@ body[data-page=watch] .watch-workspace { flex: 1 1 0; height: auto; min-height: 
 
 /* Short viewports retain compact auxiliary bars so the composer stays visible. */
 @media (max-width: 680px) and (min-height: 521px), (any-pointer: coarse) and (min-height: 521px) {
-  .btn:not(.voice-ctrl-btn), .btn.sm, .filter-chip, .subtab-btn,
-  .chat-expiry-control select { min-height: 44px; }
+  .btn:not(.voice-ctrl-btn), .btn.sm, .filter-chip, .subtab-btn { min-height: 44px; }
   .btn.icon-btn, .composer-btn { min-width: 44px; }
   .message .message-quote { min-height: 44px; }
   .chat-pinned-bar .btn { width: 100%; justify-content: flex-start; }
   .toast button { min-width: 44px; min-height: 44px; }
-}
-
-/* Device preferences: compact cards and aligned, immediately applied controls. */
-.app-behavior-settings { margin-bottom: 28px; }
-.app-behavior-settings fieldset { padding: 0; }
-.behavior-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 18px; }
-.behavior-heading > div { margin-right: auto; }
-.behavior-heading p, .behavior-card-head p { font-size: 12px; margin-top: 5px; }
-.behavior-save-state { color: var(--muted); font-size: 11px; }
-.behavior-save-state[data-state=saved] { color: var(--ok); }
-.behavior-save-state[data-state=error] { color: var(--danger); }
-.behavior-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 16px; align-items: start; }
-.behavior-card { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; }
-.behavior-card-head { margin-bottom: 12px; }
-.behavior-card-head h3 { font-size: 15px; }
-.app-behavior-settings .settings-options { display: flex; flex-direction: column; gap: 0; margin: 0; }
-.app-behavior-settings .check-line { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 16px; min-height: 46px; width: 100%; font-size: 12px; cursor: pointer; padding: 10px 0; border-bottom: 1px solid var(--line); }
-.app-behavior-settings .check-line > span { min-width: 0; }
-.app-behavior-settings .check-line strong { display: block; font-size: 12px; font-weight: 600; }
-.app-behavior-settings .check-line small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
-.app-behavior-settings input[type=checkbox] { appearance: none; position: relative; width: 34px; height: 20px; margin: 0; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface-3); flex: 0 0 34px; cursor: pointer; transition: background .15s; }
-.app-behavior-settings input[type=checkbox]::after { content: ''; position: absolute; width: 14px; height: 14px; left: 2px; top: 2px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
-.app-behavior-settings input[type=checkbox]:checked { border-color: var(--accent); background: var(--accent); }
-.app-behavior-settings input[type=checkbox]:checked::after { background: var(--surface); transform: translateX(14px); }
-.app-behavior-settings input[type=checkbox]:disabled { opacity: .45; cursor: not-allowed; }
-.behavior-platform-help { margin: 14px 0 0; font-size: 11px; line-height: 1.65; }
-.behavior-card-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.notice-system-status { margin-top:16px; padding:12px; border:1px solid var(--line); border-radius:10px; }
-.notice-system-status[data-state=warning] { border-color:var(--warning,#d9b76e); }
-.notice-system-status > p { font-size:13px; line-height:1.5; margin:0 0 10px; }
-.notice-system-status > .btn { width:100%; }
-.behavior-sound-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: center; margin-top: 16px; }
-.behavior-sound-controls .field label { font-size: 11px; }
-.behavior-sound-controls output { float: right; color: var(--muted); }
-.behavior-sound-controls input[type=range] { min-height: 44px; margin: 0; }
-.behavior-card > .toolbar { margin-top: 12px; }
-.behavior-card > .toolbar .btn { flex: 1; min-width: 0; padding: 8px; }
-.behavior-quiet-times { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 14px 0 8px; }
-.behavior-rules-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); align-items: start; gap: 16px; margin-top: 16px; }
-.notice-rule-header, .app-behavior-settings .notice-rule { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 60px); gap: 4px; align-items: center; }
-.notice-rule-header { color: var(--muted); font-size: 10px; padding: 12px 0 4px; }
-.notice-rule-header > :not(:first-child) { text-align: center; }
-.app-behavior-settings .notice-rules { display: block; max-height: none; overflow: visible; }
-.app-behavior-settings #noticeContactRules { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.app-behavior-settings .notice-rule { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 2px 0; }
-.app-behavior-settings .notice-rule > strong { font-size: 12px; padding-right: 8px; }
-.app-behavior-settings .notice-rule .check-line { flex-direction: row; justify-content: center; padding: 0; border: 0; min-height: 44px; gap: 0; }
-.behavior-rules-help { margin-top: 10px; font-size: 11px; }
-@media (max-width: 680px) {
-  .behavior-card { padding: 16px; }
-  .behavior-layout, .behavior-rules-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .notice-rule-header, .app-behavior-settings .notice-rule { grid-template-columns: minmax(0, 1fr) repeat(3, 44px); }
-  .behavior-sound-controls { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .behavior-heading { align-items: flex-start; }
-}
-@media (forced-colors: active) {
-  .app-behavior-settings input[type=checkbox] { appearance: auto; }
-  .app-behavior-settings input[type=checkbox]::after { display: none; }
 }
 
 /* Bounded local telemetry, drawn only while the diagnostic panel is visible. */

@@ -2,7 +2,7 @@
   const byId = id => document.getElementById(id);
   const panel = document.querySelector('.onboarding');
   const form = document.querySelector('.onboarding-form');
-  const stages = [...form.querySelectorAll('.onboarding-stage:not(.onboarding-privacy-stage)')];
+  const stages = [...form.querySelectorAll('.onboarding-stage:not(.onboarding-privacy-stage, .onboarding-upgrade)')];
   const steps = [...document.querySelectorAll('.onboarding-steps li')];
   const selection = form.querySelector('.onboarding-modes');
   const errorBox = form.querySelector('.onboarding-error');
@@ -14,6 +14,9 @@
   const actions = byId('onboarding-choice-actions');
   const enable = byId('onboarding-enable');
   const decline = byId('onboarding-decline');
+  const upgrade = byId('onboarding-upgrade');
+  const upgradeContinue = byId('onboarding-upgrade-continue');
+  const upgradeExit = byId('onboarding-upgrade-exit');
   const privacySteps = [
     {pending: 'reportsPending', id: 'privacy-reports', key: 'sendErrorReports',
       enable: 'Activar informes y continuar', decline: 'Continuar sin informes'},
@@ -85,15 +88,10 @@
     showError();
     try {
       settings = await request();
-      if (!settings.required) { showPrivacy(); return; }
-      displayName.value = settings.displayName || '';
-      displayName.placeholder = settings.deviceName;
-      startup.checked = settings.startWithSystem;
-      background.checked = settings.runInBackground;
-      startup.disabled = !settings.startupSupported;
-      byId('onboarding-no-startup').hidden = settings.startupSupported;
-      selection.disabled = false;
-      showStep(settings.saved ? 3 : 0, !!settings.saved);
+      if (!settings.required) showPrivacy();
+      else if (settings.previousProfile) showUpgrade();
+      else showSetup(!!settings.saved);
+      // Only a screen the user can act on proves that an update started correctly.
       if (!embedded) void window.__qp_confirmUpdateStartup?.().catch(() => {});
     } catch (error) {
       showError(error.message);
@@ -101,6 +99,78 @@
       reload.focus();
     }
   }
+
+  function showUpgrade() {
+    const android = window.__qp_is_android;
+    document.title = 'Cambios importantes · QuicNet';
+    panel.classList.add('onboarding-review');
+    byId('onboarding-steps').hidden = true;
+    stages.forEach(stage => { stage.hidden = true; });
+    back.hidden = next.hidden = true;
+    byId('onboarding-upgrade-android').hidden = !android;
+    byId('onboarding-upgrade-desktop').hidden = byId('onboarding-upgrade-location').hidden = !!android;
+    if (android) byId('onboarding-upgrade-advice-title').textContent = 'Tus datos anteriores no se han borrado';
+    else {
+      byId('onboarding-upgrade-path').textContent = settings.previousProfile;
+      byId('onboarding-upgrade-version').hidden = !settings.previousVersion;
+      byId('onboarding-upgrade-executable').textContent = settings.previousVersion || '';
+    }
+    upgradeExit.hidden = !!android;
+    upgradeContinue.hidden = upgrade.hidden = false;
+    upgrade.querySelector('h1').focus();
+  }
+
+  function showSetup(focus) {
+    document.title = 'Configuración inicial · QuicNet';
+    panel.classList.remove('onboarding-review');
+    upgrade.hidden = upgradeContinue.hidden = upgradeExit.hidden = true;
+    byId('onboarding-steps').hidden = next.hidden = false;
+    displayName.value = settings.displayName || '';
+    displayName.placeholder = settings.deviceName;
+    startup.checked = settings.startWithSystem;
+    background.checked = settings.runInBackground;
+    startup.disabled = !settings.startupSupported;
+    byId('onboarding-no-startup').hidden = settings.startupSupported;
+    selection.disabled = false;
+    const imported = !settings.saved && form.querySelector(`input[name="mode"][value="${settings.mode}"]`);
+    if (imported) imported.checked = true;
+    showStep(settings.saved ? 3 : 0, focus);
+  }
+
+  upgradeContinue.addEventListener('click', async () => {
+    saving = upgradeContinue.disabled = upgradeExit.disabled = true;
+    showError();
+    upgradeContinue.textContent = 'Guardando…';
+    try {
+      settings = await request({
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({reviewPreviousProfile: true})
+      });
+      if (settings.required) showSetup(true);
+      else showPrivacy();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      saving = upgradeContinue.disabled = upgradeExit.disabled = false;
+      upgradeContinue.textContent = 'Configurar perfil nuevo';
+      if (!upgradeContinue.hidden) upgradeContinue.focus();
+    }
+  });
+
+  upgradeExit.addEventListener('click', async () => {
+    upgradeContinue.disabled = upgradeExit.disabled = true;
+    showError();
+    try {
+      const response = await fetch('/api/shutdown', {method: 'POST'});
+      if (!response.ok) throw new Error();
+      upgradeExit.textContent = 'Cerrando QuicNet…';
+    } catch {
+      showError('Cierra la ventana de QuicNet para revisar tus datos anteriores.');
+      upgradeContinue.disabled = upgradeExit.disabled = false;
+      upgradeExit.focus();
+    }
+  });
 
   function leavePrivacy() {
     if (embedded) window.parent.postMessage({type: 'quicnet-privacy-close'}, location.origin);
@@ -181,7 +251,7 @@
   reload.addEventListener('click', load);
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (!settings?.required || saving || (step === 0 && !chosenMode())) return;
+    if (!settings?.required || settings.previousProfile || saving || (step === 0 && !chosenMode())) return;
     showError();
     if (step < 2) {
       showStep(step + 1);
@@ -196,7 +266,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: chosenMode(), displayName: displayName.value,
+          mode: chosenMode(), displayName: displayName.value, approveIdentity: !!settings.identityPending,
           startWithSystem: startup.checked, runInBackground: background.checked
         })
       });

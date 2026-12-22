@@ -30,7 +30,14 @@ try {
     QP.state.status = status;
     QP.emit('status_updated', status);
   }, peerId);
-  await page.locator('#homeContactDetail').getByRole('button', {name: 'Llamar', exact: true}).click();
+  const detail = page.locator('#homeContactDetail');
+  const settings = detail.getByRole('button', {name: 'Ajustes de Contacto de prueba'});
+  const call = detail.getByRole('button', {name: 'Llamar', exact: true});
+  await settings.click();
+  assert.equal(await call.count(), 0);
+  assert.equal(await detail.getByRole('button',{name:'Eliminar contacto'}).isVisible(), true);
+  await settings.click();
+  await call.click();
   await page.waitForFunction(() => callRequests.length === 1);
   assert.equal(new URL(page.url()).pathname, '/call.html');
   assert.deepEqual(await page.evaluate(() => callRequests),

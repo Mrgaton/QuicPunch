@@ -177,6 +177,40 @@
     title.id = 'identityDialogTitle';
     const close = QP.button('Cerrar', '', () => dialog.close());
     header.append(title, close); dialog.append(header);
+    const photo = opener?.querySelector('.ci-avatar img');
+    if (photo) {
+      const preview = photo.cloneNode();
+      preview.className = 'identity-photo';
+      preview.alt = peer.name || 'Foto de contacto';
+      const zoom = QP.button('Ampliar foto','sm',() => {
+        const expanded = preview.classList.toggle('expanded');
+        zoom.textContent = expanded ? 'Reducir foto' : 'Ampliar foto';
+        zoom.setAttribute('aria-pressed',String(expanded));
+      });
+      const copy = QP.button('Copiar foto','sm',async () => {
+        try {
+          await preview.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = preview.naturalWidth; canvas.height = preview.naturalHeight;
+          canvas.getContext('2d').drawImage(preview,0,0);
+          const png = await new Promise(resolve=>canvas.toBlob(resolve));
+          await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
+          copy.textContent = 'Foto copiada';
+        } catch {
+          copy.textContent = 'No se pudo copiar';
+          if (!tools.querySelector('a')) {
+            const save = QP.el('a','btn sm','Guardar foto');
+            save.href = preview.src;
+            save.download = 'foto-contacto.avif';
+            tools.append(save);
+            save.focus();
+          }
+        }
+      });
+      const tools = QP.el('div','toolbar');
+      tools.append(zoom,copy);
+      dialog.append(preview,tools);
+    }
     appendDetails(dialog, peer);
     let stopUpdates;
     if (showLatency) {

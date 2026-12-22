@@ -1,6 +1,9 @@
 <!-- Call room: unified participants/media and a collapsible right sidebar. -->
 <div id="view-voice" class="spa-view hidden">
-  <svg class="voice-icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><symbol id="voice-icon-camera" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol><symbol id="voice-icon-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-8V7m-3 3 3-3 3 3"/></symbol><symbol id="voice-icon-settings" viewBox="0 0 24 24"><path d="M9.79 4.31L10.61 2.10L13.39 2.10L14.21 4.31L15.88 5.00L18.02 4.01L19.99 5.98L19.00 8.12L19.69 9.79L21.90 10.61L21.90 13.39L19.69 14.21L19.00 15.88L19.99 18.02L18.02 19.99L15.88 19.00L14.21 19.69L13.39 21.90L10.61 21.90L9.79 19.69L8.12 19.00L5.98 19.99L4.01 18.02L5.00 15.88L4.31 14.21L2.10 13.39L2.10 10.61L4.31 9.79L5.00 8.12L4.01 5.98L5.98 4.01L8.12 5.00Z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="voice-icon-phone" viewBox="0 0 24 24"><path d="m7 3 3 5-3 3a14 14 0 0 0 6 6l3-3 5 3-1 4C10 23 1 14 3 4z"/></symbol><symbol id="voice-icon-hangup" viewBox="0 0 24 24"><path d="M3 16v-4c5-5 13-5 18 0v4l-5 1-1-4a12 12 0 0 0-6 0l-1 4z"/></symbol><symbol id="voice-icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 4a4 4 0 0 1 0 8m2 3a6 6 0 0 1 3 6"/></symbol><symbol id="voice-icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 22v-2a8 8 0 0 1 16 0v2"/></symbol><symbol id="voice-icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="voice-icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol><symbol id="voice-icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="voice-icon-volume" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol><symbol id="voice-icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="voice-icon-focus" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 16h20"/></symbol><symbol id="voice-icon-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol><symbol id="voice-icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol><symbol id="voice-icon-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol></svg>
+  <svg class="voice-icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><symbol id="voice-icon-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></symbol>
+  <symbol id="voice-icon-pointer" viewBox="0 0 24 24"><path d="M4 3l16 10-7 1-3 7z"/></symbol>
+  <symbol id="voice-icon-touch" viewBox="0 0 24 24"><path d="M9 13V5a2 2 0 0 1 4 0v5l6 2q2 1 1 5l-1 4H9l-5-7q0-3 3-2l2 2M5 8a6 6 0 0 1 12 0"/></symbol>
+  <symbol id="voice-icon-camera" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol><symbol id="voice-icon-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-8V7m-3 3 3-3 3 3"/></symbol><symbol id="voice-icon-settings" viewBox="0 0 24 24"><path d="M9.79 4.31L10.61 2.10L13.39 2.10L14.21 4.31L15.88 5.00L18.02 4.01L19.99 5.98L19.00 8.12L19.69 9.79L21.90 10.61L21.90 13.39L19.69 14.21L19.00 15.88L19.99 18.02L18.02 19.99L15.88 19.00L14.21 19.69L13.39 21.90L10.61 21.90L9.79 19.69L8.12 19.00L5.98 19.99L4.01 18.02L5.00 15.88L4.31 14.21L2.10 13.39L2.10 10.61L4.31 9.79L5.00 8.12L4.01 5.98L5.98 4.01L8.12 5.00Z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="voice-icon-phone" viewBox="0 0 24 24"><path d="m7 3 3 5-3 3a14 14 0 0 0 6 6l3-3 5 3-1 4C10 23 1 14 3 4z"/></symbol><symbol id="voice-icon-hangup" viewBox="0 0 24 24"><path d="M3 16v-4c5-5 13-5 18 0v4l-5 1-1-4a12 12 0 0 0-6 0l-1 4z"/></symbol><symbol id="voice-icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 4a4 4 0 0 1 0 8m2 3a6 6 0 0 1 3 6"/></symbol><symbol id="voice-icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 22v-2a8 8 0 0 1 16 0v2"/></symbol><symbol id="voice-icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol><symbol id="voice-icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol><symbol id="voice-icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="voice-icon-volume" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol><symbol id="voice-icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="voice-icon-focus" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M2 16h20"/></symbol><symbol id="voice-icon-expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></symbol><symbol id="voice-icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol><symbol id="voice-icon-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol></svg>
   <main class="workspace voice-workspace">
     <h1 class="sr-only">Llamadas</h1>
     <div class="voice-layout">
@@ -21,10 +24,11 @@
         </div>
         <dialog class="confirmation-dialog" id="virtualDevicePicker" aria-labelledby="virtualDeviceTitle">
           <h2 id="virtualDeviceTitle">Cámara y micrófono virtuales</h2>
-          <p>Elige qué quieres usar en las aplicaciones de este PC. Puedes pedir la cámara, el micrófono o ambos sin iniciar una llamada.</p>
+          <p>Elige el dispositivo que enviará la imagen o el sonido a este PC.</p>
           <form id="virtualDeviceForm">
             <label class="field" for="virtualDevicePeer">Dispositivo de origen</label>
             <select class="select" id="virtualDevicePeer" required></select>
+            <p id="virtualSourceSummary" role="status" hidden></p>
             <div class="virtual-device-row">
               <label class="virtual-device-choice"><input type="checkbox" id="virtualCamera" aria-describedby="virtualCameraDetail"><span>Cámara<small id="virtualCameraDetail"></small></span></label>
               <button type="button" class="btn virtual-install" id="virtualCameraInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
@@ -33,7 +37,10 @@
               <label class="virtual-device-choice"><input type="checkbox" id="virtualMicrophone" aria-describedby="virtualMicrophoneDetail"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span></label>
               <button type="button" class="btn virtual-install" id="virtualMicrophoneInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
             </div>
+            <label id="virtualDefaultRow" class="check-line" hidden><input type="checkbox" id="virtualDefault" checked><span>Usar como micrófono predeterminado de Windows durante esta conexión</span></label>
             <p id="virtualDeviceHelp" role="status"></p>
+            <button type="button" class="btn" id="virtualRdpTrial" aria-describedby="virtualMicrophoneDetail" hidden>Probar al reconectar</button>
+            <button type="button" class="btn" id="virtualCheckSound" hidden>Comprobar sonido de Windows</button>
             <button type="button" class="btn" id="virtualDeviceRecheck" hidden>Volver a detectar</button>
             <div class="dialog-actions">
               <button type="button" class="btn" id="virtualDeviceCancel">Cancelar</button>
@@ -97,6 +104,10 @@
   </div>
 </dialog>
 <section id="virtualDeviceBar" aria-label="Dispositivos virtuales" hidden>
-  <div role="status"><strong id="virtualDeviceState"></strong><span id="virtualDeviceDetail"></span></div>
+  <div class="virtual-state">
+    <div role="status"><strong id="virtualDeviceState"></strong><span id="virtualDeviceDetail"></span></div>
+    <canvas id="virtualPreview" width="160" height="90" aria-label="Vista previa de la cámara recibida" hidden></canvas>
+    <meter id="virtualLevel" min="0" max="100" value="0" aria-label="Nivel del micrófono recibido" hidden></meter>
+  </div>
   <button type="button" id="virtualDeviceStop" class="btn danger">Detener</button>
 </section>
