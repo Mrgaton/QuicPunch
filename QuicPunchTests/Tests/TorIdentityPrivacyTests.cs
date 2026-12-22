@@ -52,52 +52,53 @@ internal static class TorIdentityPrivacyTests
     {
         Directory.CreateDirectory(path);
         using var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-        using var original = CertManager.GenerateIdentityCertificate("PRIVATE-DESKTOP-8231", "private_username_8231", ecdh);
-        byte[] pfx = original.Export(X509ContentType.Pfx), key = ecdh.ExportPkcs8PrivateKey();
-        byte[] pin = Sha3Crypto.Hash256(original.GetPublicKey());
+        byte[] pfx, key;
+        using (var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+        {
+            var request = new CertificateRequest("CN=PRIVATE-DESKTOP-8231", signing, HashAlgorithmName.SHA256);
+            request.CertificateExtensions.Add(new X509Extension(new Oid("1.3.6.1.4.1.99999.1"), ecdh.ExportSubjectPublicKeyInfo(), false));
+            using var original = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(1));
+            pfx = original.Export(X509ContentType.Pfx);
+            key = ecdh.ExportPkcs8PrivateKey();
+        }
         byte[] nostr = NostrSchnorr.DerivePrivateKey(key, "QuicPunch:NostrIdentity"u8.ToArray());
         byte[] untouchedWan = RandomNumberGenerator.GetBytes(200);
         File.WriteAllBytes(Path.Combine(path, "wan_identity.bin"), untouchedWan);
+        string[] files = bundle ? ["tor_identity.bin"] : ["tor_peerCert.pfx", "tor_ecdhKey.key"];
         if (bundle)
         {
-            using var file = File.Create(Path.Combine(path, "tor_identity.bin"));
+            using var file = File.Create(Path.Combine(path, files[0]));
             using var writer = new BinaryWriter(file);
             writer.Write("QPID"u8); writer.Write((byte)2);
             writer.Write(pfx.Length); writer.Write(pfx); writer.Write(key.Length); writer.Write(key);
         }
         else
         {
-            File.WriteAllBytes(Path.Combine(path, "tor_peerCert.pfx"), pfx);
-            File.WriteAllBytes(Path.Combine(path, "tor_ecdhKey.key"), key);
+            File.WriteAllBytes(Path.Combine(path, files[0]), pfx);
+            File.WriteAllBytes(Path.Combine(path, files[1]), key);
         }
-        using var oldPeer = new PeerInfo(original, ecdh.ExportSubjectPublicKeyInfo());
+        byte[][] before = files.Select(name => File.ReadAllBytes(Path.Combine(path, name))).ToArray();
         string pseudonym;
         using (var manager = new CertManager(path, "tor"))
         {
             pseudonym = manager.PeerName;
-            var sanitized = manager.PeerCertificate;
             string[] words = pseudonym.Split(' ');
             Check(words.Length == 3 && words[0].All(char.IsAsciiLetter) && words[1].All(char.IsAsciiLetter) &&
                 words[2].Length == 3 && words[2].All(char.IsAsciiDigit), "Tor displays two words and a number instead of the certificate subject");
-            Check(sanitized.GetNameInfo(X509NameType.UpnName, false) == "", "Tor certificate has no user principal name");
-            Check(sanitized.GetNameInfo(X509NameType.SimpleName, false) == CertManager.TorPseudonym(sanitized),
-                "Tor certificate retains the subject format recognized by older clients");
-            string encoded = Encoding.UTF8.GetString(sanitized.RawData);
-            Check(!encoded.Contains("PRIVATE-DESKTOP") && !encoded.Contains("private_username"), "Legacy user and host are removed from public certificate bytes");
-            Check(!manager.CertPublicHash.SequenceEqual(pin) &&
-                PqIdentity.Validate(manager.ExportPublicDevice(), 2, manager.CertPublicHash, out _) &&
-                !PqIdentity.Validate(manager.ExportPublicDevice(), 1, manager.CertPublicHash, out _) && manager.NostrPrivateKey.SequenceEqual(nostr) &&
-                manager.EcdhPublicKeyRaw.SequenceEqual(ecdh.ExportSubjectPublicKeyInfo()), "Tor v2 pin is independent. Local legacy Nostr and ECDH keys are preserved");
-            using var newPeer = new PeerInfo(sanitized, manager.EcdhPublicKeyRaw);
-            Check(newPeer.Id == oldPeer.Id, "The legacy local certificate remains recoverable");
-            byte[] challenge = RandomNumberGenerator.GetBytes(32);
-            using var publicKey = original.GetECDsaPublicKey();
-            Check(publicKey!.VerifyData(challenge, manager.Curve.SignData(challenge, HashAlgorithmName.SHA256), HashAlgorithmName.SHA256), "Migrated certificate retains the original signing key");
+            Check(PqIdentity.Validate(manager.ExportPublicDevice(), 2, manager.CertPublicHash, out _) &&
+                !PqIdentity.Validate(manager.ExportPublicDevice(), 1, manager.CertPublicHash, out _) &&
+                manager.NostrPrivateKey.SequenceEqual(nostr), "A previous profile keeps its Nostr identity with an independent v2 pin");
         }
-        byte[] normalized = File.ReadAllBytes(Path.Combine(path, "tor_identity.bin"));
         using (var reloaded = new CertManager(path, "tor")) Check(reloaded.PeerName == pseudonym, "Tor pseudonym persists across reloads");
-        Check(normalized.SequenceEqual(File.ReadAllBytes(Path.Combine(path, "tor_identity.bin"))), "Reload does not renew an already sanitized certificate");
-        Check(untouchedWan.SequenceEqual(File.ReadAllBytes(Path.Combine(path, "wan_identity.bin"))), "Tor migration leaves the WAN identity unchanged");
+        Check(files.Select((name, i) => File.ReadAllBytes(Path.Combine(path, name)).SequenceEqual(before[i])).All(same => same) &&
+            (bundle || !File.Exists(Path.Combine(path, "tor_identity.bin"))), "The previous identity files are read without being rewritten");
+        Check(untouchedWan.SequenceEqual(File.ReadAllBytes(Path.Combine(path, "wan_identity.bin"))), "Reading the Tor profile leaves the WAN identity unchanged");
+        using (var fresh = new CertManager(Path.Combine(path, "fresh"), "tor"))
+        {
+            string created = fresh.PeerName;
+            byte[] bytes = File.ReadAllBytes(fresh.IdentityPath);
+            Check(bytes[4] == 3 && bytes.Length < 100 && created.Split(' ').Length == 3, "A new profile stores only a seed and its name");
+        }
         CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(pfx); CryptographicOperations.ZeroMemory(nostr);
     }
 
@@ -123,7 +124,7 @@ internal static class TorIdentityPrivacyTests
             Check(EndpointAddressCodec.ReadList(reader).Length == 0, $"Tor {type} does not transmit IP addresses");
             _ = PortAdvertisementCodec.ReadDiscovery(reader, flags, "test");
             _ = PortAdvertisementCodec.ReadHostPort(reader, flags);
-            Check(reader.ReadByte() == 0 && hello.AsSpan().IndexOf(node.CertManager.PeerCertificate.GetPublicKey()) < 0,
+            Check(reader.ReadByte() == 0 && hello.AsSpan().IndexOf(node.CertManager.ExportPublicDevice()) < 0,
                 $"Tor {type} contains no profile name or WAN signing key");
         }
         var payloadMethod = typeof(QuicPunch.Discovery.PeerDiscoveryManager).GetMethod("GetTorNostrDiscoveryPayload", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;

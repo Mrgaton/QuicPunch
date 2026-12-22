@@ -152,29 +152,24 @@ namespace QuicPunchTests.Tests;
 
         private static async Task TestAtomicIdentityPersistenceAndPermissions()
         {
-            Console.Write("[TEST] Atomic identity persistence, cross-platform permissions & ECDH agreement... ");
+            Console.Write("[TEST] Atomic identity persistence & cross-platform permissions... ");
 
             string tempDir = Path.Combine(Path.GetTempPath(), "qp_test_ident_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
 
             try
             {
-                byte[] hash1, ecdhPub1, curveHash1;
-                byte[] sharedSecret1, sharedSecret2;
+                byte[] hash1, nostr1;
+                string name1;
 
                 using (var cm1 = new CertManager(tempDir, "wan"))
                 {
-                    var cert1 = cm1.PeerCertificate;
+                    name1 = cm1.PeerName;
                     if (!File.Exists(cm1.IdentityPath))
                         throw new Exception("Identity bundle was not created on first access.");
 
                     hash1 = cm1.CertPublicHash;
-                    ecdhPub1 = cm1.EcdhPublicKeyRaw;
-                    curveHash1 = cm1.CurveHash;
-
-                    var ext = cm1.PeerCertificate.Extensions[CertManager.EcdhExtensionOid];
-                    if (ext == null || !CryptographicOperations.FixedTimeEquals(ext.RawData, ecdhPub1))
-                        throw new Exception("Certificate ECDH extension does not match ECDH public key raw data.");
+                    nostr1 = cm1.NostrPrivateKey.ToArray();
 
                     if (!OperatingSystem.IsWindows())
                     {
@@ -182,13 +177,6 @@ namespace QuicPunchTests.Tests;
                         if (!mode.HasFlag(UnixFileMode.UserRead) || !mode.HasFlag(UnixFileMode.UserWrite))
                             throw new Exception($"Unexpected UnixFileMode on identity file: {mode}");
                     }
-
-                    using var otherEcdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                    sharedSecret1 = cm1.EcdhKey.DeriveRawSecretAgreement(otherEcdh.PublicKey);
-                    sharedSecret2 = otherEcdh.DeriveRawSecretAgreement(cm1.EcdhKey.PublicKey);
-
-                    if (!CryptographicOperations.FixedTimeEquals(sharedSecret1, sharedSecret2))
-                        throw new Exception("ECDH secret agreement failed with freshly generated identity.");
                 }
 
                 using (var cm2 = new CertManager(tempDir, "wan"))
@@ -196,11 +184,8 @@ namespace QuicPunchTests.Tests;
                     if (!CryptographicOperations.FixedTimeEquals(cm2.CertPublicHash, hash1))
                         throw new Exception("CertPublicHash changed after reloading from atomic identity bundle.");
 
-                    if (!CryptographicOperations.FixedTimeEquals(cm2.EcdhPublicKeyRaw, ecdhPub1))
-                        throw new Exception("EcdhPublicKeyRaw changed after reloading from atomic identity bundle.");
-
-                    if (!CryptographicOperations.FixedTimeEquals(cm2.CurveHash, curveHash1))
-                        throw new Exception("CurveHash changed after reloading from atomic identity bundle.");
+                    if (cm2.PeerName != name1 || !CryptographicOperations.FixedTimeEquals(cm2.NostrPrivateKey, nostr1))
+                        throw new Exception("The name or Nostr identity changed after reloading.");
                 }
 
                 Console.WriteLine("PASSED");
@@ -466,10 +451,10 @@ namespace QuicPunchTests.Tests;
 
                 var probeSecret = RandomNumberGenerator.GetBytes(32);
                 var punchTaskA = QuicPunch.QuicPunchConnection.OpenPortCore(
-                    qpA.CurrentPeer, nudpA, peerBInA, new[] { candidateB }, portB, connectionGuid, cts.Token, null, probeSecret);
+                    qpA.CurrentPeer, nudpA, peerBInA, new[] { candidateB }, portB, connectionGuid, cts.Token, probeSecret);
 
                 var punchTaskB = QuicPunch.QuicPunchConnection.OpenPortCore(
-                    qpB.CurrentPeer, nudpB, peerAInB, new[] { candidateA }, portA, connectionGuid, cts.Token, null, probeSecret);
+                    qpB.CurrentPeer, nudpB, peerAInB, new[] { candidateA }, portA, connectionGuid, cts.Token, probeSecret);
 
                 await Task.WhenAll(punchTaskA, punchTaskB);
 
@@ -673,8 +658,7 @@ namespace QuicPunchTests.Tests;
             foreach (var peer in new[] { sender, receiver })
                 if (!peer.IsSessionReady || peer.DeviceCertificate is not { } der ||
                     !PqIdentity.Validate(der, 1, peer.CertHash, out _) ||
-                    peer.ProbePublicKey is not { Length: > 0 } ||
-                    peer.TxCipher != null || peer.RxCipher != null || peer.ActiveSessionKeyId != null)
+                    peer.ProbePublicKey is not { Length: > 0 })
                     throw new Exception("Invalid v2 control identity or premature application keys.");
             if (sender.CertHash.SequenceEqual(receiver.CertHash))
                 throw new Exception("Unexpected reflection of the local device.");
@@ -1161,25 +1145,6 @@ namespace QuicPunchTests.Tests;
                     torName.Contains(osMachineName, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new Exception($"Tor name '{torName}' leaked OS credentials ({osUserName}, {osMachineName}).");
-                }
-
-                // Check certificate CN and SAN
-                var wanCert = qp.CertManager.PeerCertificate;
-                var torCert = qp.TorCertManager.PeerCertificate;
-
-                string? wanCn = wanCert.GetNameInfo(X509NameType.SimpleName, false);
-                string? torCn = torCert.GetNameInfo(X509NameType.SimpleName, false);
-
-                if (string.IsNullOrWhiteSpace(wanCn) || string.IsNullOrWhiteSpace(torCn))
-                    throw new Exception("Certificate CN is empty.");
-
-                if (wanCn == torCn)
-                    throw new Exception("WAN certificate CN and Tor certificate CN should be distinct.");
-
-                if (wanCn.Contains(osMachineName, StringComparison.OrdinalIgnoreCase) ||
-                    torCn.Contains(osMachineName, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new Exception("Certificate CN leaked OS MachineName.");
                 }
 
                 // Test persistence: create a new instance with the same directory and ensure names remain stable

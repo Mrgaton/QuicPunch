@@ -305,7 +305,7 @@ public static class HandshakeCancellationLifecycleTests
                 using var punchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var punched = await QuicPunchConnection.OpenPortCore(qpA.CurrentPeer, dummyUdpA, qpB.CurrentPeer,
                     [new CandidateEndpoint(bEp, CandidateType.Host)], bPort, connGuid, punchTimeout.Token,
-                    null, routeKey);
+                    routeKey);
                 if (!punched.Success) throw new Exception("Authenticated hole punch did not complete");
 
                 // Node B now completes hole punch and enters QUIC connect phase

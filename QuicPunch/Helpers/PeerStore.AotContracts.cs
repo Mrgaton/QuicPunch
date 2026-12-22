@@ -18,7 +18,7 @@ public sealed partial class PeerStore
             new Row { Ips = ["127.0.0.1", "::1"], CertHash = "fixture", Ports = [1, 65535],
                 PreferredPort = 49123, MinPort = 1, MaxPort = 65535, Name = "á<&\"", OnionAddress = "fixture.onion",
                 AutoConnect = false, Trusted = false, AutomaticPermissions = ["chat", "vpn"],
-                Profile = PeerProfile.Administrator, EcdhPublicKey = "fixture", NetworkType = 2,
+                Profile = PeerProfile.Administrator, NetworkType = 2,
                 ConnectionFlags = 255, NostrPubKey = "fixture", ResumptionTicket = "fixture",
                 LastAuthenticatedActivityUtc = new DateTime(2026, 10, 23, 12, 0, 0, DateTimeKind.Utc) },
             new Row { Ip = "127.0.0.1", Port = 443, CertHash = "legacy-fixture" }

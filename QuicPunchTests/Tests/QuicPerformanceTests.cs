@@ -54,8 +54,8 @@ public static class QuicPerformanceTests
         using (var clientHandler = new SpeedTestHandler())
         using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(100)))
         {
-            var sp = new QuicPunch.PeerInfo(cert, null) { Name = "Audit server" };
-            var cp = new QuicPunch.PeerInfo(clientCert, null) { Name = "Audit client" };
+            var sp = new QuicPunch.PeerInfo { Name = "Audit server" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(cert.GetPublicKey()));
+            var cp = new QuicPunch.PeerInfo { Name = "Audit client" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(clientCert.GetPublicKey()));
             var cw = client;
             var swrap = server;
             await using var serverMux = multiplexed ? new QuicPeerMultiplexer(swrap, cp, true, id => id == serverHandler.ProtocolId ? serverHandler : null, _ => true) : null;

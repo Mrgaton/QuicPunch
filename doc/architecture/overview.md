@@ -38,11 +38,9 @@ graph TD
     end
 
     subgraph SecLayer [" Layer 2: Cryptographic Identity & Control Plane"]
-        CertMgr["CertManager (Self-Signed X.509 + ECDH)"]
+        CertMgr["CertManager / PqIdentity (ML-DSA-65)"]
         AccessCtrl["PeerAccessController (Zero-Trust Admission & ExpectedCertSet)"]
         PeerStore["PeerStore (Atomic Pinning DB)"]
-        AntiReplay["AntiReplayWindow (RFC 6479 128-bit Sliding)"]
-        HKDF["HKDF Key Derivation (Tx/Rx AES-GCM-256)"]
     end
 
     subgraph NetLayer [" Layer 1: Physical & Overlay Transports"]

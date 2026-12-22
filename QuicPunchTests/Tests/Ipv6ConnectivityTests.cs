@@ -76,8 +76,8 @@ internal static class Ipv6ConnectivityTests
             Guid attempt = Guid.NewGuid();
             byte[] probeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             var paths = await Task.WhenAll(
-                QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer, [new(epB, CandidateType.Host)], (ushort)epB.Port, attempt, deadline.Token, null, probeSecret),
-                QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer, [new(epA, CandidateType.Host)], (ushort)epA.Port, attempt, deadline.Token, null, probeSecret));
+                QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer, [new(epB, CandidateType.Host)], (ushort)epB.Port, attempt, deadline.Token, probeSecret),
+                QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer, [new(epA, CandidateType.Host)], (ushort)epA.Port, attempt, deadline.Token, probeSecret));
             Check(paths[0].remoteEndpoint?.Equals(epB) == true && paths[1].remoteEndpoint?.Equals(epA) == true,
                 "authenticated IPv6 connectivity checks nominate the actual endpoints");
             socketA.Close(); socketB.Close();
@@ -118,9 +118,9 @@ internal static class Ipv6ConnectivityTests
         byte[] probeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         var paths = await Task.WhenAll(
             QuicPunchConnection.OpenPortCore(a.CurrentPeer, server, b.CurrentPeer, Targets(clientPort), clientPort,
-                id, timeout.Token, null, probeSecret, isOnLocalLink: IPAddress.IsLoopback),
+                id, timeout.Token, probeSecret, isOnLocalLink: IPAddress.IsLoopback),
             QuicPunchConnection.OpenPortCore(b.CurrentPeer, client, a.CurrentPeer, Targets(serverPort), serverPort,
-                id, timeout.Token, null, probeSecret, isOnLocalLink: IPAddress.IsLoopback));
+                id, timeout.Token, probeSecret, isOnLocalLink: IPAddress.IsLoopback));
         var verified = new[] { paths[1].remoteEndpoint, paths[1].alternate };
         var v4 = new IPEndPoint(IPAddress.Loopback, serverPort);
         var v6 = new IPEndPoint(IPAddress.IPv6Loopback, serverPort);

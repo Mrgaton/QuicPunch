@@ -128,34 +128,6 @@ public static class Sha3Crypto
         return ComputePbkdf2Sha3_512(password, salt, iterations, outputBytes);
     }
 
-    public static byte[] SignData(ECDsa ecdsa, ReadOnlySpan<byte> data)
-    {
-        if (HasNativeSha3)
-        {
-            try
-            {
-                return ecdsa.SignData(data, HashAlgorithmName.SHA3_256);
-            }
-            catch { }
-        }
-        byte[] hash = Hash256(data);
-        return ecdsa.SignHash(hash);
-    }
-
-    public static bool VerifyData(ECDsa ecdsa, ReadOnlySpan<byte> data, ReadOnlySpan<byte> signature)
-    {
-        if (HasNativeSha3)
-        {
-            try
-            {
-                return ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA3_256);
-            }
-            catch { }
-        }
-        byte[] hash = Hash256(data);
-        return ecdsa.VerifyHash(hash, signature);
-    }
-
     #region HMAC-SHA3-256
     private static byte[] ComputeHmacSha3_256(ReadOnlySpan<byte> key, ReadOnlySpan<byte> data)
     {

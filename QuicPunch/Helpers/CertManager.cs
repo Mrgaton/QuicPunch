@@ -1,7 +1,6 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
-using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -11,16 +10,18 @@ namespace QuicPunch.Helpers
     public sealed class CertManager : IDisposable
     {
         private static readonly byte[] BundleMagic = "QPID"u8.ToArray();
-        private const byte BundleVersion = 0x02;
-
-        public const string EcdhExtensionOid = "1.3.6.1.4.1.99999.1";
+        // La versión 3 solo guarda una semilla y el nombre. La 2 (certificado y clave ECDH P-256) se
+        // sigue leyendo, sin reescribirla, porque de ella salen el nombre y la clave Nostr del perfil.
+        private const byte BundleVersion = 0x03, LegacyBundleVersion = 0x02;
+        private const string LegacyEcdhExtensionOid = "1.3.6.1.4.1.99999.1";
         public const int SignatureLength = PqIdentity.SignatureBytes;
 
         private readonly object _lock = new();
         private readonly string _configPath;
         private readonly string _prefix;
 
-        private X509Certificate2? _peerCertificate;
+        private byte[]? _seed;
+        private string? _name;
         internal bool CreationPending { get; set; }
         private PqIdentity? _device;
         internal PqIdentity Device
@@ -72,16 +73,10 @@ namespace QuicPunch.Helpers
                 PqIdentity.RestoreNew(IdentityPath + ".v2", IsTorIdentity ? (byte)2 : (byte)1, backup, password, nostr, signedRevocations);
             }
         }
-        private ECDiffieHellman? _ecdhKey;
-        private byte[]? _ecdhPublicKeyRaw;
-        private ECDsa? _curve;
-        private byte[]? _curveHash;
         private byte[]? _nostrPrivateKey;
         private byte[]? _nostrPublicKey;
         private string? _nostrPublicKeyHex;
         private byte[] _sessionNonce = RandomNumberGenerator.GetBytes(32);
-        private ECDiffieHellman? _ephemeralEcdh;
-        private byte[]? _ephemeralEcdhPublicKeyRaw;
         private bool _isLoaded;
         private bool _isDisposed;
 
@@ -117,29 +112,18 @@ namespace QuicPunch.Helpers
 
             if (File.Exists(IdentityPath))
             {
-                if (TryLoadBundle(IdentityPath, out var loadedCert, out var loadedEcdh))
-                {
-                    _peerCertificate = loadedCert;
-                    _ecdhKey = loadedEcdh;
-                    SanitizeTorCertificateLocked(persist: true);
-                    _isLoaded = true;
-                    return;
-                }
-                throw new InvalidDataException($"The existing identity '{IdentityPath}' is invalid or unreadable. Restore it from a backup; it has not been overwritten.");
+                if (!TryLoadBundle(IdentityPath))
+                    throw new InvalidDataException($"The existing identity '{IdentityPath}' is invalid or unreadable. Restore it from a backup; it has not been overwritten.");
+                _isLoaded = true;
+                return;
             }
 
             if (File.Exists(CertPath) && File.Exists(EcdhKeyPath))
             {
-                if (TryLoadLegacy(CertPath, EcdhKeyPath, out var legacyCert, out var legacyEcdh))
-                {
-                    _peerCertificate = legacyCert;
-                    _ecdhKey = legacyEcdh;
-                    SanitizeTorCertificateLocked(persist: false);
-                    SaveBundleAtomic(IdentityPath, _peerCertificate!, _ecdhKey!);
-                    _isLoaded = true;
-                    return;
-                }
-                throw new InvalidDataException("The existing legacy identity is invalid or unreadable. Restore the certificate and ECDH key from a backup.");
+                if (!TryLoadLegacy(() => X509CertificateLoader.LoadPkcs12FromFile(CertPath, null, DefaultKeyStorageFlags), File.ReadAllBytes(EcdhKeyPath)))
+                    throw new InvalidDataException("The existing legacy identity is invalid or unreadable. Restore the certificate and ECDH key from a backup.");
+                _isLoaded = true;
+                return;
             }
 
             if (File.Exists(CertPath) || File.Exists(EcdhKeyPath))
@@ -164,163 +148,81 @@ namespace QuicPunch.Helpers
             }
         }
 
-        // The bundle is the persisted identity; loading it must not create extra persisted OS keys.
+        // Reading an old identity must not create extra persisted OS keys.
         private static X509KeyStorageFlags DefaultKeyStorageFlags =>
             X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable;
 
-        private static bool TryLoadBundle(string path, out X509Certificate2? cert, out ECDiffieHellman? ecdh)
+        private bool TryLoadBundle(string path)
         {
-            cert = null;
-            ecdh = null;
             try
             {
                 byte[] data = File.ReadAllBytes(path);
-                if (data.Length < 5 + 4 + 4 || !data.AsSpan(0, 4).SequenceEqual(BundleMagic) || data[4] != BundleVersion)
-                    return false;
+                if (data.Length < 5 || !data.AsSpan(0, 4).SequenceEqual(BundleMagic)) return false;
+                if (data[4] == BundleVersion)
+                {
+                    if (data.Length < 5 + 32 + 2 || data.Length != 5 + 32 + 1 + data[37]) return false;
+                    _seed = data.AsSpan(5, 32).ToArray();
+                    _name = Encoding.UTF8.GetString(data.AsSpan(38));
+                    return true;
+                }
+                if (data[4] != LegacyBundleVersion) return false;
 
                 int offset = 5;
-                int pfxLen = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
-                offset += 4;
-                if (pfxLen <= 0 || offset + pfxLen > data.Length)
-                    return false;
-
-                byte[] pfxBytes = data.AsSpan(offset, pfxLen).ToArray();
-                offset += pfxLen;
-
-                int ecdhLen = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
-                offset += 4;
-                if (ecdhLen <= 0 || offset + ecdhLen > data.Length)
-                    return false;
-
-                byte[] ecdhBytes = data.AsSpan(offset, ecdhLen).ToArray();
-
-                var loadedCert = X509CertificateLoader.LoadPkcs12(
-                    pfxBytes,
-                    (string?)null,
-                    DefaultKeyStorageFlags);
-
-                var loadedEcdh = ECDiffieHellman.Create();
-                loadedEcdh.ImportPkcs8PrivateKey(ecdhBytes, out _);
-
-                var ecdhExt = loadedCert.Extensions[EcdhExtensionOid];
-                if (ecdhExt == null || !CryptographicOperations.FixedTimeEquals(ecdhExt.RawData, loadedEcdh.ExportSubjectPublicKeyInfo()))
+                byte[]? Block()
                 {
-                    loadedCert.Dispose();
-                    loadedEcdh.Dispose();
-                    return false;
+                    if (offset + 4 > data.Length) return null;
+                    int length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+                    offset += 4;
+                    if (length <= 0 || length > data.Length - offset) return null;
+                    offset += length;
+                    return data.AsSpan(offset - length, length).ToArray();
                 }
-
-                using (var ecdsa = loadedCert.GetECDsaPublicKey())
-                {
-                    if (ecdsa == null || ecdsa.KeySize != 256 || loadedEcdh.KeySize != 256)
-                    {
-                        loadedCert.Dispose();
-                        loadedEcdh.Dispose();
-                        return false;
-                    }
-                }
-
-                cert = loadedCert;
-                ecdh = loadedEcdh;
-                return true;
+                if (Block() is not { } pfx || Block() is not { } ecdh) return false;
+                return TryLoadLegacy(() => X509CertificateLoader.LoadPkcs12(pfx, null, DefaultKeyStorageFlags), ecdh);
             }
-            catch
-            {
-                cert?.Dispose();
-                ecdh?.Dispose();
-                return false;
-            }
+            catch { return false; }
         }
 
-        private static bool TryLoadLegacy(string certPath, string keyPath, out X509Certificate2? cert, out ECDiffieHellman? ecdh)
+        // La clave ECDH antigua solo sirve ya de semilla; el certificado, de nombre.
+        private bool TryLoadLegacy(Func<X509Certificate2> load, byte[] ecdhBytes)
         {
-            cert = null;
-            ecdh = null;
             try
             {
-                var loadedCert = X509CertificateLoader.LoadPkcs12FromFile(
-                    certPath,
-                    (string?)null,
-                    DefaultKeyStorageFlags);
-
-                var loadedEcdh = ECDiffieHellman.Create();
-                loadedEcdh.ImportPkcs8PrivateKey(File.ReadAllBytes(keyPath), out _);
-
-                var ecdhExt = loadedCert.Extensions[EcdhExtensionOid];
-                if (ecdhExt == null || !CryptographicOperations.FixedTimeEquals(ecdhExt.RawData, loadedEcdh.ExportSubjectPublicKeyInfo()))
-                {
-                    loadedCert.Dispose();
-                    loadedEcdh.Dispose();
+                using var certificate = load();
+                using var ecdh = ECDiffieHellman.Create();
+                ecdh.ImportPkcs8PrivateKey(ecdhBytes, out _);
+                var extension = certificate.Extensions[LegacyEcdhExtensionOid];
+                if (extension == null || !CryptographicOperations.FixedTimeEquals(extension.RawData, ecdh.ExportSubjectPublicKeyInfo()))
                     return false;
-                }
 
-                using (var ecdsa = loadedCert.GetECDsaPublicKey())
+                if (IsTorIdentity)
                 {
-                    if (ecdsa == null || ecdsa.KeySize != 256 || loadedEcdh.KeySize != 256)
-                    {
-                        loadedCert.Dispose();
-                        loadedEcdh.Dispose();
-                        return false;
-                    }
+                    using var key = certificate.GetECDsaPublicKey();
+                    if (key == null) return false;
+                    _name = TorDisplayName(SHA256.HashData(key.ExportSubjectPublicKeyInfo()));
                 }
-
-                cert = loadedCert;
-                ecdh = loadedEcdh;
+                else
+                {
+                    string upn = certificate.GetNameInfo(X509NameType.UpnName, false);
+                    string cn = certificate.GetNameInfo(X509NameType.SimpleName, false);
+                    _name = !string.IsNullOrWhiteSpace(upn) ? upn : !string.IsNullOrWhiteSpace(cn) ? $"user@{cn}" : "quic-punch-peer";
+                }
+                _seed = ecdh.ExportPkcs8PrivateKey();
                 return true;
             }
-            catch
-            {
-                cert?.Dispose();
-                ecdh?.Dispose();
-                return false;
-            }
+            catch { return false; }
+            finally { CryptographicOperations.ZeroMemory(ecdhBytes); }
         }
 
         private void GenerateAndSaveAtomicIdentity()
         {
-            _ecdhKey?.Dispose();
-            _peerCertificate?.Dispose();
-
-            var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            byte[] seed = RandomNumberGenerator.GetBytes(32);
             var (username, hostname, _) = Utilities.GenerateRandomIdentityNames();
-            X509Certificate2 cert;
-            if (IsTorIdentity)
-            {
-                using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                cert = GenerateTorIdentityCertificate(signingKey, ecdh);
-            }
-            else cert = GenerateIdentityCertificate(hostname, username, ecdh);
+            string name = IsTorIdentity ? TorDisplayName(SHA256.HashData(seed)) : $"{username}@{hostname}";
+            byte[] encoded = Encoding.UTF8.GetBytes(name);
+            byte[] bundle = [.. BundleMagic, BundleVersion, .. seed, checked((byte)encoded.Length), .. encoded];
 
-            SaveBundleAtomic(IdentityPath, cert, ecdh);
-
-            _peerCertificate = cert;
-            _ecdhKey = ecdh;
-        }
-
-        private static void SaveBundleAtomic(string targetPath, X509Certificate2 cert, ECDiffieHellman ecdh, bool overwrite = false)
-        {
-            byte[] pfxBytes = cert.Export(X509ContentType.Pfx);
-            byte[] ecdhBytes = ecdh.ExportPkcs8PrivateKey();
-
-            int totalLength = BundleMagic.Length + 1 + 4 + pfxBytes.Length + 4 + ecdhBytes.Length;
-            byte[] bundle = new byte[totalLength];
-
-            int offset = 0;
-            BundleMagic.CopyTo(bundle.AsSpan(offset));
-            offset += BundleMagic.Length;
-
-            bundle[offset++] = BundleVersion;
-
-            BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(offset, 4), pfxBytes.Length);
-            offset += 4;
-            pfxBytes.CopyTo(bundle.AsSpan(offset));
-            offset += pfxBytes.Length;
-
-            BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(offset, 4), ecdhBytes.Length);
-            offset += 4;
-            ecdhBytes.CopyTo(bundle.AsSpan(offset));
-
-            string tempFile = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string tempFile = IdentityPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
@@ -331,27 +233,16 @@ namespace QuicPunch.Helpers
                     file.Write(bundle);
                     file.Flush(flushToDisk: true);
                 }
-                File.Move(tempFile, targetPath, overwrite);
+                File.Move(tempFile, IdentityPath, false);
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(pfxBytes);
-                CryptographicOperations.ZeroMemory(ecdhBytes);
                 CryptographicOperations.ZeroMemory(bundle);
                 if (File.Exists(tempFile)) File.Delete(tempFile);
             }
-        }
 
-        public X509Certificate2 PeerCertificate
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    EnsureLoadedLocked();
-                    return _peerCertificate!;
-                }
-            }
+            _seed = seed;
+            _name = name;
         }
 
         public string PeerName
@@ -361,16 +252,7 @@ namespace QuicPunch.Helpers
                 lock (_lock)
                 {
                     EnsureLoadedLocked();
-                    if (IsTorIdentity) return TorDisplayName(_peerCertificate!);
-                    string? upn = _peerCertificate?.GetNameInfo(X509NameType.UpnName, false);
-                    if (!string.IsNullOrWhiteSpace(upn))
-                        return upn;
-
-                    string? cn = _peerCertificate?.GetNameInfo(X509NameType.SimpleName, false);
-                    if (!string.IsNullOrWhiteSpace(cn))
-                        return $"user@{cn}";
-
-                    return "quic-punch-peer";
+                    return _name!;
                 }
             }
         }
@@ -378,81 +260,6 @@ namespace QuicPunch.Helpers
         public byte[] CertPublicHash => Device.Pin.ToArray();
         // A pre-consent LAN preview must not issue a credential or expose a legacy pin.
         internal byte[] LocalAddressSeed => CreationPending ? Sha3Crypto.Hash256("QuicNet/preview/v2"u8) : CertPublicHash;
-
-        public ECDiffieHellman EcdhKey
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    EnsureLoadedLocked();
-                    return _ecdhKey!;
-                }
-            }
-        }
-
-        public byte[] DeriveStaticSecret(ECDiffieHellmanPublicKey remotePublicKey)
-        {
-            if (remotePublicKey == null)
-                throw new ArgumentNullException(nameof(remotePublicKey));
-
-            lock (_lock)
-            {
-                if (_isDisposed)
-                    throw new ObjectDisposedException(nameof(CertManager));
-
-                EnsureLoadedLocked();
-                return _ecdhKey!.DeriveRawSecretAgreement(remotePublicKey);
-            }
-        }
-
-        public byte[] EcdhPublicKeyRaw
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_ecdhPublicKeyRaw != null)
-                        return _ecdhPublicKeyRaw;
-
-                    EnsureLoadedLocked();
-                    var ext = _peerCertificate!.Extensions[EcdhExtensionOid];
-                    if (ext != null)
-                        return _ecdhPublicKeyRaw = ext.RawData;
-
-                    return _ecdhPublicKeyRaw = _ecdhKey!.ExportSubjectPublicKeyInfo();
-                }
-            }
-        }
-
-        public ECDsa Curve
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_curve != null)
-                        return _curve;
-
-                    EnsureLoadedLocked();
-                    return _curve = _peerCertificate!.GetECDsaPrivateKey() ?? throw new InvalidOperationException("Certificate does not contain an ECDSA private key.");
-                }
-            }
-        }
-
-        public byte[] CurveHash
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_curveHash != null)
-                        return _curveHash;
-
-                    return _curveHash = Sha3Crypto.Hash256(Curve.ExportSubjectPublicKeyInfo());
-                }
-            }
-        }
 
         private static readonly byte[] NostrIdentityInfo = "QuicPunch:NostrIdentity"u8.ToArray();
 
@@ -473,16 +280,7 @@ namespace QuicPunch.Helpers
                     // Never derive a replacement from the local metadata certificate.
                     if (File.Exists(IdentityPath+".v2") && !CreationPending)
                         return _nostrPrivateKey = Device.NostrSecret.ToArray();
-                    byte[] ecdhBytes = _ecdhKey!.ExportPkcs8PrivateKey();
-                    try
-                    {
-                        _nostrPrivateKey = NostrSchnorr.DerivePrivateKey(ecdhBytes, NostrIdentityInfo);
-                        return _nostrPrivateKey;
-                    }
-                    finally
-                    {
-                        CryptographicOperations.ZeroMemory(ecdhBytes);
-                    }
+                    return _nostrPrivateKey = NostrSchnorr.DerivePrivateKey(_seed!, NostrIdentityInfo);
                 }
             }
         }
@@ -535,137 +333,11 @@ namespace QuicPunch.Helpers
         "Plata", "Roble", "Sal", "Sauce", "Sur", "Trigo", "Valle", "Viento"
     ];
 
-    internal static string TorDisplayName(X509Certificate2 certificate)
+    private static string TorDisplayName(ReadOnlySpan<byte> hash)
     {
-        using var key = certificate.GetECDsaPublicKey() ?? throw new CryptographicException("Tor identity requires an ECDSA key.");
-        byte[] hash = SHA256.HashData(key.ExportSubjectPublicKeyInfo());
         int suffix = ((hash[2] << 8) | hash[3]) % 1000;
         return FormattableString.Invariant($"{TorNameFirst[hash[0] % TorNameFirst.Length]} {TorNameSecond[hash[1] % TorNameSecond.Length]} {suffix:D3}");
     }
-
-        internal static string TorPseudonym(X509Certificate2 certificate)
-        {
-            using var key = certificate.GetECDsaPublicKey() ?? throw new CryptographicException("Tor identity requires an ECDSA key.");
-            return TorPseudonym(key);
-        }
-
-        private static string TorPseudonym(ECDsa key) =>
-            "tor-" + Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo()).AsSpan(0, 8)).ToLowerInvariant();
-
-        private static SubjectAlternativeNameBuilder IdentityNames(string hostname, string? username)
-        {
-            var san = new SubjectAlternativeNameBuilder();
-            if (username != null) san.AddUserPrincipalName($"{username}@{hostname}");
-            san.AddDnsName(hostname);
-            san.AddDnsName("quic-punch");
-            san.AddDnsName("cloudflare-quic.com");
-            san.AddDnsName("cdn.cloudflare.net");
-            san.AddDnsName("localhost");
-            if (username != null)
-            {
-                san.AddIpAddress(IPAddress.Loopback);
-                san.AddIpAddress(IPAddress.IPv6Loopback);
-                san.AddIpAddress(IPAddress.Any);
-            }
-            return san;
-        }
-
-        private static X509Certificate2 GenerateTorIdentityCertificate(ECDsa signingKey, ECDiffieHellman ecdh) =>
-            GenerateIdentityCertificate(TorPseudonym(signingKey), null, ecdh, signingKey);
-
-        private void SanitizeTorCertificateLocked(bool persist)
-        {
-            if (!IsTorIdentity) return;
-            string name = TorPseudonym(_peerCertificate!);
-            var expectedSan = IdentityNames(name, null).Build().RawData;
-            var san = _peerCertificate!.Extensions["2.5.29.17"];
-            string[] allowedExtensions = ["2.5.29.19", "2.5.29.15", "2.5.29.37", "2.5.29.17", "2.5.29.14", EcdhExtensionOid];
-            if (_peerCertificate.Subject == "CN=" + name && _peerCertificate.Issuer == _peerCertificate.Subject &&
-                san != null && san.RawData.AsSpan().SequenceEqual(expectedSan) &&
-                _peerCertificate.Extensions.All(e => allowedExtensions.Contains(e.Oid?.Value))) return;
-
-            // Reissue public metadata with the SAME signing/ECDH keys. Certificate
-            // public-key pins, peer IDs, Nostr identity and saved trust stay valid.
-            using var signingKey = _peerCertificate.GetECDsaPrivateKey() ?? throw new CryptographicException("Tor identity has no signing key.");
-            var sanitized = GenerateTorIdentityCertificate(signingKey, _ecdhKey!);
-            try { if (persist) SaveBundleAtomic(IdentityPath, sanitized, _ecdhKey!, overwrite: true); }
-            catch { sanitized.Dispose(); throw; }
-            _peerCertificate.Dispose();
-            _peerCertificate = sanitized;
-        }
-
-        public static X509Certificate2 GenerateIdentityCertificate(string hostname, string username, ECDiffieHellman ecdh)
-        {
-            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            return GenerateIdentityCertificate(hostname, username, ecdh, ecdsa);
-        }
-
-        private static X509Certificate2 GenerateIdentityCertificate(string hostname, string? username, ECDiffieHellman ecdh, ECDsa ecdsa)
-        {
-            var request = new CertificateRequest(
-                $"CN={hostname}",
-                ecdsa,
-                HashAlgorithmName.SHA256);
-
-            request.CertificateExtensions.Add(
-                new X509BasicConstraintsExtension(
-                    certificateAuthority: false,
-                    hasPathLengthConstraint: false,
-                    pathLengthConstraint: 0,
-                    critical: true));
-
-            request.CertificateExtensions.Add(
-                new X509KeyUsageExtension(
-                    X509KeyUsageFlags.DigitalSignature,
-                    critical: true));
-
-            var eku = new OidCollection
-            {
-                new("1.3.6.1.5.5.7.3.1"),
-                new("1.3.6.1.5.5.7.3.2")
-            };
-
-            request.CertificateExtensions.Add(
-                new X509EnhancedKeyUsageExtension(
-                    eku,
-                    critical: true));
-
-            request.CertificateExtensions.Add(IdentityNames(hostname, username).Build());
-
-            request.CertificateExtensions.Add(
-                new X509SubjectKeyIdentifierExtension(
-                    request.PublicKey,
-                    false));
-
-            byte[] ecdhPub = ecdh.ExportSubjectPublicKeyInfo();
-            request.CertificateExtensions.Add(
-                new X509Extension(
-                    new Oid(EcdhExtensionOid, "ECDH Key Extension"),
-                    ecdhPub,
-                    critical: false));
-
-            var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
-            var notAfter = notBefore.AddYears(20);
-
-            using var cert = request.CreateSelfSigned(
-                notBefore,
-                notAfter);
-
-            return X509CertificateLoader.LoadPkcs12(
-                cert.Export(X509ContentType.Pfx),
-                (string?)null,
-                DefaultKeyStorageFlags);
-        }
-
-        public static X509Certificate2 GenerateIdentityCertificate(string peerId, ECDiffieHellman ecdh)
-        {
-            if (peerId.Contains('@'))
-            {
-                var parts = peerId.Split('@', 2);
-                return GenerateIdentityCertificate(parts[1], parts[0], ecdh);
-            }
-            return GenerateIdentityCertificate(peerId, "user", ecdh);
-        }
 
         public byte[] SessionNonce
         {
@@ -678,64 +350,9 @@ namespace QuicPunch.Helpers
             }
         }
 
-        public ECDiffieHellman EphemeralEcdhKey
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_ephemeralEcdh != null)
-                        return _ephemeralEcdh;
-                    _ephemeralEcdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                    _ephemeralEcdhPublicKeyRaw = _ephemeralEcdh.ExportSubjectPublicKeyInfo();
-                    return _ephemeralEcdh;
-                }
-            }
-        }
-
-        public byte[] EphemeralEcdhPublicKeyRaw
-        {
-            get
-            {
-                lock (_lock)
-                {
-                    if (_ephemeralEcdhPublicKeyRaw != null)
-                        return _ephemeralEcdhPublicKeyRaw;
-                    _ = EphemeralEcdhKey;
-                    return _ephemeralEcdhPublicKeyRaw!;
-                }
-            }
-        }
-
-        public void CopySessionEntropyTo(global::QuicPunch.PeerInfo peer)
-        {
-            if (peer == null)
-                throw new ArgumentNullException(nameof(peer));
-
-            lock (_lock)
-            {
-                if (_isDisposed)
-                    throw new ObjectDisposedException(nameof(CertManager));
-
-                if (_ephemeralEcdh == null)
-                {
-                    _ephemeralEcdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                    _ephemeralEcdhPublicKeyRaw = _ephemeralEcdh.ExportSubjectPublicKeyInfo();
-                }
-
-                peer.SetLocalEntropy(_sessionNonce, _ephemeralEcdh);
-            }
-        }
-
         public void RenewSessionEntropy()
         {
-            lock (_lock)
-            {
-                _sessionNonce = RandomNumberGenerator.GetBytes(32);
-                try { _ephemeralEcdh?.Dispose(); } catch { }
-                _ephemeralEcdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                _ephemeralEcdhPublicKeyRaw = _ephemeralEcdh.ExportSubjectPublicKeyInfo();
-            }
+            lock (_lock) _sessionNonce = RandomNumberGenerator.GetBytes(32);
         }
 
         public void Dispose()
@@ -753,14 +370,8 @@ namespace QuicPunch.Helpers
                     _nostrPrivateKey = null;
                 }
 
-                _peerCertificate?.Dispose();
-                _peerCertificate = null;
-                _ecdhKey?.Dispose();
-                _ecdhKey = null;
-                _curve?.Dispose();
-                _curve = null;
-                try { _ephemeralEcdh?.Dispose(); } catch { }
-                _ephemeralEcdh = null;
+                if (_seed != null) CryptographicOperations.ZeroMemory(_seed);
+                _seed = null;
             }
         }
     }

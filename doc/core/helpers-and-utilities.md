@@ -12,8 +12,7 @@
 | [`IQuicDatagramChannel`](../../QuicPunch/Helpers/IQuicDatagramChannel.cs) | `Helpers/IQuicDatagramChannel.cs` | RFC 9221 datagram contract. `MsQuicBridgeDatagramChannel` implements it for WAN and `TorEmulatedDatagramChannel` for Tor. |
 | [`RotatingFileLogger`](../../QuicPunch/Helpers/RotatingFileLogger.cs) | `Helpers/RotatingFileLogger.cs` | Asynchronous channel-backed file logger with flush barriers, 50MB limits, daily rolling, and Zstandard archiving. |
 | [`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) | `Helpers/OpusVoiceCodec.cs` | Concentus pure C# Opus 48kHz encoder/decoder with adaptive bitrate and in-band Forward Error Correction (FEC). |
-| [`AntiReplayWindow`](../../QuicPunch/Helpers/AntiReplayWindow.cs) | `Helpers/AntiReplayWindow.cs` | RFC 6479 128-packet sliding bitmap anti-replay filter. |
-| [`CertManager`](../../QuicPunch/Helpers/CertManager.cs) | `Helpers/CertManager.cs` | ECDSA certificate lifecycle, PKCS#12 bundle storage (`QPID` format), Nostr secp256k1 keys. |
+| [`CertManager`](../../QuicPunch/Helpers/CertManager.cs) | `Helpers/CertManager.cs` | Ciclo de vida de la identidad (`QPID`), delegación post-cuántica y claves Nostr secp256k1. |
 | [`HandshakeManager`](../../QuicPunch/Helpers/HandshakeManager.cs) | `Helpers/HandshakeManager.cs` | Asynchronous task completion tracking for protocol requests. |
 | [`IpRateLimiter`](../../QuicPunch/Helpers/IpRateLimiter.cs) | `Helpers/IpRateLimiter.cs` | Per-IP sliding time window (1-sec window) rate limiter with bounded dictionary capacity. |
 | [`PeerStore`](../../QuicPunch/Helpers/PeerStore.cs) | `Helpers/PeerStore.cs` | Thread-safe, cross-process atomic JSON database with multi-index lookups. |

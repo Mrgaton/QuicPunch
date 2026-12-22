@@ -498,12 +498,12 @@ public static partial class SecurityDiscoveryTests
 
             // 1. Attacker tries to publish a fake update for Peer B using Attacker's Nostr key
             // Attacker creates a token that has B's CertHash but a malicious port (e.g. 6666)
-            using var spoofedPeer = new PeerInfo(qpB.CertManager.PeerCertificate, qpB.CertManager.EcdhPublicKeyRaw)
+            using var spoofedPeer = new PeerInfo
             {
                 Addresses = new[] { IPAddress.Parse("198.51.100.99") },
                 PortArray = [6666],
                 Name = "SpoofedB"
-            };
+            }.SetCertificateHash(qpB.CertManager.CertPublicHash);
             string spoofedToken = Utilities.EncodeEndpointToken(spoofedPeer);
 
             // Attacker sends event with Attacker's Nostr public key

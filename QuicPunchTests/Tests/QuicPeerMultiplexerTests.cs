@@ -96,8 +96,8 @@ namespace QuicPunchTests.Tests
             var serverQuicConn = nativePair.Server;
             var clientQuicConn = nativePair.Client;
 
-            var serverPeer = new PeerInfo(serverCert, null) { Name = "ServerPeer" };
-            var clientPeer = new PeerInfo(clientCert, null) { Name = "ClientPeer" };
+            var serverPeer = new PeerInfo { Name = "ServerPeer" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(serverCert.GetPublicKey()));
+            var clientPeer = new PeerInfo { Name = "ClientPeer" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(clientCert.GetPublicKey()));
 
             var serverChatReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var serverFileReceivedTcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);

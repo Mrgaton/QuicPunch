@@ -357,12 +357,12 @@ internal static class CriticalReliabilityTests
     {
         string directory = Path.Combine(root, "identity");
         string path;
-        using (var identity = new CertManager(directory, "wan")) { _ = identity.PeerCertificate; path = identity.IdentityPath; }
+        using (var identity = new CertManager(directory, "wan")) { _ = identity.PeerName; path = identity.IdentityPath; }
         byte[] corrupt = [1, 2, 3];
         File.WriteAllBytes(path, corrupt);
         using var second = new CertManager(directory, "wan");
         bool rejected = false;
-        try { _ = second.PeerCertificate; } catch (InvalidDataException) { rejected = true; }
+        try { _ = second.PeerName; } catch (InvalidDataException) { rejected = true; }
         Check(rejected && File.ReadAllBytes(path).SequenceEqual(corrupt), "corrupt identity is rejected and preserved for recovery");
     }
 

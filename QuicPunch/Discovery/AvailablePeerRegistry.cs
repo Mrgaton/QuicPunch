@@ -154,10 +154,6 @@ internal sealed class AvailablePeerRegistry
                 {
                     peer.SetCertificateHash(savedPeer.CertHash);
                 }
-                if (savedPeer.EcdhPublicKey != null)
-                {
-                    peer.SetECDHPublicKey(savedPeer.EcdhPublicKey);
-                }
                 peer.Name = savedPeer.Name ?? senderName ?? (senderPubKey.Length >= 8 ? senderPubKey[..8] : senderPubKey);
                 peer.NostrPubKey = savedPeer.NostrPubKey ?? senderPubKey;
                 peer.Addresses = savedPeer.Addresses ?? Array.Empty<IPAddress>();

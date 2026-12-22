@@ -73,7 +73,7 @@ internal static class IdentityV2Tests
         var ciphertext = new byte[1088];
         using var send = new ProbeKey(PqIdentity.Encapsulate(b.ProbePublicKey,ciphertext));
         using var receive = new ProbeKey(b.Decapsulate(ciphertext));
-        var probe = ConnectivityProbe.Create(attempt,Guid.NewGuid(),Guid.Empty,client,server,null,send.Bytes);
+        var probe = ConnectivityProbe.Create(attempt,Guid.NewGuid(),Guid.Empty,client,server,send.Bytes);
         Require(ConnectivityProbe.TryVerify(probe,attempt,server,client,receive.Bytes,out _,out _) &&
             !ConnectivityProbe.TryVerify(probe,Guid.NewGuid(),server,client,receive.Bytes,out _,out _),"Probe attempt");
         probe[^1]^=1;
@@ -283,7 +283,7 @@ internal static class IdentityV2Tests
             Require(!restarted.Accepts(local.Pin,local.Certificate),"Persistent revocation");
             string oldPath = Path.Combine(dir.FullName,"peers.db");
             using (var old = new PeerStore(oldPath,watch:false))
-                old.AddOrUpdate(new[] { IPAddress.Loopback },new ushort[] { 443 },local.Pin,null,true);
+                old.AddOrUpdate(new[] { IPAddress.Loopback },new ushort[] { 443 },local.Pin,true);
             byte[] before = File.ReadAllBytes(oldPath);
             using var book = PeerStore.OpenProfile(dir.FullName,watch:false);
             var pending = book.SavedPeers.Single();

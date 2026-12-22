@@ -11,7 +11,7 @@
 | Message Type | Byte Char | Value | Handler Class | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `Interrogation` | `'I'` | `0x49` | [`HelloHandler`](../../QuicPunch/PacketHandler/HelloHandler.cs) | Discovery probe seeking rendezvous endpoint and cert. |
-| `Hello` | `'H'` | `0x48` | [`HelloHandler`](../../QuicPunch/PacketHandler/HelloHandler.cs) | Signed mutual authentication, ephemeral ECDH, nonce exchange. |
+| `Hello` | `'H'` | `0x48` | [`HelloHandler`](../../QuicPunch/PacketHandler/HelloHandler.cs) | Signed mutual authentication, probe public key, nonce exchange. |
 | `Ack` | `'K'` | `0x4B` | [`AckHandler`](../../QuicPunch/PacketHandler/AckHandler.cs) | Acknowledgment of Hello, clock drift check, peer exchange. |
 | `Handshake` | `'S'` | `0x53` | [`HandshakeHandler`](../../QuicPunch/PacketHandler/HandshakeHandler.cs) | Application protocol request, accept, decline, or candidate exchange. |
 | `FinalHandshake` | `'F'` | `0x46` | [`QuicPunchConnection`](../../QuicPunch/QuicPunchConnection.cs) | Hole punching burst packet to punch firewall pinholes. |

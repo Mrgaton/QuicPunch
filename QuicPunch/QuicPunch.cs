@@ -483,8 +483,7 @@ namespace QuicPunch
         string? IPeerDiscoveryContext.WanNostrPublicKeyHex => WanNostrPublicKeyHex;
         string? IPeerDiscoveryContext.TorNostrPublicKeyHex => TorNostrPublicKeyHex;
         int IPeerDiscoveryContext.LocalBoundPort => LocalBoundPort;
-        X509Certificate2? IPeerDiscoveryContext.WanCertificate => CertManager?.PeerCertificate;
-        X509Certificate2? IPeerDiscoveryContext.TorCertificate => TorCertManager?.PeerCertificate;
+        string? IPeerDiscoveryContext.TorDisplayName => TorCertManager?.PeerName;
         string? IPeerDiscoveryContext.GetWanToken() => GetWanToken();
         (string?, IPEndPoint[]) IPeerDiscoveryContext.GetWanAnnouncementSnapshot()
         {

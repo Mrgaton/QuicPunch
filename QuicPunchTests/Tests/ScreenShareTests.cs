@@ -98,8 +98,8 @@ public static class ScreenShareTests
         using var handlerServer = new VoiceCallHandler(dummyQcc, new QuicPunch.Audio.NullAudioBackend());
         using var handlerClient = new VoiceCallHandler(dummyQcc, new QuicPunch.Audio.NullAudioBackend());
 
-        var serverPeer = new PeerInfo(serverCert, null) { Name = "Bob (Viewer)" };
-        var clientPeer = new PeerInfo(clientCert, null) { Name = "Alice (Screen Sharer)" };
+        var serverPeer = new PeerInfo { Name = "Bob (Viewer)" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(serverCert.GetPublicKey()));
+        var clientPeer = new PeerInfo { Name = "Alice (Screen Sharer)" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(clientCert.GetPublicKey()));
 
         var serverMux = new QuicPeerMultiplexer(
             serverQuicConn,

@@ -272,7 +272,7 @@ internal static class BirthdayPunchTests
         Guid connection = Guid.NewGuid(), challenge = Guid.NewGuid();
         byte[] password = RandomNumberGenerator.GetBytes(32);
         var opening = QuicPunchConnection.OpenBirthdaySocketsAsync(endpoint, connection,
-            hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, password, deadline.Token);
+            hard.CurrentPeer, easy.CurrentPeer, password, deadline.Token);
         var ports = new HashSet<int>();
         IPEndPoint? selected = null;
         Guid firstChallenge = Guid.Empty;
@@ -286,7 +286,7 @@ internal static class BirthdayPunchTests
         }
         // Model a NAT/firewall that only lets the LAST opened mapping return.
         await remote.SendAsync(ConnectivityProbe.Create(connection, challenge, firstChallenge,
-            easy.CurrentPeer, hard.CurrentPeer, easy.CertManager.Curve, password), selected!, deadline.Token);
+            easy.CurrentPeer, hard.CurrentPeer, password), selected!, deadline.Token);
         while (true)
         {
             var response = await remote.ReceiveAsync(deadline.Token);
@@ -294,7 +294,7 @@ internal static class BirthdayPunchTests
             if (!ConnectivityProbe.TryVerify(response.Buffer, connection, easy.CurrentPeer, hard.CurrentPeer,
                 password, out var newChallenge, out var echo) || echo != challenge) continue;
             await remote.SendAsync(ConnectivityProbe.Create(connection, Guid.NewGuid(), newChallenge,
-                easy.CurrentPeer, hard.CurrentPeer, easy.CertManager.Curve, password), selected!, deadline.Token);
+                easy.CurrentPeer, hard.CurrentPeer, password), selected!, deadline.Token);
             break;
         }
         var result = await opening;
@@ -345,11 +345,11 @@ internal static class BirthdayPunchTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
         using var key = new ProbeKey(PqIdentity.Encapsulate(easy.CertManager.Device.ProbePublicKey, new byte[1088]));
         var result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
-            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, key.Bytes, deadline.Token);
+            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, key.Bytes, deadline.Token);
         Check(result.Socket == null && result.Endpoint == null, "cancellation closes all temporary paths without nominating an endpoint");
         using var alreadyCancelled = new CancellationTokenSource(); alreadyCancelled.Cancel();
         result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
-            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, hard.CertManager.Curve, key.Bytes, alreadyCancelled.Token);
+            Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, key.Bytes, alreadyCancelled.Token);
         Check(result.Socket == null, "cancellation during direct-path head start leaves the pool gate reusable");
     }
 }

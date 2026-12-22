@@ -62,7 +62,6 @@ internal static class Program
         new("--test-speedtest", _ => SpeedTestTests.RunAsync(), Aliases: ["--test-speed-test", "--test-benchmark"]),
         new("--test-screenshare", _ => ScreenShareTests.RunAsync(), Aliases: ["--test-screen-share", "--test-screen"]),
         new("--test-datagram-categorization", _ => QuicDatagramCategorizationTests.RunAllTestsAsync(), Aliases: ["--test-datagram-framing"]),
-        new("--test-antireplay", _ => AntiReplayTests.RunAsync()),
         new("--test-security", _ => SecurityDiscoveryTests.RunAsync()),
         new("--test-control-exchange", _ => ControlExchangeTests.RunAsync()),
         new("--test-elevated-paths", _ => ElevatedProcessTests.RunAsync()),

@@ -223,7 +223,7 @@ internal static class ConnectivitySecurityTests
         var connection = Guid.NewGuid();
         byte[] password = RandomNumberGenerator.GetBytes(32);
         var pending = QuicPunchConnection.ReceiveHoleLoopAsync(receiver, connection, a.CurrentPeer, peerB,
-            a.CertManager.Curve, password, timeout.Token);
+            password, timeout.Token);
         foreach (var type in new[] { MessageType.Ack, MessageType.FinalHandshake })
         {
             byte[] legacy = new byte[QP.MagicHeader.Length + 33];
@@ -233,23 +233,24 @@ internal static class ConnectivitySecurityTests
             peerB.IdRaw.CopyTo(legacy, QP.MagicHeader.Length + 17);
             await attacker.SendAsync(legacy, target);
         }
+        using var retiredKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         byte[] rawPunch = LegacyHolePacket.Create(b.CurrentPeer.Id, a.CurrentPeer.Id, b.CurrentPeer.CertHash,
-            a.CurrentPeer.CertHash, b.CertManager.Curve, password).Encode();
+            a.CurrentPeer.CertHash, retiredKey, password).Encode();
         await attacker.SendAsync(rawPunch, target);
         await attacker.SendAsync(ConnectivityProbe.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.Empty,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password), target);
+            b.CurrentPeer, a.CurrentPeer, password), target);
         await attacker.SendAsync(new byte[ConnectivityProbe.PacketSize],target);
         await attacker.SendAsync(ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, RandomNumberGenerator.GetBytes(32)), target);
+            b.CurrentPeer, a.CurrentPeer, RandomNumberGenerator.GetBytes(32)), target);
         byte[] tampered = ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password);
+            b.CurrentPeer, a.CurrentPeer, password);
         tampered[^1] ^= 1;
         await attacker.SendAsync(tampered, target);
 
         // A valid packet acts as a receive barrier: invalid packets ahead of it must
         // neither nominate an endpoint nor cause any authenticated response.
         byte[] initial = ConnectivityProbe.Create(connection, Guid.NewGuid(), Guid.Empty,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password);
+            b.CurrentPeer, a.CurrentPeer, password);
         await attacker.SendAsync(initial, target);
         var challengePacket = await attacker.ReceiveAsync(timeout.Token);
         Check(ConnectivityProbe.TryVerify(challengePacket.Buffer, connection, b.CurrentPeer, a.CurrentPeer,
@@ -257,7 +258,7 @@ internal static class ConnectivitySecurityTests
         Check(!pending.IsCompleted, "legacy ACK/FinalHandshake, raw punch, wrong attempt, missing/wrong password and tampered probe cannot nominate a path");
 
         byte[] answer = ConnectivityProbe.Create(connection, Guid.NewGuid(), challenge,
-            b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password);
+            b.CurrentPeer, a.CurrentPeer, password);
         await otherEndpoint.SendAsync(answer, target);
         await otherEndpoint.ReceiveAsync(timeout.Token);
         Check(!pending.IsCompleted, "signed challenge response replayed from another port cannot nominate that port");
@@ -266,7 +267,7 @@ internal static class ConnectivitySecurityTests
 
         using var secondTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
         var second = QuicPunchConnection.ReceiveHoleLoopAsync(receiver, Guid.NewGuid(), a.CurrentPeer, peerB,
-            a.CertManager.Curve, password, secondTimeout.Token);
+            password, secondTimeout.Token);
         await attacker.SendAsync(answer, target);
         Check(await second == null, "captured response cannot nominate a later attempt");
     }
@@ -288,7 +289,7 @@ internal static class ConnectivitySecurityTests
         {
             Guid connection = Guid.NewGuid();
             var pending = QuicPunchConnection.ReceiveHoleLoopAsync(receiver, connection, a.CurrentPeer, peerB,
-                a.CertManager.Curve, password, timeout.Token, isOnLocalLink: IsOnLocalLink);
+                password, timeout.Token, isOnLocalLink: IsOnLocalLink);
             await VerifyPath(publicPath, connection);
             if (localResponds)
             {
@@ -316,7 +317,7 @@ internal static class ConnectivitySecurityTests
                 await path.ReceiveAsync(timeout.Token);
 
             byte[] CreateProbe(Guid echo) => ConnectivityProbe.Create(connection, Guid.NewGuid(), echo,
-                b.CurrentPeer, a.CurrentPeer, b.CertManager.Curve, password);
+                b.CurrentPeer, a.CurrentPeer, password);
         }
     }
 
@@ -331,10 +332,10 @@ internal static class ConnectivitySecurityTests
         byte[] probeSecret = RandomNumberGenerator.GetBytes(32);
         var holeA = QuicPunchConnection.OpenPortCore(a.CurrentPeer, socketA, b.CurrentPeer,
             [new CandidateEndpoint(epB, CandidateType.Host)], (ushort)epB.Port, connection,
-            timeout.Token, null, probeSecret);
+            timeout.Token, probeSecret);
         var holeB = QuicPunchConnection.OpenPortCore(b.CurrentPeer, socketB, a.CurrentPeer,
             [new CandidateEndpoint(epA, CandidateType.Host)], (ushort)epA.Port, connection,
-            timeout.Token, null, probeSecret);
+            timeout.Token, probeSecret);
         var paths = await Task.WhenAll(holeA, holeB);
         Check(paths[0].Success && paths[1].Success && epB.Equals(paths[0].remoteEndpoint) && epA.Equals(paths[1].remoteEndpoint),
             "production two-way hole punch succeeds " + (password == null ? "without" : "with") + " a password");

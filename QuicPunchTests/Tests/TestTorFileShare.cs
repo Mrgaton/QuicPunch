@@ -107,23 +107,23 @@ namespace QuicPunchTests.Tests;
                         Console.WriteLine($"[Loop {i}] Node B peers count: {nodeB.AvailablePeers.Count}, Node A peers count: {nodeA.AvailablePeers.Count}");
                         foreach (var kv in nodeB.AvailablePeers)
                         {
-                            Console.WriteLine($"  Node B peer {kv.Key}: Name={kv.Value.Name}, Onion={kv.Value.OnionAddress}, Cipher={kv.Value.PeerCipher != null}");
+                            Console.WriteLine($"  Node B peer {kv.Key}: Name={kv.Value.Name}, Onion={kv.Value.OnionAddress}, Ready={kv.Value.IsSessionReady}");
                         }
                         foreach (var kv in nodeA.AvailablePeers)
                         {
-                            Console.WriteLine($"  Node A peer {kv.Key}: Name={kv.Value.Name}, Onion={kv.Value.OnionAddress}, Cipher={kv.Value.PeerCipher != null}");
+                            Console.WriteLine($"  Node A peer {kv.Key}: Name={kv.Value.Name}, Onion={kv.Value.OnionAddress}, Ready={kv.Value.IsSessionReady}");
                         }
                     }
 
                     nodeB.AvailablePeers.TryGetValue(torA.Id, out peerA_on_B);
                     nodeA.AvailablePeers.TryGetValue(torB.Id, out peerB_on_A);
-                    if (peerA_on_B?.PeerCipher != null && peerB_on_A?.PeerCipher != null)
+                    if (peerA_on_B?.IsSessionReady == true && peerB_on_A?.IsSessionReady == true)
                         break;
 
                     await Task.Delay(1000, ctsB.Token);
                 }
 
-                if (peerA_on_B?.PeerCipher == null || peerB_on_A?.PeerCipher == null ||
+                if (peerA_on_B?.IsSessionReady != true || peerB_on_A?.IsSessionReady != true ||
                     !peerA_on_B.CertHash.AsSpan().SequenceEqual(torA.CertHash) || !peerB_on_A.CertHash.AsSpan().SequenceEqual(torB.CertHash))
                     throw new InvalidOperationException("The expected Tor identities did not complete their authenticated handshake.");
 

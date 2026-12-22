@@ -365,7 +365,7 @@ internal static class WanMobilityTests
             WanCandidates = [alternateEndPoint]
         };
         peer.SetDevice(client.CertManager.ExportPublicDevice(), client.CurrentPeer.CertHash, 1);
-        peer.InitSession(server);
+        peer.InitSession();
         Check(!control.Client.DualMode && QuicPunchConnection.BuildProbeTargets(peer, null, 0)
             .SequenceEqual([peer.ActiveEndPoint, alternateEndPoint]), "unusable IPv4 route precedes the reachable IPv6 alternate");
         try

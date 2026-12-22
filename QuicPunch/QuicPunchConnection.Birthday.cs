@@ -38,7 +38,7 @@ internal partial class QuicPunchConnection
 
     internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> OpenBirthdaySocketsAsync(
         IPEndPoint target, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
-        ECDsa? key, byte[]? passwordHash, CancellationToken token)
+        byte[]? passwordHash, CancellationToken token)
     {
         if (!BirthdayPoolGate.Wait(0)) return (null, null);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -91,7 +91,7 @@ internal partial class QuicPunchConnection
         }
 
         async Task<(UdpClient Socket, IPEndPoint? Endpoint)> Receive(UdpClient socket) =>
-            (socket, await ReceiveHoleLoopAsync(socket, connectionGuid, ownPeer, remotePeer, key, passwordHash, stop.Token).ConfigureAwait(false));
+            (socket, await ReceiveHoleLoopAsync(socket, connectionGuid, ownPeer, remotePeer, passwordHash, stop.Token).ConfigureAwait(false));
         async Task SendAsync()
         {
             try
@@ -99,7 +99,7 @@ internal partial class QuicPunchConnection
                 while (!stop.IsCancellationRequested)
                 {
                     byte[] probe = ConnectivityProbe.Create(connectionGuid, Guid.NewGuid(), Guid.Empty,
-                        ownPeer, remotePeer, key, passwordHash);
+                        ownPeer, remotePeer, passwordHash);
                     foreach (var socket in sockets)
                     {
                         stop.Token.ThrowIfCancellationRequested();

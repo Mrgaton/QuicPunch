@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | [`QuicPunch`](../../QuicPunch/QuicPunch.cs) | `QuicPunch.cs`, `QuicPunch.*.cs` | Main engine facade: identity and configuration in the main file, and one partial file per topic (`Lifecycle`, `Connections`, `Interrogation`, `IncomingHandshakes`, `Sessions`, `Receive`, `Mailbox`…). |
 | [`QuicPunchBuilder`](../../QuicPunch/QuicPunchBuilder.cs) | `QuicPunchBuilder.cs` | Fluent builder API for configuring relays, discovery, pool IDs, passwords, and ports. |
-| [`PeerInfo`](../../QuicPunch/Structures/PeerInfo.cs) | `Structures/PeerInfo.cs` | Cryptographic peer representation, identity keys, directional AES-GCM ciphers, sliding window. |
+| [`PeerInfo`](../../QuicPunch/Structures/PeerInfo.cs) | `Structures/PeerInfo.cs` | Representación del contacto: identidad verificada, rutas y nonces de control. |
 | [`ConnectionFlags`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | Bit-packed byte representation of NAT network types and capability flags. |
 | [`CandidateEndpoint`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | Represents an ICE candidate (`Host`, `ServerReflexive`, `PeerReflexive`, `Relayed`) with priority. |
 | [`IncomingHandshakeSession`](../../QuicPunch/QuicPunchStructures.cs) | `QuicPunchStructures.cs` | State container for inbound handshake decisions with time-to-live tracking. |
@@ -22,13 +22,10 @@
 ```
 PeerInfo Memory & State
 ├──  Identity: Guid Id, string Name, string OnionAddress, byte[] CertHash
-├──  Cryptographic Keys:
-│   ├── ECDsa Curve (Remote Node's Public NIST P-256 Key)
-│   ├── ECDiffieHellman Static ECDH Key
-│   └── ECDiffieHellman Ephemeral ECDH Key
-├──  Directional Session Ciphers (derived via 2-Party HKDF):
-│   ├── AesGcm TxCipher + 4-byte TxSalt + Outbound Sequence Counter
-│   └── AesGcm RxCipher + 4-byte RxSalt + AntiReplayWindow InboundReplayFilter
+├──  Identity proof:
+│   ├── Device credential (ML-DSA-65) + scope
+│   └── ML-KEM-768 probe public key
+├──  Control session: local and remote 32-byte nonces
 └──  Network Endpoints:
     ├── IPEndPoint ActiveEndPoint
     ├── IPAddress[] Addresses

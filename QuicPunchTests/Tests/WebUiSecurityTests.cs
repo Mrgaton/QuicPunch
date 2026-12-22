@@ -669,7 +669,7 @@ namespace QuicPunchTests.Tests;
             preferences.Update(p => { p.WanEnabled = false; p.TorVirtualPort = 8443; p.TorTransportMode = "AutoCascade"; });
             string endpoint = $"http://127.0.0.1:{port}/api/profile";
             var id = node.CurrentPeer.Id;
-            string cert = Convert.ToHexString(node.CertManager.PeerCertificate.RawData);
+            string cert = Convert.ToHexString(node.CertManager.ExportPublicDevice());
             string torName = node.TorCurrentPeer.Name!;
             LocalUserProfile.Apply(node, preferences.Snapshot());
             if (node.CurrentPeer.Name != LocalUserProfile.DeviceName) throw new Exception("Default profile does not use the device name.");
@@ -711,7 +711,7 @@ namespace QuicPunchTests.Tests;
             LocalUserProfile.Apply(node, reloaded);
             if (reloaded.DisplayName != "" || node.CurrentPeer.Name != LocalUserProfile.DeviceName) throw new Exception("Restoring the device name did not persist.");
             if (reloaded.TorDisplayName != torPrivateName) throw new Exception("Resetting the WAN name changed the persisted Tor profile.");
-            if (node.CurrentPeer.Id != id || Convert.ToHexString(node.CertManager.PeerCertificate.RawData) != cert || node.TorCurrentPeer.Name != torName)
+            if (node.CurrentPeer.Id != id || Convert.ToHexString(node.CertManager.ExportPublicDevice()) != cert || node.TorCurrentPeer.Name != torName)
                 throw new Exception("Changing the profile changed the identity or exposed a name through Tor.");
             if (reloaded.WanEnabled || reloaded.TorVirtualPort != 8443) throw new Exception("Profile overwrote network preferences.");
             using var unsupported = await client.SendAsync(new HttpRequestMessage(HttpMethod.Put, endpoint) { Headers = { { "X-QuicPunch-CSRF", csrf } } });
@@ -1614,16 +1614,10 @@ namespace QuicPunchTests.Tests;
             {
                 using var qp = new QuicPunch.QuicPunch(appDataPath: tempDir, listeningPort: 0) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
 
-                using var certA = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                using var ecdhA = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                var reqA = new CertificateRequest("CN=PeerA", certA, HashAlgorithmName.SHA256);
-                using var x509A = reqA.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+                var peer = new PeerInfo { SessionNonce = RandomNumberGenerator.GetBytes(32) };
+                peer.SetDevice(qp.CertManager.ExportPublicDevice(), qp.CurrentPeer.CertHash, 1);
 
-                var peer = new PeerInfo(x509A, ecdhA.ExportSubjectPublicKeyInfo());
-                peer.SessionNonce = RandomNumberGenerator.GetBytes(32);
-                peer.EphemeralEcdhPublicKey = ecdhA.ExportSubjectPublicKeyInfo();
-
-                // Run concurrent InitSession, RenewLocalEntropy, and Dispose
+                // Run concurrent InitSession, nonce reads, and Dispose
                 var tasks = new Task[10];
                 for (int i = 0; i < tasks.Length; i++)
                 {
@@ -1632,13 +1626,12 @@ namespace QuicPunchTests.Tests;
                     {
                         try
                         {
-                            if (idx % 2 == 0)
-                                peer.RenewLocalEntropy();
+                            if (idx == 9)
+                                peer.Dispose();
                             else
-                                peer.InitSession(qp, QuicPunch.QuicPunch.TransportType.Wan);
+                                peer.InitSession();
                         }
                         catch (ObjectDisposedException) { /* Expected when disposed */ }
-                        catch (CryptographicException) { /* Expected if entropy renewed mid-flight */ }
                     });
                 }
 

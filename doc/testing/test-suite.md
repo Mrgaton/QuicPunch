@@ -1,6 +1,6 @@
 # Test Harness & Integration Suite
 
-> QuicPunch includes automated unit, security, and integration test suites covering sliding window anti-replay protection, native MsQuic tuning, RFC 9221 datagrams, port mapping cascades, STUN burst probing, Opus voice compression, and Tor mesh networking.
+> QuicPunch includes automated unit, security, and integration test suites covering native MsQuic tuning, RFC 9221 datagrams, port mapping cascades, STUN burst probing, Opus voice compression, and Tor mesh networking.
 
 ---
 
@@ -13,7 +13,6 @@
 | [Linux VPN distribution matrix](../audits/vpn-linux-distros-2026-10-18.md) | `scripts/vpn-distro.Dockerfile` | `bash scripts/test-vpn-distros.sh` | Ubuntu 24.04, Arch rolling and Fedora 44 userspace, installer smoke checks and real TUN packet/broker tests in disposable Docker network namespaces. Native desktop security policies need separate VM tests. |
 | [`QuicMigrationTests`](../../QuicPunchTests/Tests/QuicMigrationTests.cs) | `Tests/QuicMigrationTests.cs` | `--test-quic-migration` | Moves a live native client to another local address: same connection, replaced CID and intact data on an open stream. Skips without two mutually reachable addresses. `bash scripts/test-quic-migration.sh <QuicPunchTests.dll>` repeats it on Linux or WSL2 without root, removing the old address, with an open and a closed server. |
 | [`ConnectionRecoveryTests`](../../QuicPunchTests/Tests/ConnectionRecoveryTests.cs) | `Tests/ConnectionRecoveryTests.cs` | `--test-connection-recovery` | Mailbox/Hello ordering, authenticated placeholder promotion, cancellation, and simultaneous native QUIC startup. |
-| [`AntiReplayTests`](../../QuicPunchTests/Tests/AntiReplayTests.cs) | `Tests/AntiReplayTests.cs` | `--test-antireplay` | In-order, out-of-order, duplicate replay, window boundaries, multithreaded stress, and AEAD AAD binding. |
 | [`SecurityDiscoveryTests`](../../QuicPunchTests/Tests/SecurityDiscoveryTests.cs) | `Tests/SecurityDiscoveryTests.cs` | `--test-security` | Untrusted candidate isolation, certificate pinning gates, token validation, and subservice lifecycles. |
 | [`SecurityDiscoveryTests`](../../QuicPunchTests/Tests/SecurityDiscoveryTests.cs) | `Tests/SecurityDiscoveryTests.cs` | `--test-singleflight` | Concurrency single-flight deduplication under high-load parallel connection requests. |
 | [`HandshakeCancellationLifecycleTests`](../../QuicPunchTests/Tests/HandshakeCancellationLifecycleTests.cs) | `Tests/HandshakeCancellationLifecycleTests.cs` | `--test-handshake-cancellation` | Timeout cancellation and resource cleanup during aborted handshakes. |
@@ -53,11 +52,11 @@ The `SecurityDiscoveryTests` suite rigorously exercises over 47 distinct securit
 2. **Untrusted Stranger Isolation & Replay Rejection**:
    - Denial of protocol handshakes from untrusted discovered peers.
    - Anti-replay validation for Hello packets with strict timestamp monotone requirements.
-   - Immediate rejection of corrupted ECDSA signatures and spoofed certificate hashes.
+   - Immediate rejection of corrupted signatures and spoofed certificate hashes.
    - Certificate handle leak prevention on invalid or malformed incoming packets.
 3. **Session Cryptography & Nonce Collision Safety**:
-   - AES-GCM-256 session key uniqueness across node restarts and peer reconnects.
-   - Zero nonce reuse protection via 2-Party HKDF salt mixing.
+   - Fresh control nonces across node restarts and peer reconnects.
+   - Identity v2 delegation checks.
 4. **Dynamic Subservice Lifecycles**:
    - Dynamic WAN UDP socket start/stop (`StartWanAsync` / `StopWanAsync`) and address cache eviction.
    - Dynamic Tor onion service initialization and teardown (`StartTorAsync` / `StopTorAsync`).
@@ -79,7 +78,7 @@ Failures print `FAIL`, up to three distinct failure messages and a short excepti
 For agents and repeated verification, use the PowerShell runner. It builds once, saves build output (including warnings) to `.artifacts/test-output/build-*.log`, and prints only the requested suite results when everything passes. It continues through selected suites after a test failure and returns **1** if any fail. Only the selected suites run; network, hardware and Tor tests remain explicit choices.
 
 ```powershell
-./scripts/test.ps1 -Tests output,sha3,antireplay -Web
+./scripts/test.ps1 -Tests output,sha3 -Web
 ./scripts/test.ps1 -Tests security,handshake-cancellation -NoBuild
 ./scripts/test.ps1 -Tests quic-telemetry -Verbose
 ./scripts/test.ps1 -Tests all
@@ -122,13 +121,10 @@ Without PowerShell, build once and use `--no-build` for each subsequent run:
 
 ```bash
 dotnet build QuicPunchTests --nologo --verbosity quiet
-dotnet run --project QuicPunchTests --no-build -- --test-antireplay
 dotnet run --project QuicPunchTests --no-build -- --test-security
 ```
 
 ```bash
-# 1. Anti-Replay Sliding Window RFC 6479
-dotnet run --project QuicPunchTests -- --test-antireplay
 
 # 2. Full Security, Discovery & Lifecycle Suite
 dotnet run --project QuicPunchTests -- --test-security

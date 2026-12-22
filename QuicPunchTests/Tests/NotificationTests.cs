@@ -402,7 +402,7 @@ internal static class NotificationTests
                 int shown = 0;
                 using var untrusted = new QuicPunch.PeerInfo { SessionNonce = new byte[32] };
                 untrusted.SetDevice(node.CertManager.ExportPublicDevice(), node.CurrentPeer.CertHash, 1);
-                untrusted.InitSession(node);
+                untrusted.InitSession();
                 node.AvailablePeers[untrusted.Id] = untrusted;
                 node.RaisePeerAvailable(untrusted);
                 string reviewJson = JsonSerializer.Serialize(new { peerId = untrusted.Id, certHash = untrusted.CertHash, trust = false });

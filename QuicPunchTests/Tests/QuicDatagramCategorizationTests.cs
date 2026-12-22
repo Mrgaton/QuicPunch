@@ -39,7 +39,7 @@ namespace QuicPunchTests.Tests
         {
             Console.Write("[TEST] Shared framing respects MTU, reordering, duplicates and session isolation... ");
             using var certificate = GenerateTestCert();
-            var peer = new PeerInfo(certificate, Array.Empty<byte>());
+            var peer = new PeerInfo().SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(certificate.GetPublicKey()));
             using var channel = new CapturingDatagramChannel { MaxSendDatagramLength = 64 };
             var sender = new CategorizedDatagramProtocol();
             var receiver = new CategorizedDatagramProtocol();
@@ -193,11 +193,10 @@ namespace QuicPunchTests.Tests
         {
             Console.Write("[TEST 2] Category dispatch and peer identification... ");
 
-            var dummyPeer = new PeerInfo(GenerateTestCert(), Array.Empty<byte>())
-            {
+            var dummyPeer = new PeerInfo {
                 Name = "PeerStreamer",
                 ActiveEndPoint = new IPEndPoint(IPAddress.Loopback, 5000)
-            };
+            }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(GenerateTestCert().GetPublicKey()));
 
             var reassembler = new DatagramFrameReassembler();
             bool audioReceived = false;

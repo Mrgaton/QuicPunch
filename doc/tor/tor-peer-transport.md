@@ -64,9 +64,9 @@ Every new TCP connection opened through Tor begins with a fixed **122-byte prefa
 
 ## Private application identity
 
-Tor uses its own certificate/signing key, ECDH key and Nostr identity. Its default display name is a stable `tor-` pseudonym derived solely from its Tor signing public key. Neither the operating-system username nor the machine hostname belongs in the Tor certificate, its SAN extension, discovery announcements or application sender metadata. The local UI labels Tor contacts even before they are trusted and never joins Tor and WAN contacts by name.
+Tor uses its own post-quantum identity and Nostr identity. Its default display name is a stable pseudonym of two words and a number that does not depend on the machine. Neither the operating-system username nor the machine hostname belongs in the Tor credential, discovery announcements or application sender metadata. The local UI labels Tor contacts even before they are trusted and never joins Tor and WAN contacts by name.
 
-On loading a valid legacy Tor identity, `CertManager` reissues the public certificate metadata with the same signing and ECDH keys under the existing identity file lock and an atomic replacement. The public-key pin, peer ID, Nostr keys, saved trust and onion service are preserved. Already sanitized identities remain byte-stable on reload. WAN identity files are not migrated. This prevents subsequent metadata disclosures; it does not remove previously distributed names or break associations already learned from the old identity.
+A profile created before identity v2 keeps its pseudonym and Nostr key: `CertManager` reads the old files without rewriting them.
 
 Protocol registration supplies `GetLocalIdentityForPeer` through `IProtocolHandler.OnLocalIdentityProviderAttached`. Chat sender names, file offers and synchronized history use Tor presentation on Tor sessions. Watch control messages send the local Tor peer ID instead of the WAN ID. Message contents, chosen room names and filenames remain user-controlled and are not anonymized automatically.
 

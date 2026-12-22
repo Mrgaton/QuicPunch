@@ -28,7 +28,7 @@ $Tests = @($Tests -split ',' | Where-Object { $_ })
 $BrowserFilter = @($BrowserFilter -split ',' | Where-Object { $_ })
 
 if ($Tests.Count -eq 0 -and -not $Web -and -not $Browser) {
-    [Console]::Error.WriteLine('Usage: ./scripts/test.ps1 -Tests sha3,antireplay [-Web] [-Browser] [-BrowserFilter Name] [-NoBuild] [-Jobs N] [-Verbose]  (-Tests all runs every suite that needs no lab, elevation or Tor)')
+    [Console]::Error.WriteLine('Usage: ./scripts/test.ps1 -Tests sha3,output [-Web] [-Browser] [-BrowserFilter Name] [-NoBuild] [-Jobs N] [-Verbose]  (-Tests all runs every suite that needs no lab, elevation or Tor)')
     exit 2
 }
 

@@ -74,7 +74,6 @@ namespace QuicPunch
                 WanCandidates = sp.WanCandidates,
                 WanRouteRevision = sp.WanRouteRevision,
                 ConnectionFlags = new ConnectionFlags(sp.ConnectionFlags.RawValue),
-                EcdhPublicKey = sp.EcdhPublicKey,
                 OnionAddress = sp.OnionAddress
             }.SetCertificateHash(sp.CertHash);
         }

@@ -128,7 +128,6 @@ namespace QuicPunch.PacketHandler
                 effectiveChallengeNonce = qp.CreatePendingChallenge(
                     targetPeer?.ActiveEndPoint,
                     sessionNonce,
-                    null,
                     targetPeer != null && targetPeer.TryGetCertificateHash(out var expectedCertHash) ? expectedCertHash : null,
                     routeProbeId);
             }

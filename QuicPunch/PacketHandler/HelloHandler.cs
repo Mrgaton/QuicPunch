@@ -178,7 +178,7 @@ namespace QuicPunch.PacketHandler
                         try
                         {
                             pendingChallenge?.ApplyLocalEntropy(peerInfo);
-                            peerInfo.InitSession(qc, transport);
+                            peerInfo.InitSession(transport);
                             if (transport == TransportType.Wan)
                                 qc.SelectControlRoute(peerInfo, targetControlEndPoint, reset: true);
                             if (lanProof != null) QuicPunch.RecordLanClock(peerInfo, lanProof, remoteTicks);
@@ -276,7 +276,7 @@ namespace QuicPunch.PacketHandler
 
                         if (!peer.IsSessionReady || sessionChanged)
                         {
-                            peer.InitSession(qc, transport);
+                            peer.InitSession(transport);
                         }
 
                         if (transport == TransportType.Wan && peer.IsSessionReady && !Equals(previousControlEndPoint, selected))

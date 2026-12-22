@@ -647,18 +647,17 @@ namespace QuicPunch.Discovery
                 string? token = _context.GetTorToken();
                 if (string.IsNullOrEmpty(token)) return null;
 
-                var torCert = _context.TorCertificate;
-                if (torCert == null) return null;
+                string? name = _context.TorDisplayName;
+                if (name == null) return null;
 
                 byte[]? certPubKey = _context.TorCertPublicKey;
                 if (certPubKey == null || certPubKey.Length == 0)
                     return token;
 
-                string name = CertManager.TorDisplayName(torCert);
                 long issued = DateTime.UtcNow.Ticks;
                 byte[] sig = _context.SignDiscovery(true, Utilities.DiscoveryStatement(token, _context.TorNostrPublicKeyHex, _torPresenceNonce, name, true, issued));
 
-                return JsonSerializer.Serialize(new TorAnnouncement(token, CertManager.TorDisplayName(torCert),
+                return JsonSerializer.Serialize(new TorAnnouncement(token, name,
                     Convert.ToBase64String(certPubKey), Convert.ToBase64String(sig), _torPresenceNonce, issued),
                     AnnouncementJsonContext.Default.TorAnnouncement);
             }

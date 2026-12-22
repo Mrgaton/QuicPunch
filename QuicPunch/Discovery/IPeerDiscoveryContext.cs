@@ -66,11 +66,8 @@ namespace QuicPunch.Discovery
         /// <summary>The local bound UDP port for WAN communications.</summary>
         int LocalBoundPort { get; }
 
-        /// <summary>The local WAN X509 certificate.</summary>
-        X509Certificate2? WanCertificate { get; }
-
-        /// <summary>The local Tor X509 certificate.</summary>
-        X509Certificate2? TorCertificate { get; }
+        /// <summary>The local Tor pseudonym announced to others.</summary>
+        string? TorDisplayName { get; }
 
         /// <summary>Generates or retrieves the current WAN endpoint discovery token.</summary>
         string? GetWanToken();

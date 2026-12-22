@@ -149,7 +149,7 @@ public static class SpeedTestTests
     private static async Task Test_FrameCancellationAsync()
     {
         using var cert = GenerateTestCert();
-        var peer = new PeerInfo(cert, null);
+        var peer = new PeerInfo().SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(cert.GetPublicKey()));
         using var handler = new SpeedTestHandler();
         await using var connection = QuicConnection.FromTransport(new ProbeTransport(peer));
         using var stream = new BlockedWriteStream();
@@ -236,7 +236,7 @@ public static class SpeedTestTests
     private static async Task Test_ProbeLossAsync()
     {
         using var cert = GenerateTestCert();
-        var peer = new PeerInfo(cert, null);
+        var peer = new PeerInfo().SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(cert.GetPublicKey()));
         using var handler = new SpeedTestHandler();
         await using var connection = QuicConnection.FromTransport(new ProbeTransport(peer));
         using var stream = new ProbeReplyStream();
@@ -353,8 +353,8 @@ public static class SpeedTestTests
         using var serverHandler = new SpeedTestHandler();
         using var clientHandler = new SpeedTestHandler();
 
-        var serverPeer = new PeerInfo(serverCert, null) { Name = "ServerNode" };
-        var clientPeer = new PeerInfo(clientCert, null) { Name = "ClientNode" };
+        var serverPeer = new PeerInfo { Name = "ServerNode" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(serverCert.GetPublicKey()));
+        var clientPeer = new PeerInfo { Name = "ClientNode" }.SetCertificateHash(QuicPunch.Helpers.Sha3Crypto.Hash256(clientCert.GetPublicKey()));
 
         await using var serverMux = new QuicPeerMultiplexer(
             serverQuicConn,

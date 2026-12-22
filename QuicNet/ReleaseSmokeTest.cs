@@ -1,6 +1,7 @@
 using QuicPunch.Helpers;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using QuicNet.Protocols;
 using QuicNet.Settings;
@@ -43,20 +44,23 @@ internal static class ReleaseSmokeTest
             Console.WriteLine($"Verified {QuicNet.Serialization.AotContractValidation.Run()} generated JSON contracts.");
             if (!MsQuicNativeLoader.IsCustomLibraryLoaded) throw new InvalidOperationException("QUIC no disponible.");
             await VerifyQuicConfigurationAsync();
-            // Prove that the actual AOT binary can sanitize a legacy Tor certificate
-            // without replacing the signing identity pinned by existing contacts.
-            using var legacyTorEcdh = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-            using var legacyTorCert = CertManager.GenerateIdentityCertificate("legacy-private-host", "legacy-private-user", legacyTorEcdh);
-            File.WriteAllBytes(Path.Combine(data, "tor_peerCert.pfx"), legacyTorCert.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx));
-            File.WriteAllBytes(Path.Combine(data, "tor_ecdhKey.key"), legacyTorEcdh.ExportPkcs8PrivateKey());
+            // El binario AOT debe seguir leyendo un perfil Tor anterior sin reescribirlo ni usar su nombre real.
+            using (var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256))
+            using (var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+            {
+                var request = new CertificateRequest("CN=legacy-private-host", signing, HashAlgorithmName.SHA256);
+                request.CertificateExtensions.Add(new X509Extension(new Oid("1.3.6.1.4.1.99999.1"), ecdh.ExportSubjectPublicKeyInfo(), false));
+                using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(1));
+                File.WriteAllBytes(Path.Combine(data, "tor_peerCert.pfx"), certificate.Export(X509ContentType.Pfx));
+                File.WriteAllBytes(Path.Combine(data, "tor_ecdhKey.key"), ecdh.ExportPkcs8PrivateKey());
+            }
+            byte[] legacyKey = File.ReadAllBytes(Path.Combine(data, "tor_ecdhKey.key"));
             await using var node = new QuicPunch.QuicPunch(appDataPath: data) { WanEnabled = false, EnableUpnp = false };
-            var migratedTorCertificate = node.TorCertManager.PeerCertificate;
-            if (node.TorCurrentPeer.Name != CertManager.TorDisplayName(migratedTorCertificate) ||
-                migratedTorCertificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false) != CertManager.TorPseudonym(migratedTorCertificate) ||
-                migratedTorCertificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.UpnName, false) != "" ||
-                !migratedTorCertificate.GetPublicKey().AsSpan().SequenceEqual(legacyTorCert.GetPublicKey()))
-                throw new InvalidOperationException("La migración privada de identidad Tor no conservó las claves o expuso un nombre real.");
-            Console.WriteLine("Verified Tor identity metadata migration with unchanged signing key.");
+            string torName = node.TorCertManager.PeerName;
+            if (node.TorCurrentPeer.Name != torName || torName.Contains("legacy") || torName.Split(' ').Length != 3 ||
+                File.Exists(Path.Combine(data, "tor_identity.bin")) || !File.ReadAllBytes(Path.Combine(data, "tor_ecdhKey.key")).SequenceEqual(legacyKey))
+                throw new InvalidOperationException("No se pudo leer la identidad Tor anterior sin modificarla.");
+            Console.WriteLine("Verified legacy Tor profile reading.");
             // Android release disables reflection; Native AOT must exercise the same explicit metadata path.
             node.CurrentPeer.Addresses = [IPAddress.Parse("198.51.100.31")];
             node.CurrentPeer.PortArray = [45678];

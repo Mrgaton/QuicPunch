@@ -17,7 +17,7 @@ internal static class ConnectivityProbe
     private const int Body = QuicPunchHolePacket.HeaderSize;
     internal const int PacketSize = QuicPunchHolePacket.PacketSize;
     internal static byte[] Create(Guid connectionId, Guid challenge, Guid echo,
-        PeerInfo sender, PeerInfo recipient, ECDsa? unused, byte[]? secret, long? timestamp = null)
+        PeerInfo sender, PeerInfo recipient, byte[]? secret, long? timestamp = null)
     {
         if (connectionId == Guid.Empty || challenge == Guid.Empty || secret is not { Length: >= 32 } ||
             sender.CertHash.Length != 32 || recipient.CertHash.Length != 32)

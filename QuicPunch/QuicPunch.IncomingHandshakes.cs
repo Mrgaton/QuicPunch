@@ -112,14 +112,12 @@ namespace QuicPunch
             public IPEndPoint? TargetEndPoint { get; }
             public byte[]? ExpectedCertHash { get; }
             public string? RouteProbeId { get; }
-            private PeerInfo? _entropySnapshot;
             private readonly byte[]? _controlNonce;
 
             public PendingChallenge(
                 byte[] nonce,
                 IPEndPoint? targetEndPoint = null,
                 byte[]? localSessionNonce = null,
-                ECDiffieHellman? localEphemeralEcdh = null,
                 byte[]? expectedCertHash = null,
                 string? routeProbeId = null)
             {
@@ -128,12 +126,7 @@ namespace QuicPunch
                 ExpectedCertHash = expectedCertHash == null ? null : (byte[])expectedCertHash.Clone();
                 RouteProbeId = routeProbeId;
 
-                if (localSessionNonce is { Length: 32 } && localEphemeralEcdh == null) _controlNonce = localSessionNonce.ToArray();
-                if (localSessionNonce is { Length: 32 } && localEphemeralEcdh != null)
-                {
-                    _entropySnapshot = new PeerInfo();
-                    _entropySnapshot.SetLocalEntropy(localSessionNonce, localEphemeralEcdh);
-                }
+                if (localSessionNonce is { Length: 32 }) _controlNonce = localSessionNonce.ToArray();
             }
 
             public bool IsExpired(TimeSpan timeout)
@@ -144,14 +137,9 @@ namespace QuicPunch
             public void ApplyLocalEntropy(PeerInfo peer)
             {
                 if (_controlNonce != null) peer.LocalSessionNonce = _controlNonce.ToArray();
-                _entropySnapshot?.CopyLocalEntropyTo(peer);
             }
 
-            public void Dispose()
-            {
-                try { _entropySnapshot?.Dispose(); } catch { }
-                _entropySnapshot = null;
-            }
+            public void Dispose() { }
         }
 
         internal readonly ConcurrentDictionary<string, PendingChallenge> _pendingChallenges = new();
@@ -159,13 +147,12 @@ namespace QuicPunch
         public byte[] CreatePendingChallenge(
             IPEndPoint? target = null,
             byte[]? localSessionNonce = null,
-            ECDiffieHellman? localEphemeralEcdh = null,
             byte[]? expectedCertHash = null,
             string? routeProbeId = null)
         {
             var nonce = RandomNumberGenerator.GetBytes(24);
             var key = Convert.ToBase64String(nonce);
-            _pendingChallenges[key] = new PendingChallenge(nonce, target, localSessionNonce, localEphemeralEcdh, expectedCertHash, routeProbeId);
+            _pendingChallenges[key] = new PendingChallenge(nonce, target, localSessionNonce, expectedCertHash, routeProbeId);
             return nonce;
         }
 

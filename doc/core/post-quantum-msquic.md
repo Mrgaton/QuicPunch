@@ -1,6 +1,6 @@
 # Post-quantum QUIC with OpenSSL-backed MsQuic
 
-QuicPunch can use an application-local `msquic.dll` on Windows x64 or `libmsquic.so` on Linux x64, built with the OpenSSL version pinned by MsQuic. The native patch makes TLS 1.3 offer `X25519MLKEM768` first and keeps `X25519` as the classical fallback. This changes only the TLS key establishment: the existing ECDSA P-256 identity certificates remain unchanged, so this work does not enable ML-DSA authentication.
+QuicPunch can use an application-local `msquic.dll` on Windows x64 or `libmsquic.so` on Linux x64, built with the OpenSSL version pinned by MsQuic. The native patch makes TLS 1.3 offer `X25519MLKEM768` first and keeps `X25519` as the classical fallback. Peer authentication uses the ML-DSA-65 device identity; see [cryptography and security](../architecture/cryptography-and-security.md).
 
 ## Prerequisites
 

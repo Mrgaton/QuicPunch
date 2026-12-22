@@ -52,7 +52,7 @@ public static partial class SecurityDiscoveryTests
             qpB.RegisterProtocol(new DummyProtocolHandler(Guid.NewGuid(), () => handled++));
             var endpointBefore = peerA_on_B.ActiveEndPoint;
             var keyBefore = peerA_on_B.ActiveRemoteSessionNonce!.ToArray();
-            ulong sequence = peerB_on_A.GetNextOutboundSequence();
+            const ulong sequence = 1;
             byte[] legacyPacket = BuildLegacyDataPacket(qpA, peerB_on_A, sequence);
 
             // No legacy UDP application keys exist in v2. An old-format
@@ -62,7 +62,7 @@ public static partial class SecurityDiscoveryTests
             legacyPacket[^1] ^= 0xFF;
             await qpB.ProcessIncomingPacketAsync(legacyPacket, epA, QuicPunch.QuicPunch.TransportType.Wan);
             await qpB.ProcessIncomingPacketAsync(legacyPacket[..(QuicPunch.QuicPunch.MagicHeader.Length + 1)], epA, QuicPunch.QuicPunch.TransportType.Wan);
-            if (!peerA_on_B.InboundReplayFilter.Check(sequence) || handled != 0 || qpB.ActiveProtocolSessionCount != 0)
+            if (handled != 0 || qpB.ActiveProtocolSessionCount != 0)
                 throw new Exception("Retired UDP data reached application/session processing.");
             if (!Equals(endpointBefore, peerA_on_B.ActiveEndPoint) || !keyBefore.SequenceEqual(peerA_on_B.ActiveRemoteSessionNonce!))
                 throw new Exception("Retired UDP data mutated authenticated peer state.");
