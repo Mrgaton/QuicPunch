@@ -64,6 +64,7 @@ internal static class Program
         new("--test-datagram-categorization", _ => QuicDatagramCategorizationTests.RunAllTestsAsync(), Aliases: ["--test-datagram-framing"]),
         new("--test-antireplay", _ => AntiReplayTests.RunAsync()),
         new("--test-security", _ => SecurityDiscoveryTests.RunAsync()),
+        new("--test-control-exchange", _ => ControlExchangeTests.RunAsync()),
         new("--test-egress", _ => EgressTests.RunAsync()),
         new("--test-tor-privacy", _ => TorIdentityPrivacyTests.RunAsync()),
         new("--test-nostr-trust", _ => SecurityDiscoveryTests.RunNostrTrustTestsAsync()),

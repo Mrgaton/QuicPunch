@@ -8,19 +8,29 @@ namespace QuicPunch;
 // A small offer is suitable for multicast and port probing. A receiver must
 // demonstrate return reachability before a signed record leaves the cache.
 // No fragment is trusted individually. The inner receiver verifies ML-DSA.
+//
+// UDP sources can be forged, so an offer reserves nothing that another source could be denied:
+// Fetch carries a token derived from the sender's address, the Challenge echoes it, and only that
+// echo creates a reassembly entry. The sender side keeps no per-challenge state either.
+// Peers that predate the echo use a small separate pool.
 internal sealed class ControlExchange
 {
-    private const int Header = 44, Chunk = 1024, Maximum = 16384, Capacity = 128;
+    private const int Header = 44, Echo = 16, Chunk = 1024, Maximum = 16384, Capacity = 128;
+    private const int OfferCapacity = 512, IncomingCapacity = 256, LegacyCapacity = 32, PerAddress = 16;
+    private const long EpochMilliseconds = 10000;
     private const byte Offer = 1, Fetch = 2, Challenge = 3, Confirm = 4, Data = 5;
     private readonly object _gate = new();
+    private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
     private readonly Dictionary<Guid, Outbound> _published = new();
+    private readonly Dictionary<(IPEndPoint, Guid), Offered> _offers = new();
     private readonly Dictionary<(IPEndPoint, Guid), Incoming> _incoming = new();
-    private readonly Dictionary<(IPEndPoint, Guid), Cookie> _issued = new();
+    private readonly Dictionary<(IPEndPoint, Guid, Guid), long> _served = new();
     private sealed record Outbound(byte[] Payload, long Until);
-    private sealed record Cookie(Guid Value, long Until);
-    private sealed class Incoming(bool lan, long until)
+    private sealed record Offered(bool Lan, long Until);
+    private sealed class Incoming(bool lan, bool legacy, long until)
     {
         internal readonly bool Lan = lan;
+        internal readonly bool Legacy = legacy;
         internal readonly long Until = until;
         internal Guid ReturnCookie;
         internal byte[]? Payload;
@@ -44,6 +54,45 @@ internal sealed class ControlExchange
             if (until(item.Value) <= now) items.Remove(item.Key);
     }
 
+    // A full table drops its oldest entry instead of refusing the newest one.
+    private static void MakeRoom<TKey,T>(Dictionary<TKey,T> items, int capacity, Func<T,long> until,
+        Func<KeyValuePair<TKey,T>,bool>? counted = null) where TKey : notnull
+    {
+        var candidates = counted == null ? items : items.Where(counted);
+        if (candidates.Count() >= capacity) items.Remove(candidates.MinBy(item => until(item.Value)).Key);
+    }
+
+    // Half nonce, half MAC: stateless to check, yet every challenge is different.
+    private Guid Token(byte purpose, IPEndPoint source, Guid id, long epoch, ReadOnlySpan<byte> nonce = default)
+    {
+        Span<byte> input = stackalloc byte[1 + 16 + 2 + 16 + 8 + 8];
+        input.Clear();
+        input[0] = purpose;
+        source.Address.TryWriteBytes(input[1..17], out _);
+        BinaryPrimitives.WriteUInt16BigEndian(input[17..], (ushort)source.Port);
+        id.TryWriteBytes(input[19..]);
+        BinaryPrimitives.WriteInt64BigEndian(input[35..], epoch);
+        if (nonce.IsEmpty) RandomNumberGenerator.Fill(input[43..]);
+        else nonce.CopyTo(input[43..]);
+        Span<byte> token = stackalloc byte[32];
+        HMACSHA256.HashData(_secret, input, token);
+        token[..8].CopyTo(token[8..]);
+        input[43..].CopyTo(token);
+        return new(token[..16]);
+    }
+
+    private bool Issued(Guid token, byte purpose, IPEndPoint source, Guid id)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        token.TryWriteBytes(bytes);
+        long epoch = Environment.TickCount64 / EpochMilliseconds;
+        return token == Token(purpose, source, id, epoch, bytes[..8]) || token == Token(purpose, source, id, epoch - 1, bytes[..8]);
+    }
+
+    // Purposes: 1 and 2 are the receiver token (unicast and LAN offer), 3 the sender challenge.
+    private static byte ReceiverPurpose(bool lan) => lan ? (byte)2 : (byte)1;
+    private const byte SenderPurpose = 3;
+
     internal byte[] Publish(byte[] record, ushort lanPort = 0)
     {
         if (record.Length <= Chunk) return record;
@@ -53,7 +102,7 @@ internal sealed class ControlExchange
         {
             long now = Environment.TickCount64;
             Expire(_published,x=>x.Until,now);
-            if (_published.Count >= Capacity) _published.Remove(_published.Keys.First());
+            MakeRoom(_published, Capacity, x=>x.Until);
             _published.Add(id,new(record.ToArray(),now+10000));
         }
         return Frame(Offer,id,port:lanPort);
@@ -66,7 +115,8 @@ internal sealed class ControlExchange
     {
         if (packet.Length < Header || packet.Length > Header+Chunk || !IsFrame(packet.Span)) return default;
         byte kind = packet.Span[4];
-        if ((lan && kind != Offer) || (kind != Data && packet.Length != Header)) return default;
+        bool echoes = kind == Challenge && packet.Length == Header + Echo;
+        if ((lan && kind != Offer) || (kind != Data && !echoes && packet.Length != Header)) return default;
         Guid id = new(packet.Span.Slice(5,16)), cookie = new(packet.Span.Slice(21,16));
         if (id == Guid.Empty) return default;
         if (lan)
@@ -80,32 +130,62 @@ internal sealed class ControlExchange
         lock (_gate)
         {
             long now = Environment.TickCount64;
-            Expire(_issued,x=>x.Until,now);
+            Expire(_served,x=>x,now);
+            Expire(_offers,x=>x.Until,now);
             Expire(_incoming,x=>x.Until,now);
             switch (kind)
             {
                 case Offer:
-                    if (_incoming.Count >= Capacity || _incoming.ContainsKey(key) ||
-                        _incoming.Keys.Count(x => x.Item1.Address.Equals(source.Address)) >= 16) return default;
-                    _incoming.Add(key,new(lan,now+5000));
-                    response = Frame(Fetch,id);
+                    if (_offers.ContainsKey(key) || _incoming.ContainsKey(key)) return default;
+                    MakeRoom(_offers, OfferCapacity, x=>x.Until);
+                    _offers.Add(key,new(lan,now+5000));
+                    response = Frame(Fetch,id,Token(ReceiverPurpose(lan),source,id,now/EpochMilliseconds));
                     break;
                 case Fetch:
-                    if (!_published.TryGetValue(id,out var available) || available.Until <= now || _issued.Count >= Capacity)
-                        return default;
-                    var challenge = Guid.NewGuid();
-                    _issued[key] = new(challenge,now+5000);
-                    response = Frame(Challenge,id,challenge);
+                    if (!_published.TryGetValue(id,out var available) || available.Until <= now) return default;
+                    response = Frame(Challenge,id,Token(SenderPurpose,source,id,now/EpochMilliseconds));
+                    if (cookie != Guid.Empty)
+                    {
+                        Array.Resize(ref response, Header + Echo);
+                        cookie.TryWriteBytes(response.AsSpan(Header));
+                    }
                     break;
                 case Challenge:
-                    if (cookie == Guid.Empty || !_incoming.TryGetValue(key,out var request)) return default;
+                    if (cookie == Guid.Empty) return default;
+                    bool fromLan = false;
+                    if (echoes)
+                    {
+                        Guid echoed = new(packet.Span.Slice(Header,Echo));
+                        fromLan = Issued(echoed,ReceiverPurpose(true),source,id);
+                        if (!fromLan && !Issued(echoed,ReceiverPurpose(false),source,id)) return default;
+                    }
+                    if (!_incoming.TryGetValue(key,out var request))
+                    {
+                        if (echoes)
+                        {
+                            MakeRoom(_incoming, PerAddress, x=>x.Until, x=>x.Key.Item1.Address.Equals(source.Address));
+                            MakeRoom(_incoming, IncomingCapacity, x=>x.Until, x=>!x.Value.Legacy);
+                            request = new(fromLan,legacy:false,now+5000);
+                        }
+                        else
+                        {
+                            if (!_offers.TryGetValue(key,out var offered)) return default;
+                            MakeRoom(_incoming, LegacyCapacity, x=>x.Until, x=>x.Value.Legacy);
+                            request = new(offered.Lan,legacy:true,now+5000);
+                        }
+                        _incoming.Add(key,request);
+                        _offers.Remove(key);
+                    }
+                    // A blind, unechoed challenge never replaces the cookie of a verified exchange.
+                    else if (!echoes && !request.Legacy) return default;
                     request.ReturnCookie = cookie;
                     response = Frame(Confirm,id,cookie);
                     break;
                 case Confirm:
-                    if (!_issued.TryGetValue(key,out var issued) || cookie != issued.Value ||
-                        !_published.TryGetValue(id,out var item) || item.Until <= now) return default;
-                    _issued.Remove(key);
+                    if (!Issued(cookie,SenderPurpose,source,id) || !_published.TryGetValue(id,out var item) ||
+                        item.Until <= now || _served.ContainsKey((source,id,cookie))) return default;
+                    MakeRoom(_served, OfferCapacity, x=>x);
+                    _served.Add((source,id,cookie),now+2*EpochMilliseconds);
                     payload = item.Payload;
                     break;
                 case Data:
