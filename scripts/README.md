@@ -18,6 +18,8 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | --- | --- |
 | `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. [Guía](../doc/deployment/auto-updates.md) |
 | `publish-updates.ps1`, `publish-updates.sh`, `publish-prepared-updates.ps1` | Preparar, firmar y copiar al CDN |
+| `ReleaseToolchain.psm1` | Comprueba SDK, CDN, WSL, Android y espacio antes de compilar |
+| `ReleaseProgress.psm1` | Fases, tiempos, progreso de la subida y `.artifacts/release-status.json` |
 | `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
 | `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado y las evidencias de una candidata |
 | `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1` | Módulos que usan los anteriores |

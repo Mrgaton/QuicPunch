@@ -30,6 +30,7 @@ Set-Location -LiteralPath $repo
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseSecrets.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseProgress.psm1') -Force
 if (!(Test-ReleaseAnchor)) { throw 'Falta el ancla ML-DSA-65. No se puede preparar una publicación v2.' }
 if (!$Platforms) { $Platforms=@($(if($IsWindows){'win-x64'}else{'linux-x64'}),'android-arm64') }
 $Platforms=@($Platforms|ForEach-Object {$_.Split(',')}|Select-Object -Unique)
@@ -95,14 +96,29 @@ $desktop = Join-Path $work 'desktop'
 $android = Join-Path $work 'android'
 $releaseDir = Join-Path $distribution "releases/$releaseName"
 New-Item -ItemType Directory -Force $releaseDir, $native | Out-Null
+$linuxJob=$null
 if($WithLinux -and $IsWindows -and !$LinuxArtifact) {
     $LinuxArtifact=Join-Path $work 'linux'
     if (!$SkipBuild) {
-        $linuxSdkVersion = $LinuxDotNetSdkVersion ? $LinuxDotNetSdkVersion : $DotNetSdkVersion
-        & (Join-Path $PSScriptRoot 'build-linux-wsl.ps1') -Version $Version -Build $Build -Channel $Channel -Distribution $WslDistribution -OutputDirectory $LinuxArtifact -DotNetSdkVersion $linuxSdkVersion -SkipTests:$SkipTests
+        Start-ReleasePhase 'Copiar las fuentes a WSL'
+        New-Item -ItemType Directory -Force $LinuxArtifact | Out-Null
+        $linuxMarker=Join-Path $LinuxArtifact '.sources-copied'
+        Remove-Item -LiteralPath $linuxMarker -Force -ErrorAction SilentlyContinue
+        $linuxLog=Join-Path $work 'linux-build.log'
+        $linuxArguments=@{Version=$Version;Build=$Build;Channel=$Channel;Distribution=$WslDistribution;OutputDirectory=$LinuxArtifact
+            DotNetSdkVersion=($LinuxDotNetSdkVersion ? $LinuxDotNetSdkVersion : $DotNetSdkVersion);SkipTests=[bool]$SkipTests}
+        # Linux compiles its own copy of the sources inside WSL, so it can run beside the Windows builds.
+        $linuxJob=Start-ThreadJob -ArgumentList (Join-Path $PSScriptRoot 'build-linux-wsl.ps1'),$linuxArguments,$linuxLog {
+            param($script,$arguments,$log)
+            $ErrorActionPreference='Stop'
+            & $script @arguments *>&1 | Out-File -LiteralPath $log
+        }
+        while (!(Test-Path -LiteralPath $linuxMarker) -and $linuxJob.State -in 'NotStarted','Running') { Start-Sleep -Milliseconds 500 }
+        Write-Host "Linux se compila en paralelo. Registro: $linuxLog"
     }
     if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
 }
+try {
 $sdkHost = Join-Path $work 'sdk-host'
 New-Item -ItemType Directory -Force $sdkHost | Out-Null
 [IO.File]::WriteAllText((Join-Path $sdkHost 'global.json'), (@{sdk=@{version=$DotNetSdkVersion;rollForward='disable';allowPrerelease=$true}} | ConvertTo-Json))
@@ -128,11 +144,13 @@ if (!$SkipBuild) {
         if($import){continue}
         if(($platform -eq 'win-x64') -ne $IsWindows){throw "Para $platform importa su carpeta Native AOT con -WindowsArtifact o -LinuxArtifact. Native AOT se compila en el sistema de destino."}
         $output=if($platform -eq 'win-x64'){$desktop}else{Join-Path $work 'linux'}
+        Start-ReleasePhase "Compilar $platform"
         & (Join-Path $PSScriptRoot 'build-desktop-release.ps1') -Platform $platform -Version $Version -Build $Build -Channel $Channel -OutputDirectory $output -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests
     }
     if('android-arm64' -in $Platforms) {
     # Existing installations are debug-signed: preserve this identity by default.
     # For a custom production key, set QUICNET_ANDROID_STORE_PASS / QUICNET_ANDROID_KEY_PASS.
+    Start-ReleasePhase 'Compilar android-arm64'
     if (!$env:QUICNET_ANDROID_STORE_PASS) { $env:QUICNET_ANDROID_STORE_PASS = 'android' }
     if (!$env:QUICNET_ANDROID_KEY_PASS) { $env:QUICNET_ANDROID_KEY_PASS = $env:QUICNET_ANDROID_STORE_PASS }
     Invoke-DotNet (@('publish', 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj', '-c', 'Release',
@@ -142,6 +160,20 @@ if (!$SkipBuild) {
         '-p:AndroidPackageFormats=apk', '-o', $android, '-v', 'minimal') + $common)
 }
 }
+if($linuxJob) {
+    Start-ReleasePhase 'Esperar a Linux'
+    try { Receive-Job $linuxJob -Wait -ErrorAction Stop | Out-Host }
+    catch {
+        Get-Content -LiteralPath $linuxLog -Tail 60 -ErrorAction SilentlyContinue | Out-Host
+        throw "Falló la compilación Linux: $($_.Exception.Message) Registro completo: $linuxLog"
+    }
+}
+} finally { if($linuxJob){Remove-Job $linuxJob -Force} }
+Start-ReleasePhase 'Verificar y comprimir'
+# Build the compressor once: `dotnet run` would check it again for every package.
+Invoke-DotNet @('build','QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj','-c','Release','-v','quiet','-nologo') | Out-Host
+$compressor=@(Invoke-DotNet @('msbuild','QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj','-getProperty:TargetPath','-p:Configuration=Release','-nologo'))[-1]
+$pending=[Collections.Generic.List[object]]::new()
 $artifacts=[ordered]@{}
 $cachedArtifacts=$null
 $cachedManifest=Join-Path $distribution $manifestName
@@ -156,6 +188,7 @@ if(Test-Path -LiteralPath $cachedManifest){
 }
 foreach($platform in $Platforms) {
     $fileName=switch($platform){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}}
+    $dir=$null; $info=$null; $compression=$null
     if($platform -eq 'android-arm64') {
         $apk=Get-ChildItem -LiteralPath $android -Recurse -Filter '*-Signed.apk'|Select-Object -First 1
         if(!$apk){throw 'Falta la APK firmada.'}
@@ -215,7 +248,22 @@ foreach($platform in $Platforms) {
     $cached=if($cachedArtifacts){$cachedArtifacts.$platform}else{$null}
     $reuse=$cached -and $cached.sha256 -ceq $rawHash -and $cached.compressed.algorithm -ceq 'zstd' -and $cached.compressed.windowLog -eq 27 -and (Test-Path -LiteralPath $zstd) -and (Get-Item -LiteralPath $zstd).Length -eq $cached.compressed.size
     if($reuse){$reuse=(Get-FileHash -LiteralPath $zstd -Algorithm SHA256).Hash -ieq $cached.compressed.sha256}
-    if(!$reuse){Invoke-DotNet @('run','--project','QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj','-c','Release','--','compress',$destination,$zstd)}
+    if(!$reuse){
+        # Level 19 takes long on 100 MB packages; they do not depend on each other.
+        $compression=Start-ThreadJob -ArgumentList $compressor,$destination,$zstd {
+            param($tool,$source,$target)
+            & dotnet $tool compress $source $target
+            if($LASTEXITCODE -ne 0){throw "No se pudo comprimir $source."}
+        }
+    }
+    $pending.Add([pscustomobject]@{Platform=$platform;FileName=$fileName;Destination=$destination;Zstd=$zstd;Job=$compression;Directory=$dir;Info=$info})
+}
+foreach($item in $pending) {
+    if($item.Job){$item.Job | Receive-Job -Wait -AutoRemoveJob -ErrorAction Stop | Out-Host}
+}
+foreach($item in $pending) {
+    $platform=$item.Platform; $fileName=$item.FileName; $destination=$item.Destination; $zstd=$item.Zstd; $dir=$item.Directory; $info=$item.Info
+    $file=Get-Item -LiteralPath $destination
     $packed=Get-Item -LiteralPath $zstd
     $artifacts[$platform]=[ordered]@{url="releases/$releaseName/$fileName";sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant();size=$file.Length;compressed=[ordered]@{algorithm='zstd';url="releases/$releaseName/$fileName.zst";sha256=(Get-FileHash -LiteralPath $zstd -Algorithm SHA256).Hash.ToLowerInvariant();size=$packed.Length;windowLog=27}}
     if ($platform -eq 'linux-x64') {
@@ -234,6 +282,7 @@ foreach($platform in $Platforms) {
         }
     }
 }
+Start-ReleasePhase 'Firmar y preparar la página'
 $webSource=Join-Path $repo 'scripts/download-page'
 Copy-Item -LiteralPath (Join-Path $webSource 'index.html') -Destination (Join-Path $distribution 'index.html') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'QuicNet.Shared/Updates/release-public.pem') -Destination (Join-Path $distribution 'release-public.pem') -Force

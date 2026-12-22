@@ -49,7 +49,9 @@ if (!(Test-Path -LiteralPath $bundle) -or (Get-FileHash -LiteralPath $bundle -Al
 if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ine $torLock.expertBundleSha256.$Abi) {
     throw "Tor Expert Bundle SHA-256 verification failed for $Abi."
 }
-& tar -xf $bundle -C $bridgeDirectory tor/pluggable_transports/lyrebird tor/pluggable_transports/pt_config.json docs/lyrebird.txt
+# Git for Windows ships a GNU tar that reads "C:" as a remote host; use the system one.
+$tar = if ($env:OS -eq 'Windows_NT') { Join-Path $env:SystemRoot 'System32/tar.exe' } else { 'tar' }
+& $tar -xf $bundle -C $bridgeDirectory tor/pluggable_transports/lyrebird tor/pluggable_transports/pt_config.json docs/lyrebird.txt
 if ($LASTEXITCODE -ne 0) { throw "Could not extract Android Tor bridges for $Abi." }
 $lyrebird = Join-Path $bridgeDirectory 'tor/pluggable_transports/lyrebird'
 if ((Get-FileHash -LiteralPath $lyrebird -Algorithm SHA256).Hash -ine $torLock.lyrebirdSha256.$Abi) {

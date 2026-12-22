@@ -2,13 +2,14 @@
 [CmdletBinding()]
 param(
     [string]$CdnRoot,
-    [string]$DotNetSdkVersion='11.0.100',
+    [string]$DotNetSdkVersion,
     [string]$LinuxDotNetSdkVersion,
     [string]$SigningKey,
     [string]$AndroidKeyStore,
     [string]$WslDistribution='Ubuntu',
     [switch]$AcceptAndroidSdkLicenses,
-    [switch]$ReplaceBridge
+    [switch]$ReplaceBridge,
+    [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
 & (Join-Path $PSScriptRoot 'release.ps1') -Channel beta -SkipTests @PSBoundParameters

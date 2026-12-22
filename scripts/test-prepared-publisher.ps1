@@ -10,7 +10,7 @@ try {
     $scripts=Join-Path $root 'scripts'
     $updates=Join-Path $root 'QuicNet.Shared/Updates'
     New-Item -ItemType Directory -Force $scripts,$updates|Out-Null
-    foreach ($file in 'publish-prepared-updates.ps1','ReleasePostQuantum.psm1','ReleaseSecrets.psm1','CdnDiscovery.psm1') {
+    foreach ($file in 'publish-prepared-updates.ps1','ReleasePostQuantum.psm1','ReleaseSecrets.psm1','CdnDiscovery.psm1','ReleaseProgress.psm1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $scripts
     }
     Import-Module (Join-Path $scripts 'ReleasePostQuantum.psm1') -Force

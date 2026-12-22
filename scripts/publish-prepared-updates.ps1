@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseProgress.psm1') -Force
 $Distribution=[IO.Path]::GetFullPath($Distribution)
 $cdn=Resolve-CdnRoot -ExplicitPath $CdnRoot
 $Channel=$Channel.ToLowerInvariant()
@@ -86,7 +87,7 @@ try {
     function Copy-Verified([string]$Source,[string]$Destination) {
         [IO.Directory]::CreateDirectory((Split-Path $Destination -Parent))|Out-Null
         $temporary=$Destination+'.'+[guid]::NewGuid().ToString('N')+'.partial'
-        [IO.File]::Copy($Source,$temporary,$true)
+        Copy-ReleaseFile $Source $temporary
         if((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $temporary).Hash){throw 'La copia del CDN no coincide.'}
         [IO.File]::Move($temporary,$Destination,$true)
     }
