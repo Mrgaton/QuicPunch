@@ -34,7 +34,7 @@ Cada casilla es una unidad de trabajo independiente. Abrir un cambio por casilla
 | [ ] T08 | Dar al receptor control sobre la reproducción | P1 | U12 · reutilizar T07 |
 | [ ] T09 | Reproducción diferida para películas | P2 | T07–T08 · U12 |
 
-**Base de la revisión.** Árbol de trabajo sobre `d36e40e`, incluidos los cambios locales existentes. «Verificado» identifica código inspeccionado o una comprobación que se describe. «Comunicado» recoge la incidencia observada por el usuario. Las hipótesis requieren reproducción. No se modificaron controladores, permisos, preferencias ni dispositivos reales. Estos planes describen trabajo pendiente.
+**Base de la revisión.** Árbol de trabajo sobre `98e4be7`, incluidos los cambios locales existentes. «Verificado» identifica código inspeccionado o una comprobación que se describe. «Comunicado» recoge la incidencia observada por el usuario. Las hipótesis requieren reproducción. No se modificaron controladores, permisos, preferencias ni dispositivos reales. Estos planes describen trabajo pendiente.
 
 ## T01 · El cambio de micrófono o salida deja la aplicación bloqueada
 

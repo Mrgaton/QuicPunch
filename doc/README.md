@@ -5,7 +5,7 @@ Start with the [development map](architecture/development-map.md): it leads from
 - `deployment/` covers [releases and updates](deployment/auto-updates.md) and [error reports](deployment/error-reporting.md). [`scripts/`](../scripts/README.md) has its own index.
 - `architecture/`, `core/`, `discovery/`, `tor/`, `wintun/`, `protocols/`, `webui-and-apps/` and `testing/` describe current behaviour. `scripts/check-development-guide.mjs` checks their links.
 - `audits/` is a dated record: reports and plans describe the code of that day. Check the code before relying on them.
-- Audits before December 2026 and retired experiments are in the [`deprecated/2026-12`](https://github.com/Mrgaton/QuicPunch/blob/deprecated/2026-12/DEPRECATED.md) branch.
+- Audits before December 2026 and retired experiments were removed; the older application is in the [`legacy`](https://github.com/Mrgaton/QuicPunch/tree/legacy) branch.
 
 | Section | Focus Areas | Key Code Symbols / Files |
 | :--- | :--- | :--- |

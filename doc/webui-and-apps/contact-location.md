@@ -15,4 +15,4 @@ Pruebas: C# `--test-geolocation`; Chromium `ContactSignalsBrowserTests.mjs` y `G
 
 ## Medición activa, retirada
 
-La aplicación intentó ubicar el propio equipo con pings y traceroutes. Un único punto de medida no daba una posición fiable y exigía muchos sondeos. El motor, su laboratorio en Ajustes, `NetLocate` y `QuicNet.Geolocation.App` están en la rama [`deprecated/2026-12`](https://github.com/Mrgaton/QuicPunch/tree/deprecated/2026-12/deprecated/ping-geolocation). `--test-geolocation` comprueba que no vuelvan a la distribución.
+La aplicación intentó ubicar el propio equipo con pings y traceroutes. Un único punto de medida no daba una posición fiable y exigía muchos sondeos. El motor, su laboratorio en Ajustes, `NetLocate` y `QuicNet.Geolocation.App` se retiraron del proyecto. `--test-geolocation` comprueba que no vuelvan a la distribución.

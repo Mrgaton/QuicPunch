@@ -1,6 +1,6 @@
 # QuicNet · Revisión de medios e interfaz
 
-19 de diciembre de 2026 · Árbol de trabajo sobre `d36e40e`, incluidos los cambios locales anteriores. Esta revisión cubre el [plan técnico](plan-tecnico-medios-2026-12-14.md) y el [plan de interfaz](plan-interfaz-flujos-2026-12-14.md). La migración de clientes antiguos mediante una versión puente se mantiene separada.
+19 de diciembre de 2026 · Árbol de trabajo sobre `98e4be7`, incluidos los cambios locales anteriores. Esta revisión cubre el [plan técnico](plan-tecnico-medios-2026-12-14.md) y el [plan de interfaz](plan-interfaz-flujos-2026-12-14.md). La migración de clientes antiguos mediante una versión puente se mantiene separada.
 
 ## Cambios y comprobaciones
 

@@ -1,6 +1,6 @@
 # Plan de implementación de conectividad LAN y WAN en QuicNet
 
-22 de noviembre de 2026 · Revisión del árbol de trabajo sobre `d7abdf2`
+22 de noviembre de 2026 · Revisión del árbol de trabajo sobre `75785e5`
 
 QuicNet debe llegar al primer dato autenticado entre dos aplicaciones con una sola acción del usuario. La ruta local debe arrancar en cuanto exista un enlace IP utilizable. Para Internet, debe intentar pronto las rutas directas y preparar una alternativa permitida cuando falle la comunicación directa. El orden de implementación es permisos y diagnóstico, LAN por interfaz de extremo a extremo, latencia y movilidad WAN, y evaluación del respaldo bajo NAT restrictiva.
 

@@ -103,7 +103,7 @@ On Linux, run `bash scripts/build-native-media.sh linux-x64` first to build the 
 - [Documentation index](doc/README.md) and [architecture overview](doc/architecture/overview.md)
 - [Testing](doc/testing/test-suite.md), [releases and updates](doc/deployment/auto-updates.md), [error reports](doc/deployment/error-reporting.md)
 - [AGENTS.md](AGENTS.md): rules for people and coding agents
-- [Changelog](CHANGELOG.md), and [retired code](https://github.com/Mrgaton/QuicPunch/blob/deprecated/2026-12/DEPRECATED.md) in its own branch
+- [Changelog](CHANGELOG.md), and the [legacy code](https://github.com/Mrgaton/QuicPunch/tree/legacy) from before the rewrite
 
 ## License
 

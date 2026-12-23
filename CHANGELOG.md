@@ -46,4 +46,4 @@
 - Desde Android 12, QuicNet puede solicitar la instalación en segundo plano. Cuando Android exige permiso o confirmación, el paquete queda listo para instalar desde Ajustes.
 - El panel de actualizaciones muestra cuándo la app espera a que el dispositivo quede inactivo. Se mantiene la instalación manual desde Ajustes.
 
-[Cambios desde 1.1.21](https://github.com/Mrgaton/QuicPunch/compare/c373b91a48c6b119d73ff11c2c70162f2857a38b...terror)
+[Cambios desde 1.1.21](https://github.com/Mrgaton/QuicPunch/compare/a7b47c3f1949fc929fd5539563a7a3550ceede3d...b614ace)

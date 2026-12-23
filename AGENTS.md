@@ -17,7 +17,7 @@
 
 ## Limpieza
 
-- El código, las bibliotecas y los documentos retirados se guardan en la rama `deprecated/2026-12` (índice en `DEPRECATED.md`), no en `codigo-actual`. No recuperes la geolocalización por pings: solo se mantiene el catálogo local de `QuicNet.Geolocation`.
+- Solo hay dos ramas: `master`, donde se trabaja, y `legacy`, el código anterior que se conserva tal cual. No crees ramas de archivo: lo que se retira se borra y queda en la historia de git. Los commits van firmados y con la identidad del usuario. No recuperes la geolocalización por pings: solo se mantiene el catálogo local de `QuicNet.Geolocation`.
 - Al retirar o mover un archivo, actualiza la documentación que lo cita y ejecuta `node scripts/check-development-guide.mjs`.
 - `precached/` guarda mediciones privadas de la red local. No las publiques ni las borres sin permiso del usuario.
 

@@ -21,7 +21,7 @@ La revisión con dispositivos reales debe incluir teclado y tacto, avisos del si
 
 El problema que más se repite es la pérdida de contexto. «Nombre» no dice que ordena. «Usar» no identifica al emisor. Una acción en gris obliga a buscar qué falta. La prueba simultánea sí tiene datos, pero el resultado los relega a dos notas. Conservaría la identidad visual de QuicNet, las métricas de subida y bajada y la navegación existente donde ya funciona. Los cambios de estructura más importantes son el flujo de compartir, la prueba de red y la ficha de contacto.
 
-La revisión corresponde al árbol local sobre `d36e40e`, con las modificaciones de velocidad y ajustes presentes. Las propuestas de diseño y objetivos de rendimiento son criterios para validar con usuarios. Las observaciones de código, las medidas de Chromium y los síntomas comunicados se distinguen en cada apartado.
+La revisión corresponde al árbol local sobre `98e4be7`, con las modificaciones de velocidad y ajustes presentes. Las propuestas de diseño y objetivos de rendimiento son criterios para validar con usuarios. Las observaciones de código, las medidas de Chromium y los síntomas comunicados se distinguen en cada apartado.
 
 | Entrega | Cambios independientes | Qué desbloquea |
 | --- | --- | --- |
