@@ -473,7 +473,8 @@ namespace QuicPunch.Multiplexer
                 while (!ct.IsCancellationRequested)
                 {
                     var stream = await _physicalConnection.AcceptInboundStreamAsync(ct).ConfigureAwait(false);
-                    QuicPunchLog.Info($"[MULTIPLEXER ACCEPT LOOP] Accepted physical stream {stream.Id} from {_peer.Name} (IsServer={_isServer}, ControlNull={_controlStream == null})");
+                    // Shared video opens a stream per frame: nothing here may log each stream.
+                    long streamId = stream.Id; // The handler may already have closed the stream when a line below is logged.
 
                     // If server and control stream not yet received, the very first inbound bidirectional stream is Stream 0!
                     if (_isServer && _controlStream == null)
@@ -501,14 +502,12 @@ namespace QuicPunch.Multiplexer
                             await stream.ReadExactlyAsync(header, linkedCts.Token).ConfigureAwait(false);
 
                             ushort sessionId = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(0, 2));
-                            QuicPunchLog.Info($"[MULTIPLEXER ACCEPT LOOP] Read preface for stream {stream.Id}: SessionId={sessionId}");
 
                             if (_activeSessions.TryGetValue(sessionId, out var sessionTransport) && CanAccess(sessionTransport.ProtocolId))
                             {
                                 var multiplexedStream = new MultiplexedStreamTransport(stream.Transport, sessionId, openedLocally: false);
                                 if (!sessionTransport.EnqueueInboundStream(multiplexedStream))
                                     await multiplexedStream.DisposeAsync().ConfigureAwait(false);
-                                QuicPunchLog.Info($"[MULTIPLEXER ACCEPT LOOP] Enqueued inbound stream {stream.Id} to session {sessionId}");
                             }
                             else
                             {
@@ -517,16 +516,22 @@ namespace QuicPunch.Multiplexer
                                 stream.Dispose();
                             }
                         }
-                        catch (OperationCanceledException)
+                        catch (OperationCanceledException ex)
                         {
-                            QuicPunchLog.Info($"[MULTIPLEXER ACCEPT LOOP] Timeout reading preface on stream {stream.Id}");
+                            QuicPunchLog.Recovered("[MULTIPLEXER ACCEPT LOOP] Timeout reading a stream preface", ex, _peer.Name);
                             // Timeout reading 6-byte preface -> abort slowloris stream!
                             try { stream.Abort(QuicAbortDirection.Both, 0x01); } catch { }
                             try { stream.Dispose(); } catch { }
                         }
+                        catch (IOException ex)
+                        {
+                            // Normal for expired media: the sender reset the stream before its first bytes arrived.
+                            QuicPunchLog.Recovered("[MULTIPLEXER ACCEPT LOOP] Stream ended before its preface", ex, _peer.Name);
+                            try { stream.Dispose(); } catch { }
+                        }
                         catch (Exception ex)
                         {
-                            QuicPunchLog.Error($"[MULTIPLEXER ACCEPT LOOP] Error reading preface on stream {stream.Id}", ex);
+                            QuicPunchLog.Error($"[MULTIPLEXER ACCEPT LOOP] Error reading preface on stream {streamId}", ex);
                             try { stream.Dispose(); } catch { }
                         }
                         finally

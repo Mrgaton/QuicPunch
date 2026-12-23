@@ -26,7 +26,7 @@
     const pointers = new Map();
     let tap;
     let zoom = 1, x = 0, y = 0;
-    const canUseViewerGestures = () => entry.cardEl === roomState.fullscreenTile && !entry.remoteInput?.driving;
+    const canUseViewerGestures = () => !entry.remoteInput?.driving;
     const headerIsVisible = () => getComputedStyle(entry.headerEl).visibility === 'visible';
     const toggleHeader = visible => {
       if (visible) {
@@ -38,8 +38,9 @@
       entry.cardEl.classList.toggle('show-stream-info', visible);
       infoButton.setAttribute('aria-expanded', String(visible));
     };
-    setInfo(true);
-    infoButton.addEventListener('click', () => setInfo(!entry.cardEl.classList.contains('show-stream-info')));
+    const toggleInfo = () => setInfo(!entry.cardEl.classList.contains('show-stream-info'));
+    setInfo(false);
+    infoButton.addEventListener('click', toggleInfo);
     resetButton.hidden = true;
     body.tabIndex = -1;
     body.setAttribute('role', 'img');
@@ -92,7 +93,8 @@
     }, { passive: false });
     body.addEventListener('pointerdown', event => {
       if (!canUseViewerGestures() || event.button !== 0 || pointers.size >= 2) return;
-      tap = pointers.size ? null : { id: event.pointerId, x: event.clientX, y: event.clientY, visible: headerIsVisible() };
+      tap = pointers.size || entry.cardEl !== roomState.fullscreenTile ? null :
+        { id: event.pointerId, x: event.clientX, y: event.clientY, visible: headerIsVisible() };
       body.focus({ preventScroll: true });
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       body.setPointerCapture(event.pointerId);
@@ -105,6 +107,8 @@
       pointers.set(event.pointerId, current);
       if (pointers.size === 1) {
         if (zoom > 1) adjust(body.getBoundingClientRect(), previous, current, 1);
+        else if (event.pointerType === 'touch' && entry.cardEl !== roomState.fullscreenTile)
+          body.closest('.voice-room-media')?.scrollBy(0, previous.y - current.y);
         return;
       }
       const [first, second] = pointers.values();
@@ -126,6 +130,7 @@
       if (!canUseViewerGestures() || event.altKey || event.ctrlKey || event.metaKey) return;
       const direction = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [1, 0], ArrowRight: [-1, 0] };
       if (event.key === ' ' || event.key === 'Enter') {
+        if (entry.cardEl !== roomState.fullscreenTile) return;
         if (!event.repeat) toggleHeader(headerIsVisible());
       } else if (event.key === '0') reset();
       else if (['+', '=', '-'].includes(event.key) || Object.hasOwn(direction, event.key)) {
@@ -137,7 +142,7 @@
       } else return;
       event.preventDefault();
     });
-    return { reset, setInfo, frameRect, adjust: (from, to, factor) => adjust(body.getBoundingClientRect(), from, to, factor), get zoom() { return zoom; } };
+    return { reset, setInfo, toggleInfo, frameRect, adjust: (from, to, factor) => adjust(body.getBoundingClientRect(), from, to, factor), get zoom() { return zoom; } };
   }
 
   function getOrInitScreenGrid() {
@@ -161,6 +166,7 @@
       if (parent && participant.card.parentElement !== parent) parent.append(participant.card);
       const menuParent = stream?.cardEl.querySelector('.screen-tile-actions') || participant.card;
       if (participant.menu.parentElement !== menuParent) menuParent.append(participant.menu);
+      stream?.remoteInput?.bindMenu(participant.menu);
       stream?.cardEl.classList.toggle('is-speaking', talkingPeers.has(id));
     }
     const self = document.querySelector('.voice-self-tile');
@@ -232,11 +238,11 @@
       const transmissionBtn = document.createElement('button');
       transmissionBtn.className = 'btn ghost sm icon-only-btn screen-transmission-btn';
       transmissionBtn.type = 'button';
-      transmissionBtn.title = isLocal ? 'Ajustes de mi transmisión' : 'Ajustes de reproducción';
+      transmissionBtn.title = isLocal ? 'Ajustes de lo que envío' : 'Ajustes de lo que recibo';
       transmissionBtn.setAttribute('aria-label', transmissionBtn.title);
       transmissionBtn.setAttribute('aria-haspopup', 'dialog');
       transmissionBtn.append(voiceIcon('settings'));
-      transmissionBtn.addEventListener('click', () => openScreenSettingsModal('video', !isLocal, isLocal ? '' : normId));
+      transmissionBtn.addEventListener('click', () => openScreenSettingsModal(isLocal ? 'video' : 'playback', isLocal ? '' : normId));
       actions.append(transmissionBtn);
 
       let muteBtn = null;
@@ -440,23 +446,14 @@
   }
 
   function removeScreenTile(peerId) {
-    QP.forgetPlaybackTarget?.(normalizePeerId(peerId));
-    QuicNetNativeVideo.detach(normalizePeerId(peerId));
     if (!peerId) return;
     const normId = normalizePeerId(peerId);
-    let entry = activeScreenStreams.get(normId);
-
-    if (!entry) {
-      for (const [k, v] of activeScreenStreams.entries()) {
-        if (k.includes(normId) || normId.includes(k)) {
-          entry = v;
-          break;
-        }
-      }
-    }
-
+    const entry = activeScreenStreams.get(normId);
     if (!entry) return;
 
+    QP.forgetPlaybackTarget?.(normId);
+    QuicNetNativeVideo.detach(normId);
+    for (const menu of entry.cardEl.querySelectorAll('details[open]')) menu.open = false;
     entry.remoteInput?.destroy();
     for (const participant of participantCards.values()) {
       if (entry.cardEl.contains(participant.menu)) participant.card.append(participant.menu);

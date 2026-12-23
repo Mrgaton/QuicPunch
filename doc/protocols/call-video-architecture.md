@@ -1,6 +1,6 @@
 # NetTT: vídeo nativo con FFmpeg
 
-Actualizado el 7 de noviembre de 2026. Esta arquitectura sustituye la propuesta inicial de recepción web.
+Actualizado el 22 de diciembre de 2026. Esta arquitectura sustituye la propuesta inicial de recepción web.
 
 ## Motor y límites
 
@@ -46,7 +46,7 @@ Las muestras de arranque son sintéticas, 640×360, ocho fotogramas. No certific
 
 Un hilo por flujo posee el decodificador, el contexto de presentación y su cierre. Esto evita que los contextos EGL migren entre continuaciones asíncronas. Las superficies se crean y mueven en el hilo de interfaz.
 
-La recepción permite 0–250 ms de buffer y 2–32 unidades comprimidas pendientes, con un límite adicional de 16 MiB y 2 MiB por unidad. El perfil de juego usa 0 ms y cuatro unidades. El perfil de película propone 80 ms y 16 unidades; programa los fotogramas por su PTS respecto a un origen local y limita las discontinuidades del reloj remoto. Este buffer de vídeo no constituye todavía sincronización audiovisual completa.
+La recepción permite 0–500 ms de buffer y 2–96 unidades comprimidas pendientes, con un límite adicional de 16 MiB y 2 MiB por unidad. «Menor retardo» usa 0 ms y cuatro unidades; «Equilibrado», 80 ms y 16; «Más fluido», 350 ms y 64. «Película» guarda 5 s de margen. Con buffer, el reproductor programa los fotogramas por su PTS respecto a un origen local y limita las discontinuidades del reloj remoto. Este buffer de vídeo no constituye todavía sincronización audiovisual completa.
 
 Al saturarse la cola, se descartan las unidades pendientes y se espera una imagen clave. No se descarta una referencia comprimida para seguir decodificando sus dependencias como si siguieran siendo válidas. Una unidad con retraso excesivo también exige una imagen clave. Los fotogramas ya decodificados intermedios pueden descartarse con seguridad al presentar el más reciente.
 
@@ -56,9 +56,9 @@ El selector de recepción ofrece automático, solo hardware y solo software. Aut
 
 ## Interfaz implementada
 
-El estudio de llamadas muestra la matriz por participante, configuración de envío, presets del codificador, resolución, FPS, bitrate, CBR/VBR, intervalo de imágenes clave, buffer de bitrate y ajustes independientes de recepción. Android desactiva presets/CRF que su adaptador no aplica. Los valores de FPS son objetivos configurados, no un benchmark.
+Los ajustes de la llamada tienen cuatro pestañas: audio, lo que envías, lo que recibes y conexión. Los cambios se guardan al momento; si ya estás compartiendo, una barra permite aplicarlos o descartarlos. El tamaño, los FPS, el códec y el bitrate salen de un único cálculo, `planTransmission()`, que usan los ajustes, el selector de pantalla y el inicio de la captura. Los valores de FPS son objetivos configurados, no un benchmark. Las opciones que un equipo no aplica se ocultan. El detalle está en [vídeo nativo con FFmpeg](ffmpeg-screen-sharing.md#interface).
 
-La matriz vive únicamente en los ajustes de vídeo y usa Hardware ★, Software ✓, No compatible × y Pendiente ·. Cada resultado conserva el detalle de GPU y CPU en su descripción. El selector muestra cuatro formatos con botones GPU/CPU fijos: pasar el ratón no abre contenido ni desplaza controles. Los presets y su resumen de valores están dentro de «Afinar la codificación»; no existe selector del antiguo motor de captura. La matriz identifica cada códec también en la disposición móvil. Los errores del motor aparecen en la cabecera del vídeo, fuera de la superficie nativa. La cabecera reserva su espacio también en pantalla completa y mantiene los controles accesibles aunque la superficie no reenvíe movimientos del puntero. El prototipo `index.html` conserva escenarios simulados para explorar el diseño; no representa capacidades medidas ni controla el motor.
+Cada códec muestra dos indicadores: cómo lo codifica tu equipo y cómo lo reciben los demás (GPU, CPU, sin datos o no compatible). Al pulsar el segundo se abre el detalle de cada persona; pasar el ratón no abre contenido ni desplaza controles. Los controles de la cabecera quedan sobre la imagen: la interfaz envía sus rectángulos y el sistema los recorta de la superficie nativa, también en pantalla completa.
 
 ## Código y distribución
 

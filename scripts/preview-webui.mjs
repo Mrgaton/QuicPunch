@@ -1,10 +1,11 @@
 // Isolated design preview. All identities and responses are fixtures; no P2P, VPN or microphone is started.
-// Run: node scripts/preview-webui.mjs [--empty] [--interactive] [--port=5099]
+// Run: node scripts/preview-webui.mjs [--empty] [--interactive] [--call[=participants]] [--sharing] [--receiving] [--port=5099]
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, extname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createCallPreview } from './preview-call.mjs';
 const root = fileURLToPath(new URL('../QuicNet.Shared/wwwroot/', import.meta.url));
 const watchRoot = fileURLToPath(new URL('../QuicNet.Shared/Watch/wwwroot/', import.meta.url));
 const port = Number(process.argv.find(a => a.startsWith('--port='))?.split('=')[1] ?? 5099);
@@ -48,6 +49,10 @@ let wanPrivacyPending = privacyPending;
 if (privacyPending) Object.assign(state.discovery, {enabled:false, desiredEnabled:false, running:false, connectedRelays:0});
 const torModeDelay = Number(process.argv.find(arg => arg.startsWith('--mode-tor-delay='))?.split('=')[1] ?? 200);
 const sockets=new Set(), liveRequests=new Map();
+const callOption=process.argv.find(arg=>/^--call(=\d)?$/.test(arg));
+const call=callOption?createCallPreview({people,count:Number(callOption.split('=')[1]??2),sharing:process.argv.includes('--sharing'),
+  receiving:process.argv.includes('--receiving'),notify:(type,data)=>{for(const socket of sockets)send(socket,{type,data});}}):null;
+if(call)state.activeVoiceCalls=call.state.activeCalls;
 let statusRevision=0;
 let previewProfile={customName:'',displayName:state.node.name,deviceName:'Mi portátil'};
 let previewOutgoingTone = true;
@@ -122,6 +127,9 @@ const server=http.createServer(async(req,res)=>{
     state.preferences.SendErrorReports=body.enabled;
     broadcast();res.writeHead(204);return res.end();
   }
+  if(call&&path==='/api/voice/screen-share/preview'){res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'});return res.end(call.thumbnail(url.searchParams.get('source')));}
+  const callReply=call?.handle(path,req.method,body);
+  if(callReply)return json(callReply);
   if(path==='/api/voice/native-video')return json({local:{available:false,engine:'Vista de prueba',decoderMask:0,hardwareMask:0,decoders:[]},peers:[],streams:[]});
   if(path==='/api/capabilities')return json(caps);
   if(interactive&&path==='/api/profile'){
@@ -298,7 +306,7 @@ server.on('upgrade',(req,socket)=>{
  const accept=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
  if(req.url.startsWith('/watch/'))send(socket,{type:'status',data:interactive?watchState:{local:{name:state.node.name,token:state.node.wanToken},peers:[],room:null}});
- else{sockets.add(socket);liveRequests.set(socket,{id:null,revision:-1});}
+ else{sockets.add(socket);liveRequests.set(socket,{id:null,revision:-1});if(call)setTimeout(()=>{for(const [type,data] of call.welcome())send(socket,{type,data});},700);}
  let pending=Buffer.alloc(0);
  socket.on('data',chunk=>{
   pending=Buffer.concat([pending,chunk]);

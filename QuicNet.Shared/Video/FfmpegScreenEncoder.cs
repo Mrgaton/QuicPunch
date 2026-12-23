@@ -37,7 +37,7 @@ internal sealed record ScreenEncoderOptions
             Fps < 5 || Fps > 144 || Bitrate < 500_000 || Bitrate > 100_000_000 ||
             KeyFrameIntervalMs < 250 || KeyFrameIntervalMs > 5000 || BufferMs < 16 || BufferMs > 250 || Quality < 0 || Quality > 51)
             throw new ArgumentException("Invalid video dimensions, FPS, bitrate or latency settings.");
-        if (Preset is not ("speed" or "balanced" or "quality") || RateControl is not ("cbr" or "vbr"))
+        if (Preset is not ("speed" or "balanced" or "quality") || !RateControls.Contains(RateControl))
             throw new ArgumentException("Invalid encoder tuning.");
         if (Encoder != "auto" && !Candidates.Contains(Encoder)) throw new ArgumentException("Unknown video encoder.");
         if (Encoder != "auto" && CodecForEncoder(Encoder) != Codec)
@@ -46,6 +46,11 @@ internal sealed record ScreenEncoderOptions
             throw new ArgumentException("Preset is not supported by the selected encoder.");
     }
     internal static readonly string[] Candidates = ["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "hevc_amf", "av1_amf", "libx264", "libx265", "libvpx-vp9", "libsvtav1", "h264_mediacodec", "hevc_mediacodec", "av1_mediacodec"];
+    /// <summary>cbr keeps the bitrate; vbr spends less on still images; crf keeps the quality. The bitrate is always the ceiling.</summary>
+    internal static readonly string[] RateControls = ["cbr", "vbr", "crf"];
+    // Only the encoders that keep the ceiling while holding a constant quality offer crf.
+    internal static string[] RateControlsFor(string encoder) =>
+        encoder is "libx264" or "libx265" || encoder.EndsWith("_nvenc", StringComparison.Ordinal) ? RateControls : ["cbr", "vbr"];
     internal static string CodecForEncoder(string encoder) => encoder switch
     {
         "libx264" => "h264", "libx265" => "hevc", "libvpx-vp9" => "vp9", "libsvtav1" => "av1",
@@ -67,6 +72,7 @@ internal sealed record ScreenEncoderCapability(string Id, string Codec, bool Ava
 {
     public bool Hardware => ScreenEncoderOptions.IsHardware(Id);
     public string[] Presets => ScreenEncoderOptions.PresetsFor(Id);
+    public string[] RateControls => ScreenEncoderOptions.RateControlsFor(Id);
 }
 internal sealed record ScreenCaptureSource(string Id, string Name, int? Width = null, int? Height = null, int? RefreshRate = null, string Kind = "display");
 internal sealed record NativeScreenProfile(string Encoder, byte CodecId, int Width, int Height, int Fps, string Codec, string? Description, long Generation, string CaptureMode = "web");
@@ -177,8 +183,13 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
     {
         options.Validate();
         string Number(long value) => value.ToString(CultureInfo.InvariantCulture);
+        // An automatic or remote choice can end in an encoder without constant quality.
+        string rateControl = ScreenEncoderOptions.RateControlsFor(encoder).Contains(options.RateControl) ? options.RateControl : "vbr";
+        bool software = !ScreenEncoderOptions.IsHardware(encoder);
+        // Software encoders need an average below the ceiling to vary; hardware ones already drop on still images.
+        long average = rateControl == "vbr" && software ? options.Bitrate * 3L / 4 : options.Bitrate;
         var args = new List<string> { "-an", "-c:v", encoder, "-pix_fmt", "yuv420p", "-g", Number(Math.Max(1, options.Fps * options.KeyFrameIntervalMs / 1000)),
-            "-b:v", Number(options.Bitrate), "-maxrate", Number(options.Bitrate), "-bufsize", Number(Math.Max(options.Bitrate / options.Fps, (long)options.Bitrate * options.BufferMs / 1000)), "-bf", "0" };
+            "-b:v", Number(average), "-maxrate", Number(options.Bitrate), "-bufsize", Number(Math.Max(options.Bitrate / options.Fps, (long)options.Bitrate * options.BufferMs / 1000)), "-bf", "0" };
         if (options.Codec == "h264") args.AddRange(["-profile:v", "high"]);
         if (options.Codec == "hevc") args.AddRange(["-profile:v", "main"]);
         if (options.Codec is "h264" or "hevc")
@@ -186,28 +197,34 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         if (encoder.EndsWith("_nvenc", StringComparison.Ordinal))
         {
             args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } nvencPreset ? nvencPreset : options.Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" },
-                "-tune", "ull", "-rc", options.RateControl, "-rc-lookahead", "0", "-zerolatency", "1", "-forced-idr", "1"]);
-            if (options.RateControl == "vbr") args.AddRange(["-cq", Number(options.Quality)]);
+                "-tune", "ull", "-rc", rateControl == "cbr" ? "cbr" : "vbr", "-rc-lookahead", "0", "-zerolatency", "1", "-forced-idr", "1"]);
+            if (rateControl == "crf") args.AddRange(["-cq", Number(Math.Max(1, options.Quality))]); // Zero means automatic.
         }
         else if (encoder == "libx264")
         {
             args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } x264Preset ? x264Preset : options.Preset switch { "quality" => "fast", "balanced" => "veryfast", _ => "ultrafast" },
                 "-tune", "zerolatency"]);
-            if (options.RateControl == "vbr") args.AddRange(["-crf", Number(options.Quality)]);
+            if (rateControl == "crf") args.AddRange(["-crf", Number(options.Quality)]);
         }
         else if (encoder == "libx265")
         {
             args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } x265Preset ? x265Preset : options.Preset == "quality" ? "fast" : "ultrafast", "-tune", "zerolatency",
                 "-x265-params", "log-level=error:pools=2:frame-threads=1"]);
-            if (options.RateControl == "vbr") args.AddRange(["-crf", Number(options.Quality)]);
+            if (rateControl == "crf") args.AddRange(["-crf", Number(options.Quality)]);
         }
         else if (encoder == "libvpx-vp9")
-            args.AddRange(["-deadline", "realtime", "-cpu-used", options.EncoderPreset is { Length: > 0 } vp9Preset ? vp9Preset : options.Preset == "quality" ? "6" : "8", "-row-mt", "1", "-lag-in-frames", "0"]);
+            args.AddRange(["-deadline", "realtime", "-cpu-used", options.EncoderPreset is { Length: > 0 } vp9Preset ? vp9Preset : options.Preset == "quality" ? "6" : "8", "-row-mt", "1", "-lag-in-frames", "0",
+                // libvpx only keeps a constant rate when the minimum matches the maximum.
+                .. rateControl == "cbr" ? new[] { "-minrate", Number(options.Bitrate) } : []]);
         else if (encoder == "libsvtav1")
-            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } av1Preset ? av1Preset : options.Preset switch { "speed" => "12", "quality" => "8", _ => "10" }, "-svtav1-params", options.RateControl == "cbr" ? "lp=2:rc=2:pred-struct=1" : "lp=2:rc=1:pred-struct=2"]);
+        {
+            // SVT-AV1 rejects a ceiling with a variable rate.
+            if (rateControl != "cbr") args.RemoveRange(args.IndexOf("-maxrate"), 4);
+            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } av1Preset ? av1Preset : options.Preset switch { "speed" => "12", "quality" => "8", _ => "10" }, "-svtav1-params", rateControl == "cbr" ? "lp=2:rc=2:pred-struct=1" : "lp=2:rc=1:pred-struct=2"]);
+        }
         else if (encoder.EndsWith("_amf", StringComparison.Ordinal))
         {
-            args.AddRange(["-usage", "ultralowlatency", "-quality", options.EncoderPreset is { Length: > 0 } amfPreset ? amfPreset : options.Preset, "-rc", options.RateControl == "cbr" ? "cbr" : "vbr_latency", "-preanalysis", "0"]);
+            args.AddRange(["-usage", "ultralowlatency", "-quality", options.EncoderPreset is { Length: > 0 } amfPreset ? amfPreset : options.Preset, "-rc", rateControl == "cbr" ? "cbr" : "vbr_latency", "-preanalysis", "0"]);
             if (options.Codec == "hevc") args.AddRange(["-header_insertion_mode", "idr"]);
         }
         return args;

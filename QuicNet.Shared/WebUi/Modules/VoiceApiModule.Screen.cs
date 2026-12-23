@@ -39,22 +39,21 @@ internal sealed partial class VoiceApiModule
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage21("La fuente ya no está disponible."), 404).ConfigureAwait(false);
                 return true;
             }
-            byte[] jpeg;
+            byte[] image;
             try
             {
-                jpeg = await FfmpegScreenEncoder.PreviewAsync(source, CancellationToken.None).ConfigureAwait(false);
+                (image, resp.ContentType) = await FfmpegScreenEncoder.PreviewAsync(source, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ArgumentException)
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage21("No se puede previsualizar esta fuente. Restaura la ventana e inténtalo de nuevo."), 409).ConfigureAwait(false);
                 return true;
             }
-            resp.ContentType = "image/jpeg";
             resp.Headers["Cache-Control"] = "no-store";
-            resp.ContentLength64 = jpeg.Length;
+            resp.ContentLength64 = image.Length;
             try
             {
-                await resp.OutputStream.WriteAsync(jpeg).ConfigureAwait(false);
+                await resp.OutputStream.WriteAsync(image).ConfigureAwait(false);
             }
             catch (IOException)
             {
@@ -104,6 +103,7 @@ internal sealed partial class VoiceApiModule
             var options = global::QuicNet.WebUi.WebUiContext.ReadJsonValue<ScreenEncoderOptions>(doc.RootElement, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                 ?? throw new ArgumentException("Missing encoder settings.");
             options.Validate();
+            if (options.ShareAudio && !req.IsLocal) throw new ArgumentException("El sonido del equipo solo se comparte desde el propio equipo.");
             if (VoiceCallHandler.ActiveCalls.IsEmpty) throw new InvalidOperationException("No active call.");
             if (options.TargetPeerId.HasValue && !VoiceCallHandler.ActiveCalls.ContainsKey(options.TargetPeerId.Value))
                 throw new InvalidOperationException("The target peer has left the call.");
@@ -159,6 +159,27 @@ internal sealed partial class VoiceApiModule
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage33(true, true)).ConfigureAwait(false);
             return true;
         }
+        if (path == "/api/voice/screen-share/audio-settings" && req.HttpMethod is "GET" or "POST")
+        {
+            if (req.HttpMethod == "POST")
+            {
+                using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("bitrate", out var value) ||
+                    value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int bitrate) ||
+                    bitrate is < ScreenAudioFormat.MinimumBitrate or > ScreenAudioFormat.MaximumBitrate)
+                {
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage31(false,
+                        $"El bitrate del audio de la pantalla debe estar entre {ScreenAudioFormat.MinimumBitrate} y {ScreenAudioFormat.MaximumBitrate} bits por segundo."), 400).ConfigureAwait(false);
+                    return true;
+                }
+                _preferences?.Update(p => p.ScreenAudioBitrate = bitrate);
+                VoiceCallHandler.ScreenAudioBitrate = bitrate;
+            }
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ScreenAudioSettingsReply(true, "opus",
+                VoiceCallHandler.ScreenAudioBitrate, ScreenAudioFormat.MinimumBitrate, ScreenAudioFormat.MaximumBitrate,
+                ScreenAudioFormat.DefaultBitrate, ScreenAudioFormat.Channels, ScreenAudioFormat.FrameMs)).ConfigureAwait(false);
+            return true;
+        }
         if (path is "/api/voice/screen-share/system-audio/start" or "/api/voice/screen-share/system-audio/stop" && req.HttpMethod == "POST")
         {
             using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
@@ -192,6 +213,17 @@ internal sealed partial class VoiceApiModule
             BroadcastVoiceState();
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3("local", "You") { requestId = requestId });
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage33(true, false)).ConfigureAwait(false);
+            return true;
+        }
+        if (path == "/api/voice/screen-share/receive" && req.HttpMethod == "POST")
+        {
+            using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
+            bool enabled = doc.RootElement.GetProperty("enabled").GetBoolean();
+            bool supported = await _voiceHandler.SetVideoReceptionAsync(peerId, enabled).ConfigureAwait(false);
+            if (!enabled) await NativeVideoRuntime.Instance.StopAsync(peerId.ToString()).ConfigureAwait(false);
+            BroadcastVoiceState();
+            await WebUiContext.WriteJsonAsync(resp, new VideoReceptionResult(true, supported)).ConfigureAwait(false);
             return true;
         }
         if (path == "/api/voice/screen-share/peer-toggle" && req.HttpMethod == "POST")
@@ -259,13 +291,14 @@ internal sealed partial class VoiceApiModule
         BroadcastVoiceState();
     }
 
-    private async Task PlatformStoppedAsync(string? reason, long generation)
+    private async Task PlatformStoppedAsync(string? reason, long generation, IPlatformScreenCapture? capture = null)
     {
         try
         {
             if (generation != Interlocked.Read(ref _platformGeneration)) return;
+            var options = Interlocked.Exchange(ref _platformOptions, null);
+            var owner = _platformOwner;
             _voiceHandler.PlatformScreenProfile = null;
-            _platformOptions = null;
             _platformTarget = null;
             await NativeVideoRuntime.Instance.StopAsync("local").ConfigureAwait(false);
             if (generation != Interlocked.Read(ref _platformGeneration)) return;
@@ -274,8 +307,22 @@ internal sealed partial class VoiceApiModule
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3("local", "Tú"));
             if (reason != null) _hub.Broadcast("screen_encoder_failed", new global::QuicNet.Serialization.VoiceApiModuleMessage12(reason));
             BroadcastVoiceState();
+            if (options != null && capture?.StoppedByLock == true)
+                await ResumeAfterUnlockAsync(capture, options, owner, generation).ConfigureAwait(false);
         }
         catch (Exception ex) { WebUiServer.LogEvent($"[SCREEN] {ex}"); }
+    }
+
+    // The system needs a new consent for every capture, so it is requested once when the user comes back to the app.
+    private async Task ResumeAfterUnlockAsync(IPlatformScreenCapture capture, ScreenEncoderOptions options, PeerInfo? owner, long generation)
+    {
+        bool Wanted() => generation == Interlocked.Read(ref _platformGeneration) && !VoiceCallHandler.ActiveCalls.IsEmpty &&
+            (!options.TargetPeerId.HasValue || VoiceCallHandler.ActiveCalls.ContainsKey(options.TargetPeerId.Value));
+        if (!Wanted()) return;
+        WebUiServer.Instance?.Notifications?.Publish("screen", "Pantalla en pausa",
+            "Android deja de compartir al bloquear el teléfono. Abre QuicNet para continuar.", "/call.html");
+        if (await capture.WaitForReturnAsync(Wanted).ConfigureAwait(false))
+            await StartPlatformCaptureAsync(capture, options, owner).ConfigureAwait(false);
     }
 
     private async Task StopPlatformCaptureAsync(long generation)
@@ -310,7 +357,7 @@ internal sealed partial class VoiceApiModule
         }, peer, ct).ConfigureAwait(false);
     }
 
-    private async Task<NativeScreenProfile> StartPlatformCaptureAsync(IPlatformScreenCapture capture, ScreenEncoderOptions options,
+    internal async Task<NativeScreenProfile> StartPlatformCaptureAsync(IPlatformScreenCapture capture, ScreenEncoderOptions options,
         PeerInfo? owner = null, CancellationToken ct = default, long? expectedGeneration = null)
     {
         options.Validate();
@@ -349,7 +396,7 @@ internal sealed partial class VoiceApiModule
                 }
                 await VoiceCallHandler.SendScreenFrameAsync(packet).ConfigureAwait(false);
                 NativeVideoRuntime.Instance.Enqueue(Guid.Empty, options.CodecId, packet);
-            }, reason => { _ = PlatformStoppedAsync(reason, generation); }, async () =>
+            }, reason => { _ = PlatformStoppedAsync(reason, generation, capture); }, async () =>
             {
                 ct.ThrowIfCancellationRequested();
                 if (!Allowed()) throw new UnauthorizedAccessException("La llamada ha terminado o la solicitud ya no tiene permiso.");
@@ -372,6 +419,7 @@ internal sealed partial class VoiceApiModule
             await VoiceCallHandler.StartScreenShareAsync(profile.Width, profile.Height, profile.CodecId, (byte)profile.Fps, options.TargetPeerId, kind).ConfigureAwait(false);
             _platformTarget = options.TargetPeerId;
             _platformOptions = options;
+            _platformOwner = owner;
             _voiceHandler.PlatformScreenProfile = activeProfile = profile;
             _voiceHandler.SetPlatformRemoteInput(capture as IPlatformRemoteInput, profile.Generation);
             _hub.Broadcast("screen_share_started", new global::QuicNet.Serialization.VoiceApiModuleMessage2("local",

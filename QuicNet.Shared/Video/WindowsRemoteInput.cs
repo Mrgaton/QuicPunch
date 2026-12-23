@@ -44,6 +44,15 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
     public void Apply(RemoteInputArea area, RemoteDesktopInput input)
     {
         if (input.kind == "release") { Release(); return; }
+        // The capture and monitor bounds are in physical pixels. Keep the same
+        // DPI context through MonitorFromPoint and SendInput on mixed-DPI desktops.
+        var previous = SetThreadDpiAwarenessContext(new nint(-4));
+        try { ApplyPhysical(area, input); }
+        finally { if (previous != 0) SetThreadDpiAwarenessContext(previous); }
+    }
+
+    private void ApplyPhysical(RemoteInputArea area, RemoteDesktopInput input)
+    {
         if (input.kind is "keydown" or "keyup")
         {
             if (!RemoteKeyboard.TryScan(input.key, out ushort scan)) return;
@@ -78,10 +87,11 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
             return;
         }
 
-        var desktop = VirtualDesktop();
+        var desktop = PhysicalDesktop();
         if (desktop == null) return;
-        int x = area.X + (int)Math.Round(input.x * (area.Width - 1));
-        int y = area.Y + (int)Math.Round(input.y * (area.Height - 1));
+        // The viewer divides monitor boundaries by the full desktop dimensions.
+        int x = area.X + Math.Min((int)(input.x * area.Width), area.Width - 1);
+        int y = area.Y + Math.Min((int)(input.y * area.Height), area.Height - 1);
         if (MonitorFromPoint(new Point(x, y), 0) == 0)
         {
             if (input.kind == "up") Release();
@@ -119,17 +129,19 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
     private static RemoteInputArea? VirtualDesktop()
     {
         var previous = SetThreadDpiAwarenessContext(new nint(-4));
-        try
-        {
-            var area = new RemoteInputArea(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
-            return area.Width > 0 && area.Height > 0 ? area : null;
-        }
+        try { return PhysicalDesktop(); }
         finally { if (previous != 0) SetThreadDpiAwarenessContext(previous); }
+    }
+
+    private static RemoteInputArea? PhysicalDesktop()
+    {
+        var area = new RemoteInputArea(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+        return area.Width > 0 && area.Height > 0 ? area : null;
     }
 
     private static bool ForegroundOnSharedDisplay(RemoteInputArea area)
     {
-        if (area == VirtualDesktop()) return true;
+        if (area == PhysicalDesktop()) return true;
         var monitor = MonitorFromWindow(GetForegroundWindow(), 0);
         return monitor != 0 && monitor == MonitorFromPoint(new Point(area.X + area.Width / 2, area.Y + area.Height / 2), 0);
     }

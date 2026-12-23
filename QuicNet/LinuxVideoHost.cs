@@ -59,6 +59,8 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
                     var area = layout.Viewport();
                     NativeMedia.qpv_desktop_surface_crop(surface, area.X, area.Y, area.Width, area.Height, 1,
                         area.Left, area.Top, area.Right, area.Bottom);
+                    foreach (var control in layout.Controls(area))
+                        NativeMedia.qpv_x11_exclude(surface, control.Left, control.Top, control.Right - control.Left, control.Bottom - control.Top);
                 }
             }
             return Task.CompletedTask;

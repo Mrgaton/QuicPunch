@@ -111,6 +111,13 @@ public sealed partial class WebUiServer
     public static ConcurrentQueue<(string PeerId, string SignalType)> CallSignals => _instance?._voiceModule?.CallSignals ?? _emptyCallSignals;
     public static ConcurrentQueue<ClipboardItem> ClipboardItems => _instance?._peerModule?.ClipboardItems ?? _emptyClipboardItems;
     public static ConcurrentDictionary<Guid, PendingPetitionItem> PendingPetitions => _instance?._peerModule?.PendingPetitions ?? _emptyPetitions;
+    internal static PendingPetitionItem? PendingCall(Guid id) =>
+        PendingPetitions.TryGetValue(id, out var item) && item.ProtocolId == _instance?._voiceHandler?.ProtocolId ? item : null;
+
+    internal static bool TryRespondToCall(PendingPetitionItem call, bool accept) =>
+        _instance is { } server && call.ProtocolId == server._voiceHandler?.ProtocolId &&
+        server._peerModule?.TryRespondToPetition(call, accept) == true;
+
     public static ConcurrentDictionary<(Guid PeerId, Guid ProtocolId), Guid> InFlightConnections => _instance?._peerModule?.InFlightConnections ?? _emptyInFlight;
     internal static bool CancelPendingConnection(Guid peerId, Guid protocolId, Guid? expectedAttempt = null) =>
         _instance?._peerModule?.CancelPendingConnection(peerId, protocolId, expectedAttempt) == true;

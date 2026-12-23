@@ -19,6 +19,21 @@ internal sealed record NativePlaybackOptions(int bufferMs = 80, int maxQueueFram
 internal readonly record struct NativeVideoOverlay(double x, double y, double width, double height, bool cursor, bool outside);
 internal sealed record NativeVideoLayout(string peerId, double x, double y, double width, double height, bool visible, double scale = 1, double clipX = 0, double clipY = 0, double clipWidth = -1, double clipHeight = -1, double zoom = 1, bool fullScreen = false, bool keepDecoding = false, NativeVideoOverlay[]? overlays = null, bool camera = false)
 {
+    // Clip controls to the native child window, in physical pixels.
+    internal IEnumerable<(int Left, int Top, int Right, int Bottom)> Controls(NativeVideoViewport area)
+    {
+        if (overlays == null) yield break;
+        foreach (var o in overlays)
+        {
+            if (o.cursor) continue;
+            int left = Math.Max(0, (int)Math.Floor(o.x * scale) - area.X);
+            int top = Math.Max(0, (int)Math.Floor(o.y * scale) - area.Y);
+            int right = Math.Min(area.Width, (int)Math.Ceiling((o.x + o.width) * scale) - area.X);
+            int bottom = Math.Min(area.Height, (int)Math.Ceiling((o.y + o.height) * scale) - area.Y);
+            if (right > left && bottom > top) yield return (left, top, right, bottom);
+        }
+    }
+
     internal NativeVideoViewport Viewport()
     {
         double left = Math.Clamp(clipX, 0, width);
@@ -98,6 +113,8 @@ internal static unsafe class NativeMedia
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern void qpv_surface_destroy(nint surface);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern void qpv_x11_surface_layout(nint surface,
         int x, int y, int width, int height, int visible, int clipX, int clipY, int clipWidth, int clipHeight);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern void qpv_x11_exclude(nint surface,
+        int x, int y, int width, int height);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern void qpv_desktop_surface_crop(nint surface,
         int x, int y, int width, int height, int visible, double left, double top, double right, double bottom);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern void qpv_android_init(nint env);
@@ -269,7 +286,7 @@ internal sealed class NativeVideoRuntime : IDisposable
             layout.width < 0 || layout.height < 0 || layout.width > 1e12 || layout.height > 1e12 ||
             Math.Abs(layout.x) > 1e12 || Math.Abs(layout.y) > 1e12 || layout.scale is < .25 or > 8 || layout.zoom < 1)
             throw new ArgumentException("Geometría inválida.");
-        if (layout.overlays is { } overlays && (overlays.Length > 8 || overlays.Any(o =>
+        if (layout.overlays is { } overlays && (overlays.Length > 16 || overlays.Any(o =>
             !double.IsFinite(o.x + o.y + o.width + o.height) || Math.Abs(o.x) > 32768 || Math.Abs(o.y) > 32768 ||
             o.width is <= 0 or > 32768 || o.height is <= 0 or > 32768)))
             throw new ArgumentException("Superposición de vídeo inválida.");

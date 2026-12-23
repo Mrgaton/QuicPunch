@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const html = readFileSync(new URL('../../QuicNet.Shared/wwwroot/index.html', import.meta.url), 'utf8');
 assert(!html.includes('value="webcodecs"'), 'Browser codecs must not remain selectable');
-for (const id of ['screenCaptureGallery', 'screenCaptureSearch', 'screenCapturePreview', 'screenCaptureWindows', 'screenCaptureDisplays'])
+for (const id of ['screenCaptureGallery', 'screenCaptureSearch', 'screenCaptureQuality', 'screenCaptureSound'])
   assert(html.includes('id="' + id + '"'), 'Missing visual source picker control: ' + id);
 console.log('PASS source-picker controls');
 

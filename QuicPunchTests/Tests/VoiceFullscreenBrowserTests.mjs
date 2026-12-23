@@ -34,7 +34,7 @@ try {
   const requests=[];
   const current={Codec:'h264',Width:1920,Height:1080,Fps:60,Bitrate:12000000,Encoder:'libx264',
    Preset:'balanced',RateControl:'cbr',Quality:23,KeyFrameIntervalMs:1000,BufferMs:50};
-  const capabilities={Version:1,Revision:7,Backend:'native',Sharing:true,CanConfigure:true,Codecs:['h264'],
+  const capabilities={Version:1,Revision:7,Backend:'native',Sharing:true,CanConfigure:true,AdministersScreen:true,Codecs:['h264'],
    Encoders:['libx264'],Heights:[720,1080],FrameRates:[30,60],MinBitrate:500000,MaxBitrate:30000000,
    Presets:['balanced'],RateControls:['cbr'],MinQuality:0,MaxQuality:51,MinKeyFrameIntervalMs:250,
    MaxKeyFrameIntervalMs:5000,MinBufferMs:16,MaxBufferMs:250,Current:current,
@@ -76,6 +76,21 @@ try {
   const controlCenters=await tile.locator('.screen-tile-actions .btn:visible').evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};}));
   const tileBounds=await tile.boundingBox();
   assert.ok(controlCenters.every(r=>r.w>=44&&r.h>=44&&r.x>=tileBounds.x&&r.x+r.w<=tileBounds.x+tileBounds.width),'Mobile video controls wrap inside the tile and remain touch sized: '+JSON.stringify(controlCenters));
+  const inline=await media.boundingBox();
+  assert.ok(Math.abs(inline.y-tileBounds.y)<2 && inline.height>=tileBounds.height-3,'Controls must float above the whole picture');
+  assert.equal(await header.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  const cx=inline.x+inline.width/2,cy=inline.y+inline.height/2;
+  if(mode==='native'){
+   await page.mouse.move(cx,cy);await page.mouse.wheel(0,-350);
+  }else{
+   const cdp=await context.newCDPSession(page);
+   const send=(type,d)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:d?[{id:0,x:cx-d,y:cy},{id:1,x:cx+d,y:cy}]:[]});
+   await send('touchStart',40);await send('touchMove',80);await send('touchEnd',0);
+   await cdp.detach();
+  }
+  await waitForLayout(remote,l=>l?.visible&&l.zoom>1.5);
+  await reset.click();
+  await waitForLayout(remote,l=>l?.zoom===1);
   await tile.evaluate(el=>{window.originalMedia=el.querySelector('.screen-tile-body');});
   await page.evaluate(id=>testVideo.vad({peerId:id,speaking:true}),remote);
   assert.equal(await tile.evaluate(el=>el.classList.contains('is-speaking')),true);
@@ -127,7 +142,7 @@ try {
   await wakeControls();
   assert.equal(await tile.locator('.screen-tile-name').isVisible(),true,'Fullscreen identity returns on movement');
   await page.setViewportSize({width:844,height:390});await assertExpanded();
-  const fitted=await waitForLayout(remote,l=>l?.visible&&l.width>600&&l.height===390&&l.clipY>0);
+  const fitted=await waitForLayout(remote,l=>l?.visible&&l.width>600&&l.height===390&&l.clipY===0&&l.overlays?.length>0);
 
   if(mode==='native'){
    await page.mouse.move(422,195);await page.mouse.wheel(0,-350);
@@ -158,17 +173,17 @@ try {
   assert.equal(await tile.locator('.screen-transmission-btn').isVisible(),false,'Compact fullscreen uses the participant menu for settings');
   await page.screenshot({path:`.artifacts/voice-fullscreen/${mode}-compact.png`});
   await options.click();
-  assert.equal(await tile.getByRole('button',{name:'Ajustes de su transmisión'}).isVisible(),true);
-  assert.equal(await tile.getByRole('button',{name:'Reproducción de vídeo'}).isVisible(),true);
+  await tile.getByRole('button',{name:'Cambiar lo que me envía'}).waitFor();
+  assert.equal(await tile.getByRole('button',{name:'Cómo veo su vídeo'}).isVisible(),true);
   await options.click();
   await page.setViewportSize({width:844,height:390});
-  const activeLayout=await waitForLayout(remote,l=>l?.zoom>1.5&&l.clipWidth===844&&l.clipY>0&&l.clipHeight<390);
+  const activeLayout=await waitForLayout(remote,l=>l?.zoom>1.5&&l.clipWidth===844&&l.clipHeight===390&&l.overlays?.length>0);
   await page.waitForFunction(()=>!document.querySelector('.is-tile-fullscreen .screen-tile-header').checkVisibility({visibilityProperty:true}));
-  const idleLayout=await waitForLayout(remote,l=>l?.clipHeight>activeLayout.clipHeight);
+  const idleLayout=await waitForLayout(remote,l=>l?.clipHeight===390&&!l.overlays?.length);
   for(const key of ['x','y','width','height','zoom']) assert.equal(idleLayout[key],activeLayout[key],'Auto-hide must not shift the zoomed video');
   assert.ok(idleLayout.y+idleLayout.clipY>=0&&idleLayout.y+idleLayout.clipY+idleLayout.clipHeight<=390,'Zoomed video must be clipped to the viewport');
   await wakeControls();
-  const restoredLayout=await waitForLayout(remote,l=>l?.clipHeight===activeLayout.clipHeight);
+  const restoredLayout=await waitForLayout(remote,l=>l?.clipHeight===activeLayout.clipHeight&&l.overlays?.length>0);
   for(const key of ['x','y','width','height','zoom']) assert.equal(restoredLayout[key],idleLayout[key],'Revealing controls must only change the clip');
   await reset.click();
   await waitForLayout(remote,l=>l?.zoom===1&&l.width===fitted.width);
@@ -179,21 +194,22 @@ try {
    await waitForLayout(remote,l=>l?.zoom>8&&l.clipWidth<=844&&l.clipHeight<=390);
   }
   await wakeControls();
-  await tile.getByRole('button',{name:'Ajustes de reproducción',exact:true}).click();
-  const playback = tile.getByRole('dialog',{name:'Ajustes de reproducción'});
+  await options.click();
+  await tile.getByRole('button',{name:'Cómo veo su vídeo',exact:true}).click();
+  const playback = tile.getByRole('dialog',{name:'Ajustes de la llamada'});
   await playback.waitFor({state:'visible'});
   await waitForLayout(remote,l=>l?.visible===false&&l.keepDecoding);
   await playback.getByRole('button',{name:'Cerrar ajustes'}).click();
   await waitForLayout(remote,l=>l?.visible===true);
   await options.click();
-  await tile.getByRole('button',{name:'Ajustes de su transmisión'}).click();
+  await tile.getByRole('button',{name:'Cambiar lo que me envía'}).click();
   const settings=tile.locator('#remoteScreenSettingsModal');
   await settings.waitFor({state:'visible'});
   await waitForLayout(remote,l=>l?.visible===false);
-  assert.equal(await settings.getByRole('radio',{name:'H.264 / AVC'}).isChecked(),true);
-  assert.equal(await settings.locator('.codec-reception-badge').getAttribute('data-support'),'some');
+  assert.equal(await settings.getByRole('radio',{name:/H.264/}).isChecked(),true);
+  assert.equal(await settings.locator('.codec-chip').getAttribute('data-support'),'some');
   await settings.getByLabel('Fotogramas por segundo').selectOption('30');
-  await settings.getByRole('button',{name:'Aplicar en el emisor'}).click();
+  await settings.getByRole('button',{name:'Aplicar'}).click();
   await settings.waitFor({state:'detached'});
   assert.equal(requests.find(request=>request.action==='configure')?.settings.Fps,30);
   assert.equal(await tile.evaluate(el=>el.classList.contains('is-tile-fullscreen')),true);

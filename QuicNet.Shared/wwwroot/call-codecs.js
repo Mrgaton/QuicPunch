@@ -7,11 +7,27 @@
     return ({ libx264: 'h264', libx265: 'hevc', 'libvpx-vp9': 'vp9', libsvtav1: 'av1' })[id] || id.split('_')[0];
   }
 
+  // Presets go from the fastest to the one that compresses most; this is the one used when none is chosen.
+  function automaticPreset(encoder, priority, presets) {
+    const level = ['speed', 'balanced', 'quality'].indexOf(priority);
+    const value = /_nvenc$/.test(encoder) ? ['p1', 'p3', 'p5'] : encoder === 'libx264' ? ['ultrafast', 'veryfast', 'fast'] :
+      encoder === 'libx265' ? ['ultrafast', 'ultrafast', 'fast'] : encoder === 'libvpx-vp9' ? ['8', '8', '6'] :
+      encoder === 'libsvtav1' ? ['12', '10', '8'] : ['speed', 'balanced', 'quality'];
+    return presets.includes(value[level]) ? value[level] : '';
+  }
+
+  function encoderLabel(id) {
+    const maker = { nvenc: 'NVIDIA NVENC', amf: 'AMD AMF', qsv: 'Intel Quick Sync', vaapi: 'VA-API', videotoolbox: 'VideoToolbox',
+      mediacodec: 'MediaCodec', mf: 'Media Foundation' }[String(id).split('_').at(-1)];
+    return maker || { libx264: 'x264', libx265: 'x265', 'libvpx-vp9': 'libvpx', libsvtav1: 'SVT-AV1' }[id] || id;
+  }
+
   const screenCodecDefinitions = [
-    { name: 'h264', id: 1, label: 'H.264 / AVC' },
-    { name: 'hevc', id: 5, label: 'H.265 / HEVC' },
-    { name: 'vp9', id: 3, label: 'VP9' },
-    { name: 'av1', id: 4, label: 'AV1' }
+    // Estimated bitrate relative to H.264, shared by automatic selection and the slider hints.
+    { name: 'h264', id: 1, bitrateFactor: 1, label: 'H.264', note: 'Funciona en cualquier equipo' },
+    { name: 'hevc', id: 5, bitrateFactor: 0.8, label: 'H.265 / HEVC', note: 'Mejor imagen con los mismos datos' },
+    { name: 'vp9', id: 3, bitrateFactor: 0.85, label: 'VP9', note: 'Alternativa abierta, pide más CPU' },
+    { name: 'av1', id: 4, bitrateFactor: 0.7, label: 'AV1', note: 'La que menos datos necesita, para equipos recientes' }
   ];
 
   function codecMaskBit(codecId) {
@@ -46,7 +62,7 @@
 
   function getCodecNameFromId(codecId) {
     switch (codecId) {
-      case 1: return 'H.264 / AVC';
+      case 1: return 'H.264';
       case 3: return 'VP9';
       case 4: return 'AV1';
       case 5: return 'H.265 / HEVC';
@@ -55,5 +71,5 @@
   }
 
   return { screenCodecDefinitions, codecMaskBit, encoderCodec, encoderHardware, formatOutput,
-    dimensionsForResolution, getCodecId, getCodecNameFromId };
+    dimensionsForResolution, getCodecId, getCodecNameFromId, automaticPreset, encoderLabel };
 })();

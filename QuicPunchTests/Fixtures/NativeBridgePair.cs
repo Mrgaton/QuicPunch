@@ -19,7 +19,7 @@ internal sealed class NativeBridgePair : IAsyncDisposable
         _clientIdentity = clientIdentity;
     }
 
-    public static async Task<NativeBridgePair> CreateAsync(CancellationToken token)
+    public static async Task<NativeBridgePair> CreateAsync(CancellationToken token, Func<IPEndPoint, IPEndPoint>? route = null)
     {
         var serverIdentity = PqIdentity.Ephemeral();
         PqIdentity? clientIdentity = null;
@@ -31,9 +31,11 @@ internal sealed class NativeBridgePair : IAsyncDisposable
             ushort port = (ushort)((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
             reservation.Dispose();
             server = MsQuicBridgeTransport.Create(serverIdentity, clientIdentity.Pin);
-            client = MsQuicBridgeTransport.Create(clientIdentity, serverIdentity.Pin, new IPEndPoint(IPAddress.Loopback, port));
+            var target = new IPEndPoint(IPAddress.Loopback, port);
+            target = route?.Invoke(target) ?? target;
+            client = MsQuicBridgeTransport.Create(clientIdentity, serverIdentity.Pin, target);
             server.Listen(port);
-            client.Connect(new IPEndPoint(IPAddress.Loopback, port), 0);
+            client.Connect(target, 0);
             await Task.WhenAll(server.WaitConnectedAsync(token), client.WaitConnectedAsync(token));
             return new NativeBridgePair(QuicConnection.FromTransport(client), QuicConnection.FromTransport(server), serverIdentity, clientIdentity);
         }

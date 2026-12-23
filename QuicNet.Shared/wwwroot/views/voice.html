@@ -13,7 +13,7 @@
         <section class="hidden" id="remoteScreenRequestBanner" role="status"><div class="remote-screen-request"><span id="remoteScreenRequestText">Un contacto solicita que compartas tu pantalla.</span><button class="btn accent" id="remoteScreenRequestStartBtn">Elegir pantalla</button></div></section>
         <div class="voice-room-empty" id="voiceCallEmpty"><h2>Llama a un contacto</h2><p>Puedes activar la cámara o compartir pantalla durante la llamada.</p></div>
         <section class="hidden" id="screenShareGridSection" aria-label="Vídeo en directo">
-          <div class="voice-stream-heading"><h2 id="screenShareSectionTitle">Vídeo de la llamada</h2><span class="sr-only" id="screenShareSectionSubtitle">Cámaras y pantallas de la llamada.</span></div>
+          <h2 class="sr-only" id="screenShareSectionTitle">Vídeo de la llamada</h2>
           <div id="screenShareGrid" class="screen-share-grid"></div>
         </section>
         <div id="activeCalls" class="voice-participants hidden" aria-label="Participantes"></div>
@@ -24,24 +24,26 @@
         </div>
         <dialog class="confirmation-dialog" id="virtualDevicePicker" aria-labelledby="virtualDeviceTitle">
           <h2 id="virtualDeviceTitle">Cámara y micrófono virtuales</h2>
-          <p>Elige el dispositivo que enviará la imagen o el sonido a este PC.</p>
           <form id="virtualDeviceForm">
+            <div class="virtual-device-fields set-scope">
             <label class="field" for="virtualDevicePeer">Dispositivo de origen</label>
             <select class="select" id="virtualDevicePeer" required></select>
             <p id="virtualSourceSummary" role="status" hidden></p>
+            <p id="virtualDeviceIntro" hidden>Al aplicar los cambios se volverá a solicitar acceso. Desactiva ambos para detener la sesión.</p>
             <div class="virtual-device-row">
-              <label class="virtual-device-choice"><input type="checkbox" id="virtualCamera" aria-describedby="virtualCameraDetail"><span>Cámara<small id="virtualCameraDetail"></small></span></label>
+              <label class="virtual-device-choice"><span>Cámara<small id="virtualCameraDetail"></small></span><input type="checkbox" role="switch" id="virtualCamera" aria-label="Cámara" aria-describedby="virtualCameraDetail"></label>
               <button type="button" class="btn virtual-install" id="virtualCameraInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
             </div>
             <div class="virtual-device-row">
-              <label class="virtual-device-choice"><input type="checkbox" id="virtualMicrophone" aria-describedby="virtualMicrophoneDetail"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span></label>
+              <label class="virtual-device-choice"><span>Micrófono<small id="virtualMicrophoneDetail"></small></span><input type="checkbox" role="switch" id="virtualMicrophone" aria-label="Micrófono" aria-describedby="virtualMicrophoneDetail"></label>
               <button type="button" class="btn virtual-install" id="virtualMicrophoneInstall" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Instalar</span></button>
             </div>
-            <label id="virtualDefaultRow" class="check-line" hidden><input type="checkbox" id="virtualDefault" checked><span>Usar como micrófono predeterminado de Windows durante esta conexión</span></label>
+            <label id="virtualDefaultRow" hidden><input type="checkbox" id="virtualDefault" checked><span>Usar como micrófono predeterminado de Windows durante esta sesión</span></label>
             <p id="virtualDeviceHelp" role="status"></p>
             <button type="button" class="btn" id="virtualRdpTrial" aria-describedby="virtualMicrophoneDetail" hidden>Probar al reconectar</button>
-            <button type="button" class="btn" id="virtualCheckSound" hidden>Comprobar sonido de Windows</button>
+            <button type="button" class="btn ghost" id="virtualCheckSound" hidden>Abrir ajustes de sonido de Windows</button>
             <button type="button" class="btn" id="virtualDeviceRecheck" hidden>Volver a detectar</button>
+            </div>
             <div class="dialog-actions">
               <button type="button" class="btn" id="virtualDeviceCancel">Cancelar</button>
               <button type="submit" class="btn primary" id="virtualDeviceRequest" disabled>Solicitar acceso</button>
@@ -104,10 +106,15 @@
   </div>
 </dialog>
 <section id="virtualDeviceBar" aria-label="Dispositivos virtuales" hidden>
+  <strong id="virtualDeviceState" role="status"></strong>
   <div class="virtual-state">
-    <div role="status"><strong id="virtualDeviceState"></strong><span id="virtualDeviceDetail"></span></div>
     <canvas id="virtualPreview" width="160" height="90" aria-label="Vista previa de la cámara recibida" hidden></canvas>
-    <meter id="virtualLevel" min="0" max="100" value="0" aria-label="Nivel del micrófono recibido" hidden></meter>
+    <div><span id="virtualDeviceDetail"></span>
+      <meter id="virtualLevel" min="0" max="100" value="0" aria-label="Nivel del micrófono recibido" hidden></meter>
+    </div>
   </div>
-  <button type="button" id="virtualDeviceStop" class="btn danger">Detener</button>
+  <div class="virtual-actions">
+    <button type="button" id="virtualDeviceEdit" class="btn" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden>Configurar</button>
+    <button type="button" id="virtualDeviceStop" class="btn danger">Detener</button>
+  </div>
 </section>

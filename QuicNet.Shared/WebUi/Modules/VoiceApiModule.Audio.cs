@@ -18,7 +18,7 @@ internal sealed partial class VoiceApiModule
         var audio = _voiceHandler.AudioService;
         if (path == "/api/voice/state" && req.HttpMethod == "GET")
         {
-            var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage13(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", _voiceHandler.AudioService.GetPeerBufferedAudioMs(c.Peer.Id), audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsRemoteScreenSharing, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived }).ToList();
+            var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage13(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", _voiceHandler.AudioService.GetPeerBufferedAudioMs(c.Peer.Id), audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsRemoteScreenSharing, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, network = c.Network }).ToList();
 
             var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage14(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray() }).ConfigureAwait(false);
@@ -198,6 +198,35 @@ internal sealed partial class VoiceApiModule
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage30(true, hungUp)).ConfigureAwait(false);
             return true;
         }
+        if (path == "/api/voice/redundancy" && req.HttpMethod is "GET" or "POST")
+        {
+            if (req.HttpMethod == "POST")
+            {
+                using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                if (!TryReadRedundancy(doc.RootElement, "voice", out var voice) ||
+                    !TryReadRedundancy(doc.RootElement, "screenAudio", out var screenAudio) ||
+                    !TryReadRedundancy(doc.RootElement, "video", out var video))
+                {
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage31(false,
+                        "La protección ante pérdidas debe ser off, auto, medium o high."), 400).ConfigureAwait(false);
+                    return true;
+                }
+                _preferences?.Update(p =>
+                {
+                    p.VoiceRedundancy = voice ?? p.VoiceRedundancy;
+                    p.ScreenAudioRedundancy = screenAudio ?? p.ScreenAudioRedundancy;
+                    p.VideoRedundancy = video ?? p.VideoRedundancy;
+                });
+                VoiceCallHandler.VoiceRedundancy = voice ?? VoiceCallHandler.VoiceRedundancy;
+                VoiceCallHandler.ScreenAudioRedundancy = screenAudio ?? VoiceCallHandler.ScreenAudioRedundancy;
+                VoiceCallHandler.VideoRedundancy = video ?? VoiceCallHandler.VideoRedundancy;
+                BroadcastVoiceState();
+            }
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.RedundancySettingsReply(true,
+                VoiceCallHandler.VoiceRedundancy.ToString(), VoiceCallHandler.ScreenAudioRedundancy.ToString(),
+                VoiceCallHandler.VideoRedundancy.ToString())).ConfigureAwait(false);
+            return true;
+        }
         if (path == "/api/voice/codec-settings" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
@@ -219,6 +248,18 @@ internal sealed partial class VoiceApiModule
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage32(true, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate)).ConfigureAwait(false);
             return true;
         }
+        return false;
+    }
+
+    /// <summary>A missing medium keeps its current setting; an unknown name rejects the request.</summary>
+    private static bool TryReadRedundancy(JsonElement request, string medium, out RedundancyMode? mode)
+    {
+        mode = null;
+        if (request.ValueKind != JsonValueKind.Object) return false;
+        if (!request.TryGetProperty(medium, out var value)) return true;
+        string? name = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        foreach (var known in Enum.GetValues<RedundancyMode>())
+            if (known.ToString() == name) { mode = known; return true; }
         return false;
     }
 }

@@ -13,6 +13,7 @@ globalThis.QuicNetRemoteInput = (() => {
   let lastClipboard = null, pendingClipboard = null, watchClipboard = false, nativeClipboard = false;
   let queue = [], sending = false, flushTimer = 0;
   const viewers = new Set();
+  let pendingDrive = null;
 
   function post(action, data = {}) {
     return QP.api(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -26,6 +27,7 @@ globalThis.QuicNetRemoteInput = (() => {
     if (data.message) QP.toast(data.message, 'warning');
     const oldId = session?.id, wasClipboardActive = clipboardActive();
     session = data.session;
+    if (pendingDrive !== session?.id) pendingDrive = null;
     if (oldId !== session?.id) {
       clearTimeout(flushTimer); flushTimer = 0; queue = []; driving?.pause(false);
     }
@@ -110,7 +112,17 @@ globalThis.QuicNetRemoteInput = (() => {
     finally { busy = false; }
   }
 
+  // Only an explicit local request may enter control when approval and video
+  // arrive. A status refresh or a restored session must never start driving.
+  function requested(data) {
+    update(data);
+    if (!data.session || session?.id !== data.session.id || session.incoming || document.hidden) return;
+    pendingDrive = session.id;
+    for (const viewer of viewers) viewer.videoReady();
+  }
+
   function endOutgoing() {
+    pendingDrive = null;
     if (session && !session.incoming) {
       const id = session.id;
       clearTimeout(flushTimer); flushTimer = 0; queue = [];
@@ -175,6 +187,15 @@ globalThis.QuicNetRemoteInput = (() => {
     if (mobile) entry.headerEl.querySelector('.screen-tile-meta').append(authorized);
     const viewer = {
       mobile,
+      request() { control.click(); },
+      get approved() { return session?.active && !session.incoming && session.peerId === entry.peerId; },
+      videoReady() {
+        if (!mobile || !viewer.approved || pendingDrive !== session.id || entry.kind === 'camera' ||
+            document.hidden || !entry.cardEl.isConnected || !entry.loadingEl.classList.contains('hidden')) return;
+        pendingDrive = null;
+        void startDriving();
+      },
+      bindMenu(menu) { tools?.bindMenu(menu); },
       back() { return viewer.driving && tools?.back(); },
       refreshCursor() { gestures?.project(false, false); },
       refreshStats() { if (viewer.driving) tools?.stats(); },
@@ -193,7 +214,14 @@ globalThis.QuicNetRemoteInput = (() => {
         const approved = ours && session.active;
         control.hidden = entry.kind === 'camera' || !!session && !ours;
         control.disabled = ours && !session.active;
-        control.textContent = viewer.driving ? 'Vista y zoom' : approved ? 'Controlar' : ours ? 'Esperando permiso…' : 'Solicitar control';
+        control.classList.toggle('is-request', !ours);
+        const label = viewer.driving ? 'Solo ver' : approved ? 'Controlar' : ours ? 'Esperando permiso…' : 'Solicitar control';
+        if (mobile) {
+          control.title = label;
+          control.setAttribute('aria-label', label);
+          control.setAttribute('aria-pressed', String(!!approved));
+          if (!control.firstChild) control.append(icon('pointer'));
+        } else control.textContent = viewer.driving ? 'Vista y zoom' : label;
         keyboard.hidden = !viewer.driving || session?.keyboardAvailable === false;
         fullKeyboard.hidden = keyboard.hidden || !session?.fullKeyboard;
         fullKeyboard.setAttribute('aria-pressed', String(captureKeys));
@@ -201,10 +229,14 @@ globalThis.QuicNetRemoteInput = (() => {
         entry.cardEl.classList.toggle('has-remote-permission', !!approved && mobile);
         if (mobile && ours && entry.cardEl.isConnected && entry.kind !== 'camera' && !entry.cardEl.closest('[hidden]')) banner.hidden = true;
         stopControl.hidden = !ours;
-        stopControl.textContent = approved ? 'Detener control' : 'Cancelar solicitud';
+        const stopLabel = approved ? 'Detener control' : 'Cancelar solicitud';
+        if (mobile) {
+          stopControl.title = stopLabel;
+          stopControl.setAttribute('aria-label', stopLabel);
+          if (!stopControl.querySelector('svg')) stopControl.replaceChildren(icon('stop'));
+        } else stopControl.textContent = stopLabel;
         if (keyboard.hidden) showKeyboard = false;
         field.hidden = !viewer.driving || !showKeyboard;
-        if (mobile && viewer.driving) control.textContent = 'Solo ver';
         const nextMonitors = approved ? session.monitors ?? null : null;
         const signature = JSON.stringify(nextMonitors);
         if (monitorSignature !== signature) {
@@ -229,8 +261,10 @@ globalThis.QuicNetRemoteInput = (() => {
         clipReceive.hidden = !approved || !clipboardActive() || pendingClipboard == null;
         entry.cardEl.classList.toggle('is-driving-screen', viewer.driving);
         tools?.render(!!session?.fullKeyboard);
+        viewer.videoReady();
       },
       pause(release = true) {
+        if (session?.peerId === entry.peerId) pendingDrive = null;
         if (!viewer.driving) return false;
         driving = null;
         gestures?.cancel(false);
@@ -275,7 +309,7 @@ globalThis.QuicNetRemoteInput = (() => {
     }
     if (mobile) {
       gestures = createRemoteGestures({
-        body, entry, geometry: frameGeometry, point, send: enqueue,
+        body, entry, geometry: frameGeometry, point, trackpadPoint, send: enqueue,
         active: () => viewer.driving && !tools?.open,
         feedback: text => tools.feedback(text)
       });
@@ -287,8 +321,19 @@ globalThis.QuicNetRemoteInput = (() => {
     control.addEventListener('click', async () => {
       if (viewer.pause()) return;
       if (!session) {
+        if (busy || capturePending) return;
         if (QP.returnToLive && !await QP.returnToLive(entry.peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
-        await act('request', { peerId: entry.peerId }); return; }
+        if (busy || capturePending || session) return;
+        busy = true;
+        try { requested(await post('request', { peerId: entry.peerId })); }
+        catch (error) { QP.toast(error.message, 'error'); }
+        finally { busy = false; }
+        return;
+      }
+      await startDriving();
+    });
+    async function startDriving() {
+      if (!session || viewer.driving || !entry.cardEl.isConnected) return;
       if (session.peerId !== entry.peerId || !session.active || session.incoming) return;
       if (!entry.loadingEl.classList.contains('hidden')) {
         QP.toast('Espera a que se vea la pantalla para empezar a controlarla.', 'warning');
@@ -296,13 +341,13 @@ globalThis.QuicNetRemoteInput = (() => {
       }
       const id = session.id;
       if (!entry.cardEl.classList.contains('is-tile-fullscreen')) await openFullscreen();
-      if (session?.id !== id) return;
+      if (session?.id !== id || document.hidden || !entry.cardEl.isConnected) return;
       if (!session?.active || session.incoming || session.peerId !== entry.peerId ||
           !entry.cardEl.classList.contains('is-tile-fullscreen')) return;
       driving = viewer;
       viewer.render();
       body.focus({ preventScroll: true });
-    });
+    }
     stopControl.addEventListener('click', endOutgoing);
     keyboard.addEventListener('click', () => {
       if (!viewer.driving) return;
@@ -333,6 +378,29 @@ globalThis.QuicNetRemoteInput = (() => {
     clipSend.addEventListener('click', sendCurrentClipboard);
     clipReceive.addEventListener('click', receiveClipboard);
 
+    // Keep coordinates just inside the selected display at shared pixel edges.
+    function monitorAxis(value, start, size) {
+      const inset = Math.min(1e-9, size / 2);
+      return Math.min(1, Math.max(start + inset, Math.min(start + size - inset, value)));
+    }
+    function insideMonitor(x, y, display) {
+      return { x: monitorAxis(x, display.x, display.width), y: monitorAxis(y, display.y, display.height) };
+    }
+
+    function trackpadPoint(x, y, rect) {
+      if (monitor) return insideMonitor(x, y, monitor);
+      if (!monitorList?.length) return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+      // The black gaps in a desktop with unequal monitors cannot receive input.
+      // Measure distances in the rendered image, not the normalized unit square.
+      let closest, best = Infinity;
+      for (const display of monitorList) {
+        const p = insideMonitor(x, y, display);
+        const distance = ((p.x - x) * rect.width) ** 2 + ((p.y - y) * rect.height) ** 2;
+        if (distance < best) { closest = p; best = distance; }
+        if (distance === 0) break;
+      }
+      return closest;
+    }
 
     function point(event, clamp) {
       const { rect, clip } = frameGeometry();
@@ -342,6 +410,7 @@ globalThis.QuicNetRemoteInput = (() => {
       if (!clamp && (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom)) return null;
       const x = (Math.max(left, Math.min(right, event.clientX)) - rect.left) / rect.width;
       const y = (Math.max(top, Math.min(bottom, event.clientY)) - rect.top) / rect.height;
+      if (monitor) return insideMonitor(x, y, monitor);
       return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
     }
     function stopKeyboard(release = true) {
@@ -411,6 +480,7 @@ globalThis.QuicNetRemoteInput = (() => {
     });
     function commitText(value) {
       if (!canType()) { field.value = ''; return; }
+      if (tools?.shortcut(value)) { field.value = ''; return; }
       let text = '';
       for (const character of value) {
         if (character === '\n') { if (text) enqueue({ kind: 'text', text }); text = ''; enqueue({ kind: 'key', key: 'Enter' }); }
@@ -438,13 +508,17 @@ globalThis.QuicNetRemoteInput = (() => {
     field.addEventListener('beforeinput', event => {
       if (!canType() || event.isComposing) return;
       if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
-        enqueue({ kind: 'key', key: 'Enter' }); event.preventDefault();
+        sendEditorKey('Enter'); event.preventDefault();
       } else if (event.inputType === 'deleteContentBackward') {
-        enqueue({ kind: 'key', key: 'Backspace' }); event.preventDefault();
+        sendEditorKey('Backspace'); event.preventDefault();
       }
     });
+    function sendEditorKey(key) {
+      if (tools) tools.stroke(key);
+      else enqueue({ kind: 'key', key });
+    }
     field.addEventListener('keydown', event => {
-      if (canType() && event.key === 'Enter' && !event.isComposing) { enqueue({ kind: 'key', key: 'Enter' }); event.preventDefault(); }
+      if (canType() && event.key === 'Enter' && !event.isComposing) { sendEditorKey('Enter'); event.preventDefault(); }
     });
     viewers.add(viewer);
     viewer.render();
@@ -528,7 +602,7 @@ globalThis.QuicNetRemoteInput = (() => {
     }
     QP.toast('Solicitando control remoto. El contacto puede tener que autorizar la captura en su dispositivo.');
     capturePending = true;
-    try { update(await post('request-with-capture', { peerId })); }
+    try { requested(await post('request-with-capture', { peerId })); }
     catch (error) { QP.toast(error.message, 'error'); }
     finally { capturePending = false; }
   }

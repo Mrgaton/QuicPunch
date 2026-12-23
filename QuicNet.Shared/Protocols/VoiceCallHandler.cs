@@ -79,7 +79,9 @@ namespace QuicNet.Protocols
                 if (sent == 0) return;
                 double lost = Math.Max(0, (double)telemetry.SendSuspectedLostPackets - previous.SendSuspectedLostPackets -
                     ((double)telemetry.SendSpuriousLostPackets - previous.SendSpuriousLostPackets));
-                UpdateAudioBitrate(session, Math.Clamp(lost / sent, 0, 1), telemetry.RttMs);
+                double ratio = Math.Clamp(lost / sent, 0, 1);
+                UpdateAudioBitrate(session, ratio, telemetry.RttMs);
+                session.ObserveNetwork(ratio, telemetry.RttMs, sent);
             }
         }
 
@@ -105,7 +107,7 @@ namespace QuicNet.Protocols
         public const byte FrameTypeScreenShareStart = 0x20;
         public const byte FrameTypeScreenShareStop = 0x21;
         public const byte FrameTypeScreenShareVideo = 0x22;
-        public const byte FrameTypeScreenShareAudio = 0x23;
+        public const byte FrameTypeScreenShareAudio = 0x23; // Raw PCM from older versions: received, never sent.
         public const byte FrameTypeScreenShareCapabilities = 0x24;
         public const byte FrameTypeScreenShareRequest = 0x25;
         public const byte FrameTypeScreenShareRequestDenied = 0x26;
@@ -140,6 +142,7 @@ namespace QuicNet.Protocols
         public VoiceCallHandler(QuicPunch.QuicPunch qcc, QuicPunch.Audio.INativeAudioBackend? audioBackend = null)
         {
             _qcc = qcc ?? throw new ArgumentNullException(nameof(qcc));
+            SessionStateChanged += ForgetVideoPreferences;
             AudioService = new QuicPunch.Audio.NativeAudioService(audioBackend);
             VirtualDevices = new(qcc, () => GetPlatformScreenCapture?.Invoke(), () => AudioService.CurrentInputDeviceId);
             Instance = this;
@@ -186,11 +189,7 @@ namespace QuicNet.Protocols
             public Stream Stream { get; }
             public QuicConnection Connection { get; }
             public CancellationToken CancellationToken => _sessionCts.Token;
-            public bool IsRemoteScreenSharing { get; internal set; }
-            public string RemoteVideoKind { get; internal set; } = "screen";
-            public byte RemoteScreenCodecId { get; internal set; } = 1;
             public bool IsOutboundMuted { get; set; }
-            public bool IsScreenShareAllowed { get; set; } = true;
             public bool IsScreenDecoderApproved { get; set; } = true;
             public uint RemoteScreenEncoderCodecMask { get; internal set; }
             public uint RemoteScreenDecoderCodecMask { get; internal set; }
@@ -204,6 +203,8 @@ namespace QuicNet.Protocols
                 Peer = peer;
                 Stream = stream;
                 Connection = connection;
+                _video = connection.SessionId == Guid.Empty ? new() :
+                    owner._videoPreferences.GetOrAdd((peer.Id, connection.SessionId), static _ => new());
                 lock (owner._bitrateLock)
                     owner._sessionBitrateLimits[this] = OpusVoiceCodec.MaximumBitrate;
             }
@@ -233,7 +234,7 @@ namespace QuicNet.Protocols
             public async Task SendFrameAsync(byte frameType, ReadOnlyMemory<byte> payload = default, CancellationToken ct = default)
             {
                 if (_disposed != 0) return;
-                if (frameType is FrameTypeScreenShareVideo or FrameTypeScreenShareAudio && RemoteScreenControlVersion >= 2 &&
+                if (frameType is FrameTypeScreenShareVideo or FrameTypeScreenShareOpusAudio && RemoteScreenControlVersion >= 2 &&
                     Connection.IsNativeQuic && Volatile.Read(ref _sendMediaEpoch) != 0)
                 { await SendMediaAsync(frameType, payload).ConfigureAwait(false); return; }
                 bool writeStarted = false;
@@ -305,7 +306,7 @@ namespace QuicNet.Protocols
         public static uint? LocalScreenDecoderHardwarePreferenceMask { get; private set; }
 
         private static bool CanReceiveLocalScreen(VoiceCallSession session) =>
-            session.IsScreenShareAllowed &&
+            session.IsScreenShareAllowed && session.PeerReceivesVideo &&
             (!LocalScreenTargetPeerId.HasValue || session.Peer.Id == LocalScreenTargetPeerId.Value);
 
         public static async Task StartScreenShareAsync(int width = 1280, int height = 720, byte codecId = 1, byte fps = 30, Guid? targetPeerId = null, string kind = "screen")
@@ -317,6 +318,7 @@ namespace QuicNet.Protocols
             Instance?.EndRemoteInput(incoming: true);
             Instance?.SetPlatformRemoteInput(null, 0);
             IsLocalScreenSharing = true;
+            ScreenAudioOutput.Reset();
             LocalScreenTargetPeerId = targetPeerId;
             LocalScreenWidth = width;
             LocalScreenHeight = height;
@@ -354,7 +356,7 @@ namespace QuicNet.Protocols
             byte[] payload = new byte[LocalScreenDecoderHardwarePreferenceMask.HasValue ? 16 : 9];
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(0, 4), encoderCodecMask);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(4, 4), decoderCodecMask);
-            payload[8] = RemoteInputVersion;
+            payload[8] = VideoReceptionVersion;
             if (LocalScreenDecoderHardwarePreferenceMask is uint hardware)
             {
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(9, 4), hardware & decoderCodecMask);
@@ -411,16 +413,6 @@ namespace QuicNet.Protocols
                 .Where(session => CanReceiveLocalScreen(session) && session.IsScreenDecoderApproved)
                 .Select(session => session.SendFrameAsync(FrameTypeScreenShareVideo, videoChunk));
             await Task.WhenAll(sends).ConfigureAwait(false);
-        }
-
-        public static async Task SendScreenAudioAsync(byte[] audioChunk)
-        {
-            if (audioChunk == null || audioChunk.Length == 0 || !IsLocalScreenSharing) return;
-            foreach (var session in ActiveCalls.Values.ToArray())
-            {
-                if (!CanReceiveLocalScreen(session)) continue;
-                await session.SendFrameAsync(FrameTypeScreenShareAudio, audioChunk).ConfigureAwait(false);
-            }
         }
 
         public static void SetPeerScreenShareAllowed(Guid peerId, bool allowed)
@@ -527,6 +519,7 @@ namespace QuicNet.Protocols
             if (ActiveCalls.TryRemove(peer.Id, out var previousSession))
             {
                 EndRemoteInput(previousSession);
+                if (previousSession.IsRemoteScreenSharing) OnScreenShareStopped?.Invoke(peer);
                 try { previousSession.Stream.Close(); } catch { }
                 try { await previousSession.Connection.DisposeAsync().ConfigureAwait(false); } catch { }
                 previousSession.Dispose();
@@ -582,6 +575,8 @@ namespace QuicNet.Protocols
                 _ = session.RequestRemoteVideoKeyFrameAsync();
             }
             OnCallEstablished?.Invoke(peer);
+            // First, so the flag is known when the codec report refreshes the call state.
+            _ = SendScreenAudioCapabilitiesAsync(session);
             _ = NotifySessionScreenCodecCapabilitiesAsync(session);
             _ = SendNativeCapabilitiesAsync(session);
             if (IsLocalScreenSharing)
@@ -653,6 +648,7 @@ namespace QuicNet.Protocols
                         }
                     }
 
+                    if (!ActiveCalls.TryGetValue(peer.Id, out var currentCall) || currentCall != session) break;
                     switch (frameType)
                     {
                         case FrameTypeNativeVideoCapabilities:
@@ -691,6 +687,7 @@ namespace QuicNet.Protocols
                             break;
 
                         case FrameTypeScreenShareStart:
+                            if (!session.ReceiveVideo && session.RemoteScreenControlVersion >= VideoReceptionVersion) break;
                             int width = 1280;
                             int height = 720;
                             byte codecId = 1;
@@ -705,24 +702,30 @@ namespace QuicNet.Protocols
                                     fps = payload[9];
                                 }
                             }
-                            session.IsRemoteScreenSharing = true;
-                            session.RemoteVideoKind = payload is { Length: > 10 } && payload[10] == 1 ? "camera" : "screen";
-                            session.RemoteScreenCodecId = codecId;
                             session.BeginRemoteMediaEpoch(payload is { Length: >= 15 }
                                 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(11)) : 0);
+                            session.RemoteVideo = new(session.RemoteVideo?.streamId ?? Guid.NewGuid(), width, height, codecId, fps,
+                                payload is { Length: > 10 } && payload[10] == 1 ? "camera" : "screen");
+                            if (!session.ReceiveVideo) break;
                             QuicPunchLog.Info($"[VOICE CALL] Remote screen share started by {peer.Name} ({width}x{height}, codec: {codecId}, {fps} fps)");
                             OnScreenShareStarted?.Invoke(peer, width, height, codecId, fps);
                             break;
 
                         case FrameTypeScreenShareStop:
-                            session.IsRemoteScreenSharing = false;
+                            session.RemoteVideo = null;
+                            session.BeginRemoteMediaEpoch(0);
                             EndRemoteInput(session, incoming: false);
                             QuicPunchLog.Info($"[VOICE CALL] Remote screen share stopped by {peer.Name}");
                             OnScreenShareStopped?.Invoke(peer);
                             break;
 
+                        case FrameTypeVideoReception:
+                            if (payload is [0 or 1])
+                                await ApplyPeerVideoReceptionAsync(session, payload[0] == 1).ConfigureAwait(false);
+                            break;
+
                         case FrameTypeScreenShareVideo:
-                            if (payload != null && payload.Length > 0)
+                            if (session.IsRemoteScreenSharing && payload != null && payload.Length > 0)
                             {
                                 if (OnScreenFrameReceivedAsync != null)
                                 {
@@ -736,10 +739,14 @@ namespace QuicNet.Protocols
                             break;
 
                         case FrameTypeScreenShareAudio:
-                            if (payload != null && payload.Length > 0)
-                            {
-                                OnScreenAudioReceived?.Invoke(peer, payload);
-                            }
+                        case FrameTypeScreenShareOpusAudio:
+                            if (session.IsRemoteScreenSharing && payload != null && payload.Length > 0)
+                                DeliverScreenAudio(session, frameType, payload);
+                            break;
+
+                        case FrameTypeScreenAudioCapabilities:
+                            session.SupportsOpusScreenAudio = payload is { Length: >= 1 } && payload[0] >= 1;
+                            session.ReceiveRedundancyCapabilities(payload);
                             break;
 
                         case FrameTypeScreenShareCapabilities:
@@ -747,7 +754,10 @@ namespace QuicNet.Protocols
                             {
                                 session.RemoteScreenEncoderCodecMask = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(0, 4));
                                 session.RemoteScreenDecoderCodecMask = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(4, 4));
+                                bool firstCapabilities = session.RemoteScreenControlVersion == null;
                                 session.RemoteScreenControlVersion = payload.Length >= 9 ? payload[8] : (byte)0;
+                                if (firstCapabilities && !session.ReceiveVideo && session.RemoteScreenControlVersion >= VideoReceptionVersion)
+                                    await session.SendFrameAsync(FrameTypeVideoReception, new byte[] { 0 }).ConfigureAwait(false);
                                 session.SupportsVideoRecovery = payload.Length >= 14 && (payload[13] & 1) != 0;
                                 ushort videoBuffer = payload.Length >= 16
                                     ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(14)) : (ushort)0;
@@ -831,10 +841,12 @@ namespace QuicNet.Protocols
 
         public static async Task BroadcastAudioDatagramAsync(byte[] audioData)
         {
+            byte[][] previous;
+            lock (RecentVoice) { previous = RecentVoice.Snapshot(); RecentVoice.Add(audioData); }
             foreach (var call in ActiveCalls.Values.ToArray())
             {
                 if (call.IsOutboundMuted) continue;
-                try { await call.SendDatagramAsync(audioData).ConfigureAwait(false); }
+                try { await call.SendDatagramAsync(call.AddVoiceCopies(audioData, previous)).ConfigureAwait(false); }
                 catch (Exception ex) { Console.WriteLine($"[VOICE CALL] Broadcast error to {call.Peer.Name}: {ex.Message}"); }
             }
         }
@@ -842,6 +854,7 @@ namespace QuicNet.Protocols
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            SessionStateChanged -= ForgetVideoPreferences;
             EndRemoteInput();
             VirtualDevices.Dispose();
             DisposeScreenControl();

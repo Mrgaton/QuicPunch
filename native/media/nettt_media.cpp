@@ -369,6 +369,14 @@ API void qpv_desktop_surface_crop(void* handle,int x,int y,int width,int height,
     XFlush(surface->display);
 }
 
+API void qpv_x11_exclude(void* handle,int x,int y,int width,int height) {
+    auto surface=(X11Surface*)handle;
+    std::lock_guard<std::mutex> lock(surface->gate);
+    XRectangle region{(short)x,(short)y,(unsigned short)width,(unsigned short)height};
+    XShapeCombineRectangles(surface->display,surface->window,ShapeBounding,0,0,&region,1,ShapeSubtract,Unsorted);
+    XFlush(surface->display);
+}
+
 API void qpv_surface_destroy(void* handle){delete (X11Surface*)handle;}
 
 static int present(Video* v,AVFrame* frame) {

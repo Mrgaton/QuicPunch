@@ -54,6 +54,7 @@ internal static class Program
         new("--test-ffmpeg-screen", _ => FfmpegScreenEncoderTests.RunAsync()),
         new("--test-platform-video", _ => PlatformVideoTests.RunAsync()),
         new("--test-screen-audio", _ => ScreenAudioTests.RunAsync()),
+        new("--test-redundancy", _ => RedundancyTests.RunAsync()),
         new("--test-peer-state", _ => PeerConnectionStateTests.RunAsync()),
         new("--test-peer-registry", _ => AvailablePeerRegistryTests.RunAsync()),
         new("--test-connectivity-security", _ => ConnectivitySecurityTests.RunAsync()),

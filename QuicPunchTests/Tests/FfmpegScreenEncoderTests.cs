@@ -105,11 +105,25 @@ public static class FfmpegScreenEncoderTests
             Assert(!ScreenEncoderOptions.IsHardware(encoder) && ScreenEncoderOptions.CodecForEncoder(encoder) == codec, "CPU encoder mapping is invalid.");
             Assert(FfmpegScreenEncoder.EncodingArguments(cpu, encoder).Contains(encoder), "CPU encoder was not selected.");
         }
-        var options = new ScreenEncoderOptions { Codec = "av1", Encoder = "av1_nvenc", RateControl = "vbr", Quality = 19, Preset = "quality" };
+        var options = new ScreenEncoderOptions { Codec = "av1", Encoder = "av1_nvenc", RateControl = "crf", Quality = 19, Preset = "quality" };
         var args = FfmpegScreenEncoder.EncodingArguments(options, options.Encoder);
         Assert(args.Contains("ull") && args.Contains("p5") && args.Contains("-cq"), "NVENC realtime tuning missing.");
         args = FfmpegScreenEncoder.EncodingArguments(options with { Encoder = "av1_amf" }, "av1_amf");
         Assert(args.Contains("ultralowlatency") && args.Contains("vbr_latency") && !args.Contains("-cq"), "AMF tuning must differ from NVENC.");
+        string Argument(string encoder, string rateControl, string name)
+        {
+            var values = FfmpegScreenEncoder.EncodingArguments(new() { Codec = ScreenEncoderOptions.CodecForEncoder(encoder), Encoder = encoder,
+                RateControl = rateControl, Bitrate = 8_000_000, Quality = 19 }, encoder);
+            int index = values.IndexOf(name);
+            return index < 0 ? "" : values[index + 1];
+        }
+        Assert(Argument("h264_nvenc", "vbr", "-rc") == "vbr" && Argument("h264_nvenc", "vbr", "-cq") == "" &&
+            Argument("h264_nvenc", "crf", "-cq") == "19" && Argument("h264_nvenc", "cbr", "-rc") == "cbr" &&
+            Argument("libx264", "crf", "-crf") == "19" && Argument("libx264", "vbr", "-crf") == "" &&
+            Argument("libx264", "vbr", "-b:v") == "6000000" && Argument("libx264", "vbr", "-maxrate") == "8000000" &&
+            Argument("libvpx-vp9", "cbr", "-minrate") == "8000000" && Argument("libvpx-vp9", "vbr", "-minrate") == "" &&
+            Argument("libsvtav1", "vbr", "-maxrate") == "" && Argument("libsvtav1", "crf", "-svtav1-params").Contains("rc=1"),
+            "Constant bitrate, variable bitrate and constant quality must reach each encoder as distinct settings.");
         foreach (var (encoder, codec, preset, flag) in new[] {
             ("h264_nvenc", "h264", "p7", "-preset"), ("hevc_nvenc", "hevc", "p2", "-preset"),
             ("libx264", "h264", "medium", "-preset"), ("libx265", "hevc", "slow", "-preset"),

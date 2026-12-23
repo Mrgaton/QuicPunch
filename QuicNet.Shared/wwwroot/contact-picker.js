@@ -94,7 +94,7 @@
     }
     function description(peer,state) {
       return [peer.isQuicConnected ? 'Conectado' : QP.userPresence?.(peer,state)?.label || 'Sin conexión',
-        peer.deviceName || (peer.isTor || peer.networkType === 'Tor' ? 'Tor' : peer.networkType),
+        peer.deviceName || (peer.isTor || peer.networkType === 'Tor' ? 'Tor' : select.id === 'virtualDevicePeer' ? '' : peer.networkType),
         Number.isFinite(peer.ping) && select.id === 'speedTestPeerSelect' ? peer.ping + ' ms' : ''].filter(Boolean).join(' · ');
     }
     let triggerKey = null;

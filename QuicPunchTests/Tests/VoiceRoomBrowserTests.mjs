@@ -34,6 +34,12 @@ try {
           const body=JSON.parse(options?.body||'{}');roomRequests.push({path,body});
           if(path==='/api/voice-hangup'){voiceStatus.activeVoiceCalls=voiceStatus.activeVoiceCalls.filter(c=>c.peerId!==body.peerId);voiceState.activeCalls=voiceState.activeCalls.filter(c=>c.peerId!==body.peerId);}
           if(path==='/api/voice/state')return voiceState;
+          if(path==='/api/voice/screen-share/receive'){
+            const call=voiceState.activeCalls.find(c=>c.peerId===body.peerId);
+            call.receiveVideo=body.enabled;
+            call.remoteVideo=body.enabled?{streamId:'resumed',width:1280,height:720,kind:'screen'}:null;
+            return {success:true,remoteSupported:true};
+          }
           if(path==='/api/voice/test-mic')return {success:true,isTestLoopback:body.enabled};
           if(path==='/api/voice/outgoing-tone'){
             if(typeof body.enabled==='boolean')outgoingTone=body.enabled;
@@ -122,7 +128,7 @@ try {
   assert.equal(await page.locator('.voice-participant:visible').count(),1,'A sharing participant must only have one visible tile');
   assert.equal(await page.locator('#screenShareGrid > .voice-participant:visible').count(),1,'Audio participants share the same grid as video');
   assert.equal(await remoteTile.locator('.screen-tile-name').isVisible(),true,'Identity is independent of codec details');
-  assert.equal(await remoteTile.locator('.screen-tile-codec').isVisible(),true);
+  assert.equal(await remoteTile.locator('.screen-tile-codec').isVisible(),false);
   await page.evaluate(()=>{testRoom.vad({peerId:'10000000-0000-0000-0000-000000000000',speaking:true});testRoom.vad({isLocal:true,speaking:true,level:.5});});
   assert.equal(await page.locator('.screen-tile.is-speaking').count(),2,'Local and remote speech must highlight their stream');
   await remoteTile.locator('.voice-person-menu > summary').click();
@@ -139,9 +145,11 @@ try {
   assert.equal(await remoteTile.locator('.screen-tile-name').isVisible(),true,'Pointer activity restores names');
   await page.keyboard.press('Tab');
   for(const tile of [remoteTile,localTile]){
-    await tile.locator('.screen-info-btn').click();
-    assert.equal(await tile.locator('.screen-tile-codec').isVisible(),false);
-    await tile.locator('.screen-info-btn').click();
+    if(tile===remoteTile){
+      await tile.locator('.voice-person-menu > summary').click();
+      await menu.getByRole('button',{name:'Datos del vídeo'}).click();
+    }else await tile.locator('.screen-info-btn').click();
+    assert.equal(await tile.locator('.screen-tile-codec').isVisible(),true);
     await tile.locator('.screen-tile-user img').waitFor();
     await page.waitForFunction(()=>[...document.querySelectorAll('.show-stream-info .screen-tile-user img')].every(img=>img.complete&&img.naturalWidth>0));
   }
@@ -162,6 +170,27 @@ try {
   await remoteTile.locator('.screen-tile-user img').waitFor({state:'detached'});
   assert.match(await remoteTile.locator('.screen-tile-user .avatar').textContent(),/AG/);
   await page.unroute('**/api/profile/avatar/**',missingAvatar);
+  const peerId='10000000-0000-0000-0000-000000000000';
+  await page.evaluate(peerId=>{
+    QP.isFilmPlayback=()=>true;
+    QP.emit('native_video_state',{peerId,presented:0});
+  },peerId);
+  await remoteTile.getByText(/Preparando película/).waitFor();
+  await remoteTile.locator('summary[aria-label^="Opciones"]').click();
+  await page.evaluate(peerId=>QP.emit('screen_share_stopped',{peerId}),peerId);
+  assert.equal(await remoteTile.count(),0);
+  assert.equal(await menu.count(),0);
+  await page.evaluate(peerId=>QP.emit('screen_share_started',{peerId,streamId:'next',width:1280,height:720}),peerId);
+  await remoteTile.locator('summary[aria-label^="Opciones"]').click();
+  await menu.getByRole('button',{name:'Dejar de ver su vídeo'}).click();
+  await remoteTile.waitFor({state:'detached'});
+  assert.equal(await localTile.count(),1);
+  const participant=page.locator(`[data-call-peer-id="${peerId}"]`);
+  await participant.locator('summary').click();
+  await menu.getByRole('button',{name:'Volver a recibir su vídeo'}).click();
+  await remoteTile.waitFor({state:'visible'});
+  assert.deepEqual(await page.evaluate(()=>roomRequests.filter(r=>r.path.endsWith('/receive')).map(r=>r.body)),
+    [{peerId,enabled:false},{peerId,enabled:true}]);
   await page.evaluate(()=>{testRoom.clearStreams();});
   assert.equal(await page.locator('.voice-participant:visible').count(),3,'Stopping video must restore participant cards');
   assert.equal(await page.locator('#activeCalls .voice-person-menu').count(),2,'Participant controls return when video ends');
@@ -279,12 +308,12 @@ try {
   await page.locator('#outgoingToneStatus').getByText('Muestra finalizada.').waitFor();
   await page.evaluate(async()=>{QP.navigate('voice');await testRoom.setup(0);});
   await page.click('#voiceScreenSettingsBtn');
-  await page.focus('#mediaAudioTab');await page.keyboard.press('ArrowLeft');
+  await page.focus('#mediaAudioTab');await page.keyboard.press('ArrowRight');
   assert.equal(await page.locator('#mediaVideoTab').getAttribute('aria-selected'),'true');
   assert.ok(await page.locator('#screenResolutionSelect').isVisible());
   await page.locator('#screenResolutionSelect').selectOption('720');
   await page.locator('#screenFpsSelect').selectOption('30');
-  await page.click('#saveScreenModalBtn');
+  await page.click('#closeScreenModalBtn');
   await page.locator('#screenShareSettingsModal').waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')).resolution),'720');
   await page.click('#voiceScreenSettingsBtn');await page.click('#mediaVideoTab');
@@ -304,13 +333,12 @@ try {
   await page.click('#mediaAudioTab');
   for(const bitrate of ['160000','192000','256000','300000']) {
     await page.locator('#opusBitrateSelect').selectOption(bitrate);
-    await page.click('#saveOpusModalBtn');
     await page.locator('#closeScreenModalBtn').click();await page.click('#voiceScreenSettingsBtn');
     assert.equal(await page.locator('#opusBitrateSelect').inputValue(),bitrate);
   }
   await page.locator('#closeScreenModalBtn').click();
   await page.evaluate(()=>{testRoom.photos();QP.state.status=roomFixtureStatus;});
-  const peerId = '10000000-0000-0000-0000-000000000000';
+
   const incoming = page.locator('#incomingCallBanner');
   await page.evaluate(peerId=>{
     const request={requestId:'pending-fixture',peerId,peerName:'Ana García',protocolName:'VoiceCall'};

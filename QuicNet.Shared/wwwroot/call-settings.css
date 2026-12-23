@@ -1,0 +1,200 @@
+/* Call settings window, source picker and the dialog for a contact's stream.
+   Their rows and controls come from settings.css through .set-scope. */
+#screenShareSettingsModal, #screenNativeCaptureModal, #remoteScreenSettingsModal { --set-pad: 0px; }
+#screenShareSettingsModal .modal-card, #screenNativeCaptureModal .modal-card, #remoteScreenSettingsModal .modal-card { --pad: 28px; overflow: hidden; }
+.set-scope > .modal-head { align-items: center; padding: 18px var(--pad); }
+.set-scope > .modal-body { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 24px var(--pad) 32px; scrollbar-gutter: stable; }
+.set-scope > .modal-foot { align-items: center; padding: 14px var(--pad); }
+.set-scope > .modal-foot[hidden] { display: none; }
+.set-scope .is-warning { color: var(--warn); }
+:is(#screenShareSettingsModal, #remoteScreenSettingsModal) .set-list { overflow: visible; border: 0; border-radius: 0; background: none; }
+#screenShareSettingsModal .set-link:hover { background: none; color: var(--accent); }
+#screenShareSettingsModal .set-link:hover strong { color: inherit; }
+
+/* Window */
+.call-settings { display: grid; grid-template: auto minmax(0, 1fr) auto / 212px minmax(0, 1fr); width: min(960px, 100%); height: min(780px, var(--dialog-height)); }
+.call-settings > .modal-head, .call-settings > .modal-foot { grid-column: 1 / -1; }
+.call-settings-tabs { display: flex; flex-direction: column; gap: 2px; padding: 20px 12px; border-inline-end: 1px solid var(--line); }
+.call-settings-tabs button { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 14px; border: 0; border-radius: 10px; background: none; color: var(--muted); font: inherit; font-size: 14px; text-align: start; cursor: pointer; }
+.call-settings-tabs svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.call-settings-tabs button:hover { background: var(--surface-2); color: var(--text-strong); }
+.call-settings-tabs button[aria-selected=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+:is(#screenShareSettingsModal [role=tabpanel], #remoteScreenSettingsModal .modal-body) > .set-group:first-child { margin-top: 0; }
+.call-settings > .modal-foot > p { flex: 1 1 16rem; margin: 0; font-size: 14px; }
+#closeScreenModalBtn { display: grid; place-items: center; min-width: 44px; min-height: 44px; margin: -6px -12px -6px 0; padding: 0; color: var(--muted); }
+#closeScreenModalBtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
+
+#screenShareSettingsModal .set-group-head { align-items: center; margin-bottom: 2px; }
+#screenShareSettingsModal .set-group-head > .btn { margin-inline-end: -14px; }
+
+/* Audio */
+#screenShareSettingsModal .set-actions > .meter { flex: 1 0 120px; margin: 0 8px 0 0; }
+.volume-row > .btn { flex: none; }
+#screenShareSettingsModal .volume-row > .set-range { margin-inline-start: auto; }
+
+/* What is sent: the result first, the choices below. */
+.plan-line { margin-bottom: 28px; }
+.plan-line strong { display: block; color: var(--text-strong); font-size: 18px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; text-wrap: balance; }
+.plan-line p { margin: 4px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.plan-line p:empty { display: none; }
+.plan-line p.is-warning { color: var(--warn); }
+
+/* The green band and its text share the same selectable endpoints. */
+#mediaVideoPanel .set-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 14px;
+  min-width: 0;
+  --recommended: #50d69a;
+}
+#mediaVideoPanel .set-range small:not(:empty) {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ok);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#mediaVideoPanel .set-range small::before {
+  content: '';
+  width: 14px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--recommended);
+}
+#mediaVideoPanel input.has-hint {
+  --heatmap: linear-gradient(to right, #f46670, #ff984e,
+    #f4d15d max(var(--hint-start) * 0.6, var(--hint-start) - 10%),
+    var(--recommended) var(--hint-start) var(--hint-end),
+    #f4d15d min(40% + var(--hint-end) * 0.6, var(--hint-end) + 10%),
+    #ff984e, #f46670);
+}
+#mediaVideoPanel input.has-hint::-webkit-slider-runnable-track { background: var(--heatmap); }
+#mediaVideoPanel input.has-hint::-moz-range-track { background: var(--heatmap); }
+#mediaVideoPanel input.has-hint::-webkit-slider-thumb { border: 2px solid var(--surface); }
+#mediaVideoPanel input.has-hint::-moz-range-thumb { box-sizing: border-box; border: 2px solid var(--surface); }
+
+.codec-head, .codec-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px; align-items: center; gap: 0 12px; }
+.codec-list:not(:has(.codec-row > ul)) :is(.codec-head, .codec-row) { grid-template-columns: minmax(0, 1fr) 84px 0; }
+.codec-head { padding-bottom: 6px; color: var(--muted); font-size: 12px; text-align: center; }
+.codec-head > :first-child { visibility: hidden; }
+.codec-row { border-top: 1px solid var(--line); }
+.codec-option { display: flex; align-items: center; gap: 14px; min-height: 56px; padding-block: 8px; cursor: pointer; }
+.codec-option:has(:disabled) { cursor: not-allowed; }
+.codec-option:has(:disabled) .set-copy { opacity: .6; }
+.codec-option input { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border: 1.5px solid var(--muted); border-radius: 50%; cursor: inherit; }
+.codec-option input:checked { border: 5px solid var(--accent); }
+.codec-row:first-of-type:not(:has(.codec-chip)) .codec-option, .codec-row:has(> .codec-option:only-child) .codec-option { grid-column: 1 / -1; }
+.codec-chip { justify-self: center; min-width: 60px; padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; line-height: 1.4; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.codec-chip[data-support=all] { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok); }
+.codec-chip[data-support=blocked] { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger); }
+button.codec-chip:not(:disabled) { position: relative; cursor: pointer; }
+button.codec-chip:not(:disabled)::after { content: ''; position: absolute; inset: -9px -4px; }
+button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color: currentColor; }
+.codec-receivers { grid-column: 1 / -1; display: grid; gap: 6px; margin: 0; padding: 2px 12px 14px 32px; list-style: none; font-size: 13px; }
+.codec-receivers[hidden] { display: none; }
+.codec-receivers li { display: flex; justify-content: space-between; gap: 16px; overflow-wrap: anywhere; }
+.codec-receivers li > :last-child { color: var(--muted); }
+
+/* What is received */
+.playback-scope { color: var(--muted); }
+#nativePlaybackManual, #nativePlaybackManual + .set-row { border-top: 1px solid var(--line); }
+:is(#screenShareSettingsModal, #remoteScreenSettingsModal) .set-unit { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+#screenShareSettingsModal .playback-actions { justify-content: flex-start; margin-top: 16px; }
+.playback-actions .set-note { margin: 0; }
+#nativePlaybackStatus[data-error] { color: var(--danger); }
+
+/* FFmpeg recovery */
+.capture-setup { min-width: 0; margin-bottom: 28px; padding: 20px; border-radius: 14px; background: var(--surface-2); overflow-wrap: anywhere; }
+.capture-setup h3 { margin: 0; color: var(--text-strong); font-size: 17px; line-height: 1.35; text-wrap: balance; }
+.capture-setup > p { max-width: 65ch; margin: 8px 0 0; font-size: 14px; line-height: 1.55; }
+.capture-setup-description { color: var(--muted); }
+.capture-setup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.capture-install-guide { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.capture-install-guide summary { min-height: 32px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.capture-install-option { margin-top: 16px; }
+.capture-install-option h4 { margin: 0; font-size: 14px; color: var(--text-strong); }
+.capture-install-option .inline-help { margin: 4px 0 8px; font-size: 13px; }
+.capture-install-option :is(button, a.btn) { margin: 0 8px 4px 0; }
+.capture-install-command { display: block; width: 100%; min-height: 44px; margin: 8px 0; padding: 10px; font: 13px/1.5 monospace; field-sizing: content; overflow-wrap: anywhere; color: var(--text-strong); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; resize: none; }
+#screenShareSettingsModal[data-capture-recovery] .call-settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: min(42rem, 100%); height: auto; }
+#screenShareSettingsModal[data-capture-recovery] :is(.call-settings-tabs, .modal-foot, #mediaVideoPanel > :not(.capture-setup)) { display: none; }
+#screenShareSettingsModal[data-capture-recovery] .capture-setup { margin: 0; padding: 0; background: none; }
+
+/* Source picker */
+.capture-picker { display: flex; flex-direction: column; width: min(1080px, 100%); height: min(820px, var(--dialog-height)); }
+.capture-picker > .modal-head { flex: none; flex-wrap: wrap; }
+.capture-picker > .modal-body { flex: 1; padding-block: 18px 24px; }
+.capture-tools { display: flex; flex: 0 1 360px; gap: 8px; }
+.capture-tools .input { flex: 1; min-width: 0; }
+.capture-status { margin: 0; padding: 24px 0; color: var(--muted); font-size: 14px; text-align: center; }
+.capture-status:empty { display: none; }
+#screenCaptureGallery:focus { outline: none; }
+.capture-group + .capture-group { margin-top: 24px; }
+.capture-group h3 { margin: 0 0 10px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.capture-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); gap: 16px; }
+.capture-source-card { display: grid; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.capture-frame { display: grid; place-items: center; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 1px var(--line); color: var(--muted); font-size: 12px; text-align: center; transition: box-shadow .15s; }
+.capture-frame img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.capture-source-card:hover .capture-frame { box-shadow: 0 0 0 2px var(--line-strong); }
+.capture-source-card[aria-selected=true] .capture-frame { box-shadow: 0 0 0 3px var(--accent); }
+.set-scope .capture-source-card:focus-visible { outline: none; }
+.capture-source-card:focus-visible .capture-frame { outline: 2px solid var(--text-strong); outline-offset: 4px; }
+.capture-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; padding-inline: 2px; }
+.capture-copy strong { min-width: 0; overflow: hidden; color: var(--text-strong); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.capture-copy small { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.capture-source-card[aria-selected=true] .capture-copy strong { color: var(--accent); }
+.capture-picker > .modal-foot { flex: none; gap: 14px 8px; }
+.capture-options { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 10px; }
+#screenNativeCaptureModal .capture-options .select { width: 184px; }
+#screenNativeCaptureModal .capture-options .select + .select { width: 112px; }
+#screenNativeCaptureModal .set-segments { grid-auto-columns: minmax(80px, auto); }
+.capture-sound { display: flex; align-items: center; gap: 10px; min-height: 40px; margin-inline: 8px auto; font-size: 13px; cursor: pointer; }
+.capture-sound:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+.capture-summary { flex: 1 1 18rem; min-width: 0; font-size: 13px; line-height: 1.5; }
+.capture-summary strong { color: var(--text-strong); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.capture-summary p { margin: 0; color: var(--muted); }
+.capture-summary p.is-warning { color: var(--warn); }
+.capture-summary p:is(:empty, [data-sound-note]:not(.is-warning)) { display: none; }
+
+/* Dialog for what a contact sends */
+.remote-screen-modal { display: flex; flex-direction: column; width: min(640px, 100%); }
+.remote-screen-modal > :is(.modal-head, .modal-foot) { flex: none; }
+
+/* Notices in the room */
+.screen-compatibility-notice { flex-shrink: 0; margin: 16px 20px 0; padding: 14px 18px; border: 1px solid var(--warn-border); border-radius: 12px; background: var(--warn-soft); color: var(--text); }
+.screen-compatibility-notice p { margin: 0 0 10px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.screen-tile-loading.codec-incompatible { padding: 24px; text-align: center; line-height: 1.7; overflow-wrap: anywhere; }
+
+@media (max-width: 860px) {
+  #screenShareSettingsModal .set-row.set-wide { flex-wrap: wrap; }
+  #screenShareSettingsModal .set-wide > .set-copy { flex-basis: 100%; }
+  #screenShareSettingsModal .set-wide > .set-segments { flex: 1 1 100%; grid-auto-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  #screenShareSettingsModal, #screenNativeCaptureModal { padding: 0; }
+  #screenShareSettingsModal .modal-card, #screenNativeCaptureModal .modal-card { --pad: 16px; width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  #screenShareSettingsModal[data-capture-recovery] .call-settings { width: 100%; height: 100dvh; }
+  #remoteScreenSettingsModal .modal-card { --pad: 18px; }
+  .set-scope > .modal-head { padding-block: 12px; }
+  .set-scope > .modal-body { padding-block: 20px 28px; scrollbar-gutter: auto; }
+  .set-scope > .modal-foot { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .call-settings { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .call-settings-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0 8px 8px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+  .call-settings-tabs button { flex-direction: column; justify-content: center; gap: 4px; min-height: 56px; padding: 6px 2px; font-size: 12px; line-height: 1.2; text-align: center; }
+  .plan-line strong { font-size: 16px; }
+  .codec-head, .codec-row { grid-template-columns: minmax(0, 1fr) 68px 72px; gap: 0 6px; }
+  .codec-chip { min-width: 54px; padding-inline: 6px; }
+  #screenShareSettingsModal .volume-row > .btn { flex: 1 1 100%; }
+  .capture-tools { flex: 1 1 100%; }
+  .capture-tools .btn { padding-inline: 8px 0; }
+  .capture-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 10px; }
+  .capture-copy small { display: none; }
+  #screenNativeCaptureModal .set-segments { flex: 1 1 100%; grid-auto-columns: minmax(0, 1fr); }
+  #screenNativeCaptureModal .set-segments label { padding-inline: 2px; font-size: 12px; }
+  #screenNativeCaptureModal .capture-options .select { flex: 1 1 40%; min-width: 0; }
+  .capture-sound { margin-inline-start: 0; }
+  .capture-summary { flex-basis: 100%; }
+  .capture-picker > .modal-foot > .btn { flex: 1 1 0; }
+}

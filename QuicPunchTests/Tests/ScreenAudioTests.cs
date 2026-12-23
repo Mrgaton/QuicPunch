@@ -21,8 +21,58 @@ public static class ScreenAudioTests
             Console.WriteLine("PASS Windows process-loopback exclusion: activation, 48 kHz PCM initialization, clean release and reopen; no audio captured.");
         }
         else Console.WriteLine("SKIP native process loopback: platform does not support it.");
+        VerifyOpusCodec();
         if (VoiceCallHandler.IsLocalScreenSharing) throw new Exception("Unexpected real sharing session in isolated test.");
         await VerifyAudioSessionGuardsAsync();
+    }
+
+    internal static byte[] Tone(int samples, int start = 0)
+    {
+        var pcm = new byte[samples * sizeof(short)];
+        for (int i = 0; i < samples; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2),
+                (short)(12_000 * Math.Sin(2 * Math.PI * 440 * (start + i) / 48_000d)));
+        return pcm;
+    }
+
+    private static void VerifyOpusCodec()
+    {
+        var encoder = new ScreenAudioEncoder();
+        var decoder = new ScreenAudioDecoder();
+
+        // Capture block sizes differ per platform; packets are always 20 ms.
+        var packets = new List<byte[]>();
+        for (int offset = 0; offset < 48_000; offset += 1024)
+            packets.AddRange(encoder.Encode(Tone(Math.Min(1024, 48_000 - offset), offset)));
+        if (packets.Count != 50) throw new Exception($"Expected 50 packets per second, got {packets.Count}.");
+        int bytes = packets.Sum(p => p.Length);
+        if (bytes > 96_000 / 8 * 1.3) throw new Exception($"96 kbps audio used {bytes * 8} bits in one second.");
+
+        var decoded = packets.SelectMany(p => decoder.Decode(p)).ToArray();
+        if (decoded.Length != 48_000 * 2) throw new Exception("Decoded duration differs from the captured one.");
+        double power = 0;
+        for (int i = 9600; i < decoded.Length; i += 2)
+        {
+            double sample = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(decoded.AsSpan(i));
+            power += sample * sample;
+        }
+        double rms = Math.Sqrt(power / ((decoded.Length - 9600) / 2));
+        if (Math.Abs(rms - 12_000 / Math.Sqrt(2)) > 900) throw new Exception($"Decoded tone level is wrong: {rms:F0}.");
+
+        // Lost packets are concealed; a long gap restarts instead of inventing seconds of sound.
+        var later = Enumerable.Range(0, 12).Select(i => encoder.Encode(Tone(960, 48_000 + i * 960)).Single()).ToArray();
+        if (decoder.Decode(later[2]).Length != 3 * 1920) throw new Exception("Two missing packets were not concealed.");
+        if (decoder.Decode(later[11]).Length != 1920) throw new Exception("A long gap should not be filled.");
+
+        encoder.Bitrate = 32_000; encoder.Reset();
+        int small = encoder.Encode(Tone(48_000)).Sum(p => p.Length);
+        if (encoder.Bitrate != 32_000 || small > 32_000 / 8 * 1.5) throw new Exception("The selected bitrate was not applied.");
+        encoder.Bitrate = 9_000_000;
+        if (encoder.Bitrate != ScreenAudioFormat.DefaultBitrate) throw new Exception("An out of range bitrate was accepted.");
+
+        if (decoder.Decode([]).Length != 0 || decoder.Decode([2, 0, 0, 0, 0]).Length != 0 || decoder.Decode(Tone(960)).Length != 0)
+            throw new Exception("An invalid packet produced sound.");
+        Console.WriteLine($"PASS screen audio Opus: 50 packets/s, {bytes * 8 / 1000} kbps at the 96 kbps default, {small * 8 / 1000} kbps at 32, concealment and invalid input.");
     }
 
     private static async Task VerifyAudioSessionGuardsAsync()

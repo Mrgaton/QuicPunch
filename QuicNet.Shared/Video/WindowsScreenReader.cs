@@ -70,7 +70,8 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
             _options.Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" };
         // The hardware-only smoke test supplies no displays and generates its own GPU surface.
         var handle = qpv_screen_open(_regions, _regions.Length, _options.CodecId, Width, Height, _options.Fps,
-            _options.Bitrate, _options.KeyFrameIntervalMs, _options.BufferMs, preset, _options.RateControl == "vbr" ? 1 : 0, _options.Quality);
+            _options.Bitrate, _options.KeyFrameIntervalMs, _options.BufferMs, preset, _options.RateControl == "cbr" ? 0 : 1,
+            _options.RateControl == "crf" ? Math.Max(1, _options.Quality) : 0); // Zero leaves the quality to NVENC.
         if (handle == 0) throw new IOException(Error());
         try
         {

@@ -71,14 +71,6 @@ button.speed-history-details[data-state=interrupted] { color:var(--danger) }
   
 }
 
-/* Preferences and media */
-
-.media-studio .outgoing-tone { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; justify-content:space-between }
-.media-studio .outgoing-tone-controls { margin:0 }
-.media-studio .outgoing-tone .inline-help:empty { display:none }
-.media-studio .outgoing-tone h3 { font-size:1rem }
-#micSelectStatus,#speakerSelectStatus { line-height:1.45; color:var(--muted) }
-#micSelectStatus:empty,#speakerSelectStatus:empty { display:none }
 :is(#menuUpdateDetail,#mobileUpdateDetail,#micSelectStatus,#speakerSelectStatus,#voiceAudioStatus)[data-error=true] { color:var(--danger); font-weight:600 }
 
 .identity-dialog .identity-photo { display:block; margin:12px auto; max-width:100%; width:110px; height:auto; border-radius:12px }
@@ -113,7 +105,5 @@ button.speed-history-details[data-state=interrupted] { color:var(--danger) }
   .disk-browser .section-body:has(#diskGrantPanel:not([hidden])) .disk-file-area { max-height:40dvh; overflow:auto }
   .disk-browser #diskGrantPanel:not([hidden]) { order:1; padding:14px; margin-bottom:0 }
 }
-.audio-device-column > .toolbar { margin-top:auto }
-.audio-device-column small[role=status]:not(:empty) { display:block; margin-top:8px; line-height:1.45 }
 #nativePlaybackStatus[data-error] { color:var(--danger) }
 

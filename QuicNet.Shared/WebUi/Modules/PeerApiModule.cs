@@ -258,6 +258,16 @@ internal sealed partial class PeerApiModule
         return _qcc.AvailablePeers.Values.FirstOrDefault(p => p.ActiveEndPoint?.Equals(remoteEndPoint) == true);
     }
 
+    internal bool TryRespondToPetition(WebUiServer.PendingPetitionItem petition, bool accept)
+    {
+        // A notification can outlive the request while Android asks for microphone access.
+        if (!PendingPetitions.TryRemove(new KeyValuePair<Guid, WebUiServer.PendingPetitionItem>(petition.RequestId, petition)))
+            return false;
+        petition.Tcs.TrySetResult(new HandshakeDecision(accept, accept ? (ushort)0 : null, CancellationToken.None));
+        WebUiServer.BroadcastStatusUpdate();
+        return true;
+    }
+
     public void ClearPeerPetitions(Guid peerId, Guid? protocolId = null)
     {
         foreach (var key in PendingPetitions.Where(pair => pair.Value.PeerId == peerId && (!protocolId.HasValue || pair.Value.ProtocolId == protocolId.Value)).Select(pair => pair.Key).ToList())
@@ -667,13 +677,11 @@ internal sealed partial class PeerApiModule
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             Guid requestId = WebUiContext.ParseGuid(doc.RootElement, "requestId");
             bool accept = doc.RootElement.TryGetProperty("accept", out var acceptEl) && acceptEl.GetBoolean();
-            if (!PendingPetitions.TryRemove(requestId, out var petition))
+            if (!PendingPetitions.TryGetValue(requestId, out var petition) || !TryRespondToPetition(petition, accept))
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Petition not found or expired."), 404).ConfigureAwait(false);
                 return true;
             }
-            petition.Tcs.TrySetResult(new HandshakeDecision(accept, accept ? (ushort)0 : null, CancellationToken.None));
-            WebUiServer.BroadcastStatusUpdate();
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(true)).ConfigureAwait(false);
             return true;
         }

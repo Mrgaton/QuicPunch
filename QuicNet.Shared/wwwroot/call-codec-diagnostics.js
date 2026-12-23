@@ -1,15 +1,14 @@
-// Codec picker cards and the warnings about what each participant can decode.
-// roomState fields: voiceState, codecPreviewTarget.
+// Who can decode each codec, and the warnings when somebody cannot.
+// roomState fields: voiceState.
 (globalThis.QuicNetMedia ??= {}).createCodecDiagnostics = function({
   roomState, normalizePeerId, remoteScreenCodecCapabilities, localScreenAllowed, resolvePeerName,
-  openScreenSettingsModal, activeScreenStreams
+  openScreenSettingsModal, activeScreenStreams, renderMediaSettings
 }) {
   const { screenCodecDefinitions, codecMaskBit } = QuicNetMedia.callCodecs;
 
   const decoderDiagnostics = new Map();
   const decoderWarnings = new Map();
 
-  let codecPickerSignature = '';
   function codecReceiverState(codecName, target = null) {
     const definition = screenCodecDefinitions.find(d => d.name === codecName);
     const bit = codecMaskBit(definition.id);
@@ -29,96 +28,55 @@
     });
   }
 
-  function codecReception(rows) {
+  // How the participants decode a codec: lit when all of them use the GPU, grey when only some do.
+  function receptionSummary(rows) {
     const receivers = rows.filter(row => row.receiving !== false);
     const accelerated = receivers.filter(row => row.hardware === true).length;
-    const pending = receivers.some(row => row.hardware == null);
-    const badge = QP.el('span', 'codec-reception-badge');
-    if (!receivers.length) {
-      badge.dataset.support = 'pending';
-      badge.textContent = 'Sin receptores';
-    } else if (pending) {
-      badge.dataset.support = 'pending';
-      badge.textContent = `${accelerated}/${receivers.length} por hardware · pendiente`;
-    } else {
-      badge.dataset.support = accelerated === receivers.length ? 'all' : accelerated ? 'some' : 'none';
-      badge.textContent = `${accelerated}/${receivers.length} por hardware`;
-    }
-    if (!rows.length) return badge;
-    const details = QP.el('details', 'codec-receivers');
-    const summary = QP.el('summary', '');
-    summary.append(badge);
-    const list = QP.el('ul', 'codec-receiver-list');
-    for (const { name, hardware, software, receiving } of rows) {
-      const label = hardware === true ? 'Hardware' : hardware == null ?
-        (software === true ? 'Software · hardware pendiente' : 'Pendiente') : software === true ? 'Software' :
-          software === false ? 'Sin soporte' : 'Software por confirmar';
-      const item = QP.el('li', '');
-      item.append(QP.el('span', '', name), QP.el('span', '', receiving === false ? label + ' · fuera del envío' : label));
-      list.append(item);
-    }
-    details.append(summary, list);
-    return details;
+    const blocked = receivers.filter(row => row.hardware === false && row.software === false);
+    if (!receivers.length) return { state: 'pending', text: '—', title: 'Sin receptores' };
+    if (blocked.length) return { state: 'blocked', text: blocked.length === 1 ? '1 no puede' : `${blocked.length} no pueden`,
+      title: 'No lo puede reproducir: ' + blocked.map(row => row.name).join(', ') };
+    if (accelerated === receivers.length) return { state: 'all', text: 'GPU', title: 'Lo reciben con aceleración por GPU' };
+    if (receivers.some(row => row.hardware == null)) return { state: 'pending', text: 'Sin datos', title: 'Falta que confirmen cómo lo reciben' };
+    return accelerated ? { state: 'some', text: `GPU ${accelerated}/${receivers.length}`, title: `${accelerated} de ${receivers.length} lo reciben con la GPU; el resto, con la CPU` }
+      : { state: 'none', text: 'CPU', title: 'Lo reciben con la CPU' };
   }
 
-  function renderCodecCompatibility() {
-    const select=document.getElementById('screenCodecSelect'),host=document.getElementById('screenCodecOptions');
-    if(!select||!host)return;
-    const cards = screenCodecDefinitions.map(({name, label}) => ({ codec: name, label, rows: codecReceiverState(name, roomState.codecPreviewTarget) }));
-    const signature = JSON.stringify([cards, select.value, Array.from(select.options, option => [option.value, option.disabled])]);
-    if (signature === codecPickerSignature) return;
-    codecPickerSignature = signature;
-    const focused = document.activeElement;
-    const focus = host.contains(focused) ? focused.dataset.value : null;
-    const focusedDetails = host.contains(focused) ? focused.closest('.codec-choice')?.dataset.codec : null;
-    const expanded = new Set(Array.from(host.querySelectorAll('.codec-receivers[open]'), detail => detail.parentElement.dataset.codec));
-    host.replaceChildren();
-    for(const { codec, label: name, rows } of cards){
-      const card=document.createElement('div');card.className='codec-choice';card.dataset.codec=codec;
-      const title=document.createElement('strong');title.textContent=name;
-      const reception = codecReception(rows);
-      if (expanded.has(codec) && reception.matches('details')) reception.open = true;
-      const choices=document.createElement('div');choices.className='codec-processing';choices.setAttribute('role','group');choices.setAttribute('aria-label',name);
-      for(const mode of ['gpu','cpu']){
-        const value=codec+':'+mode,option=Array.from(select.options).find(o=>o.value===value);
-        const button=document.createElement('button');button.type='button';button.className='codec-choice-button';button.dataset.value=value;
-        button.disabled=!option||option.disabled;button.setAttribute('aria-pressed',String(select.value===value));
-        button.setAttribute('aria-label',name+' · '+mode.toUpperCase());
-        button.textContent=mode.toUpperCase()+(select.value===value?' ✓':'');
-        button.title=button.disabled?'No hay un codificador disponible en este dispositivo':mode==='gpu'?'Codificar con la GPU de este dispositivo':'Codificar con la CPU de este dispositivo';
-        button.addEventListener('click',()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));});
-        choices.append(button);
-      }
-      card.classList.toggle('is-selected',select.value.startsWith(codec+':'));
-      card.append(title,choices,reception);host.append(card);
+  // The indicator opens the detail of each person, next to it.
+  function codecReception(rows, label, open = false) {
+    const summary = receptionSummary(rows);
+    const chip = QP.el('button', 'codec-chip', summary.text);
+    chip.type = 'button'; chip.dataset.support = summary.state; chip.title = summary.title;
+    chip.setAttribute('aria-label', `${label}: ${summary.title}. Ver por persona`);
+    const list = QP.el('ul', 'codec-receivers');
+    for (const { name, hardware, software, receiving } of rows) {
+      const state = hardware === true ? 'GPU' : hardware == null ? 'Sin confirmar' : software === false ? 'No compatible' : 'CPU';
+      const item = QP.el('li', '');
+      item.append(QP.el('span', '', name), QP.el('span', '', receiving === false ? 'No recibe tu vídeo' : state));
+      list.append(item);
     }
-    if(focus)host.querySelector(`[data-value="${focus}"]`)?.focus({preventScroll:true});
-    else if (focusedDetails) host.querySelector(`[data-codec="${focusedDetails}"] summary`)?.focus({preventScroll:true});
+    const toggle = value => { list.hidden = !value; chip.setAttribute('aria-expanded', String(value)); };
+    chip.disabled = !rows.length;
+    chip.addEventListener('click', event => { event.preventDefault(); toggle(list.hidden); });
+    toggle(open && rows.length > 0);
+    return { chip, list };
   }
-  function initCodecPicker() {
-    const host=document.getElementById('screenCodecOptions');if(!host)return;
-    host.addEventListener('keydown',event=>{
-      if(!['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-      const items=[...host.querySelectorAll('button:not(:disabled)')],index=items.indexOf(document.activeElement);if(index<0)return;
-      event.preventDefault();const backwards=['ArrowUp','ArrowLeft'].includes(event.key);
-      items[event.key==='Home'?0:event.key==='End'?items.length-1:(index+(backwards?-1:1)+items.length)%items.length]?.focus();
-    });
-  }
+
   function syncCodecParticipants() {
     const active = new Set((roomState.voiceState.activeCalls || []).map(c => normalizePeerId(c.peerId)));
     for (const id of remoteScreenCodecCapabilities.keys()) if (!active.has(id)) remoteScreenCodecCapabilities.delete(id);
     for (const [key, item] of decoderDiagnostics) if (!active.has(item.peerId)) decoderDiagnostics.delete(key);
-    renderCodecCompatibility();
+    renderMediaSettings();
   }
   function decoderWarningText(item) {
     const name = resolvePeerName(item.peerId), profile = item.codec || '';
-    const codec = /^hvc1|^hev1/.test(profile) ? 'H.265 / HEVC' : /^avc1/.test(profile) ? 'H.264 / AVC' :
+    const codec = /^hvc1|^hev1/.test(profile) ? 'H.265 / HEVC' : /^avc1/.test(profile) ? 'H.264' :
       /^vp09/.test(profile) ? 'VP9' : /^av01/.test(profile) ? 'AV1' : profile || 'el códec elegido';
     const reception = /no respondió/i.test(item.reason || '') ? 'no ha confirmado que pueda reproducir' : 'no puede reproducir';
     return item.remote
       ? `${name} ${reception} este perfil de ${codec}. ${roomState.voiceState.isScreenSharing
           ? 'Puedes seguir emitiendo; los demás participantes no se ven afectados.'
-          : 'Revisa los detalles de compatibilidad antes de volver a intentar compartir.'}`
+          : 'Elige otro códec antes de volver a compartir.'}`
       : `Tu dispositivo no puede reproducir ${codec} de ${name}. La transmisión del emisor continúa.`;
   }
   function updateDecoderWarningForStream(entry) {
@@ -139,7 +97,7 @@
       const text = document.createElement('p'); text.textContent = decoderWarningText(item); host.append(text);
     }
     if (decoderWarnings.size) {
-      const button = document.createElement('button'); button.className = 'btn sm'; button.type = 'button'; button.textContent = 'Ver detalles de compatibilidad';
+      const button = document.createElement('button'); button.className = 'btn sm'; button.type = 'button'; button.textContent = 'Cambiar códec';
       button.onclick = () => openScreenSettingsModal('video'); host.append(button);
     }
     for (const entry of activeScreenStreams.values()) updateDecoderWarningForStream(entry);
@@ -160,10 +118,10 @@
       if (decoderWarnings.size >= 24 && !decoderWarnings.has(key)) decoderWarnings.delete(decoderWarnings.keys().next().value);
       decoderWarnings.set(key, item);
     }
-    renderDecoderWarnings(); renderCodecCompatibility();
+    renderDecoderWarnings(); renderMediaSettings();
   }
 
-  return { codecReception, renderCodecCompatibility, initCodecPicker, recordDecoderDiagnostic,
+  return { codecReceiverState, codecReception, recordDecoderDiagnostic,
     syncCodecParticipants, decoderWarnings, renderDecoderWarnings, decoderDiagnostics, clearDecoderWarnings,
     updateDecoderWarningForStream };
 };

@@ -8,14 +8,16 @@ namespace QuicNet.Protocols;
 
 internal sealed record ScreenTransmissionSettings(string Codec = "h264", int Width = 1920, int Height = 1080,
     int Fps = 60, int Bitrate = 12_000_000, string Encoder = "auto", string Preset = "balanced",
-    string RateControl = "cbr", int Quality = 23, int KeyFrameIntervalMs = 1000, int BufferMs = 50);
+    string RateControl = "cbr", int Quality = 23, int KeyFrameIntervalMs = 1000, int BufferMs = 50,
+    string? Source = null);
 internal sealed record ScreenControlRequest(Guid RequestId, string Action, long Revision = 0, ScreenTransmissionSettings? Settings = null);
 internal sealed record ScreenControlReceiver(string Name, bool IsRequester, uint? HardwareMask, uint? SoftwareMask);
 internal sealed record ScreenControlCapabilities(int Version, long Revision, string Backend, bool Sharing,
     bool CanStart, bool CanConfigure, string[] Codecs, string[] Encoders, int[] Heights, int[] FrameRates,
     int MinBitrate, int MaxBitrate, ScreenTransmissionSettings Current, string[] Presets, string[] RateControls,
     int MinQuality, int MaxQuality, int MinKeyFrameIntervalMs, int MaxKeyFrameIntervalMs, int MinBufferMs, int MaxBufferMs,
-    ScreenControlReceiver[]? Receivers = null);
+    ScreenControlReceiver[]? Receivers = null, bool AdministersScreen = false,
+    ScreenCaptureSource[]? Displays = null, int? HeightLimit = null);
 internal sealed record ScreenControlReply(Guid RequestId, bool Success, string Code, string? Error = null,
     ScreenControlCapabilities? Capabilities = null);
 
@@ -74,7 +76,7 @@ internal sealed partial class VoiceCallHandler
             settings.Width % 2 != 0 || settings.Height % 2 != 0 || settings.Fps is < 5 or > 144 ||
             settings.Bitrate is < 500_000 or > 100_000_000 || settings.Quality is < 0 or > 51 ||
             settings.KeyFrameIntervalMs is < 250 or > 5000 || settings.BufferMs is < 16 or > 250 ||
-            settings.Preset is not ("speed" or "balanced" or "quality") || settings.RateControl is not ("cbr" or "vbr"))
+            settings.Preset is not ("speed" or "balanced" or "quality") || !ScreenEncoderOptions.RateControls.Contains(settings.RateControl))
             throw new ArgumentException("Invalid screen transmission settings.");
     }
 
@@ -88,7 +90,7 @@ internal sealed partial class VoiceCallHandler
         if (action is not ("capabilities" or "start" or "start-control" or "configure")) throw new ArgumentException("Unknown screen action.");
         if (session.RemoteScreenControlVersion == 0)
         {
-            if (action != "start") throw new InvalidOperationException("Actualiza la aplicación del emisor para modificar su transmisión.");
+            if (action != "start" || settings != null) throw new InvalidOperationException("Actualiza la aplicación del emisor para modificar su transmisión.");
             await session.SendFrameAsync(FrameTypeScreenShareRequest, ct: ct).ConfigureAwait(false);
             return new(Guid.NewGuid(), true, "Requested");
         }
@@ -180,7 +182,19 @@ internal sealed partial class VoiceCallHandler
         if (!await _screenChangeGate.WaitAsync(0, ct).ConfigureAwait(false)) return Denied("Busy", "Hay otro cambio de transmisión en curso.");
         try
         {
-            if (start && IsLocalScreenSharing)
+            if (start && request.Settings is { } initial)
+            {
+                if (IsLocalScreenSharing || !IsAdministrator(session) || !HasScreenPermission(peer, "screen-settings"))
+                    return Denied("Conflict", "La captura o los permisos han cambiado. Vuelve a solicitar la pantalla.");
+                var caps = await GetScreenControlCapabilitiesAsync(peer, ct).ConfigureAwait(false);
+                if (request.Revision != caps.Revision || initial.Source == null || !OfferedProfile(caps, initial))
+                    return Denied("Conflict", "La pantalla o el perfil ya no están disponibles.");
+                if (!IsAdministrator(session) || !HasScreenPermission(peer, "screen-share-request") ||
+                    !HasScreenPermission(peer, "screen-settings") || !session.IsScreenShareAllowed)
+                    return Denied("Denied", "Ya no tienes permiso para solicitar esta pantalla.");
+                await StartNativeScreenCoreAsync(WithProfile(new() { TargetPeerId = peer.Id }, initial), peer, ct).ConfigureAwait(false);
+            }
+            else if (start && IsLocalScreenSharing)
             {
                 if (LocalVideoKind != "screen") return Denied("Busy", "El otro dispositivo tiene la cámara activa.");
                 if (!CanReceiveLocalScreen(session)) return Denied("Denied", "La captura actual está dirigida a otro destinatario.");
@@ -217,19 +231,15 @@ internal sealed partial class VoiceCallHandler
                 if (caps.Backend == "platform") return Denied("Unsupported", "Los ajustes de esta captura se cambian en el dispositivo emisor.");
                 if (request.Revision != caps.Revision) return Denied("Conflict", "Los ajustes han cambiado. Vuelve a consultarlos.");
                 var settings = request.Settings ?? throw new ArgumentException("Missing settings.");
-                ValidateScreenSettings(settings);
-                if (!caps.Codecs.Contains(settings.Codec) || !caps.Encoders.Contains(settings.Encoder) ||
-                    !caps.Heights.Contains(settings.Height) || !caps.FrameRates.Contains(settings.Fps) ||
-                    settings.Width != settings.Height * 16 / 9 || settings.Bitrate > caps.MaxBitrate)
+                if (!OfferedProfile(caps, settings))
                     return Denied("Unsupported", "El emisor no ofrece estos ajustes.");
+                if (settings.Source != null && (!IsAdministrator(session) || !HasScreenPermission(peer, "screen-share-request")))
+                    return Denied("Denied", "Ya no tienes permiso para cambiar de pantalla.");
                 if (!HasScreenPermission(peer, "screen-settings")) return Denied("Denied", "Permission revoked.");
                 if (ScreenEncoder.Profile != null && _nativeScreenOptions != null)
                 {
                     var previous = _nativeScreenOptions;
-                    await ReplaceNativeScreenAsync(previous, previous with { Codec = settings.Codec, Width = settings.Width, Height = settings.Height,
-                            Fps = settings.Fps, Bitrate = settings.Bitrate, Encoder = settings.Encoder, Preset = settings.Preset, EncoderPreset = null,
-                            RateControl = settings.RateControl, Quality = settings.Quality, KeyFrameIntervalMs = settings.KeyFrameIntervalMs,
-                            BufferMs = settings.BufferMs }, _remoteCaptureOwner, ct).ConfigureAwait(false);
+                    await ReplaceNativeScreenAsync(previous, WithProfile(previous, settings), _remoteCaptureOwner, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -252,6 +262,21 @@ internal sealed partial class VoiceCallHandler
         catch (Exception ex) when (ex is not OperationCanceledException) { return Denied("Failed", ex.Message); }
         finally { _screenChangeGate.Release(); }
     }
+
+    private static bool OfferedProfile(ScreenControlCapabilities caps, ScreenTransmissionSettings settings)
+    {
+        ValidateScreenSettings(settings);
+        return caps.Codecs.Contains(settings.Codec) && caps.Encoders.Contains(settings.Encoder) &&
+            caps.Heights.Contains(settings.Height) && caps.FrameRates.Contains(settings.Fps) &&
+            settings.Width == settings.Height * 16 / 9 && settings.Bitrate <= caps.MaxBitrate &&
+            (settings.Source == null || caps.Displays?.Any(display => display.Id == settings.Source) == true);
+    }
+
+    private static ScreenEncoderOptions WithProfile(ScreenEncoderOptions previous, ScreenTransmissionSettings settings) =>
+        previous with { Source = settings.Source ?? previous.Source, Codec = settings.Codec, Width = settings.Width,
+            Height = settings.Height, Fps = settings.Fps, Bitrate = settings.Bitrate, Encoder = settings.Encoder,
+            Preset = settings.Preset, EncoderPreset = null, RateControl = settings.RateControl, Quality = settings.Quality,
+            KeyFrameIntervalMs = settings.KeyFrameIntervalMs, BufferMs = settings.BufferMs };
 
     private async Task<ScreenControlCapabilities> GetScreenControlCapabilitiesAsync(PeerInfo peer, CancellationToken ct)
     {
@@ -278,6 +303,21 @@ internal sealed partial class VoiceCallHandler
                 DateTime.UtcNow - _browserScreenReportedAt < TimeSpan.FromSeconds(30) ? _browserScreenCodecs : [];
             bool accessible = !IsLocalScreenSharing || session != null && CanReceiveLocalScreen(session);
             bool canConfigure = platform == null && accessible && HasScreenPermission(peer, "screen-settings");
+            // Only a private capture started for this administrator can switch sources.
+            // Never widen a locally selected window, camera or group transmission.
+            bool chooseDisplay = native && canConfigure && session is { IsScreenShareAllowed: true } &&
+                IsAdministrator(session) && HasScreenPermission(peer, "screen-share-request") &&
+                (!IsLocalScreenSharing || LocalVideoKind == "screen" && _remoteCaptureOwner?.Id == peer.Id &&
+                    options.TargetPeerId == peer.Id && (options.Source == "desktop" || options.Source.StartsWith("display:", StringComparison.Ordinal)));
+            ScreenCaptureSource[]? displays = null;
+            if (chooseDisplay)
+            {
+                var monitors = ScreenCaptureInventory.Displays();
+                displays = [new("desktop", "Todas las pantallas"),
+                    .. monitors.Take(16).Select((d, i) => new ScreenCaptureSource("display:" + d.Id,
+                        $"Pantalla {i + 1}" + (d.Primary ? " · principal" : ""), d.Width, d.Height))];
+                current = current with { Source = IsLocalScreenSharing ? options.Source : "desktop" };
+            }
             // This view belongs to the active transmission. Private or unrelated
             // calls are outside its audience, even for an authorized controller.
             ScreenControlReceiver[]? receivers = canConfigure && IsLocalScreenSharing ? ActiveCalls.Values
@@ -295,9 +335,12 @@ internal sealed partial class VoiceCallHandler
             return new(1, _screenSettingsRevision, native ? "native" : platform != null ? "platform" : "browser", IsLocalScreenSharing && accessible,
                 HasScreenPermission(peer, "screen-share-request"), canConfigure, codecs,
                 native ? encoders.Select(e => e.Id).ToArray() : ["auto"],
-                [720, 1080, 1440, 2160], [15, 24, 30, 60, 120, 144], 500_000, native ? 100_000_000 : 30_000_000, current,
-                native ? ["speed", "balanced", "quality"] : [], native ? ["cbr", "vbr"] : [],
-                0, 51, 250, 5000, 16, 250, receivers);
+                native ? [720, 1080, 1440, 2160, 4320] : [720, 1080, 1440, 2160],
+                native ? [5, 10, 15, 24, 30, 60, 120, 144] : [15, 24, 30, 60, 120, 144], 500_000, native ? 100_000_000 : 30_000_000, current,
+                native ? ["speed", "balanced", "quality"] : [], native ? ScreenEncoderOptions.RateControls : [],
+                0, 51, 250, 5000, 16, 250, receivers,
+                AdministersScreen: canConfigure && IsLocalScreenSharing && LocalVideoKind == "screen" &&
+                    session != null && IsAdministrator(session), Displays: displays, HeightLimit: native ? options.Height : null);
         }
     }
 
@@ -393,6 +436,8 @@ internal sealed partial class VoiceCallHandler
             if (OnLocalNativeScreenFrame != null) await OnLocalNativeScreenFrame.Invoke(codecId, packet).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
         lock (_screenSettingsLock) { _nativeScreenOptions = options; _remoteCaptureOwner = remoteOwner; _screenSettingsRevision++; _remoteCaptureRevocationQueued = 0; }
+        // The sound follows the picture through every profile change. Only the person at this computer can authorize it.
+        if (options.ShareAudio && remoteOwner == null && LocalVideoKind == "screen") await ShareSystemAudioAsync().ConfigureAwait(false);
         OnLocalScreenControlChanged?.Invoke();
         return profile;
     }

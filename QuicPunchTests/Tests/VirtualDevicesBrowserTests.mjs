@@ -22,7 +22,7 @@ try {
   });
   await page.route('**/api/voice/virtual-devices/support', r => ++probes === 1
     ? r.fulfill({status:503, json:{error:'Prueba de disponibilidad'}})
-    : r.fulfill({json:{receiver:true, cameraError:cameraInstall && 'Falta ' + cameraInstall, cameraInstall,
+    : r.fulfill({json:{receiver:true, canOpenSound:true, cameraError:cameraInstall && 'Falta ' + cameraInstall, cameraInstall,
       microphoneError, canTestRdpAudio:!!microphoneError?.startsWith('RDP'),
       microphoneInstall:microphoneError === 'Instala VB-CABLE' ? 'vbcable' : null}}));
   await page.route('**/api/voice/virtual-devices/install', async r => {
@@ -66,7 +66,7 @@ try {
   const settings = () => page.click('#voiceScreenSettingsBtn');
   await settings();
   await page.waitForSelector('#mediaAudioPanel #virtualDeviceOpen');
-  assert.match(await opener.innerText(),/Cámara y micrófono virtuales/);
+  assert.match(await opener.innerText(),/Usar otro dispositivo en este PC/);
   assert.equal(probes, 0, 'Showing the button must not require opening the device inventory');
   await page.click('#virtualDeviceOpen');
   await page.waitForSelector('#virtualDeviceOpen:enabled');
@@ -81,6 +81,9 @@ try {
     await page.selectOption('#virtualDevicePeer',{index:1});
     if (camera) await page.check('#virtualCamera');
     if (microphone) await page.check('#virtualMicrophone');
+    assert(await page.isHidden('#virtualSourceSummary'));
+    assert(await page.isHidden('#virtualCheckSound'));
+    assert.equal(await page.textContent('#virtualDeviceRequest'),'Solicitar acceso');
     await page.click('#virtualDeviceRequest');
     await page.waitForSelector('#virtualDeviceBar');
     assert(await page.isHidden('#screenShareSettingsModal'));
@@ -104,6 +107,7 @@ try {
   await page.click('#virtualDeviceOpen');
   await page.waitForSelector('#virtualDevicePicker[open]');
   assert(await page.isDisabled('#virtualMicrophone'));
+  assert(await page.isVisible('#virtualCheckSound'));
   assert(await page.isHidden('#virtualMicrophoneInstall'));
   assert(await page.isVisible('#virtualDeviceRecheck'));
   await page.check('#virtualCamera');
@@ -207,8 +211,35 @@ try {
   await page.click('#virtualDeviceRequest');
   await page.waitForSelector('#virtualDeviceBar');
   assert.deepEqual(sent.at(-1),{action:'request',peerId,camera:false,microphone:true,defaultMicrophone:true});
-  await page.click('#virtualDeviceStop');
+  await emit({...session,phase:'active'});
+  await summary.click();
+  assert(await card.getByText('Cómo veo su vídeo').isHidden());
+  assert(await card.getByText('Cambiar lo que me envía').isHidden());
+  await card.getByRole('button',{name:'Configurar cámara y micrófono'}).click();
+  await page.waitForSelector('#virtualDevicePicker[open]');
+  assert(await page.isHidden('#virtualDevicePeerChoose'));
+  assert(await page.isChecked('#virtualMicrophone'));
+  assert(await page.isDisabled('#virtualDeviceRequest'));
+  await page.check('#virtualCamera');
+  await page.click('#virtualDeviceRequest');
+  await page.waitForSelector('#virtualDevicePicker',{state:'hidden'});
+  await page.waitForFunction(()=>document.getElementById('virtualDeviceStop').textContent==='Cancelar');
+  assert.deepEqual(sent.slice(-2),[{action:'stop',id:'local'},{action:'request',peerId,camera:true,microphone:true,defaultMicrophone:true}]);
+  await emit({...session,phase:'active'});
+  await page.waitForSelector('#virtualPreview');
+  assert(await page.locator('#virtualDeviceBar').evaluate(el=>el.scrollWidth <= el.clientWidth));
+  await page.click('#virtualDeviceEdit');
+  await page.uncheck('#virtualMicrophone');
+  await page.click('#virtualDeviceRequest');
+  await page.waitForFunction(()=>document.getElementById('virtualDeviceStop').textContent==='Cancelar');
+  assert.deepEqual(sent.slice(-2),[{action:'stop',id:'local'},{action:'request',peerId,camera:true,microphone:false}]);
+  await emit({...session,phase:'active'});
+  await page.click('#virtualDeviceEdit');
+  await page.uncheck('#virtualCamera');
+  assert.equal(await page.textContent('#virtualDeviceRequest'),'Detener');
+  await page.click('#virtualDeviceRequest');
   await page.waitForSelector('#virtualDeviceBar',{state:'hidden'});
+  assert.deepEqual(sent.at(-1),{action:'stop',id:'local'});
   await page.evaluate(() => QP.emit('voice_state', {activeCalls:[]}));
   await page.setViewportSize({width:320,height:568});
   await page.goto(url + 'index.html');
@@ -224,6 +255,11 @@ try {
   await page.click('#virtualDeviceAccept');
   await page.waitForSelector('#virtualDeviceBar');
   assert.deepEqual(sent.at(-1),{action:'accept',id:'next'});
+  await emit({...incoming,id:'admin',administrator:true,phase:'starting'});
+  assert(await page.isHidden('#virtualDeviceConsent'));
+  assert.match(await page.textContent('#virtualDeviceState'),/Acceso automático de Ana/);
+  assert.match(await page.textContent('#virtualDeviceDetail'),/Preparando el micrófono/);
+  assert(await page.isVisible('#virtualDeviceStop'));
   await emit({...incoming,id:'admin',administrator:true,phase:'active'});
   assert(await page.isHidden('#virtualDeviceConsent'));
   assert.match(await page.textContent('#virtualDeviceDetail'),/administrador/);

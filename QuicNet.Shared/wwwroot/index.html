@@ -9,7 +9,6 @@
   <link rel="icon" href="/favicon.ico">
   <script>(function(){if(/Android/i.test(navigator.userAgent)||window.__qp_is_android){document.documentElement.classList.add('platform-android');}})();</script>
   <link rel="stylesheet" href="/app.css">
-  <link rel="stylesheet" href="/media-studio.css">
   <script defer src="/diagnostics.js"></script>
   <script defer src="/ui-values.js"></script>
   <link rel="stylesheet" href="/workflows.css">
@@ -37,6 +36,7 @@
   <script defer src="/call-codecs.js"></script>
   <script defer src="/call-codec-diagnostics.js"></script>
   <script defer src="/call-screen-quality.js"></script>
+  <script defer src="/call-settings.js"></script>
   <script defer src="/call-capture-setup.js"></script>
   <script defer src="/call-screen-viewer.js"></script>
   <script defer src="/call-remote-screen.js"></script>
@@ -63,6 +63,7 @@
   <link rel="stylesheet" href="/dialogs.css">
   <link rel="stylesheet" href="/connection-diagnosis.css">
   <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/call-settings.css">
 </head>
 <body data-page="dashboard" class="nav-collapsed">
 <script>
@@ -323,256 +324,128 @@
 
 <!-- Screen Share Configuration Modal (Video Codec, FPS, Bitrate, Resolution) -->
 <div id="screenShareSettingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mediaSettingsTitle">
-  <div class="modal-card media-studio">
-    <div class="modal-head">
-      <div>
-        <h2 id="mediaSettingsTitle">Ajustes de la llamada</h2>
-      </div>
-      <button class="btn sm danger" type="button" id="audioHangup" hidden>Colgar</button>
-      <button class="btn sm ghost" id="closeScreenModalBtn" aria-label="Cerrar ajustes">&times;</button>
+  <div class="modal-card set-scope call-settings">
+    <div class="modal-head"><h2 id="mediaSettingsTitle">Ajustes de la llamada</h2>
+      <button class="btn ghost icon-only-btn" id="closeScreenModalBtn" type="button" aria-label="Cerrar ajustes"><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div class="call-settings-tabs" role="tablist" aria-label="Secciones">
+      <button type="button" id="mediaAudioTab" role="tab" aria-selected="true" aria-controls="mediaAudioPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Audio</span></button>
+      <button type="button" id="mediaVideoTab" role="tab" aria-selected="false" aria-controls="mediaVideoPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 13V8m-2.5 2L12 7.5 14.5 10"/></svg><span>Lo que envío</span></button>
+      <button type="button" id="mediaPlaybackTab" role="tab" aria-selected="false" aria-controls="mediaPlaybackPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></svg><span>Lo que recibo</span></button>
+      <button type="button" id="mediaConnectionTab" role="tab" aria-selected="false" aria-controls="mediaConnectionPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18v-3M9 18v-6M14 18V9M19 18V6"/></svg><span>Conexión</span></button>
     </div>
     <div class="modal-body">
-      <div class="media-tabs" role="tablist" aria-label="Ajustes multimedia">
-        <button class="btn active" id="mediaVideoTab" role="tab" aria-selected="true" aria-controls="mediaVideoPanel">Vídeo y pantalla</button>
-        <button class="btn" id="mediaAudioTab" role="tab" aria-selected="false" aria-controls="mediaAudioPanel" tabindex="-1">Audio y dispositivos</button>
-      </div>
-      <section id="mediaAudioPanel" class="hidden" role="tabpanel" aria-labelledby="mediaAudioTab">
-        <section class="studio-section audio-device-panel" aria-labelledby="audioDeviceHeading">
-          <h3 id="audioDeviceHeading">Dispositivos de audio</h3>
-            <div class="audio-device-settings">
-              <div class="audio-device-column">
-                <div class="field">
-                  <label for="micSelect">Micrófono</label>
-                  <select class="select" id="micSelect"></select><small id="micSelectStatus" role="status"></small>
-                </div>
-                <div class="field">
-                  <span>Nivel del micrófono</span>
-                  <div class="meter">
-                    <span id="micMeter"></span>
-                  </div>
-                </div>
-                <div class="toolbar">
-                  <button class="btn" id="testMicBtn" type="button">Probar micrófono</button>
-                  <button class="btn ghost" id="retryVoiceAudioBtn" type="button" hidden>Reintentar micrófono</button>
-                </div>
-              </div>
-              <div class="audio-device-column">
-                <div class="field">
-                  <label for="speakerSelect">Altavoces o auriculares</label>
-                  <select class="select" id="speakerSelect"></select><small id="speakerSelectStatus" role="status"></small>
-                </div>
-                <div class="field">
-                  <div class="audio-volume-heading">
-                    <label for="masterVolumeSlider">Volumen de salida</label>
-                    <span id="masterVolumeLabel" class="tabular">100%</span>
-                  </div>
-                  <input type="range" id="masterVolumeSlider" min="0" max="200" step="5" value="100">
-                  <div class="audio-volume-scale" aria-hidden="true"><span>0 %</span><span>Nivel normal</span><span>200 %</span></div>
-                </div>
-                <div class="toolbar"><button class="btn" type="button" id="testSpeakerBtn">Probar salida</button></div>
-              </div>
-            </div>
-            <div class="audio-device-feedback">
-              <p class="inline-help" id="voiceAudioStatus" role="status">El micrófono se abrirá al llamar o al iniciar una prueba.</p>
-            </div>
-            <button id="virtualDeviceOpen" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-camera"></use></svg>
-              <span>Cámara y micrófono virtuales<small>Elegir dispositivo de origen para este PC…</small></span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-            </button>
-        </section>
-        <button type="button" class="btn sm" id="openCallSounds">Tono al llamar y otros sonidos</button>
-        <details class="media-block"><summary>Diagnóstico de audio</summary><p class="inline-help">Motor de audio <strong id="audioBackendBadge">Consultando…</strong></p></details>
-        <section class="section opus-settings" id="opusModal" aria-labelledby="opusSettingsTitle">
-          <div class="opus-settings-copy">
-            <h3 id="opusSettingsTitle">Calidad de voz</h3>
-            <p class="inline-help" id="opusBitrateHelp">Más calidad consume más datos. La llamada puede adaptarse a tu conexión.</p>
+      <section id="mediaAudioPanel" role="tabpanel" aria-labelledby="mediaAudioTab">
+        <section class="set-group"><h3>Micrófono</h3>
+        <div class="set-list">
+          <div class="set-row"><span class="set-copy"><label for="micSelect">Dispositivo</label><small id="micSelectStatus"></small></span><div class="set-control"><select class="select" id="micSelect"></select></div></div>
+          <div class="set-row"><span class="set-copy"><strong>Prueba</strong><small id="voiceAudioStatus">El micrófono se abrirá al llamar o al iniciar una prueba.</small></span><div class="set-actions"><div class="meter" role="img" aria-label="Nivel del micrófono"><span id="micMeter"></span></div><button class="btn" id="testMicBtn" type="button">Probar</button><button class="btn" id="retryVoiceAudioBtn" type="button" hidden>Reintentar</button></div></div>
+          <div class="set-row"><span class="set-copy"><label for="opusBitrateSelect">Calidad de tu voz</label><small>Más calidad gasta más datos.</small></span><div class="set-control"><select class="select" id="opusBitrateSelect"><option value="16000">16 kb/s · ahorro</option><option value="24000">24 kb/s</option><option value="32000">32 kb/s</option><option value="48000">48 kb/s</option><option value="64000">64 kb/s</option><option value="96000">96 kb/s · recomendada</option><option value="128000">128 kb/s · más detalle</option><option value="160000">160 kb/s</option><option value="192000">192 kb/s</option><option value="256000">256 kb/s</option><option value="300000">300 kb/s</option></select></div></div>
+        </div></section>
+        <section class="set-group"><h3>Altavoces</h3>
+        <div class="set-list">
+          <div class="set-row"><span class="set-copy"><label for="speakerSelect">Dispositivo</label><small id="speakerSelectStatus"></small></span><div class="set-control"><select class="select" id="speakerSelect"></select></div></div>
+          <div class="set-row volume-row"><span class="set-copy"><label for="masterVolumeSlider">Volumen</label></span><div class="set-range"><input type="range" id="masterVolumeSlider" min="0" max="200" step="5" value="100"><output id="masterVolumeLabel" for="masterVolumeSlider">100 %</output></div><button class="btn" type="button" id="testSpeakerBtn">Probar</button></div>
+        </div></section>
+        <section class="set-group"><h3>Más</h3>
+        <div class="set-list">
+          <button id="virtualDeviceOpen" class="set-row set-link" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden><span class="set-copy"><strong>Usar otro dispositivo en este PC</strong><small>La cámara o el micrófono de un contacto, como si fueran tuyos.</small></span></button>
+          <button id="openCallSounds" class="set-row set-link" type="button"><span class="set-copy"><strong>Tono y otros sonidos</strong><small>Se cambian en los ajustes de avisos.</small></span></button>
+        </div></section>
+      </section>
+      <section id="mediaVideoPanel" role="tabpanel" aria-labelledby="mediaVideoTab" class="hidden">
+        <section id="ffmpegInstallationGuide" class="capture-setup hidden" aria-labelledby="captureSetupTitle"></section>
+        <div class="plan-line" role="status"><strong data-plan></strong><p data-plan-note></p></div>
+        <section class="set-group"><h3>Calidad</h3>
+        <div class="set-list">
+          <div class="set-row set-wide"><span class="set-copy"><strong>Prioridad</strong><small id="screenContentNote"></small></span><div class="set-segments" role="radiogroup" aria-label="Prioridad"><label><input type="radio" name="screenContent" value="auto" data-media="content"><span>Automática</span></label><label><input type="radio" name="screenContent" value="detail" data-media="content"><span>Nitidez</span></label><label><input type="radio" name="screenContent" value="motion" data-media="content"><span>Fluidez</span></label><label><input type="radio" name="screenContent" value="custom" data-media="content"><span>Personalizada</span></label></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenResolutionSelect">Resolución</label></span><div class="set-control"><select class="select" id="screenResolutionSelect" data-media="resolution"></select></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenFpsSelect">Fotogramas por segundo</label></span><div class="set-control"><select class="select" id="screenFpsSelect" data-media="fps"></select></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenBitrateInput">Bitrate máximo</label><small>El intervalo recomendado depende de la resolución, los FPS y el códec.</small></span><div class="set-range"><input type="range" id="screenBitrateInput" aria-describedby="screenBitrateHint" data-media="bitrate" min="0" max="10" step="1"><output for="screenBitrateInput"></output><small id="screenBitrateHint"></small></div></div>
+        </div></section>
+        <section class="set-group"><h3 id="screenCodecTitle">Códec</h3>
+        <div class="codec-list" id="screenCodecOptions" role="radiogroup" aria-labelledby="screenCodecTitle"></div>
+        <p class="set-note">El indicador se ilumina cuando la GPU hace el trabajo. Si es gris, lo hace la CPU y también funciona. Pulsa el de tus contactos para ver a cada persona.</p></section>
+        <section class="set-group" id="screenEncoderGroup"><div class="set-group-head"><h3>Codificador</h3><button class="btn ghost" id="screenEncoderReset" type="button">Restablecer</button></div>
+        <div class="set-list">
+          <div class="set-row" id="screenEncoderRow"><span class="set-copy"><label for="screenEncoderSelect">Motor</label></span><div class="set-control"><select class="select" id="screenEncoderSelect" data-media="encoder"></select></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Control de bitrate</strong><small id="screenRateControlNote"></small></span><div class="set-segments" role="radiogroup" aria-label="Control de bitrate"><label><input type="radio" name="screenRateControl" value="cbr" data-media="rateControl"><span>Constante</span></label><label><input type="radio" name="screenRateControl" value="vbr" data-media="rateControl"><span>Variable</span></label><label><input type="radio" name="screenRateControl" value="crf" data-media="rateControl"><span>Calidad</span></label></div></div>
+          <div class="set-row" id="screenQualityRow" hidden><span class="set-copy"><label for="screenQualityInput">Calidad (CRF)</label><small>Cuanto menor es el número, mejor se ve y más datos gasta.</small></span><div class="set-range"><input type="range" id="screenQualityInput" aria-describedby="screenQualityHint" data-media="quality" min="0" max="10" step="1"><output for="screenQualityInput"></output><small id="screenQualityHint"></small></div></div>
+          <div class="set-row" id="screenEffortRow"><span class="set-copy"><label for="screenEffortInput">Complejidad</label><small>Hacia la derecha comprime mejor, a cambio de más trabajo para tu equipo.</small></span><div class="set-range"><input type="range" id="screenEffortInput" aria-describedby="screenEffortHint" data-media="effort" min="0" max="10" step="1"><output for="screenEffortInput"></output><small id="screenEffortHint"></small></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenGopInput">Fotogramas clave</label><small>Cada cuánto se envía una imagen completa. Más seguido se recupera antes de un corte y gasta más.</small></span><div class="set-range"><input type="range" id="screenGopInput" aria-describedby="screenGopHint" data-media="keyFrameIntervalMs" min="0" max="10" step="1"><output for="screenGopInput"></output><small id="screenGopHint"></small></div></div>
+          <div class="set-row" id="screenBufferRow"><span class="set-copy"><label for="screenBufferInput">Búfer de bitrate</label><small>Margen para las escenas difíciles. Menos búfer da menos retardo; más búfer, imagen más estable.</small></span><div class="set-range"><input type="range" id="screenBufferInput" aria-describedby="screenBufferHint" data-media="bufferMs" min="0" max="10" step="1"><output for="screenBufferInput"></output><small id="screenBufferHint"></small></div></div>
+        </div></section>
+        <section class="set-group"><h3>Sonido de la pantalla</h3>
+        <div class="set-list">
+          <div class="set-row" id="screenShareAudioRow"><span class="set-copy"><label for="screenShareAudio">Compartir el sonido del equipo</label><small><span data-sound-note></span></small></span><input type="checkbox" role="switch" id="screenShareAudio" data-media="shareAudio"></div>
+          <div class="set-row"><span class="set-copy"><label for="screenAudioBitrateSelect">Calidad del sonido</label></span><div class="set-control"><select class="select" id="screenAudioBitrateSelect"><option value="24000">24 kb/s · ahorro</option><option value="48000">48 kb/s</option><option value="64000">64 kb/s</option><option value="96000">96 kb/s · recomendada</option><option value="128000">128 kb/s</option><option value="192000">192 kb/s</option><option value="256000">256 kb/s · música</option></select></div></div>
+        </div></section>
+        <section class="set-group" id="androidRemoteScreenOptions" hidden><h3>Control remoto</h3>
+        <div class="set-list">
+          <div class="set-row"><span class="set-copy"><label for="androidRemoteScreenCapture">Compartir toda la pantalla</label><small>Permite que un contacto te pida el control.</small></span><input type="checkbox" role="switch" id="androidRemoteScreenCapture"></div>
+          <button class="set-row set-link" type="button" id="androidRemoteAccessibility"><span class="set-copy"><strong>Permiso de accesibilidad</strong><small>Android lo exige para tocar la pantalla a distancia.</small></span></button>
+        </div></section>
+        <section class="set-group"><h3>Tu equipo</h3>
+        <div class="set-list">
+          <div class="set-row"><span class="set-copy"><strong>Tarjeta gráfica y codificadores</strong><small id="mediaDetectionStatus">Consultando el equipo…</small></span><button class="btn" id="refreshMediaCapabilitiesBtn" type="button">Volver a detectar</button></div>
+        </div></section>
+      </section>
+      <section id="mediaPlaybackPanel" role="tabpanel" aria-labelledby="mediaPlaybackTab" class="hidden">
+        <section class="set-group"><h3>Vídeo que recibes</h3>
+        <div class="set-list">
+          <p class="set-row playback-scope" id="playbackScope" hidden></p>
+          <div class="set-row"><span class="set-copy"><label for="nativePlaybackPreset">Retardo o fluidez</label><small id="nativePlaybackDescription"></small></span><div class="set-control"><select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription"><option value="0">Menor retardo</option><option value="80" selected>Equilibrado</option><option value="350">Más fluido</option><option value="5000">Película · 5 s de margen</option><option value="custom">Personalizado</option></select></div></div>
+          <div id="nativePlaybackManual" hidden>
+          <div class="set-row"><span class="set-copy"><label for="nativePlaybackBuffer">Búfer</label><small>Entre 0 y 500 ms. Más búfer tapa más cortes y añade retardo.</small></span><div class="set-control set-unit"><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required><span>ms</span></div></div>
+          <div class="set-row"><span class="set-copy"><label for="nativePlaybackFrames">Fotogramas en espera</label><small>Entre 2 y 96.</small></span><div class="set-control"><input class="input" id="nativePlaybackFrames" type="number" min="2" max="96" value="16" required></div></div>
           </div>
-          <div class="opus-settings-controls">
-            <label class="sr-only" for="opusBitrateSelect">Tasa de bits de Opus</label>
-            <select class="select" id="opusBitrateSelect" aria-describedby="opusBitrateHelp">
-              <option value="96000" selected>Voz recomendada</option>
-              <option value="16000">Ahorrar datos</option>
-              <option value="128000">Más detalle</option>
-              <optgroup label="Avanzado · Opus">
-                <option value="24000">24 kbps</option><option value="32000">32 kbps</option>
-                <option value="48000">48 kbps</option><option value="64000">64 kbps</option>
-                <option value="160000">160 kbps</option><option value="192000">192 kbps</option>
-                <option value="256000">256 kbps</option><option value="300000">300 kbps</option>
-              </optgroup>
-            </select>
-            <button class="btn primary" type="button" id="saveOpusModalBtn">Aplicar</button>
-          </div>
-        </section>
+          <div class="set-row"><span class="set-copy"><label for="playbackDecoder">Decodificar con</label><small>Automático usa la GPU y pasa a la CPU si hace falta.</small></span><div class="set-control"><select class="select" id="playbackDecoder"><option value="auto">Automático</option><option value="hardware">Solo GPU</option><option value="software">Solo CPU</option></select></div></div>
+        </div></section>
+        <div class="set-actions playback-actions"><button id="playbackInherit" type="button" class="btn" hidden>Usar mi ajuste general</button><button id="playbackLive" type="button" class="btn" hidden>Volver al directo</button><p id="nativePlaybackStatus" class="set-note" role="status"></p></div>
       </section>
-      <section id="mediaVideoPanel" role="tabpanel" aria-labelledby="mediaVideoTab">
-      <section id="ffmpegInstallationGuide" class="capture-setup hidden" aria-labelledby="captureSetupTitle"></section>
-      <section class="studio-section playback-settings" id="nativePlaybackSettings" aria-labelledby="nativePlaybackTitle">
-        <div class="studio-section-heading"><div><h3 id="nativePlaybackTitle">Reproducción de vídeo</h3><p id="playbackScope">Para todos los vídeos que recibes en este dispositivo.</p></div></div>
-        <div class="field"><label for="nativePlaybackPreset">Prioridad de reproducción</label>
-          <select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription">
-            <option value="0">Menor latencia</option><option value="80" selected>Equilibrada</option><option value="350">Mayor fluidez</option><option value="5000">Película · 5 s de margen</option><option value="custom">Personalizada</option>
-          </select>
-          <p class="inline-help" id="nativePlaybackDescription">Recomendada para llamadas y presentaciones.</p>
-        </div>
-        <div class="form-grid space-top" id="nativePlaybackManual" hidden>
-          <div class="field"><label for="nativePlaybackBuffer">Búfer de reproducción (ms)</label><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required></div>
-          <div class="field"><label for="nativePlaybackFrames">Fotogramas en espera</label><input class="input" id="nativePlaybackFrames" type="number" min="2" max="96" value="16" required></div>
-        </div>
-        <details class="media-block">
-          <summary>Diagnóstico de reproducción</summary>
-          <label for="playbackDecoder">Decodificación</label>
-          <select class="select" id="playbackDecoder">
-            <option value="auto">Automática · recomendada</option>
-            <option value="software">Solo software</option>
-            <option value="hardware">Solo hardware</option>
-          </select>
-          <p class="inline-help">Forzar un motor incompatible puede dejar el vídeo sin imagen. Elige Automática para recuperar la selección habitual.</p>
-        </details>
-        <button id="playbackInherit" type="button" class="btn sm" hidden>Usar mi ajuste general</button>
-        <button id="playbackLive" type="button" class="btn sm" hidden>Volver al directo</button>
-        <p id="nativePlaybackStatus" class="inline-help" role="status"></p>
+      <section id="mediaConnectionPanel" role="tabpanel" aria-labelledby="mediaConnectionTab" class="hidden">
+        <section class="set-group"><h3>Personas</h3>
+        <div class="set-list" id="callConnectionPeople" hidden></div>
+        <p class="set-note" id="callConnectionEmpty">Durante una llamada verás aquí el retardo y las pérdidas de cada persona.</p></section>
+        <section class="set-group"><h3>Protección ante cortes</h3>
+        <div class="set-list">
+          <div class="set-row set-wide"><span class="set-copy"><strong>Voz</strong><small id="redundancy-voice"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección de la voz"><label><input type="radio" name="redundancyVoice" value="off" data-redundancy="voice"><span>No</span></label><label><input type="radio" name="redundancyVoice" value="auto" data-redundancy="voice"><span>Auto</span></label><label><input type="radio" name="redundancyVoice" value="medium" data-redundancy="voice"><span>Media</span></label><label><input type="radio" name="redundancyVoice" value="high" data-redundancy="voice"><span>Alta</span></label></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Sonido de la pantalla</strong><small id="redundancy-screenAudio"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del sonido de la pantalla"><label><input type="radio" name="redundancyScreenAudio" value="off" data-redundancy="screenAudio"><span>No</span></label><label><input type="radio" name="redundancyScreenAudio" value="auto" data-redundancy="screenAudio"><span>Auto</span></label><label><input type="radio" name="redundancyScreenAudio" value="medium" data-redundancy="screenAudio"><span>Media</span></label><label><input type="radio" name="redundancyScreenAudio" value="high" data-redundancy="screenAudio"><span>Alta</span></label></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Vídeo</strong><small id="redundancy-video"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del vídeo"><label><input type="radio" name="redundancyVideo" value="off" data-redundancy="video"><span>No</span></label><label><input type="radio" name="redundancyVideo" value="auto" data-redundancy="video"><span>Auto</span></label><label><input type="radio" name="redundancyVideo" value="medium" data-redundancy="video"><span>Media</span></label><label><input type="radio" name="redundancyVideo" value="high" data-redundancy="video"><span>Alta</span></label></div></div>
+        </div></section>
+        <p class="set-note">Envía datos repetidos para recuperar lo que se pierde por el camino sin esperar a que llegue otra vez. En una buena conexión no hace falta: Auto la enciende y la apaga por ti.</p>
       </section>
-      <section class="studio-section space-top"><div class="studio-section-heading"><h3>Calidad de la transmisión</h3></div>
-      <div class="screen-quality-controls">
-        <div class="field">
-          <label for="screenContentSelect">Modo de calidad</label>
-          <select class="select" id="screenContentSelect"><option value="auto">Automática</option><option value="detail">Manual · nitidez</option><option value="motion">Manual · fluidez</option></select>
-        </div>
-        <div class="field">
-          <label for="screenResolutionSelect">Resolución máxima</label>
-          <select class="select" id="screenResolutionSelect"><option value="native">Original</option></select>
-        </div>
-        <div class="field">
-          <label for="screenFpsSelect">FPS objetivo</label>
-          <select class="select" id="screenFpsSelect"><option value="60">60 FPS</option></select>
-        </div>
-        <div class="field">
-          <label for="screenBitrateSelect">Uso máximo de datos</label>
-          <select class="select" id="screenBitrateSelect">
-            <option value="2000000">2 Mbps</option>
-            <option value="4000000">4 Mbps</option>
-            <option value="8000000">8 Mbps</option>
-            <option value="12000000" selected>12 Mbps</option>
-            <option value="18000000">18 Mbps</option>
-            <option value="25000000">25 Mbps</option>
-            <option value="30000000">30 Mbps</option>
-          </select>
-        </div>
-      </div>
-      <div data-screen-quality="settings"></div>
-      </section>
-      <details class="advanced-settings space-top" id="videoFormatDetails">
-        <summary>Codificación avanzada</summary>
-        <div class="studio-section-heading space-top"><div><h3>Códec de vídeo</h3><p>GPU y CPU indican cómo codifica tu equipo. Cada opción muestra la aceleración de los receptores.</p></div></div>
-        <button class="btn sm" id="screenAutomaticCodec" type="button" aria-pressed="true">Elegir códec automáticamente</button>
-        <select id="screenCodecSelect" hidden aria-hidden="true" tabindex="-1"><option value="h264:gpu">H.264 · GPU</option></select>
-        <div id="screenCodecPicker"><div class="codec-choice-grid" id="screenCodecOptions" role="group" aria-label="Códec y procesamiento"></div></div>
-        <p class="inline-help" id="screenNativeStatus">Consultando los codificadores disponibles…</p>
-        <div id="androidRemoteScreenOptions" hidden>
-          <label><input type="checkbox" id="androidRemoteScreenCapture"> Compartir toda la pantalla para permitir solicitudes de control remoto</label>
-          <button class="btn sm" type="button" id="androidRemoteAccessibility">Configurar accesibilidad en Android</button>
-        </div>
-        <p class="inline-help" id="screenCodecCompatibility"></p>
-      <details class="advanced-settings space-top" id="videoEncodingDetails"><summary>Afinar la codificación</summary><p class="inline-help">Escoge un preset y revisa sus valores antes de aplicar los cambios.</p>
-      <div class="field space-top" id="screenEncoderField" hidden><label for="screenEncoderSelect" id="screenEncoderLabel">Codificador que produce ese formato</label>
-          <select class="select" id="screenEncoderSelect"></select>
-          <p class="inline-help" id="screenEncoderHelp">Se preselecciona un codificador comprobado con el motor elegido.</p>
-      </div>
-
-      <div class="field space-top" id="screenEncoderPresetField"><label for="screenEncoderPresetSelect">Preset del codificador FFmpeg</label>
-        <select class="select" id="screenEncoderPresetSelect"><option value="">Automático según la prioridad</option></select>
-        <p class="inline-help" id="screenEncoderPresetHelp" role="status"></p>
-      </div>
-      <div class="split-2 space-top">
-        <div class="field"><label for="screenPresetSelect">Prioridad</label>
-          <select class="select" id="screenPresetSelect"><option value="speed">Velocidad</option><option value="balanced" selected>Equilibrado</option><option value="quality">Calidad</option></select></div>
-        <div class="field"><label for="screenRateControlSelect">Control de bitrate</label>
-          <select class="select" id="screenRateControlSelect"><option value="cbr">CBR · bitrate estable</option><option value="vbr">VBR · consumo variable</option></select></div>
-      </div>
-      <output id="screenTuningSummary" class="tuning-summary" aria-live="polite"></output>
-      <div class="split-2 space-top">
-        <div class="field"><label for="screenGopInput">Intervalo de fotogramas clave (ms)</label>
-          <input class="input" id="screenGopInput" type="number" min="250" max="5000" step="50" value="1000"></div>
-        <div class="field"><label for="screenBufferInput">Buffer de bitrate (ms)</label>
-          <input class="input" id="screenBufferInput" type="number" min="16" max="250" step="1" value="50"></div>
-      </div>
-      <div class="field space-top"><label for="screenQualityInput">Calidad VBR para NVENC y CPU (menor = más calidad)</label>
-        <input class="input" id="screenQualityInput" type="number" min="0" max="51" value="23">
-        <p class="inline-help">Los controles desactivados no se aplican al motor seleccionado. Los ajustes se validan con el codificador FFmpeg seleccionado.</p>
-      </div>
-      </details>
-
-      </details>
-      <details class="media-block"><summary>Diagnóstico de vídeo</summary>
-        <h3 class="space-top">Este dispositivo</h3>
-        <div class="media-detection"><span id="mediaDetectionStatus" role="status">Consultando el equipo…</span><button class="btn sm" id="refreshMediaCapabilitiesBtn" type="button">Volver a detectar</button></div>
-        <div class="table-wrap"><table class="data-table media-capabilities"><thead><tr><th>Códec</th><th id="mediaGpuColumn">GPU</th><th id="mediaCpuColumn">CPU</th><th id="mediaBrowserColumn">Motor nativo</th><th>Recibir en este dispositivo</th></tr></thead><tbody id="mediaCodecMatrix"></tbody></table></div>
-        <h3 class="space-top">Participantes</h3>
-        <p class="inline-help">La comprobación básica usa una muestra de 640×360. El rendimiento del perfil seleccionado se comprueba durante la reproducción.</p>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Participante</th><th>H.264</th><th>HEVC</th><th>VP9</th><th>AV1</th></tr></thead><tbody id="nativeDecoderMatrix"></tbody></table></div>
-      </details>
-          </section>
-
     </div>
-    <div class="modal-foot">
-      <p id="screenQualitySaveStatus" class="inline-help" role="status"></p>
-      <button class="btn primary" id="saveScreenModalBtn" type="button">Guardar para la próxima vez</button>
-      <button class="btn primary" id="applyScreenModalBtn" type="button" hidden>Aplicar a esta transmisión</button>
+    <div class="modal-foot" id="screenApplyBar" hidden>
+      <p role="status"><span id="screenApplyText"></span> <span id="screenApplyStatus"></span></p>
+      <button class="btn" id="screenApplyDiscard" type="button">Descartar</button>
+      <button class="btn primary" id="screenApplyNow" type="button">Aplicar ahora</button>
     </div>
   </div>
 </div>
 
 <div id="screenNativeCaptureModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="screenNativeCaptureTitle">
-  <div class="modal-card capture-picker">
-    <div class="modal-head"><h2 id="screenNativeCaptureTitle">Compartir pantalla o ventana</h2>
-      <button class="btn ghost" id="screenNativeCaptureCancel">Cancelar</button></div>
+  <div class="modal-card set-scope capture-picker">
+    <div class="modal-head"><h2 id="screenNativeCaptureTitle">¿Qué quieres compartir?</h2>
+      <div class="capture-tools"><input class="input" id="screenCaptureSearch" type="search" placeholder="Buscar" aria-label="Buscar pantalla o ventana" autocomplete="off" aria-controls="screenCaptureGallery">
+        <button class="btn ghost" id="screenCaptureRefresh" type="button">Actualizar</button></div></div>
     <div class="modal-body">
-      <div class="capture-picker-toolbar">
-        <label class="field" for="screenCaptureSearch">Buscar por nombre
-          <input class="input" id="screenCaptureSearch" type="search" placeholder="Pantalla o ventana" autocomplete="off" data-dialog-autofocus aria-controls="screenCaptureGallery"></label>
-        <button class="btn" id="screenCaptureRefresh" aria-label="Actualizar fuentes">Actualizar</button>
-      </div>
-      <div class="toolbar" aria-label="Filtrar fuentes">
-        <button class="btn" id="screenCaptureAll">Todas</button><button class="btn" id="screenCaptureDisplays">Pantallas</button><button class="btn" id="screenCaptureWindows">Ventanas</button>
-      </div>
-      <p class="capture-keyboard-help"><span id="screenCaptureResults" role="status"></span><span>Flechas para recorrer las fuentes · Enter para compartir</span></p>
-      <div class="capture-picker-layout">
-        <div class="capture-gallery" id="screenCaptureGallery" role="listbox" aria-label="Fuentes de captura"></div>
-        <aside class="capture-selected" aria-label="Fuente seleccionada">
-          <div class="capture-preview-frame"><img id="screenCapturePreview" alt="Vista previa de la fuente seleccionada"></div>
-          <p id="screenCaptureSelection" role="status">Selecciona una pantalla o ventana.</p>
-        </aside>
-          <section class="capture-encoding" id="screenCaptureQuality" aria-label="Calidad de la transmisión">
-            <label class="field capture-content">Modo de calidad<select class="select" id="screenCaptureContentSelect"><option value="auto">Automática</option><option value="detail">Manual · nitidez</option><option value="motion">Manual · fluidez</option></select></label>
-            <div class="screen-quality-controls">
-              <label class="field">Resolución máxima<select class="select" id="screenCaptureResolutionSelect"></select></label>
-              <label class="field">FPS objetivo<select class="select" id="screenCaptureFpsSelect"></select></label>
-            </div>
-            <div data-screen-quality="picker"></div>
-            <p id="screenCaptureEncodingSummary" class="inline-help"></p><button class="btn" id="screenCaptureEncodingBtn" type="button">Configurar codificación</button>
-          </section>
-      </div>
+      <p id="screenCaptureStatus" class="capture-status" role="status"></p>
+      <div id="screenCaptureGallery" role="listbox" aria-label="Pantallas y ventanas" tabindex="-1" data-dialog-autofocus></div>
     </div>
-    <div class="modal-foot">
-      <button class="btn" id="screenNativeCaptureWeb">Elegir con el navegador</button>
-      <button class="btn" id="screenCaptureQualityJump" type="button" aria-controls="screenCaptureQuality" aria-label="Ir a los ajustes de calidad">Calidad</button>
-      <button class="btn primary" id="screenNativeCaptureStart" disabled>Compartir</button>
+    <div class="modal-foot" id="screenCaptureQuality">
+      <div class="capture-options">
+        <div class="set-segments" role="radiogroup" aria-label="Prioridad"><label><input type="radio" name="screenCaptureContent" value="auto" data-media="content"><span>Automática</span></label><label><input type="radio" name="screenCaptureContent" value="detail" data-media="content"><span>Nitidez</span></label><label><input type="radio" name="screenCaptureContent" value="motion" data-media="content"><span>Fluidez</span></label><label><input type="radio" name="screenCaptureContent" value="custom" data-media="content"><span>Personalizada</span></label></div>
+        <select class="select" id="screenCaptureResolutionSelect" data-media="resolution" aria-label="Resolución"></select>
+        <select class="select" id="screenCaptureFpsSelect" data-media="fps" aria-label="Fotogramas por segundo"></select>
+        <label class="capture-sound" id="screenCaptureSound"><input type="checkbox" role="switch" data-media="shareAudio"><span>Sonido del equipo</span></label>
+        <button class="btn ghost" id="screenCaptureEncodingBtn" type="button">Más ajustes</button>
+      </div>
+      <div class="capture-summary"><strong data-plan></strong><p data-plan-note role="status"></p><p data-sound-note></p></div>
+      <button class="btn" id="screenNativeCaptureCancel" type="button">Cancelar</button>
+      <button class="btn primary" id="screenNativeCaptureStart" type="button" disabled>Compartir</button>
     </div>
   </div>
 </div>
-<template id="screenQualitySummary">
-  <div class="screen-quality-summary">
-    <dl>
-      <div><dt>Tu selección</dt><dd data-quality-selected></dd></div>
-      <div><dt>Recomendado para esta llamada</dt><dd data-quality-recommended>Cargando capacidades…</dd></div>
-      <div data-quality-output hidden><dt>Envío actual</dt><dd></dd></div>
-    </dl>
-    <button class="btn sm" type="button" data-quality-apply hidden>Usar recomendación</button>
-    <p class="inline-help" data-quality-message role="status"></p>
-    <details data-quality-people hidden><summary>Por destinatario</summary><ul></ul></details>
-  </div>
-</template>
 <div id="avatarCropModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle">
 <div class="modal-card avatar-crop-dialog">
 <div class="modal-head"><div><h2 id="avatarCropTitle">Recortar foto de perfil</h2><p>Arrastra la imagen y ajusta el encuadre.</p></div><button class="btn ghost" id="avatarCropClose" type="button" aria-label="Cancelar recorte">×</button></div>

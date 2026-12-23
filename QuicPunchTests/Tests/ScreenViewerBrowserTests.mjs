@@ -46,10 +46,10 @@ try{
  assert.equal(landscape.width, 444, 'A landscape frame should fill the available width at its decoded aspect ratio');
  assert.equal(landscape.height, portrait.height);
  assert.equal((await rotatedLayout(540, 1200)).width, portrait.width, 'Rotating back should restore the portrait geometry');
- assert.match(await page.locator('#nativeDecoderMatrix').textContent(),/Software✓/);
- assert.match(await page.locator('#nativeDecoderMatrix').textContent(),/No compatible/);
- assert.equal(await page.locator('#nativeDecoderMatrix img').count(),0);
- assert.equal(await page.locator('#nativeDecoderMatrix tr:first-child td[data-label="H.264"]').count(),1,'Mobile rows require codec labels');
+ const inventory = await page.evaluate(()=>QuicNetNativeVideo.snapshot);
+ assert.deepEqual(inventory.local.decoders.map(d=>[d.codecId,d.status]),[[1,'hardware'],[5,'software'],[3,'unsupported']]);
+ assert.equal(inventory.peers[0].name,'<img src=x> Ana');
+ assert.equal(await page.locator('img[src="x"]').count(),0);
  const playback=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname.endsWith('/native-video/playback'));
  await page.evaluate(()=>{document.getElementById('nativePlaybackPreset').value='80';document.getElementById('nativePlaybackPreset').dispatchEvent(new Event('change'));});
  assert.deepEqual((await playback).postDataJSON(),{bufferMs:80,maxQueueFrames:16,decoder:'auto'});

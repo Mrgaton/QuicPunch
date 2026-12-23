@@ -23,6 +23,7 @@ internal sealed partial class VoiceApiModule : IDisposable
     private readonly SemaphoreSlim _platformStartGate = new(1, 1);
     private Guid? _platformTarget;
     private ScreenEncoderOptions? _platformOptions;
+    private PeerInfo? _platformOwner; // Who asked for the capture remotely; null when the user started it.
     private sealed record PortalStart(Guid? Target, CancellationTokenSource Cancellation);
     private PortalStart? _portalStart;
 
@@ -43,7 +44,15 @@ internal sealed partial class VoiceApiModule : IDisposable
     {
         _voiceHandler = voiceHandler;
         _preferences = preferences;
-        if (preferences != null) voiceHandler.RequestedBitrate = preferences.Snapshot().VoiceBitrate;
+        if (preferences != null)
+        {
+            var saved = preferences.Snapshot();
+            voiceHandler.RequestedBitrate = saved.VoiceBitrate;
+            VoiceCallHandler.ScreenAudioBitrate = saved.ScreenAudioBitrate;
+            VoiceCallHandler.VoiceRedundancy = saved.VoiceRedundancy;
+            VoiceCallHandler.ScreenAudioRedundancy = saved.ScreenAudioRedundancy;
+            VoiceCallHandler.VideoRedundancy = saved.VideoRedundancy;
+        }
         _hub = hub;
         _voiceHandler.SessionStateChanged += UpdateLogicalCall;
         _voiceHandler.RemoteInputChanged += status => _hub.Broadcast("remote_input_state", status);
@@ -147,7 +156,7 @@ internal sealed partial class VoiceApiModule : IDisposable
             var kind = VoiceCallHandler.ActiveCalls.TryGetValue(peer.Id, out var session) ? session.RemoteVideoKind : "screen";
             WebUiServer.Instance?.Notifications?.Publish("screen", peer.Name ?? "Vídeo", kind == "camera" ? "Ha activado su cámara." : "Ha empezado a compartir su pantalla.", "/call.html", Convert.ToHexString(peer.CertHash));
             WebUiServer.LogEvent($"[VOICE] {peer.Name} started {kind} video ({width}x{height}, codec: {codecId}, {fps} fps)");
-            _hub.Broadcast("screen_share_started", new global::QuicNet.Serialization.VoiceApiModuleMessage8(peer.Id.ToString(), peer.Name, width, height, codecId, fps, kind));
+            _hub.Broadcast("screen_share_started", new global::QuicNet.Serialization.VoiceApiModuleMessage8(peer.Id.ToString(), peer.Name, width, height, codecId, fps, kind, session?.RemoteVideo?.streamId));
         };
 
         _voiceHandler.OnScreenShareStopped += peer =>
@@ -237,7 +246,7 @@ internal sealed partial class VoiceApiModule : IDisposable
     private void BroadcastVoiceState()
     {
         var audio = _voiceHandler.AudioService;
-        var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage10(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived }).ToList();
+        var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage10(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, network = c.Network }).ToList();
 
         var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
         _hub.Broadcast("voice_state", new global::QuicNet.Serialization.VoiceApiModuleMessage11(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray() });

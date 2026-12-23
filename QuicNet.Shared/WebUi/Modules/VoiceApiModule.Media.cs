@@ -50,8 +50,10 @@ internal sealed partial class VoiceApiModule
         {
             using var doc = await WebUiContext.ReadJsonAsync(req,path).ConfigureAwait(false);
             var layout = doc.RootElement.Deserialize<NativeVideoLayout>(NativeVideoJsonContext.Default.NativeVideoLayout) ?? throw new ArgumentException("Missing layout.");
-            if (layout.peerId != "local" && (!Guid.TryParse(layout.peerId,out var videoPeer) || !VoiceCallHandler.ActiveCalls.ContainsKey(videoPeer))) throw new ArgumentException("No active video peer.");
-            await NativeVideoRuntime.Instance.LayoutAsync(layout).ConfigureAwait(false);
+            // A delayed resize or detach must not recreate a stopped receiver.
+            if (layout.peerId == "local" || Guid.TryParse(layout.peerId, out var videoPeer) &&
+                VoiceCallHandler.ActiveCalls.TryGetValue(videoPeer, out var call) && call.IsRemoteScreenSharing)
+                await NativeVideoRuntime.Instance.LayoutAsync(layout).ConfigureAwait(false);
             await WebUiContext.WriteJsonAsync(resp,new QuicNet.Serialization.VoiceApiModuleMessage20(true)).ConfigureAwait(false);return true;
         }
         if (path is "/api/voice/ffmpeg/install" or "/api/voice/ffmpeg/choose" && req.HttpMethod == "POST")

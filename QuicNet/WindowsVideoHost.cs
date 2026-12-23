@@ -1,4 +1,5 @@
 using Photino.NET;
+using System.Runtime.InteropServices;
 using QuicNet.Video;
 
 namespace QuicNet;
@@ -31,10 +32,29 @@ internal sealed class WindowsVideoHost(PhotinoWindow window) : INativeVideoHost
                 var area = layout.Viewport();
                 NativeMedia.qpv_desktop_surface_crop(surface, area.X, area.Y, area.Width, area.Height, 1,
                     area.Left, area.Top, area.Right, area.Bottom);
+                ShowControls(surface, layout, area);
             }
         }
         return true;
     });
+    private static void ShowControls(nint surface, NativeVideoLayout layout, NativeVideoViewport area)
+    {
+        nint region = 0;
+        foreach (var control in layout.Controls(area))
+        {
+            if (region == 0) region = CreateRectRgn(0, 0, area.Width, area.Height);
+            nint hole = CreateRectRgn(control.Left, control.Top, control.Right, control.Bottom);
+            CombineRgn(region, region, hole, 4); // RGN_DIFF
+            DeleteObject(hole);
+        }
+        // On success the window owns the region. A null region restores the full image.
+        if (SetWindowRgn(surface, region, true) == 0 && region != 0) DeleteObject(region);
+    }
+
+    [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] private static extern int CombineRgn(nint result, nint first, nint second, int mode);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
+    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint window, nint region, bool redraw);
     public async Task ReleaseAsync(string peerId) => await Invoke(()=>{if(_surfaces.Remove(peerId,out var surface))NativeMedia.qpv_surface_destroy(surface);return true;});
     public string? HardwareComponent(int codecId,int width,int height) => "D3D11VA";
 }

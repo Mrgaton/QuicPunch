@@ -1,7 +1,7 @@
 // A touch sequence belongs to the viewer OR the remote desktop, never both.
-globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send, active, feedback }) {
+globalThis.createRemoteGestures = function ({ body, entry, geometry, point, trackpadPoint, send, active, feedback }) {
   const contacts = new Map();
-  let phase = 'idle', origin, timer, lastTap, anchor, wheel = 0;
+  let phase = 'idle', origin, timer, lastTap, anchor, pairFrame, wheel = 0;
   let trackpad = false, sensitivity = 1, cursor = null;
   const marker = QP.el('span', 'remote-cursor');
   marker.hidden = true;
@@ -13,7 +13,7 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
   const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
   const pair = () => {
     const [a, b] = contacts.values();
-    return { center: midpoint(a, b), size: Math.max(1, distance(a, b)) };
+    return { a, b, center: midpoint(a, b), size: Math.max(1, distance(a, b)) };
   };
   function project(follow = false, notify = true) {
     marker.hidden = !active() || !trackpad;
@@ -22,6 +22,7 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
     if (!rect.width || !rect.height) return;
     cursor ??= point({ clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }, true);
     if (!cursor) return;
+    cursor = trackpadPoint(cursor.x, cursor.y, rect);
     const x = rect.left + rect.width * cursor.x, y = rect.top + rect.height * cursor.y;
     const left = Math.max(box.left, clip.left), top = Math.max(box.top, clip.top);
     const right = Math.min(box.right, clip.right), bottom = Math.min(box.bottom, clip.bottom);
@@ -50,6 +51,8 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
   }
   function cancel(release = true) {
     clearTimeout(timer);
+    if (pairFrame != null) cancelAnimationFrame(pairFrame);
+    pairFrame = null;
     if (release && phase === 'drag') send({ kind: 'release' });
     phase = 'idle';
     lastTap = null;
@@ -87,11 +90,37 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
     anchor = pair();
     origin.wheelPoint = point({ clientX: anchor.center.x, clientY: anchor.center.y }, false);
     wheel = 0;
-    timer = setTimeout(() => {
-      if (phase !== 'pair' || !active()) return;
-      phase = 'wheel';
-      feedback('Rueda');
-    }, 350);
+  }
+  function movePair() {
+    pairFrame = null;
+    if (!active() || contacts.size !== 2 || phase === 'done') return;
+    const next = pair();
+    const dy = next.center.y - anchor.center.y;
+    const spread = Math.abs(next.size - anchor.size);
+    if (phase === 'pair') {
+      const dx = next.center.x - anchor.center.x;
+      const travel = Math.hypot(dx, dy);
+      const vertical = Math.sign(dy);
+      const together = (next.a.y - anchor.a.y) * vertical >= 3 && (next.b.y - anchor.b.y) * vertical >= 3;
+      if (spread >= 8 && spread > travel * (together ? 1.5 : 1)) phase = 'pinch';
+      else if (together && Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx)) phase = 'wheel';
+      else if (Math.abs(dx) >= 8 && entry.viewer.zoom > 1) phase = 'pan';
+      else return;
+    }
+    if (phase === 'wheel') {
+      wheel -= dy;
+      const steps = clamp(Math.trunc(wheel / 20), -4, 4);
+      const pos = trackpad ? cursor : origin.wheelPoint;
+      if (steps && pos) send({ kind: 'scroll', delta: steps * 120, ...pos });
+      wheel -= steps * 20;
+    } else {
+      // After a pinch the same fingers can pan without turning into wheel input.
+      if (phase === 'pan' && spread >= 8) phase = 'pinch';
+      const scale = phase === 'pinch' && spread >= 2 ? next.size / anchor.size : 1;
+      entry.viewer.adjust(anchor.center, next.center, scale);
+      if (scale === 1) next.size = anchor.size;
+    }
+    anchor = next;
   }
   function move(e) {
     const previous = contacts.get(e.pointerId);
@@ -99,20 +128,8 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
     const current = coords(e);
     contacts.set(e.pointerId, current);
     if (contacts.size === 2) {
-      const next = pair();
-      if (phase === 'pair') {
-        if (distance(next.center, anchor.center) < 5 && Math.abs(next.size - anchor.size) < 6) return;
-        clearTimeout(timer);
-        phase = 'navigate';
-      }
-      if (phase === 'wheel') {
-        wheel += next.center.y - anchor.center.y;
-        const steps = clamp(Math.trunc(wheel / 20), -4, 4);
-        const pos = trackpad ? cursor : origin.wheelPoint;
-        if (steps && pos) send({ kind: 'scroll', delta: steps * 120, ...pos });
-        wheel -= steps * 20;
-      } else entry.viewer.adjust(anchor.center, next.center, next.size / anchor.size);
-      anchor = next;
+      // Pointer events arrive separately. Compare both contacts from the same frame.
+      pairFrame ??= requestAnimationFrame(movePair);
       return;
     }
     if (phase === 'margin') return;
@@ -137,10 +154,9 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
     if (trackpad) {
       const { rect } = geometry();
       if (!cursor || !rect.width || !rect.height) return;
-      const m = entry.remoteInput.monitor || { x: 0, y: 0, width: 1, height: 1 };
       cursor = {
-        x: clamp(cursor.x + sensitivity * (current.x - from.x) / rect.width, m.x, m.x + m.width),
-        y: clamp(cursor.y + sensitivity * (current.y - from.y) / rect.height, m.y, m.y + m.height)
+        x: cursor.x + sensitivity * (current.x - from.x) / rect.width,
+        y: cursor.y + sensitivity * (current.y - from.y) / rect.height
       };
       project(true);
     } else cursor = point(e, true);
@@ -149,6 +165,11 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, send
   function finish(e) {
     if (!contacts.has(e.pointerId)) return;
     clearTimeout(timer);
+    if (pairFrame != null) {
+      cancelAnimationFrame(pairFrame);
+      pairFrame = null;
+      if (e.type === 'pointerup') movePair();
+    }
     if (e.type !== 'pointerup' || !active()) {
       if (phase === 'drag') send({ kind: 'release' });
     } else {

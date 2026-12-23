@@ -6,6 +6,8 @@ using System.Threading.Channels;
 using QuicNet.Protocols;
 using QuicNet.Serialization;
 using QuicNet.Video;
+using QuicNet.WebUi;
+using QuicNet.WebUi.Modules;
 using QuicPunch;
 using QuicPunch.Audio;
 using QuicPunch.Helpers;
@@ -112,6 +114,7 @@ internal static class VoiceMobilityTests
                 if (session.ScreenReception is not { recent: false })
                     throw new Exception("A previous route's samples remained current after migration.");
                 Console.WriteLine("PASS: only sustained presentation verifies a screen profile");
+                await TestShareResumesAfterLockAsync(handler);
             }
             finally
             {
@@ -257,6 +260,18 @@ internal static class VoiceMobilityTests
         if (first.Id == Guid.Empty || first.Recovered || !File.Exists(Path.Combine(root, "pending-confirmed")))
             throw new InvalidOperationException("The initial call did not follow the remote consent transition.");
         await VerifyAudioAsync("initial");
+        var originalCall = VoiceCallHandler.ActiveCalls[contact.Id];
+        if (caller)
+        {
+            while (originalCall.RemoteScreenControlVersion == null) await Task.Delay(20, token);
+            await handler.SetVideoReceptionAsync(contact.Id, false);
+            await WaitForMarkerAsync("video-paused", token);
+        }
+        else
+        {
+            while (originalCall.PeerReceivesVideo) await Task.Delay(20, token);
+            Mark("video-paused");
+        }
         if (caller)
         {
             if (!node.TryGetPeerMultiplexer(contact.Id, out var mux) || mux == null)
@@ -266,6 +281,9 @@ internal static class VoiceMobilityTests
         var second = await sessions.Reader.ReadAsync(token);
         if (second.Id != first.Id || !second.Recovered || (!caller && Volatile.Read(ref decisions) != 1))
             throw new InvalidOperationException("The call did not recover its accepted logical session.");
+        var recoveredCall = VoiceCallHandler.ActiveCalls[contact.Id];
+        if (caller ? recoveredCall.ReceiveVideo : recoveredCall.PeerReceivesVideo)
+            throw new InvalidOperationException("Transport recovery re-enabled video against the viewer's choice.");
         await VerifyAudioAsync("after-recovery");
         if (caller)
         {
@@ -319,6 +337,58 @@ internal static class VoiceMobilityTests
         public void StopPlayback() { }
         public void Dispose() => StopCapture();
         internal void Capture(short[] samples) => _capture?.Invoke(samples);
+    }
+
+    private static async Task TestShareResumesAfterLockAsync(VoiceCallHandler handler)
+    {
+        await VoiceCallHandler.StopScreenShareAsync();
+        handler.GetPlatformScreenCapture = null;
+        using var cancellation = new CancellationTokenSource();
+        await using var hub = new WebUiWebSocketHub(cancellation);
+        using var module = new VoiceApiModule(handler, hub);
+        var capture = new LockedCapture();
+        await module.StartPlatformCaptureAsync(capture, new() { Width = 1280, Height = 720, Bitrate = 3_000_000 });
+        capture.End(locked: true);
+        await capture.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (VoiceCallHandler.IsLocalScreenSharing || capture.Starts.Count != 1)
+            throw new Exception("A locked device kept sharing or asked for consent before it was unlocked.");
+        capture.Unlocked.SetResult();
+        for (int i = 0; i < 100 && !(capture.Starts.Count == 2 && VoiceCallHandler.IsLocalScreenSharing); i++) await Task.Delay(50);
+        if (capture.Starts.Count != 2 || !VoiceCallHandler.IsLocalScreenSharing || capture.Starts[0] != capture.Starts[1])
+            throw new Exception("The share did not resume with the same settings after unlocking.");
+
+        capture.Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        capture.End(locked: false);
+        for (int i = 0; i < 100 && VoiceCallHandler.IsLocalScreenSharing; i++) await Task.Delay(50);
+        await Task.Delay(200);
+        if (VoiceCallHandler.IsLocalScreenSharing || capture.Waiting.Task.IsCompleted || capture.Starts.Count != 2)
+            throw new Exception("A share that the user stopped was resumed.");
+        Console.WriteLine("PASS: a share ended by the lock screen resumes once, and a deliberate stop does not");
+    }
+
+    private sealed class LockedCapture : IPlatformScreenCapture
+    {
+        private Action<string?> _stopped = _ => { };
+        internal List<ScreenEncoderOptions> Starts { get; } = [];
+        internal TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Unlocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool StoppedByLock { get; private set; }
+        public Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output, Action<string?> stopped,
+            CancellationToken ct = default)
+        {
+            _stopped = stopped; StoppedByLock = false;
+            Starts.Add(options);
+            return Task.FromResult(new NativeScreenProfile("fixture", 1, 1280, 720, 60, "avc1", null, Starts.Count, "android"));
+        }
+        internal void End(bool locked) { StoppedByLock = locked; _stopped(null); }
+        public async Task<bool> WaitForReturnAsync(Func<bool> wanted)
+        {
+            Waiting.TrySetResult();
+            await Unlocked.Task;
+            return wanted();
+        }
+        public void Resume() { }
+        public Task StopAsync() => Task.CompletedTask;
     }
 
     private sealed class KeyFrameCapture : IPlatformScreenCapture

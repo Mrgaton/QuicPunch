@@ -22,7 +22,8 @@ QuicNet no cambia los dispositivos predeterminados. Si otra aplicación envía s
 
 - El origen recibe una solicitud para los dispositivos marcados. Puede aceptarla, rechazarla o dejar que caduque tras 45 segundos. El perfil **Administrador** asignado al solicitante en el origen autoriza automáticamente esos dispositivos. Los permisos del sistema operativo siguen siendo necesarios.
 - En Android, abre QuicNet para que pueda iniciar la captura. Usa la primera cámara que ofrece el sistema. En Windows, el origen necesita FFmpeg para capturar la cámara. Linux puede enviar el micrófono mediante PulseAudio o PipeWire con compatibilidad PulseAudio.
-- La barra de sesión indica quién comparte y qué dispositivos están activos. Pulsa **Detener** en cualquiera de los equipos para terminar. Si la conexión se pierde, vuelve a solicitar acceso. Solo se admite una sesión de dispositivos virtuales a la vez.
+- La barra de sesión indica quién comparte y qué dispositivos están activos. En el PC que recibe, pulsa **Configurar** o abre **Configurar cámara y micrófono** en el menú del contacto. Al aplicar los cambios se cierra la sesión virtual y se vuelve a solicitar acceso a los dispositivos elegidos. La llamada continúa. Desmarca ambos para detener la sesión.
+- Pulsa **Detener** en cualquiera de los equipos para terminar. Si la conexión se pierde, vuelve a solicitar acceso. Solo se admite una sesión de dispositivos virtuales a la vez.
 - El audio del micrófono viaja separado de la mezcla de llamadas. Silenciar una llamada no detiene la sesión virtual. Android utiliza el mismo servicio de captura para la cámara y la pantalla, por lo que hay que detener una antes de iniciar la otra.
 
 ## Transporte y comprobación

@@ -151,6 +151,10 @@ internal sealed class AppPreferencesStore
         WanEnabled = value.WanEnabled,
         RouterPortMappingMode = value.RouterPortMappingMode,
         VoiceBitrate = value.VoiceBitrate,
+        ScreenAudioBitrate = value.ScreenAudioBitrate,
+        VoiceRedundancy = value.VoiceRedundancy,
+        ScreenAudioRedundancy = value.ScreenAudioRedundancy,
+        VideoRedundancy = value.VideoRedundancy,
         SendErrorReports = value.SendErrorReports,
         ErrorReportingNoticeVersion = value.ErrorReportingNoticeVersion,
         ErrorReportingEndpoint = value.ErrorReportingEndpoint,
@@ -163,6 +167,10 @@ internal sealed class AppPreferencesStore
     {
         if (value.VoiceBitrate is < QuicPunch.Helpers.OpusVoiceCodec.MinimumBitrate or > QuicPunch.Helpers.OpusVoiceCodec.MaximumBitrate)
             value.VoiceBitrate = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
+        value.ScreenAudioBitrate = QuicNet.Video.ScreenAudioFormat.ClampBitrate(value.ScreenAudioBitrate);
+        if (!Enum.IsDefined(value.VoiceRedundancy)) value.VoiceRedundancy = RedundancyMode.auto;
+        if (!Enum.IsDefined(value.ScreenAudioRedundancy)) value.ScreenAudioRedundancy = RedundancyMode.auto;
+        if (!Enum.IsDefined(value.VideoRedundancy)) value.VideoRedundancy = RedundancyMode.auto;
         if (!value.StartWithSystem || !value.OnboardingCompleted) value.ElevatedStartup = false;
         if (!Enum.IsDefined(value.RouterPortMappingMode)) value.RouterPortMappingMode = RouterPortMappingMode.Automatic;
         if (value.SendErrorReports == true &&
@@ -220,6 +228,10 @@ internal sealed class AppPreferences
     }
     public bool WanEnabled { get; set; } = true;
     public int VoiceBitrate { get; set; } = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
+    public int ScreenAudioBitrate { get; set; } = QuicNet.Video.ScreenAudioFormat.DefaultBitrate;
+    public RedundancyMode VoiceRedundancy { get; set; } = RedundancyMode.auto;
+    public RedundancyMode ScreenAudioRedundancy { get; set; } = RedundancyMode.auto;
+    public RedundancyMode VideoRedundancy { get; set; } = RedundancyMode.auto;
     public RouterPortMappingMode RouterPortMappingMode { get; set; }
     public bool? SendErrorReports { get; set; }
     public int ErrorReportingNoticeVersion { get; set; }

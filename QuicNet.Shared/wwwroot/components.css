@@ -930,31 +930,6 @@ input[type=range]::-moz-range-thumb {
   border-radius: 4px;
   font-size: 11px;
 }
-.remote-screen-modal {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.remote-screen-modal .modal-head,
-.remote-screen-modal .modal-foot {
-  flex-shrink: 0;
-}
-.remote-screen-modal .modal-body {
-  min-height: 0;
-  overflow: auto;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 14px;
-}
-.remote-screen-modal .modal-body > p {
-  grid-column: 1 / -1;
-}
-.remote-screen-modal .field {
-  margin: 0;
-}
-@media (max-width: 560px) {
-  .remote-screen-modal .modal-body { grid-template-columns: minmax(0, 1fr); }
-}
 /* Token Conflict Modal Comparison */
 
 /* SPA Views & Global Call Bar */
@@ -1474,38 +1449,3 @@ body[data-page="chat"] { background: #0b1018; }
 .cap-banner-msg strong {
   color: #fcd34d;
 }
-
-/* Source selection stays usable on a phone and a desktop without hiding the preview. */
-.capture-picker { width: min(1240px, 96vw); max-width: 1240px; }
-.capture-picker-toolbar { display: flex; align-items: end; gap: 12px; margin-bottom: 16px; }
-.capture-picker-toolbar .field { flex: 1; }
-.capture-picker-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); gap: 20px; align-items: start; }
-.capture-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; max-height: 54vh; overflow: auto; padding: 3px; }
-.capture-source-card { background: var(--surface); color: var(--text); text-align: left; border: 2px solid var(--line); border-radius: 12px; padding: 9px; cursor: pointer; min-width: 0; display: grid; gap: 7px; align-content: start; }
-.capture-source-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
-.capture-source-card.selected { background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
-.capture-source-card:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.capture-source-card img, .capture-selected img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #101820; border-radius: 7px; }
-.capture-source-card strong { color: var(--text-strong); overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; min-height: 3em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.capture-source-card span { color: var(--muted); font-size: 11px; }
-.capture-selected { position: sticky; top: 0; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
-.capture-selected h3 { font-size: 14px; margin-bottom: 10px; }
-.capture-selected p { overflow-wrap: anywhere; font-size: 12px; margin-top: 8px; }
-.capture-keyboard-help { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; font-size: 11px; margin-top: 12px; }
-.capture-keyboard-help > :first-child { color: var(--accent); }
-.capture-picker .toolbar .btn.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
-.media-capabilities td { min-width: 130px; white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 760px) {
-  .capture-picker-layout { grid-template-columns: 1fr; }
-  .capture-selected { position: static; grid-row: 1; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px 12px; }
-  .capture-selected h3 { grid-column: 1 / -1; margin: 0; }
-  .capture-selected img { width: 100px; max-height: 70px; }
-  .capture-selected p { margin: 0; font-size: 11px; }
-  .capture-selected .inline-help { display: none; }
-  .capture-gallery { max-height: 35vh; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-  .capture-picker-toolbar { align-items: stretch; flex-direction: column; }
-}
-
-.capture-picker { display: flex; flex-direction: column; max-height: calc(100dvh - 36px); }
-.capture-picker > .modal-body { overflow: auto; min-height: 0; }
-.capture-picker > .modal-head, .capture-picker > .modal-foot { flex-shrink: 0; }

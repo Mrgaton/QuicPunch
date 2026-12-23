@@ -48,6 +48,9 @@ internal static class NativeVideoTests
         var withControls = layout with { overlays = [new(12, 8, 102, 54, false, false), new(311, 171, 18, 18, true, false)] };
         var json = JsonSerializer.Serialize(withControls, NativeVideoJsonContext.Default.NativeVideoLayout);
         var restored = JsonSerializer.Deserialize(json, NativeVideoJsonContext.Default.NativeVideoLayout)!;
+        var zoomed = restored with { x = -50, clipX = 80, clipY = 10, scale = 1.5 };
+        Check(zoomed.Controls(zoomed.Viewport()).Single() == (0, 0, 126, 78),
+            "Control bounds must follow the cropped viewport and DPI, excluding the cursor.");
         Check(restored.overlays?.Length == 2 && restored.overlays[1].cursor && restored.Viewport() == layout.Viewport(),
             "Floating controls must not shrink the video viewport");
         try

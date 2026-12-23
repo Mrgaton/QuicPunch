@@ -85,9 +85,7 @@ try {
   await page.locator('#screenNativeCaptureModal').waitFor();
   await page.locator('#screenNativeCaptureStart').click();
   await page.waitForFunction(()=>document.querySelector('.is-local-stream'));
-  assert.equal(capture.acceleration,'cpu');
   assert.equal(capture.encoder,'libx264');
-  assert.equal(capture.content,'auto');
   assert.equal(capture.width,1280);
   assert.equal(capture.height,720);
   assert.equal(capture.fps,30);

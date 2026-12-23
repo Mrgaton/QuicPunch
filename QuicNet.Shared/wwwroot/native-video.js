@@ -37,7 +37,8 @@ globalThis.QuicNetNativeVideo = (() => {
     return { rect: new DOMRect(clip.x - width * monitor.x, clip.y - height * monitor.y, width, height), clip };
   }
   function layout() {
-    const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open],.voice-person-menu[open]');
+    const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open]');
+    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.screen-tile-vol-group[open] .screen-tile-volume-panel');
     const contactsCover = matchMedia('(max-width:760px)').matches && !!document.querySelector('#voiceDrawer:not([hidden])');
     const keepDecoding = contactsCover || !!document.querySelector('#screenShareSettingsModal:not(.hidden)');
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.is-tile-fullscreen');
@@ -54,11 +55,6 @@ globalThis.QuicNetNativeVideo = (() => {
         if (parent === fullscreen) break;
       }
       const remoteTools = entry.cardEl.querySelector('.remote-tools:not([hidden])');
-      if (!remoteTools && entry.cardEl === fullscreen && entry.headerEl && getComputedStyle(entry.headerEl).visibility === 'visible')
-        top = Math.max(top, entry.headerEl.getBoundingClientRect().bottom);
-      const volume = entry.headerEl?.querySelector('.screen-tile-vol-group[open] .screen-tile-volume-panel');
-      if (volume && getComputedStyle(volume).visibility === 'visible')
-        top = Math.max(top, volume.getBoundingClientRect().bottom);
       const onScreen = !document.hidden && (!fullscreen || fullscreen.contains(entry.nativeTarget)) &&
         entry.nativeTarget.getClientRects().length > 0 && right - left > 1 && bottom - top > 1;
       const visible = onScreen && !covered && !contactsCover;
@@ -72,13 +68,17 @@ globalThis.QuicNetNativeVideo = (() => {
         clipWidth: Math.max(0, Math.round(right) - Math.round(left)),
         clipHeight: Math.max(0, Math.round(bottom) - Math.round(top))
       };
-      // Android textures sit above the WebView. Preserve pixels between the controls.
-      if (remoteTools && visible) {
-        entry.remoteInput.refreshCursor();
-        value.overlays = [];
-        for (const el of entry.cardEl.querySelectorAll('.remote-bar,.remote-panel,.remote-caption,.remote-keys,.remote-cursor')) {
+      // Native surfaces sit above the WebView. Only expose the actual controls.
+      if (visible) {
+        if (remoteTools) entry.remoteInput.refreshCursor();
+        const controls = entry.cardEl.querySelectorAll(remoteTools
+          ? '.remote-bar,.remote-panel,.remote-caption,.remote-keys,.remote-cursor'
+          : '.screen-tile-user,.screen-tile-actions > *');
+        for (const el of [...controls, ...popovers]) {
+          if (getComputedStyle(el).visibility !== 'visible') continue;
           const r = el.getBoundingClientRect();
-          if (r.width && r.height) value.overlays.push({ x:r.left, y:r.top, width:r.width, height:r.height,
+          if (r.width && r.height && r.right > left && r.left < right && r.bottom > top && r.top < bottom)
+            (value.overlays ??= []).push({ x:r.left, y:r.top, width:r.width, height:r.height,
             cursor:el.classList.contains('remote-cursor'), outside:el.classList.contains('outside') });
         }
       }
@@ -96,6 +96,7 @@ globalThis.QuicNetNativeVideo = (() => {
     if (film && data.presented > 0) entry.audioPlayer?.sync?.(data.playoutDelayMs);
     entry.loadingEl.textContent = data.error || (film ? 'Preparando película · 5 s de margen…' : 'Conectando vídeo…');
     entry.loadingEl.classList.toggle('hidden',!data.error&&data.presented>0);
+    if (!data.error && data.presented > 0) entry.remoteInput?.videoReady();
     clearTimeout(entry.trafficTimer);
     entry.nativeStats = data;
     const renderStats = (fps, bitrate) => {
@@ -122,16 +123,9 @@ globalThis.QuicNetNativeVideo = (() => {
     } else entry.trafficTimer = setTimeout(() => renderStats(0, 0), 3000);
     entry.decoderStatus=data.mode;
   }
-  function status(item){if(!item||item.status==='unknown')return ['unknown','Pendiente','·'];if(item.hardware===true)return ['hardware','Hardware','★'];if(item.software===true)return ['software','Software','✓'];return ['unsupported','No compatible','×'];}
-  function renderMatrix(){
-    const body=document.getElementById('nativeDecoderMatrix');if(!body)return;body.replaceChildren();
-    const rows=[{name:'Este dispositivo',capabilities:snapshot.local},...snapshot.peers.map(peer=>({name:peer.name||document.querySelector(`[data-stream-peer-id="${peer.peerId}"] .screen-tile-name`)?.textContent||peer.peerId.slice(0,8),capabilities:peer.capabilities}))];
-    for(const row of rows){const tr=document.createElement('tr');const label=document.createElement('th');label.scope='row';label.dataset.label='Participante';label.textContent=row.name;tr.append(label);
-      for(const id of [1,5,3,4]){const item=row.capabilities?.decoders?.find(c=>c.codecId===id);const cell=document.createElement('td');cell.dataset.label=({1:'H.264',5:'HEVC',3:'VP9',4:'AV1'})[id];const [kind,label,icon]=status(item);const badge=document.createElement('span');badge.className='native-capability';badge.dataset.status=kind;badge.setAttribute('aria-label',label);badge.append(document.createTextNode(label));const mark=document.createElement('span');mark.className='native-capability-icon';mark.textContent=icon;mark.setAttribute('aria-hidden','true');badge.append(mark);cell.append(badge);cell.title=item?`GPU: ${item.hardware===true?'sí':item.hardware===false?'no':'pendiente'} · CPU: ${item.software===true?'sí':item.software===false?'no':'pendiente'}. ${item.reason} Prueba: ${item.testWidth}×${item.testHeight}. ${item.component||''}`:'Este participante todavía no ha enviado una prueba nativa.';tr.append(cell);}body.append(tr);}
-  }
   async function refresh(force=false){
     if(pendingRefresh)return pendingRefresh;
-    pendingRefresh=QP.api('/api/voice/native-video'+(force?'?refresh=1':'')).then(data=>{snapshot=data;for(const current of data.streams||[])state(current);renderMatrix();QP.emit('native_video_inventory');return data;}).finally(()=>pendingRefresh=null);
+    pendingRefresh=QP.api('/api/voice/native-video'+(force?'?refresh=1':'')).then(data=>{snapshot=data;for(const current of data.streams||[])state(current);QP.emit('native_video_inventory');return data;}).finally(()=>pendingRefresh=null);
     return pendingRefresh;
   }
   function initPlayback(){
@@ -144,10 +138,10 @@ globalThis.QuicNetNativeVideo = (() => {
     const description = document.getElementById('nativePlaybackDescription');
     const feedback = document.getElementById('nativePlaybackStatus');
     const presets = {
-      '5000': [96, 'Añade cinco segundos de margen al vídeo y su sonido. La conversación sigue en directo.'],
-      '0': [4, 'Para conversar o controlar otra pantalla con la menor demora posible.'],
-      '80': [16, 'Recomendada para llamadas y presentaciones.'],
-      '350': [64, 'Suaviza los cortes breves en conexiones irregulares.']
+      '5000': [96, 'El vídeo y su sonido van cinco segundos por detrás. La conversación sigue en directo.'],
+      '0': [4, 'Lo ves casi al momento. Mejor para hablar o controlar otra pantalla.'],
+      '80': [16, 'Recomendado para llamadas y presentaciones.'],
+      '350': [64, 'Tapa los cortes breves de una conexión irregular.']
     };
     const render = () => {
       document.getElementById('playbackLive').hidden = preset.value !== '5000';
@@ -175,9 +169,9 @@ globalThis.QuicNetNativeVideo = (() => {
     }
     QP.selectPlaybackTarget = (id, name) => {
       target = id;
-      document.getElementById('playbackScope').textContent = id
-        ? 'Solo para el vídeo de ' + name + ' en esta transmisión.'
-        : 'Para todos los vídeos que recibes en este dispositivo.';
+      const scope = document.getElementById('playbackScope');
+      scope.hidden = !id;
+      scope.textContent = id ? 'Estos ajustes solo cambian el vídeo de ' + name + ', hasta que deje de compartir.' : '';
       feedback.textContent = '';
       feedback.removeAttribute('data-error');
       display();
@@ -303,9 +297,9 @@ globalThis.QuicNetNativeVideo = (() => {
   document.addEventListener('webkitfullscreenchange',schedule);
   document.addEventListener('focusin',schedule);
   document.addEventListener('focusout',schedule);
-  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.screen-tile-vol-group,#voiceDrawer')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
+  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.voice-menu-action,.screen-tile-vol-group,.screen-tile-actions > *,#view-voice,#voiceDrawer')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
   QP.on('native_video_state',state);
-  QP.on('native_video_capabilities',caps=>{snapshot.local=caps;renderMatrix();});
+  QP.on('native_video_capabilities',caps=>{snapshot.local=caps;});
   QP.on('screen_codec_capabilities',()=>{void refresh().catch(()=>{});});
   return {attach,detach,fitRect,fitEntry,frameGeometry,refresh,schedule,get snapshot(){return snapshot;}};
 })();

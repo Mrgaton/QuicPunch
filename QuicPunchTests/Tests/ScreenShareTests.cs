@@ -146,7 +146,7 @@ public static class ScreenShareTests
         // The optional tail preserves the legacy masks/control byte and bounds GPU hints to supported codecs.
         await VoiceCallHandler.SetLocalScreenCodecCapabilitiesAsync(2, 2, 34);
         for (int i = 0; i < 50 && VoiceCallHandler.ActiveCalls.Values.Any(s => s.RemoteScreenDecoderHardwarePreferenceMask != 2); i++) await Task.Delay(20);
-        if (VoiceCallHandler.ActiveCalls.Values.Any(s => !s.RemoteScreenCapabilitiesReceived || s.RemoteScreenDecoderHardwarePreferenceMask != 2 || s.RemoteScreenControlVersion != VoiceCallHandler.RemoteInputVersion))
+        if (VoiceCallHandler.ActiveCalls.Values.Any(s => !s.RemoteScreenCapabilitiesReceived || s.RemoteScreenDecoderHardwarePreferenceMask != 2 || s.RemoteScreenControlVersion != VoiceCallHandler.VideoReceptionVersion))
             throw new Exception("Receiver GPU preferences did not survive the capability frame.");
         await VoiceCallHandler.SetLocalScreenCodecCapabilitiesAsync(2, 0);
         for (int i = 0; i < 50 && VoiceCallHandler.ActiveCalls.Values.Any(s => s.RemoteScreenDecoderHardwarePreferenceMask != null || s.RemoteScreenDecoderCodecMask != 0); i++) await Task.Delay(20);
@@ -170,13 +170,57 @@ public static class ScreenShareTests
         if (recvFrame.Length != dummyJpeg.Length || recvFrame[0] != 0xFF || recvFrame[1] != 0xD8)
             throw new Exception("Received frame corrupted or size mismatch!");
 
-        // 3. Send independent screen audio frame (PCM)
-        byte[] dummyPcm = new byte[960 * 2]; // 20ms @ 48kHz mono Int16
-        Random.Shared.NextBytes(dummyPcm);
+        // 3. Captured PCM crosses the network as Opus and arrives as PCM of the same duration.
+        byte[] dummyPcm = ScreenAudioTests.Tone(960); // 20ms @ 48kHz mono Int16
+        for (int i = 0; i < 50 && VoiceCallHandler.ActiveCalls.Values.Any(s => !s.SupportsOpusScreenAudio); i++) await Task.Delay(20);
+        if (VoiceCallHandler.ActiveCalls.Values.Any(s => !s.SupportsOpusScreenAudio))
+            throw new Exception("Peers did not announce Opus screen audio.");
         await VoiceCallHandler.SendScreenAudioAsync(dummyPcm);
         byte[] recvAudio = await tcsAudio.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if (recvAudio.Length != dummyPcm.Length || !recvAudio.SequenceEqual(dummyPcm))
-            throw new Exception("Received screen audio frame corrupted or size mismatch!");
+        if (recvAudio.Length != dummyPcm.Length || recvAudio.SequenceEqual(dummyPcm))
+            throw new Exception("Screen audio did not go through the Opus encoder and decoder.");
+
+        // An older peer never announces Opus: it gets no audio instead of raw PCM.
+        int legacyAudio = 0;
+        void CountLegacy(PeerInfo _, byte[] __) => Interlocked.Increment(ref legacyAudio);
+        handlerServer.OnScreenAudioReceived += CountLegacy;
+        var viewer = VoiceCallHandler.ActiveCalls[serverPeer.Id];
+        var other = VoiceCallHandler.ActiveCalls[clientPeer.Id];
+        viewer.SupportsOpusScreenAudio = other.SupportsOpusScreenAudio = false;
+        await VoiceCallHandler.SendScreenAudioAsync(dummyPcm);
+        await Task.Delay(300);
+        handlerServer.OnScreenAudioReceived -= CountLegacy;
+        viewer.SupportsOpusScreenAudio = other.SupportsOpusScreenAudio = true;
+        if (legacyAudio != 0) throw new Exception("Audio was sent to a peer that cannot decode Opus.");
+
+        var previousStream = other.RemoteVideo!.streamId;
+        if (!await handlerServer.SetVideoReceptionAsync(clientPeer.Id, false))
+            throw new Exception("Video subscription capability was not negotiated.");
+        for (int i = 0; i < 100 && viewer.PeerReceivesVideo; i++) await Task.Delay(20);
+        if (viewer.PeerReceivesVideo || other.IsRemoteScreenSharing || !viewer.IsScreenShareAllowed ||
+            !other.PeerReceivesVideo || !VoiceCallHandler.IsLocalScreenSharing)
+            throw new Exception("Leaving a video changed the wrong direction or the sender's permission.");
+        await viewer.DrainMediaAsync();
+        var sent = viewer.VideoNetworkCounts;
+        await VoiceCallHandler.SendScreenFrameAsync(dummyJpeg);
+        await VoiceCallHandler.SendScreenAudioAsync(dummyPcm);
+        await viewer.DrainMediaAsync();
+        if (sent != viewer.VideoNetworkCounts) throw new Exception("Video still sent after unsubscribe.");
+        viewer.IsScreenShareAllowed = false;
+        await handlerServer.SetVideoReceptionAsync(clientPeer.Id, true);
+        for (int i = 0; i < 100 && !viewer.PeerReceivesVideo; i++) await Task.Delay(20);
+        if (!viewer.PeerReceivesVideo || viewer.IsScreenShareAllowed || other.IsRemoteScreenSharing)
+            throw new Exception("Resuming bypassed the sender's permission.");
+        VoiceCallHandler.SetPeerScreenShareAllowed(serverPeer.Id, true);
+        for (int i = 0; i < 100 && !other.IsRemoteScreenSharing; i++) await Task.Delay(20);
+        if (!other.IsRemoteScreenSharing || other.RemoteVideo!.streamId == previousStream)
+            throw new Exception("Resuming did not create a fresh stream.");
+        other.RemoteScreenControlVersion = VoiceCallHandler.RemoteInputVersion;
+        if (await handlerServer.SetVideoReceptionAsync(clientPeer.Id, false) || other.IsRemoteScreenSharing)
+            throw new Exception("Legacy video pause should report local suppression only.");
+        await handlerServer.SetVideoReceptionAsync(clientPeer.Id, true);
+        if (!other.IsRemoteScreenSharing) throw new Exception("Legacy video could not resume locally.");
+        other.RemoteScreenControlVersion = VoiceCallHandler.VideoReceptionVersion;
 
         // A receiver veto must not prevent the sender from announcing/encoding.
         // Both sessions reject video first, then one becomes compatible.
@@ -261,6 +305,11 @@ public static class ScreenShareTests
                 throw new Exception("Emitter did not report its own capabilities and permission state.");
             var denied = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Capabilities.Revision, new());
             if (denied.Code != "Denied") throw new Exception("Friend changed remote screen settings without permission.");
+            store.SetAutomaticPermission(hash, "screen-settings", true);
+            caps = await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities");
+            if (caps.Capabilities is not { CanConfigure: true, AdministersScreen: false })
+                throw new Exception("An individual screen permission must not imply administrator access.");
+            store.SetAutomaticPermission(hash, "screen-settings", false);
             store.SetProfile(hash, QuicPunch.Helpers.PeerProfile.Administrator);
             var refusedInput = new TaskCompletionSource<RemoteInputStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
             viewer.RemoteInputChanged += status =>
@@ -284,7 +333,8 @@ public static class ScreenShareTests
             }
             catch (ArgumentException) { }
             caps = await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities");
-            if (!caps.Capabilities!.CanConfigure) throw new Exception("Administrator cannot configure remote transmission.");
+            if (caps.Capabilities is not { CanConfigure: true, AdministersScreen: true })
+                throw new Exception("Administrator cannot configure remote transmission.");
             var settings = new ScreenTransmissionSettings("vp9", 1280, 720, 30, 4_000_000);
             var conflict = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Capabilities.Revision - 1, settings);
             if (conflict.Code != "Conflict") throw new Exception("Stale configuration overwrote the emitter's settings.");

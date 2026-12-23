@@ -18,12 +18,11 @@
 
   function captureAlternative(issue) {
     if (!['encoder', 'start'].includes(issue)) return null;
-    const encoders = (roomState.nativeCapabilities?.nativeEncoders || []).filter(encoder => encoder.Available &&
-      (encoder.Codec !== roomState.screenShareConfig.codec || encoderHardware(encoder) !== (roomState.screenShareConfig.acceleration !== 'cpu')));
-    if (issue === 'start') return encoders.find(encoder => !encoderHardware(encoder) && encoder.Codec === roomState.screenShareConfig.codec) ||
+    const { codec, encoder: current } = roomState.screenShareConfig;
+    const encoders = (roomState.nativeCapabilities?.nativeEncoders || []).filter(encoder => encoder.Available && encoder.Id !== current);
+    if (issue === 'start') return encoders.find(encoder => !encoderHardware(encoder) && encoder.Codec === codec) ||
       encoders.find(encoder => !encoderHardware(encoder)) || null;
-    return encoders.find(encoder => encoderHardware(encoder) === (roomState.screenShareConfig.acceleration !== 'cpu')) ||
-      encoders.find(encoder => encoder.Codec === roomState.screenShareConfig.codec) || encoders[0] || null;
+    return encoders.find(encoderHardware) || encoders[0] || null;
   }
 
   function renderCaptureSetup() {
@@ -51,10 +50,9 @@
           'Abre QuicNet desde tu sesión de escritorio para compartir pantalla.') : 'Este sistema no ofrece la captura de pantalla que utiliza QuicNet.'],
       detection: ['No se pudo detectar la captura de pantalla', 'Vuelve a consultar el equipo para comprobar FFmpeg y los codificadores disponibles.'],
       encoder: [roomState.nativeCapabilities?.nativeCaptureAvailable === false ? 'No hay codificadores disponibles' :
-        `${codec} · ${roomState.screenShareConfig.acceleration === 'cpu' ? 'CPU' : 'GPU'} no disponible`,
+        `${codec} no disponible`,
         installation?.platform === 'android' ? 'QuicNet comprobó los codificadores del dispositivo.' :
-          roomState.screenShareConfig.acceleration === 'gpu' ? 'FFmpeg está disponible. Si actualizas el controlador gráfico, vuelve a detectar los codificadores.' :
-            'FFmpeg está disponible. El equipo no ha confirmado un codificador de CPU para este formato.'],
+          'FFmpeg está disponible. Si actualizas el controlador gráfico, vuelve a detectar los codificadores.'],
       start: ['No se pudo iniciar la captura', roomState.pendingScreenStart?.failure || 'Vuelve a intentar compartir la pantalla.'],
       '': ['Captura de pantalla disponible', 'QuicNet ha detectado un codificador para el perfil seleccionado.']
     }[issue];

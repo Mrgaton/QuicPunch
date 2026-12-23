@@ -16,6 +16,10 @@ internal interface IPlatformScreenCapture
     }
     void Resume();
     void RequestKeyFrame() { }
+    /// <summary>True when the system ended the last capture because the device was locked.</summary>
+    bool StoppedByLock => false;
+    /// <summary>Waits until the user is back in the unlocked app; false once <paramref name="wanted"/> is no longer true.</summary>
+    Task<bool> WaitForReturnAsync(Func<bool> wanted) => Task.FromResult(false);
     Task StopAsync();
 }
 internal sealed record NativeCamera(string id, string name);

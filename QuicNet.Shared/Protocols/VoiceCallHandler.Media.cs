@@ -8,7 +8,7 @@ using QuicNet.Video;
 namespace QuicNet.Protocols;
 
 internal sealed record ScreenTransportStatistics(string peerId, int inFlight, long acknowledged, long expired,
-    long failed, long capacityDrops, long awaitingKey, long receiveGaps, long inboundCapacityDrops, VideoTimingSummary send);
+    long failed, long capacityDrops, long awaitingKey, long receiveGaps, long inboundCapacityDrops, VideoTimingSummary send, long rebuilt = 0);
 
 internal sealed partial class VoiceCallHandler
 {
@@ -59,7 +59,7 @@ internal sealed partial class VoiceCallHandler
             {
                 lock (_mediaGate)
                     return new(Peer.Id.ToString(), _mediaCount, _acknowledged, _expired, _failed, _capacityDrops,
-                        _waitingKey, _gaps, _inboundCapacityDrops, _sendTiming.Summary());
+                        _waitingKey, _gaps, _inboundCapacityDrops, _sendTiming.Summary(), Interlocked.Read(ref _rebuiltUnits));
             }
         }
 
@@ -151,6 +151,7 @@ internal sealed partial class VoiceCallHandler
             {
                 _receivedVideo = _receivedAudio = 0; _receiveNeedsKey = true;
                 _lastRecoverySent = 0;
+                _screenAudioDecoder?.Reset();
                 Volatile.Write(ref RemoteMediaEpoch, epoch);
                 SignalVideoAdvanced();
             }
@@ -161,6 +162,7 @@ internal sealed partial class VoiceCallHandler
             bool video = type == FrameTypeScreenShareVideo;
             bool key = video && payload.Length > 0 && (payload.Span[0] & 1) != 0;
             int bufferMs = video ? Volatile.Read(ref RemoteVideoBufferMs) : 0;
+            int parity = video ? VideoParity : 0;
             uint sequence, epoch;
             lock (_mediaGate)
             {
@@ -186,36 +188,28 @@ internal sealed partial class VoiceCallHandler
                     _sendNeedsKey = false;
                 }
                 epoch = _sendMediaEpoch;
+                if (_mediaCount - _audioCount >= MaximumShardedUnits) parity = 0;
                 ++_mediaCount; _mediaBytes += payload.Length;
                 if (!video) { ++_audioCount; _audioBytes += payload.Length; }
             }
             byte[] copy = payload.ToArray();
             long id = Interlocked.Increment(ref _mediaTaskId);
-            var job = SendMediaUnitAsync(type, sequence, epoch, copy, VideoLifetime(bufferMs));
+            var job = SendMediaUnitAsync(type, sequence, epoch, copy, VideoLifetime(bufferMs), parity);
             _mediaTasks[id] = job;
             _ = job.ContinueWith(_ => _mediaTasks.TryRemove(id, out var ignored), TaskScheduler.Default);
             return Task.CompletedTask;
         }
 
-        private async Task SendMediaUnitAsync(byte type, uint sequence, uint epoch, byte[] payload, TimeSpan lifetime)
+        private async Task SendMediaUnitAsync(byte type, uint sequence, uint epoch, byte[] payload, TimeSpan lifetime, int parity)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
             deadline.CancelAfter(lifetime);
-            QuicStream? media = null;
             long started = Stopwatch.GetTimestamp();
             bool video = type == FrameTypeScreenShareVideo;
             try
             {
-                media = await Connection.OpenOutboundStreamAsync(QuicStreamType.Unidirectional, deadline.Token).ConfigureAwait(false);
-                media.SetQuicPriority(type == FrameTypeScreenShareAudio ? QuicStreamPriority.Critical : QuicStreamPriority.Normal);
-                byte[] header = new byte[13]; header[0] = type;
-                BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(1), sequence);
-                BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(5), payload.Length);
-                BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(9), epoch);
-                await media.WriteAsync(header, deadline.Token).ConfigureAwait(false);
-                await media.WriteAsync(payload, deadline.Token).ConfigureAwait(false);
-                media.CompleteWrites();
-                await media.WritesClosed.WaitAsync(deadline.Token).ConfigureAwait(false);
+                if (parity > 0) await SendVideoShardsAsync(sequence, epoch, payload, parity, deadline.Token).ConfigureAwait(false);
+                else await WriteMediaStreamAsync(type, sequence, epoch, payload, deadline.Token).ConfigureAwait(false);
                 if (video) lock (_mediaGate)
                 {
                     if (epoch == _sendMediaEpoch)
@@ -240,13 +234,11 @@ internal sealed partial class VoiceCallHandler
                         }
                     }
                 }
-                try { media?.Abort(QuicAbortDirection.Write, 0x4D454449); } catch { }
                 if (ex is not (OperationCanceledException or IOException or System.Net.Quic.QuicException or ObjectDisposedException))
                     QuicPunchLog.Info($"[MEDIA] Send failed: {ex.Message}");
             }
             finally
             {
-                if (media != null) try { await media.DisposeAsync().ConfigureAwait(false); } catch { }
                 lock (_mediaGate)
                 {
                     --_mediaCount; _mediaBytes -= payload.Length;
@@ -255,12 +247,38 @@ internal sealed partial class VoiceCallHandler
             }
         }
 
+        /// <summary>Returns once the peer has acknowledged the whole stream; otherwise the stream is reset.</summary>
+        private async Task WriteMediaStreamAsync(byte type, uint sequence, uint epoch, ReadOnlyMemory<byte> body, CancellationToken ct)
+        {
+            QuicStream? media = null;
+            bool delivered = false;
+            try
+            {
+                media = await Connection.OpenOutboundStreamAsync(QuicStreamType.Unidirectional, ct).ConfigureAwait(false);
+                media.SetQuicPriority(type is FrameTypeScreenShareVideo or FrameTypeVideoShard ? QuicStreamPriority.Normal : QuicStreamPriority.Critical);
+                byte[] header = new byte[13]; header[0] = type;
+                BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(1), sequence);
+                BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(5), body.Length);
+                BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(9), epoch);
+                await media.WriteAsync(header, ct).ConfigureAwait(false);
+                await media.WriteAsync(body, ct).ConfigureAwait(false);
+                media.CompleteWrites();
+                await media.WritesClosed.WaitAsync(ct).ConfigureAwait(false);
+                delivered = true;
+            }
+            finally
+            {
+                if (!delivered) try { media?.Abort(QuicAbortDirection.Write, 0x4D454449); } catch { }
+                if (media != null) try { await media.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
+
         internal bool AcceptMediaSequence(byte type, uint sequence, ReadOnlySpan<byte> payload, uint? epoch = null)
         {
             lock (_mediaGate)
             {
                 if (sequence == 0 || (epoch.HasValue && epoch.Value != RemoteMediaEpoch)) return false;
-                if (type == FrameTypeScreenShareAudio)
+                if (type is FrameTypeScreenShareAudio or FrameTypeScreenShareOpusAudio)
                 {
                     if (sequence <= _receivedAudio) return false;
                     _receivedAudio = sequence; return true;
@@ -282,7 +300,9 @@ internal sealed partial class VoiceCallHandler
 
     private async Task ReceiveMediaAsync(VoiceCallSession session, CancellationToken ct)
     {
-        using var slots = new SemaphoreSlim(VideoInFlight(NativePlaybackOptions.MaxBufferMs) + BaseMediaInFlight);
+        // A protected unit uses several streams. The byte limits below are what bounds memory.
+        using var slots = new SemaphoreSlim(MaximumInboundMediaStreams);
+        var shards = new VideoShardAssembler();
         using var videoDelivery = new SemaphoreSlim(1);
         using var audioDelivery = new SemaphoreSlim(1);
         var workers = new List<Task>();
@@ -319,10 +339,12 @@ internal sealed partial class VoiceCallHandler
                 if (stream.Type != QuicStreamType.Unidirectional) throw new InvalidDataException("Invalid media stream type.");
                 byte[] header = new byte[13];
                 await stream.ReadExactlyAsync(header, deadline.Token).ConfigureAwait(false);
+                if (!session.ReceiveVideo) return;
                 int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(5));
-                if (header[0] is not (FrameTypeScreenShareVideo or FrameTypeScreenShareAudio) || length is <= 0 or > MaxMediaUnitBytes)
+                if (header[0] is not (FrameTypeScreenShareVideo or FrameTypeVideoShard or FrameTypeScreenShareOpusAudio or FrameTypeScreenShareAudio) || length is <= 0 or > MaxMediaUnitBytes)
                     throw new InvalidDataException("Invalid media unit.");
-                video = header[0] == FrameTypeScreenShareVideo;
+                bool shard = header[0] == FrameTypeVideoShard;
+                video = shard || header[0] == FrameTypeScreenShareVideo;
                 int bufferMs = video ? NativeVideoRuntime.Instance.Playback.bufferMs : 0;
                 if (bufferMs > 0)
                 {
@@ -332,7 +354,7 @@ internal sealed partial class VoiceCallHandler
                 delivery = video ? videoDelivery : audioDelivery;
                 lock (bufferGate)
                 {
-                    if (video ? videoUnits >= VideoInFlight(bufferMs) || videoBytes + length > VideoBytes(bufferMs)
+                    if (video ? videoUnits >= VideoInFlight(bufferMs) * (shard ? VideoShards.MaximumData + VideoShards.MaximumParity : 1) || videoBytes + length > VideoBytes(bufferMs)
                         : audioUnits >= BaseMediaInFlight || audioBytes + length > BaseMediaBytes)
                     {
                         session.RecordInboundCapacityDrop();
@@ -354,6 +376,14 @@ internal sealed partial class VoiceCallHandler
                 while (Volatile.Read(ref session.RemoteMediaEpoch) != epoch)
                     await Task.Delay(5, deadline.Token).ConfigureAwait(false);
                 uint sequence = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(1));
+                if (shard)
+                {
+                    if (session.HasReceivedVideo(sequence, epoch) ||
+                        await shards.AddAsync(epoch, sequence, payload, MaxMediaUnitBytes, deadline.Token).ConfigureAwait(false) is not { } unit) return;
+                    payload = unit.Unit;
+                    header[0] = FrameTypeScreenShareVideo;
+                    if (unit.Rebuilt) session.RecordRebuiltVideo();
+                }
                 if (video)
                     await session.WaitForVideoPredecessorAsync(sequence, epoch, (payload[0] & 1) != 0,
                         VideoReorderGrace(bufferMs), deadline.Token).ConfigureAwait(false);
@@ -365,7 +395,7 @@ internal sealed partial class VoiceCallHandler
                     if (header[0] == FrameTypeScreenShareVideo && session.VideoNeedsRecovery()) _ = session.RequestRemoteVideoKeyFrameAsync();
                     return;
                 }
-                if (header[0] == FrameTypeScreenShareAudio) OnScreenAudioReceived?.Invoke(session.Peer, payload);
+                if (header[0] != FrameTypeScreenShareVideo) DeliverScreenAudio(session, header[0], payload);
                 else
                 {
                     if (OnScreenFrameReceivedAsync != null)

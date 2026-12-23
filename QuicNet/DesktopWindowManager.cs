@@ -29,6 +29,9 @@ public static class DesktopWindowManager
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetForegroundWindow(nint window);
 
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint flags);
+
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_init_check")]
     private static extern int GtkInitCheck(nint argc, nint argv);
 
@@ -122,27 +125,55 @@ public static class DesktopWindowManager
                         if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = new DesktopSessionClipboard(window, 0);
                     }
                 });
+                // Execution state belongs to the calling thread. Set and clear it
+                // on the Photino UI thread, including when minimizing to the tray.
+                bool videoFullscreen = false, displayRequired = false;
+                void UpdateDisplayRequest(bool visible)
+                {
+                    if (!OperatingSystem.IsWindows()) return;
+                    bool required = visible && videoFullscreen && window.FullScreen;
+                    if (displayRequired == required) return;
+                    const uint continuous = 0x80000000, display = 0x00000002;
+                    if (SetThreadExecutionState(required ? continuous | display : continuous) != 0)
+                        displayRequired = required;
+                }
+                void SetVideoFullscreen(bool enabled) => window.Invoke(() =>
+                {
+                    videoFullscreen = enabled;
+                    window.FullScreen = enabled;
+                    UpdateDisplayRequest(enabled && !window.Minimized);
+                });
+                if (OperatingSystem.IsWindows())
+                {
+                    window.WindowMinimized += (_, _) => UpdateDisplayRequest(false);
+                    window.WindowRestored += (_, _) => UpdateDisplayRequest(true);
+                    window.WindowMaximized += (_, _) => UpdateDisplayRequest(true);
+                }
                 window.RegisterWebMessageReceivedHandler((_, message) =>
                 {
-                    if (message == "quicnet:video-fullscreen:on") window.FullScreen = true;
-                    else if (message == "quicnet:video-fullscreen:off") window.FullScreen = false;
+                    if (message == "quicnet:video-fullscreen:on") SetVideoFullscreen(true);
+                    else if (message == "quicnet:video-fullscreen:off") SetVideoFullscreen(false);
                     else if (message == "quicnet:navigation:ready")
                     {
                         navigationReady = true;
                         NavigateToNotice();
                     }
-                    else if (message == "quicnet:navigation:loading") navigationReady = false;
+                    else if (message == "quicnet:navigation:loading")
+                    {
+                        navigationReady = false;
+                        if (videoFullscreen) SetVideoFullscreen(false);
+                    }
                 });
                 window.Load(launchUrl(startMinimized ? "/?background=1" : null));
 
                 window.WindowClosing += (_, _) =>
                 {
+                    if (videoFullscreen || window.FullScreen) SetVideoFullscreen(false);
                     if (temporary)
                     {
                         cts.Cancel();
                         return false;
                     }
-                    if (window.FullScreen) window.FullScreen = false;
                     SaveWindowState(statePath, window);
                     if (!cts.IsCancellationRequested && keepRunning?.Invoke() == true)
                     {

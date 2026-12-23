@@ -14,32 +14,37 @@ try{
  await page.route('**/api/voice/native-video**',r=>r.fulfill({json:{local:{available:true,decoderMask:58,decoders:[decoder(1,true,true),decoder(5,false,true),decoder(3,false,false)]},peers,streams:[]}}));
  await page.route('**/voice.js',r=>r.fulfill({contentType:'text/javascript',body:readVoiceSource().replace(/\}\)\(\);\s*$/,'window.openCodecSettings=()=>openScreenSettingsModal("video");})();')}));
  await page.goto(url+'call.html');await page.waitForFunction(()=>window.openCodecSettings);await page.evaluate(()=>openCodecSettings());
- await page.waitForFunction(()=>document.querySelectorAll('.codec-choice').length===4);
- await page.locator('#videoFormatDetails > summary').click();
- assert.equal(await page.locator('#screenBackendSelect,#screenCodecTrigger,#screenCaptureReceivers,#screenCodecReceivers').count(),0);
- assert.equal(await page.locator('.codec-choice-button').count(),8);
- for(const [codec,tone] of Object.entries({h264:'all',hevc:'some',vp9:'none',av1:'pending'}))
-  assert.equal(await page.locator(`[data-codec=${codec}] .codec-reception-badge`).getAttribute('data-support'),tone);
- const hevcSupport=page.locator('[data-codec=hevc] .codec-receivers');
- await hevcSupport.locator('summary').click();
- assert.match(await hevcSupport.innerText(),/Ana <img src=x>\s+Software\s+Elena\s+Hardware/);
- assert.equal(await hevcSupport.locator('img').count(),0);
- const gpu=page.locator('[data-value="h264:gpu"]'),cpu=page.locator('[data-value="h264:cpu"]');
- assert.equal(await gpu.getAttribute('aria-pressed'),'true');assert.equal(await page.locator('[data-value="hevc:gpu"]').isDisabled(),true);
- await gpu.scrollIntoViewIfNeeded();const before=await page.locator('#screenCodecOptions').boundingBox();await gpu.hover();const after=await page.locator('#screenCodecOptions').boundingBox();assert.deepEqual(after,before,'Hover changed the selector layout');
- await cpu.click();await page.waitForFunction(()=>document.getElementById('screenCodecSelect').value==='h264:cpu');assert.equal(await cpu.getAttribute('aria-pressed'),'true');
- await cpu.press('ArrowRight');assert.equal(await page.evaluate(()=>document.activeElement.dataset.value),'hevc:cpu');await page.keyboard.press('Space');await page.waitForFunction(()=>document.getElementById('screenCodecSelect').value==='hevc:cpu');
- await cpu.click();await page.locator('#videoEncodingDetails > summary').click();
- assert.equal(await page.locator('#screenEncoderPresetSelect').evaluate(e=>e.closest('details').id),'videoEncodingDetails');
- await page.locator('#screenEncoderPresetSelect').selectOption('medium');await page.waitForFunction(()=>document.getElementById('screenTuningSummary').textContent.includes('preset medium'));
- assert.match(await page.locator('#screenTuningSummary').textContent(),/libx264.*FPS.*Mbps/);
- const matrix=page.locator('#nativeDecoderMatrix');assert.match(await matrix.textContent(),/Hardware★/);assert.match(await matrix.textContent(),/Software✓/);assert.match(await matrix.textContent(),/No compatible×/);assert.match(await matrix.textContent(),/Pendiente·/);
- assert.equal(await matrix.locator('img').count(),0);assert.match(await matrix.textContent(),/Ana <img src=x>/);
- peers=[];await page.evaluate(()=>QuicNetNativeVideo.refresh());assert.equal(await matrix.locator('tr').count(),1,'Departed participant remained in inventory');
+ const row=codec=>page.locator('.codec-row').filter({has:page.locator(`input[value=${codec}]`)}),chip=codec=>row(codec).locator('button.codec-chip'),mine=codec=>row(codec).locator('span.codec-chip');
+ const host=page.locator('#screenCodecOptions'),encoder=page.locator('#screenEncoderSelect');
+ await chip('h264').and(page.locator('[data-support=all]')).waitFor();
+ assert.equal(await page.locator('.codec-row').count(),5,'Automatic and one row per codec');
+ for(const [codec,own,tone,text] of [['h264','GPU','all','GPU'],['hevc','CPU','some','GPU 1/2'],['vp9','—','blocked','2 no pueden'],['av1','—','pending','Sin datos']]){
+  assert.equal(await mine(codec).textContent(),own,codec);
+  assert.equal(await mine(codec).getAttribute('data-support'),own==='GPU'?'all':'none',codec);
+  assert.equal(await chip(codec).getAttribute('data-support'),tone,codec);assert.equal(await chip(codec).textContent(),text,codec);
+ }
+ assert.ok(await host.locator('[value=auto]').isChecked());
+ for(const codec of ['vp9','av1'])assert.ok(await host.locator(`[value=${codec}]`).isDisabled(),'A codec without an encoder cannot be chosen');
+ await chip('hevc').click();
+ const people=row('hevc').locator('.codec-receivers');
+ assert.match(await people.innerText(),/Ana <img src=x>\s+CPU\s+Elena\s+GPU/);
+ assert.equal(await host.locator('img').count(),0,'Names are text, never HTML');
+ assert.ok(await host.locator('[value=auto]').isChecked(),'The indicator is informative and does not choose the codec');
+ const before=await host.boundingBox();await mine('h264').hover();assert.deepEqual(await host.boundingBox(),before,'Hover changed the list layout');
+ await host.locator('[value=h264]').check();
+ assert.equal(await encoder.inputValue(),'h264_nvenc');
+ await page.keyboard.press('ArrowDown');
+ assert.ok(await host.locator('[value=hevc]').isChecked(),'The arrows move to the next available codec');
+ assert.equal(await page.evaluate(()=>document.activeElement.dataset.focus),'hevc','Rendering again keeps the focus');
+ assert.equal(await encoder.inputValue(),'libx265');assert.ok(await encoder.isDisabled(),'There is nothing to choose with a single engine');
+ assert.ok(await people.isVisible(),'Rendering again keeps the detail open');
+ assert.match(await page.locator('#mediaVideoPanel [data-plan]').textContent(),/H\.265 con tu CPU/);
+ await host.locator('[value=h264]').check();await encoder.selectOption('libx264');
+ assert.match(await page.locator('#mediaVideoPanel [data-plan]').textContent(),/H\.264 con tu CPU/);
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')).encoder),'libx264');
  mkdirSync('.artifacts/codec-settings',{recursive:true});
- for(const width of [1366,390,320]){await page.setViewportSize({width,height:960});await page.locator('#videoFormatDetails').scrollIntoViewIfNeeded();assert.ok(await page.locator('.media-studio').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await page.screenshot({path:`.artifacts/codec-settings/${width}.png`});}
- await page.setViewportSize({width:390,height:844});
- await page.locator('#nativePlaybackSettings').scrollIntoViewIfNeeded();
- await page.screenshot({path:'.artifacts/codec-settings/playback-390.png'});
- assert.deepEqual(errors,[]);console.log('PASS codec settings: cached matrix symbols, escaped peer names, fixed GPU/CPU choices, no hover expansion, disabled encoders, keyboard, tuning presets, live values and mobile.');
+ for(const width of [1366,390,320]){await page.setViewportSize({width,height:960});await host.scrollIntoViewIfNeeded();assert.ok(await page.locator('.call-settings>.modal-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`Overflow at ${width}px`);await page.screenshot({path:`.artifacts/codec-settings/${width}.png`});}
+ peers=[];await page.evaluate(()=>QuicNetNativeVideo.refresh());
+ await page.waitForFunction(()=>!document.querySelector('#screenCodecOptions button.codec-chip'),null,{timeout:4000});
+ assert.deepEqual(errors,[]);console.log('PASS codec settings: own and recipient indicators, detail per person, escaped names, unavailable codecs, keyboard, engine choice and mobile.');
 }finally{await closeBrowserFixture(browser,server);}
