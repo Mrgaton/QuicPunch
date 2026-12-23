@@ -1,31 +1,46 @@
 /* Call settings window, source picker and the dialog for a contact's stream.
    Their rows and controls come from settings.css through .set-scope. */
-#screenShareSettingsModal, #screenNativeCaptureModal, #remoteScreenSettingsModal { --set-pad: 0px; }
-#screenShareSettingsModal .modal-card, #screenNativeCaptureModal .modal-card, #remoteScreenSettingsModal .modal-card { --pad: 28px; overflow: hidden; }
+#screenShareSettingsModal.modal-backdrop, #screenNativeCaptureModal { --set-pad: 0px; }
+#screenShareSettingsModal.modal-backdrop .modal-card, #screenNativeCaptureModal .modal-card { --pad: 28px; overflow: hidden; }
 .set-scope > .modal-head { align-items: center; padding: 18px var(--pad); }
 .set-scope > .modal-body { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 24px var(--pad) 32px; scrollbar-gutter: stable; }
 .set-scope > .modal-foot { align-items: center; padding: 14px var(--pad); }
 .set-scope > .modal-foot[hidden] { display: none; }
 .set-scope .is-warning { color: var(--warn); }
-:is(#screenShareSettingsModal, #remoteScreenSettingsModal) .set-list { overflow: visible; border: 0; border-radius: 0; background: none; }
-#screenShareSettingsModal .set-link:hover { background: none; color: var(--accent); }
-#screenShareSettingsModal .set-link:hover strong { color: inherit; }
+#screenShareSettingsModal.modal-backdrop .set-list { overflow: visible; border: 0; border-radius: 0; background: none; }
+#screenShareSettingsModal.modal-backdrop .set-link:hover { background: none; color: var(--accent); }
+#screenShareSettingsModal.modal-backdrop .set-link:hover strong { color: inherit; }
 
 /* Window */
-.call-settings { display: grid; grid-template: auto minmax(0, 1fr) auto / 212px minmax(0, 1fr); width: min(960px, 100%); height: min(780px, var(--dialog-height)); }
+.modal-backdrop > .call-settings { display: grid; grid-template: auto minmax(0, 1fr) auto / 212px minmax(0, 1fr); width: min(960px, 100%); height: min(780px, var(--dialog-height)); }
 .call-settings > .modal-head, .call-settings > .modal-foot { grid-column: 1 / -1; }
-.call-settings-tabs { display: flex; flex-direction: column; gap: 2px; padding: 20px 12px; border-inline-end: 1px solid var(--line); }
+.modal-backdrop .call-settings-tabs { display: flex; flex-direction: column; gap: 2px; padding: 20px 12px; border-inline-end: 1px solid var(--line); }
 .call-settings-tabs button { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 14px; border: 0; border-radius: 10px; background: none; color: var(--muted); font: inherit; font-size: 14px; text-align: start; cursor: pointer; }
 .call-settings-tabs svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .call-settings-tabs button:hover { background: var(--surface-2); color: var(--text-strong); }
 .call-settings-tabs button[aria-selected=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-:is(#screenShareSettingsModal [role=tabpanel], #remoteScreenSettingsModal .modal-body) > .set-group:first-child { margin-top: 0; }
+#screenShareSettingsModal [role=tabpanel] > .set-group:first-child { margin-top: 0; }
 .call-settings > .modal-foot > p { flex: 1 1 16rem; margin: 0; font-size: 14px; }
 #closeScreenModalBtn { display: grid; place-items: center; min-width: 44px; min-height: 44px; margin: -6px -12px -6px 0; padding: 0; color: var(--muted); }
 #closeScreenModalBtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
 
 #screenShareSettingsModal .set-group-head { align-items: center; margin-bottom: 2px; }
 #screenShareSettingsModal .set-group-head > .btn { margin-inline-end: -14px; }
+
+/* The same window as a page of Settings: its sections become tabs above the usual cards. */
+.call-settings-page > .call-settings { max-height: none; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.call-settings-page > .call-settings > .modal-head { display: none; }
+.call-settings-page > .call-settings > .modal-body { padding: 22px 0 0; overflow: visible; }
+.call-settings-page > .call-settings > .modal-foot { position: sticky; bottom: 12px; margin-top: 20px; padding: 14px var(--set-pad); border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface-2); }
+.call-settings-page .call-settings-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--bg) 60%, var(--surface)); }
+.call-settings-page .call-settings-tabs button { justify-content: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 1.25; text-align: center; }
+.call-settings-page .call-settings-tabs button[hidden] { display: none; }
+.call-settings-page .plan-line { margin-bottom: 22px; }
+.call-settings-page #virtualDeviceOpen { display: none; }
+.media-virtual-intro { max-width: 60ch; margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+#virtualDevicePicker.in-page[open] { position: static; width: auto; max-height: none; margin: 0; border-color: var(--line); border-radius: 14px; box-shadow: none; }
+#virtualDevicePicker.in-page :is(#virtualDeviceTitle, #virtualDeviceCancel) { display: none; }
+#virtualDevicePicker.in-page .virtual-device-fields { padding-top: 18px; }
 
 /* Audio */
 #screenShareSettingsModal .set-actions > .meter { flex: 1 0 120px; margin: 0 8px 0 0; }
@@ -99,8 +114,15 @@ button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color
 
 /* What is received */
 .playback-scope { color: var(--muted); }
+
+/* Connection: what is measured with each person, and what is being added for them. */
+.set-scope .connection-person { flex-wrap: wrap; }
+.connection-applied { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 20px; flex: 1 1 100%; margin: 0; font-size: 13px; line-height: 1.5; }
+.connection-applied dt { color: var(--muted); }
+.connection-applied dd { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.connection-applied dd[data-active] { color: var(--text-strong); font-weight: 600; }
 #nativePlaybackManual, #nativePlaybackManual + .set-row { border-top: 1px solid var(--line); }
-:is(#screenShareSettingsModal, #remoteScreenSettingsModal) .set-unit { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+#screenShareSettingsModal .set-unit { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
 #screenShareSettingsModal .playback-actions { justify-content: flex-start; margin-top: 16px; }
 .playback-actions .set-note { margin: 0; }
 #nativePlaybackStatus[data-error] { color: var(--danger); }
@@ -118,15 +140,17 @@ button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color
 .capture-install-option .inline-help { margin: 4px 0 8px; font-size: 13px; }
 .capture-install-option :is(button, a.btn) { margin: 0 8px 4px 0; }
 .capture-install-command { display: block; width: 100%; min-height: 44px; margin: 8px 0; padding: 10px; font: 13px/1.5 monospace; field-sizing: content; overflow-wrap: anywhere; color: var(--text-strong); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; resize: none; }
-#screenShareSettingsModal[data-capture-recovery] .call-settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: min(42rem, 100%); height: auto; }
+#screenShareSettingsModal:is([data-capture-recovery], [data-remote]) .call-settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: min(42rem, 100%); height: auto; }
 #screenShareSettingsModal[data-capture-recovery] :is(.call-settings-tabs, .modal-foot, #mediaVideoPanel > :not(.capture-setup)) { display: none; }
+#screenShareSettingsModal[data-remote] :is(.call-settings-tabs, .capture-setup) { display: none; }
 #screenShareSettingsModal[data-capture-recovery] .capture-setup { margin: 0; padding: 0; background: none; }
 
 /* Source picker */
 .capture-picker { display: flex; flex-direction: column; width: min(1080px, 100%); height: min(820px, var(--dialog-height)); }
+.capture-picker:has(.capture-shape, .capture-status:not(:empty)) { height: auto; }
 .capture-picker > .modal-head { flex: none; flex-wrap: wrap; }
 .capture-picker > .modal-body { flex: 1; padding-block: 18px 24px; }
-.capture-tools { display: flex; flex: 0 1 360px; gap: 8px; }
+.capture-tools { display: flex; flex: 0 1 360px; justify-content: flex-end; gap: 8px; }
 .capture-tools .input { flex: 1; min-width: 0; }
 .capture-status { margin: 0; padding: 24px 0; color: var(--muted); font-size: 14px; text-align: center; }
 .capture-status:empty { display: none; }
@@ -150,17 +174,25 @@ button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color
 #screenNativeCaptureModal .capture-options .select { width: 184px; }
 #screenNativeCaptureModal .capture-options .select + .select { width: 112px; }
 #screenNativeCaptureModal .set-segments { grid-auto-columns: minmax(80px, auto); }
-.capture-sound { display: flex; align-items: center; gap: 10px; min-height: 40px; margin-inline: 8px auto; font-size: 13px; cursor: pointer; }
-.capture-sound:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+#screenCaptureEncodingBtn { margin-inline-start: auto; }
+.capture-switches { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 10px; }
+.capture-switch { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px; border: 1px solid var(--line-strong); border-radius: 12px; color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer; transition: background-color .15s, border-color .15s; }
+.capture-switches:not(:has(> :not([hidden]))), .capture-switch[hidden], #screenCaptureQuality[data-simple] .capture-options { display: none; }
+.capture-switch:hover { background: var(--surface-2); }
+.capture-switch:has(:checked) { border-color: var(--accent-border); background: var(--accent-soft); color: var(--text-strong); }
+.capture-switch:has(:disabled) { background: none; color: var(--muted); cursor: not-allowed; }
+.capture-switch .voice-icon { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.capture-switch:has(:checked) .voice-icon { color: var(--accent); }
+.capture-switch > span { flex: 1; }
 .capture-summary { flex: 1 1 18rem; min-width: 0; font-size: 13px; line-height: 1.5; }
 .capture-summary strong { color: var(--text-strong); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .capture-summary p { margin: 0; color: var(--muted); }
 .capture-summary p.is-warning { color: var(--warn); }
-.capture-summary p:is(:empty, [data-sound-note]:not(.is-warning)) { display: none; }
-
-/* Dialog for what a contact sends */
-.remote-screen-modal { display: flex; flex-direction: column; width: min(640px, 100%); }
-.remote-screen-modal > :is(.modal-head, .modal-foot) { flex: none; }
+.capture-summary p:is(:empty, [hidden], [data-sound-note]:not(.is-warning)), #screenCaptureQuality[data-simple] [data-plan] { display: none; }
+#screenCaptureError { color: var(--danger); }
+.capture-shape { display: grid; place-items: center; height: 62%; max-width: 78%; border: 2px solid var(--line-strong); border-radius: 6px; background: var(--surface-2); color: var(--text-strong); font-size: 17px; font-weight: 600; }
+.capture-shape.is-tall { height: 80%; }
+.capture-source-card[aria-selected=true] .capture-shape { border-color: var(--accent); color: var(--accent); }
 
 /* Notices in the room */
 .screen-compatibility-notice { flex-shrink: 0; margin: 16px 20px 0; padding: 14px 18px; border: 1px solid var(--warn-border); border-radius: 12px; background: var(--warn-soft); color: var(--text); }
@@ -174,14 +206,13 @@ button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color
 }
 @media (max-width: 680px) {
   #screenShareSettingsModal, #screenNativeCaptureModal { padding: 0; }
-  #screenShareSettingsModal .modal-card, #screenNativeCaptureModal .modal-card { --pad: 16px; width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
-  #screenShareSettingsModal[data-capture-recovery] .call-settings { width: 100%; height: 100dvh; }
-  #remoteScreenSettingsModal .modal-card { --pad: 18px; }
+  #screenShareSettingsModal.modal-backdrop .modal-card, #screenNativeCaptureModal .modal-card { --pad: 16px; width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  #screenShareSettingsModal:is([data-capture-recovery], [data-remote]) .call-settings { width: 100%; height: 100dvh; }
   .set-scope > .modal-head { padding-block: 12px; }
   .set-scope > .modal-body { padding-block: 20px 28px; scrollbar-gutter: auto; }
   .set-scope > .modal-foot { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-  .call-settings { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); }
-  .call-settings-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0 8px 8px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+  .modal-backdrop > .call-settings { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .modal-backdrop .call-settings-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0 8px 8px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .call-settings-tabs button { flex-direction: column; justify-content: center; gap: 4px; min-height: 56px; padding: 6px 2px; font-size: 12px; line-height: 1.2; text-align: center; }
   .plan-line strong { font-size: 16px; }
   .codec-head, .codec-row { grid-template-columns: minmax(0, 1fr) 68px 72px; gap: 0 6px; }
@@ -193,8 +224,16 @@ button.codec-chip:not(:disabled):is(:hover, [aria-expanded=true]) { border-color
   .capture-copy small { display: none; }
   #screenNativeCaptureModal .set-segments { flex: 1 1 100%; grid-auto-columns: minmax(0, 1fr); }
   #screenNativeCaptureModal .set-segments label { padding-inline: 2px; font-size: 12px; }
-  #screenNativeCaptureModal .capture-options .select { flex: 1 1 40%; min-width: 0; }
-  .capture-sound { margin-inline-start: 0; }
+  #screenNativeCaptureModal .capture-options .select { flex: 1 1 88px; width: auto; min-width: 0; }
+  #screenCaptureEncodingBtn { flex: none; padding-inline: 8px 0; }
+  .capture-summary p[data-hint] { display: none; }
+  .capture-switches { gap: 8px; }
+  .capture-switch { flex: 1 1 100%; }
   .capture-summary { flex-basis: 100%; }
   .capture-picker > .modal-foot > .btn { flex: 1 1 0; }
+}
+/* Without height for both, the choices scroll with the screens instead of covering them. */
+@media (max-height: 640px) {
+  #screenNativeCaptureModal .capture-picker { overflow: auto; }
+  .capture-picker > .modal-body { flex: none; overflow: visible; }
 }

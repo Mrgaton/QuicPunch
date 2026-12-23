@@ -83,8 +83,9 @@
       const list = byId('vpnZoneList');
       if (workspace.zones.length) list.replaceChildren(...workspace.zones.map(renderCard));
       else {
-        const empty = QP.el('div', 'vpn-zone-empty');
-        empty.append(QP.el('h3', '', 'Aún no tienes zonas'), QP.el('p', '', 'Crea una para tus equipos o pega una invitación.'));
+        const empty = QP.el('div', 'empty-page');
+        empty.innerHTML = '<svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-icon-vpn"/></svg>';
+        empty.append(QP.el('h2', '', 'Aún no tienes zonas'), QP.el('p', '', 'Una zona une tus equipos como si estuvieran en la misma red local. Crea la primera o pega una invitación.'));
         list.replaceChildren(empty);
       }
       if (focus) (list.querySelector('button') || byId('vpnCreateZone')).focus();
@@ -118,7 +119,7 @@
       group.append(QP.el('dt', '', label), QP.el('dd', monospace ? 'mono' : '', value));
       facts.append(group);
     }
-    const open = button('Abrir →', '', () => { selectedId = zone.id; render(true); }, 'vpn-zone-open');
+    const open = button('Abrir', 'sm', () => { selectedId = zone.id; render(true); }, 'vpn-zone-open');
     open.setAttribute('aria-label', `Abrir zona ${zone.name}`);
     const footer = QP.el('div', 'vpn-zone-card-footer');
     footer.append(facts, open);
@@ -129,7 +130,8 @@
   function renderDetail(detail, item) {
     const {zone, localIdentity, owned, state, enabled, mtu, error, connectedPeers = 0, connectedMembers = []} = item;
     const local = zone.members.find(member => member.identity === localIdentity);
-    const back = button('← Mis zonas', '', () => { selectedId = null; render(true); }, 'vpn-zone-back');
+    const back = button('Mis zonas', 'ghost', () => { selectedId = null; render(true); }, 'vpn-zone-back');
+    back.insertAdjacentHTML('afterbegin', '<svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-back"/></svg>');
     const head = QP.el('div', 'vpn-zone-detail-head');
     const title = QP.el('div');
     const heading = QP.el('h2', '', zone.name);
@@ -173,11 +175,20 @@
       row.append(name, deviceActions);
       devices.append(row);
     }
-    const advanced = QP.el('details', 'vpn-zone-advanced');
+    const advanced = QP.el('details', 'disclosure vpn-zone-advanced');
     advanced.open = detail.dataset.zone === zone.id && (detail.querySelector('details')?.open ?? false);
     detail.dataset.zone = zone.id;
     const measurement = mtuStatus.get(zone.id);
-    const mtuPanel = QP.el('div', 'vpn-zone-mtu');
+    // One row per setting: what it is and its current value on the left, the way to change it on the right.
+    const options = QP.el('div', 'vpn-zone-options');
+    const option = (title, value, control) => {
+      const row = QP.el('div', 'vpn-zone-option');
+      const copy = QP.el('div');
+      copy.append(QP.el('strong', '', title), QP.el('p', '', value));
+      row.append(copy, control);
+      options.append(row);
+    };
+    const mtuPanel = QP.el('div', 'vpn-zone-option');
     const mtuLabel = QP.el('div');
     mtuLabel.append(QP.el('strong', '', 'Tamaño máximo de paquete (MTU)'), QP.el('p', 'mono vpn-zone-mtu-current', `${mtu} bytes`));
     const find = button(measurement?.busy ? 'Midiendo…' : 'Buscar MTU óptimo', '', () => optimizeMtu(item));
@@ -188,32 +199,32 @@
       (connectedPeers ? 'Mide los dispositivos conectados y aplica el mayor tamaño compatible con todos.' : 'Conecta al menos un dispositivo de esta zona para medir.'));
     status.id = 'vpnZoneMtuStatus';
     status.setAttribute('role', 'status');
-    mtuPanel.append(mtuLabel, find, status);
-    advanced.append(QP.el('summary', '', 'Ajustes avanzados'), mtuPanel);
+    mtuLabel.append(status);
+    mtuPanel.append(mtuLabel, find);
+    advanced.append(QP.el('summary', '', 'Ajustes avanzados'), options);
     if (owned) {
-      const preference = button(zone.allowAddressRequests ? 'Desactivar solicitudes de IP' : 'Permitir solicitudes de IP', 'ghost', async event => {
+      const preference = button(zone.allowAddressRequests ? 'Desactivar solicitudes de IP' : 'Permitir solicitudes de IP', '', async event => {
         const target = event.currentTarget;
         target.disabled = true;
         try { await change('allow-address-requests', {id: zone.id, revision: zone.revision, enabled: !zone.allowAddressRequests}); render(true); }
         catch (failure) { byId('vpnZonesStatus').textContent = failure.message; target.disabled = false; }
       });
-      advanced.append(preference);
-      advanced.append(button('Cambiar nombre', 'ghost', () => {
+      option('Nombre', zone.name, button('Cambiar nombre', '', () => {
         const name = input('Nombre de la zona', 'input', {required: true, maxLength: 80, autofocus: true, value: zone.name});
         modal('Cambiar nombre de la zona', 'Guardar nombre', [name.field], async () => {
           await change('rename', {id: zone.id, revision: zone.revision, name: name.control.value.trim()});
           return () => render(true);
         });
       }));
+      option('Solicitudes de IP', zone.allowAddressRequests ? 'Los miembros pueden pedirte otra dirección.' : 'Solo tú puedes cambiar direcciones.', preference);
     }
     if (local) {
       const routing = item.routing;
       const gateway = zone.members.find(member => member.identity === routing?.gateway);
       const summary = routing ? (routing.forward ? 'Compartes rutas desde este equipo' : `Salida por ${gateway?.name || 'un dispositivo que ya no pertenece a la zona'}`) : 'Conexión directa dentro de la zona';
-      const routes = QP.el('div', 'vpn-zone-mtu');
-      routes.append(QP.el('div', '', summary), button('Configurar rutas y salida', '', () => configureRoutes(item)));
-      advanced.append(routes);
+      option('Rutas y salida', summary, button('Configurar rutas y salida', '', () => configureRoutes(item)));
     }
+    options.append(mtuPanel);
     detail.replaceChildren(back, head, ip, devices);
     if (zone.kind === 0 && connectedPeers)
       detail.append(QP.el('p', 'vpn-zone-game-help', 'Si la partida no aparece, usa la IP del anfitrión.'));
@@ -342,7 +353,7 @@
     const name = input('Nombre de la zona', 'input', {required: true, maxLength: 80, placeholder: 'Por ejemplo, Juegos con amigos', autofocus: true});
     const subnet = input('Subred IPv4', 'input', {required: true, spellcheck: false, value: workspace.suggestions?.[0] || profiles[0].example});
     const local = input('Reservar IP de este equipo', 'input', {spellcheck: false, placeholder: 'Asignación automática'});
-    const advanced = QP.el('details', 'vpn-zone-create-advanced');
+    const advanced = QP.el('details', 'disclosure vpn-zone-create-advanced');
     advanced.append(QP.el('summary', '', 'Reservar una IP (opcional)'), local.field);
     const kind = QP.el('fieldset', 'vpn-zone-profiles');
     kind.append(QP.el('legend', '', 'Tipo de zona'));

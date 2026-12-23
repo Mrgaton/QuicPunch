@@ -94,7 +94,6 @@
 #view-settings #quicTelemetrySection .kpi-label { font-size: 14px; color: var(--text); font-weight: 600; text-transform: none; letter-spacing: 0; }
 #view-settings #quicTelemetrySection .kpi-value { font-family: inherit; letter-spacing: -.015em; }
 #view-settings #quicTelemetrySection :is(.kpi-sub, .net-chart-note, .net-chart-legend) { font-family: inherit; font-size: 12px; line-height: 1.35; }
-#quicTelemetrySection .net-chart-axis { font-size: 11px; }
 #quicTelemetrySection .net-chart svg { cursor: crosshair; }
 .stun-values > li {
   padding: 8px 0;
@@ -150,13 +149,11 @@
 }
 .diagnostics-logs [hidden] { display: none; }
 .log-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(12rem, auto); }
-.log-source { display: flex; padding: 3px; border-radius: 10px; background: var(--bg); }
-.log-source button, .log-levels button {
+.log-levels button {
   flex: 1 0 auto; padding: 0 12px; min-height: 40px; font-size: 13px; font-weight: 550;
   color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 7px;
 }
-.log-source button:hover, .log-levels button:hover { color: var(--text-strong); background: var(--surface-2); }
-.log-source button[aria-pressed=true] { color: var(--text-strong); background: var(--surface-3); }
+.log-levels button:hover { color: var(--text-strong); background: var(--surface-2); }
 .log-search { position: relative; display: flex; align-items: center; margin: 0; min-width: 0; }
 .log-search svg { position: absolute; left: 13px; color: var(--muted); pointer-events: none; }
 .diagnostics-logs :is(.input, .select) { width: 100%; min-width: 0; min-height: 44px; margin: 0; font-size: 14px; }
@@ -211,14 +208,14 @@
 .log-row[open] > summary::after { transform: rotate(225deg); margin: 4px 0 0; }
 .log-row[data-level=error] { background: color-mix(in srgb, var(--danger) 5%, transparent); }
 .log-row > summary:hover, .log-row[open] { background: var(--surface-2); }
-.log-row time, .log-id { color: var(--muted); font: 12px/1.5 Consolas, monospace; }
+.log-row time, .log-id { color: var(--muted); font: 12px/1.5 var(--mono); }
 .log-row time { white-space: nowrap; }
 .log-severity { color: var(--tone); font-weight: 650; }
 .log-severity::before { content: ''; display: inline-block; vertical-align: 1px; background: currentColor; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; }
 .log-group { color: var(--muted); }
-.log-message { color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px/1.55 Consolas, monospace; }
+.log-message { color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 13px/1.55 var(--mono); }
 .log-detail { padding: 0 14px 12px; }
-.log-detail pre { margin: 0 0 8px; padding: 12px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 Consolas, monospace; }
+.log-detail pre { margin: 0 0 8px; padding: 12px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono); }
 .log-row mark { background: var(--warn); color: var(--warn-soft); }
 @container network-diagnostics (max-width: 950px) {
   .log-columns { display: none; }

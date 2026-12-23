@@ -26,6 +26,8 @@ var node = new QuicPunchBuilder()
 await node.StartAsync();
 ```
 
+`UsePool` es la sala: en LAN y en Nostr solo se descubren y se leen los nodos con el mismo identificador. `node.JoinRoomAsync("otra-sala")` cambia de sala en marcha. Ver [salas](../discovery/nostr-signaling.md#rooms).
+
 Estos son los valores predeterminados. `node.PeerTransport` permite cambiar la política mediante un nuevo objeto de opciones. Desactivar `AutoConnectDiscoveredPeers` deja los desconocidos bajo demanda; los contactos guardados siguen su propia política de actividad reciente y `AutoConnect`. Desactivar `AutoConnect` en un contacto prevalece sobre el descubrimiento global. La aceptación de un transporte autenticado sigue siendo independiente de la confianza.
 
 ## Contactos recientes y reintentos UDP

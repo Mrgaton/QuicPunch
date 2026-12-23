@@ -119,7 +119,13 @@ try {
   const notice = page.frameLocator('#privacyOverlayContent');
   await notice.getByRole('heading', {name: 'Aviso de privacidad', exact: true}).waitFor();
   assert.match(await notice.locator('main').textContent(), /CoreServer.*Discord/s);
-  await notice.getByRole('link', {name: 'Volver'}).click();
+  assert.equal(await notice.getByRole('link', {name: 'Volver'}).count(), 0, 'The notice has a single way out');
+  // The notice must not scroll inside its scrolling dialog: the frame grows to the height of its content.
+  await page.waitForFunction(() => {
+    const frame = document.getElementById('privacyOverlayContent');
+    return frame.clientHeight > 300 && frame.contentDocument.documentElement.scrollHeight <= frame.clientHeight;
+  });
+  await page.locator('#closePrivacyOverlay').click();
   await page.locator('#privacyOverlay').waitFor({state: 'hidden'});
   await page.locator('#privacyOverlayContent:not([src])').waitFor({state: 'attached'});
   assert.equal(await privacyLink.evaluate(link => link === document.activeElement), true);

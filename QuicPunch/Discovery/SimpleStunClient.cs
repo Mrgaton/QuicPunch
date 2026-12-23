@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -393,6 +394,12 @@ namespace QuicPunch
 
 
 
+        // The first answer already gives a usable public endpoint. Waiting about one more round trip lets the other
+        // servers reveal a second port (symmetric NAT) or address family; the full timeout is only for silence.
+        // An IPv6 answer says nothing about the IPv4 NAT, whose servers may be further away.
+        internal static TimeSpan GatherSettleTime(TimeSpan firstAnswer, AddressFamily family) =>
+            TimeSpan.FromMilliseconds(family == AddressFamily.InterNetwork ? Math.Clamp(firstAnswer.TotalMilliseconds, 40, 150) : 250);
+
         public static async Task<List<CandidateEndpoint>> GatherCandidatesAsync(
             UdpClient udp, ushort localPort, IReadOnlyList<IPEndPoint>? servers = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default,
             Func<IPEndPoint, IPEndPoint>? translate = null)
@@ -427,14 +434,26 @@ namespace QuicPunch
                 if (stunServers.Count > 0)
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    cts.CancelAfter(timeout ?? TimeSpan.FromMilliseconds(1000));
+                    TimeSpan limit = timeout ?? TimeSpan.FromMilliseconds(1000);
+                    cts.CancelAfter(limit);
 
                     int count = Math.Min(stunServers.Count, 32);
 
                     var client = new SimpleStunClient(udp, stunServers);
                     int resolved = 0;
+                    long started = Stopwatch.GetTimestamp();
+                    bool answered = false, answeredIpv4 = false;
                     client.MappedAddressResolved += (_, result) =>
                     {
+                        // Also when the answer repeats a host address: without NAT there is nothing else to learn.
+                        var family = result.MappedEndPoint.AddressFamily;
+                        if (!answered || (!answeredIpv4 && family == AddressFamily.InterNetwork))
+                        {
+                            answered = true;
+                            answeredIpv4 = family == AddressFamily.InterNetwork;
+                            TimeSpan elapsed = Stopwatch.GetElapsedTime(started), settle = GatherSettleTime(elapsed, family);
+                            if (elapsed + settle < limit) cts.CancelAfter(settle);
+                        }
                         if (seen.Add(result.MappedEndPoint))
                         {
                             candidates.Add(new CandidateEndpoint(result.MappedEndPoint, CandidateType.ServerReflexive, 1694498815));
@@ -454,7 +473,7 @@ namespace QuicPunch
                                 await client.SendRequest(cts.Token, count).ConfigureAwait(false);
                             }
                         }
-                        catch (Exception swallowed) { QuicPunchLog.Recovered("STUN retransmission failed", swallowed); }
+                        catch (Exception swallowed) when (swallowed is not OperationCanceledException) { QuicPunchLog.Recovered("STUN retransmission failed", swallowed); }
                     }, cts.Token);
 
                     try

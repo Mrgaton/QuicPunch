@@ -175,7 +175,7 @@ try {
     QP.isFilmPlayback=()=>true;
     QP.emit('native_video_state',{peerId,presented:0});
   },peerId);
-  await remoteTile.getByText(/Preparando película/).waitFor();
+  await remoteTile.getByText(/Preparando 5 s de margen/).waitFor();
   await remoteTile.locator('summary[aria-label^="Opciones"]').click();
   await page.evaluate(peerId=>QP.emit('screen_share_stopped',{peerId}),peerId);
   assert.equal(await remoteTile.count(),0);

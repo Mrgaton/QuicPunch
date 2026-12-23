@@ -27,6 +27,8 @@ internal static class Program
         new("--test-wan-mobility", _ => WanMobilityTests.RunAsync(), SupportsLoopback: true),
         new("--test-ipv6", _ => Ipv6ConnectivityTests.RunAsync()),
         new("--test-lan-link", LanLinkTests.RunAsync, Description: "Two-node laboratory, invoked by scripts/test-lan-link.sh"),
+        new("--test-nat-search", _ => NatSearchTests.RunAsync(), Description: "Port search against simulated NATs, and QUIC masking"),
+        new("--test-nat-lab", NatSearchTests.RunLabAsync, Description: "One of the two nodes of scripts/test-nat-lab.sh, behind real Linux NATs"),
         new("--test-quic-migration", QuicMigrationTests.RunAsync, Description: "Moves a live client between two addresses of this host; scripts/test-quic-migration.sh runs it with lost addresses and a closed NAT"),
         new("--test-voice-mobility", VoiceMobilityTests.RunAsync),
         new("--test-virtual-devices", _ => VirtualDeviceTests.RunAsync()),
@@ -49,8 +51,11 @@ internal static class Program
         new("--test-vpn-wintun-zones", _ => VpnOrchestrationTests.ExerciseWintunZonesAsync(), Description: "Elevated Windows, two temporary VPN interfaces"),
         new("--test-vpn-broker", _ => VpnBrokerTests.RunAsync()),
         new("--test-connection-recovery", _ => ConnectionRecoveryTests.RunAsync()),
+        new("--test-fast-connection", _ => FastConnectionTests.RunAsync()),
         new("--test-automatic-transport", _ => AutomaticPeerTransportTests.RunAsync(), SupportsLoopback: true),
         new("--test-ffmpeg-installation", _ => FfmpegInstallationTests.RunAsync()),
+        new("--test-speech-model", _ => SpeechModelTests.RunAsync()),
+        new("--test-speech-live", _ => SpeechModelTests.RunLiveAsync(), Description: "Downloads the public 237 MB speech model"),
         new("--test-ffmpeg-screen", _ => FfmpegScreenEncoderTests.RunAsync()),
         new("--test-platform-video", _ => PlatformVideoTests.RunAsync()),
         new("--test-screen-audio", _ => ScreenAudioTests.RunAsync()),
@@ -63,6 +68,7 @@ internal static class Program
         new("--test-speedtest", _ => SpeedTestTests.RunAsync(), Aliases: ["--test-speed-test", "--test-benchmark"]),
         new("--test-screenshare", _ => ScreenShareTests.RunAsync(), Aliases: ["--test-screen-share", "--test-screen"]),
         new("--test-datagram-categorization", _ => QuicDatagramCategorizationTests.RunAllTestsAsync(), Aliases: ["--test-datagram-framing"]),
+        new("--test-rooms", _ => DiscoveryRoomTests.RunAsync(), SupportsLoopback: true),
         new("--test-security", _ => SecurityDiscoveryTests.RunAsync()),
         new("--test-control-exchange", _ => ControlExchangeTests.RunAsync()),
         new("--test-elevated-paths", _ => ElevatedProcessTests.RunAsync()),
@@ -122,7 +128,7 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         string? command = args.FirstOrDefault();
         if (command == PreviewCommand)
-            return await Fixtures.WebUiPreview.ServeAsync();
+            return await Fixtures.WebUiPreview.ServeAsync(args.ElementAtOrDefault(1));
 
         Suite? suite = Suites.FirstOrDefault(entry =>
             entry.Flag == command || entry.Aliases?.Contains(command) == true);

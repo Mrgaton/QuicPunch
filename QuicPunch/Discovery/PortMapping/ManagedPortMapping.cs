@@ -23,11 +23,12 @@ internal sealed class ManagedPortMapping : IAsyncDisposable
     public Task InitialAttempt => _initial.Task;
 
     private ManagedPortMapping(int port, string purpose, RouterPortMappingMode mode,
-        Action<PortMappingResult?> changed, CancellationToken token)
+        Action<PortMappingResult?> changed, CancellationToken token, PortMappingCoordinator? known)
     {
         _port = port;
         _purpose = purpose;
         _mapper = new(mode: mode);
+        if (known != null) _mapper.UpnpMapper.AdoptGateway(known.UpnpMapper);
         _changed = changed;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
     }
@@ -49,9 +50,10 @@ internal sealed class ManagedPortMapping : IAsyncDisposable
     }
 
     public static ManagedPortMapping Start(int port, string purpose, RouterPortMappingMode mode,
-        Action<PortMappingResult?> changed, CancellationToken token, CancellationToken initialAttempt = default)
+        Action<PortMappingResult?> changed, CancellationToken token, CancellationToken initialAttempt = default,
+        PortMappingCoordinator? known = null)
     {
-        var lease = new ManagedPortMapping(port, purpose, mode, changed, token);
+        var lease = new ManagedPortMapping(port, purpose, mode, changed, token, known);
         lease._worker = Task.Run(() => lease.RunAsync(initialAttempt));
         return lease;
     }

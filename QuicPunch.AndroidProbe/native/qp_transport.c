@@ -111,7 +111,8 @@ struct qp_context {
     qp_stream *streams_head, *streams_tail;
     qp_datagram_queue datagrams;
     size_t pending_datagram_bytes, buffer_bytes;
-    int scope, authorized;
+    int scope, authorized, masked;
+    unsigned char mask[32];
     unsigned char binding[32];
     unsigned char expected_hash[32];
     // DER of the certificate that passed pinning, and the handshake it belongs to.
@@ -770,6 +771,28 @@ QP_EXPORT int qp_tune(qp_context* q, int option, uint64_t a, uint64_t b, uint64_
     return QUIC_SUCCEEDED(q->api->SetParam(q->connection, QUIC_PARAM_CONN_SETTINGS, sizeof(s), &s));
 }
 
+// Private parameters of msquic-mask.patch. An unpatched library rejects them.
+#define QP_PARAM_GLOBAL_MASK_VERSION 0x0100FF52
+#define QP_PARAM_LISTENER_MASK_KEY 0x0400FF52
+#define QP_PARAM_CONN_MASK_KEY 0x0500FF52
+
+QP_EXPORT int qp_mask_supported(void) {
+    const QUIC_API_TABLE* api = NULL;
+    if (QUIC_FAILED(MsQuicOpen2(&api))) return 0;
+    uint32_t version = 0, length = sizeof(version);
+    int supported = QUIC_SUCCEEDED(api->GetParam(NULL, QP_PARAM_GLOBAL_MASK_VERSION, &length, &version)) && version == 1;
+    MsQuicClose(api);
+    return supported;
+}
+
+// Call before listening or connecting. Both ends need the same 32-byte key.
+QP_EXPORT int qp_set_mask(qp_context* q, const unsigned char* key) {
+    if (!q || !key || q->listener || q->connection || !qp_mask_supported()) return 0;
+    memcpy(q->mask, key, sizeof(q->mask));
+    q->masked = 1;
+    return 1;
+}
+
 QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
     if (!q) return -1;
     if (!q->listener && QUIC_FAILED(q->api->ListenerOpen(q->registration, listener_event, q, &q->listener))) return -2;
@@ -784,7 +807,9 @@ QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
         addr.Ipv4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.Ipv4.sin_port = htons(port);
     }
-    QUIC_STATUS status = q->api->ListenerStart(q->listener, alpn, 1, &addr);
+    QUIC_STATUS status = q->masked
+        ? q->api->SetParam(q->listener, QP_PARAM_LISTENER_MASK_KEY, sizeof(q->mask), q->mask) : QUIC_STATUS_SUCCESS;
+    if (QUIC_SUCCEEDED(status)) status = q->api->ListenerStart(q->listener, alpn, 1, &addr);
     if (QUIC_FAILED(status)) {
         q->api->ListenerClose(q->listener);
         q->listener = NULL;
@@ -798,6 +823,10 @@ static int qp_connect_address(qp_context* q, const QUIC_ADDR* remote, unsigned s
     int family = QuicAddrGetFamily(remote);
     QUIC_STATUS status = q->api->ConnectionOpen(q->registration, connection_event, q, &q->connection);
     if (QUIC_FAILED(status)) { q->connection = NULL; return (int)status; }
+    if (q->masked) {
+        status = q->api->SetParam(q->connection, QP_PARAM_CONN_MASK_KEY, sizeof(q->mask), q->mask);
+        if (QUIC_FAILED(status)) return (int)status;
+    }
     status = q->api->SetParam(q->connection, QUIC_PARAM_CONN_REMOTE_ADDRESS, sizeof(*remote), remote);
     if (QUIC_FAILED(status)) return (int)status;
     if (local_port || q->scope == 2) {
@@ -1332,5 +1361,6 @@ QP_EXPORT void qp_close(qp_context* q) {
     pthread_cond_destroy(&q->condition);
     pthread_mutex_destroy(&q->mutex);
     OPENSSL_cleanse(q->binding,32);
+    OPENSSL_cleanse(q->mask,32);
     free(q);
 }

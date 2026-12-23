@@ -40,6 +40,10 @@ internal sealed record RouteOffer(ushort Port, byte Families, byte Reach, bool L
 internal sealed record RouteAgreement(bool Server, byte[] Digest, long Network, bool Migratable, bool ServerReachable, string Reason,
     Guid Parent, long Revision, bool Reverse)
 {
+    /// <summary>This side opens many sockets in the first turn of the port search. Both sides know both offers,
+    /// so they always choose opposite roles.</summary>
+    internal bool OpensPathsFirst { get; init; }
+
     internal static RouteAgreement Resolve(Guid attempt, RouteOffer local, RouteOffer remote,
         byte[] mine, byte[] theirs)
     {
@@ -61,7 +65,11 @@ internal sealed record RouteAgreement(bool Server, byte[] Digest, long Network, 
         writer.Write(server ? theirs : mine); (server ? remote : local).Write(writer);
         return new(server,Sha3Crypto.Hash384(buffer.ToArray()),local.Network,local.AllowMigration && remote.AllowMigration,
             (server ? local : remote).Lease,
-            chosen.Name,local.Parent,local.Revision,local.Reverse);
+            chosen.Name,local.Parent,local.Revision,local.Reverse)
+        {
+            // The side whose public port looks less stable is probably behind the difficult NAT.
+            OpensPathsFirst = local.Stability!=remote.Stability ? local.Stability<remote.Stability : !server
+        };
     }
 }
 

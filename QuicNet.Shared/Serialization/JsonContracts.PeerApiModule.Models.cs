@@ -27,4 +27,4 @@ internal sealed record PeerApiModuleMessage23(string? onion);
 internal sealed record PeerApiModuleMessage24(bool success, int port);
 
 internal sealed record ConnectionTokenTransportError(bool success, string error, string requiredTransport);
-internal sealed record LocalInvitationCode(string address, string code);
+internal sealed record LocalInvitationCode(string address, string code, string? network = null);

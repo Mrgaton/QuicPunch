@@ -16,6 +16,26 @@ internal static class ConnectivityProbe
 {
     private const int Body = QuicPunchHolePacket.HeaderSize;
     internal const int PacketSize = QuicPunchHolePacket.PacketSize;
+    // A challenge is random. When this device can mask QUIC, its second half is derived from the first one with the
+    // secret of the attempt: the peer recognises it, and versions that do not know it still see a random number.
+    private static readonly byte[] MaskLabel = "QuicNet/mask/1"u8.ToArray();
+    internal static Guid NewChallenge(byte[] secret, bool? masks = null)
+    {
+        Span<byte> challenge = stackalloc byte[16];
+        RandomNumberGenerator.Fill(challenge);
+        if (masks ?? MsQuicBridgeTransport.MaskSupported) MaskTag(secret,challenge[..8]).CopyTo(challenge[8..]);
+        return new Guid(challenge);
+    }
+    internal static bool AnnouncesMask(Guid challenge, byte[] secret)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        challenge.TryWriteBytes(bytes);
+        return CryptographicOperations.FixedTimeEquals(bytes[8..],MaskTag(secret,bytes[..8]));
+    }
+    private static ReadOnlySpan<byte> MaskTag(byte[] secret, ReadOnlySpan<byte> random) =>
+        Helpers.Sha3Crypto.Hmac256(secret,[.. MaskLabel, .. random]).AsSpan(0,8);
+    internal static byte[] MaskKey(byte[] secret) => Helpers.Sha3Crypto.Hmac256(secret,"QuicNet/quic-mask/1"u8);
+
     internal static byte[] Create(Guid connectionId, Guid challenge, Guid echo,
         PeerInfo sender, PeerInfo recipient, byte[]? secret, long? timestamp = null)
     {

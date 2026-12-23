@@ -718,7 +718,7 @@
   function paintAvatar(host, peer, snapshot = state.status, slot = '') {
     if (!host) return;
     const presence = window.QP?.userPresence?.(peer, snapshot);
-    if (presence) { host.dataset.userPresence = presence.state; host.title = `${peer?.name || 'Contacto'} · ${presence.label}`; }
+    if (presence) host.title = `${peer?.name || 'Contacto'} · ${QP.markPresence(host, peer, presence)}`;
     const privatePeer = peer?.isTor || peer?.networkType === 'Tor' || peer?.activeTransport?.toLowerCase() === 'tor' || peer?.onionAddress;
     const version = (privatePeer ? snapshot?.torAvatars : snapshot?.avatars)?.[peer?.id];
     const canShowPhoto = !privatePeer || peer?.isTrusted === true || peer?.id === snapshot?.node?.torId;
@@ -746,7 +746,7 @@
   }
 
   function initials(name) {
-    const parts = String(name || 'P').trim().split(/\s+/).filter(Boolean);
+    const parts = String(name || 'P').trim().split(/\s+/).filter(part => /[\p{L}\p{N}]/u.test(part));
     return (parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0]?.slice(0, 2) || 'P').toUpperCase();
   }
   function peerMeta(peer) {
@@ -763,6 +763,15 @@
   function button(label, style = '', handler) {
     const node = el('button', `btn sm ${style}`.trim(), label);
     if (handler) node.addEventListener('click', handler);
+    return node;
+  }
+  // Every dialog header closes with this button.
+  function closeButton(handler) {
+    const node = button('', 'dialog-close', handler);
+    node.type = 'button';
+    node.title = 'Cerrar';
+    node.setAttribute('aria-label', 'Cerrar');
+    node.innerHTML = '<svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg>';
     return node;
   }
   function toast(message, kind = '', action = null) {
@@ -878,7 +887,7 @@
 
   window.QP = {
     api, el, clear, canonicalId, shortId, initials, paintAvatar, fmtBytes, peerMeta, peerInConnectionMode, trusted, findPeer,
-    button, toast, copy, setText, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
+    button, closeButton, toast, copy, setText, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
     sendBinary, navigate, requestSync, getStatus, wsRequest, reportError, state,
     get capabilities() { return capabilities; },
     get currentPage() { return currentPage; },

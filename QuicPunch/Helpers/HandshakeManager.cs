@@ -99,7 +99,7 @@ namespace QuicPunch.Helpers
         public int PendingDecisionsCount => _pending.Count;
 
         internal bool CompleteRemote(Guid id, Guid peerId, ReadOnlySpan<byte> certHash, Guid protocolId,
-            QuicPunch.TransportType transport, System.Net.EndPoint remoteEndPoint, HandshakeDecision decision)
+            QuicPunch.TransportType transport, System.Net.EndPoint remoteEndPoint, HandshakeDecision decision, bool verifiedRoute = false)
         {
             if (!_pending.TryGetValue(id, out var pending) || pending.LocalRaise)
                 return false;
@@ -107,7 +107,7 @@ namespace QuicPunch.Helpers
             if (request.PeerId == Guid.Empty || request.PeerId != peerId || request.ProtocolId != protocolId
                 || request.Transport != transport || request.CertHash is not { Length: > 0 }
                 || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(request.CertHash, certHash)
-                || (transport == QuicPunch.TransportType.Wan && !request.RemoteEndPoint.Equals(remoteEndPoint)))
+                || (transport == QuicPunch.TransportType.Wan && !verifiedRoute && !request.RemoteEndPoint.Equals(remoteEndPoint)))
                 return false;
 
             if (!_pending.TryRemove(new KeyValuePair<Guid, PendingDecision>(id, pending)))
@@ -155,6 +155,8 @@ namespace QuicPunch.Helpers
         string? FailureReason = null)
     {
         internal RouteOffer? Offer { get; init; }
+        /// <summary>Proven source of the response when it is not the peer's control endpoint.</summary>
+        internal System.Net.IPEndPoint? ControlRoute { get; init; }
         internal RouteAgreement? Agreement { get; init; }
     }
 }

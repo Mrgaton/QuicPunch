@@ -18,6 +18,12 @@ internal static class SecureNetworkTests
 
         Check(CertificateTransparencyLog.BundledLogCount > 2, "Signed CT list unavailable");
         Check(!CertificateTransparencyLog.VerifyGoogleLogListSignature([1], new byte[512]), "Invalid CT signature accepted");
+        CertificateTransparencyLog.StateInfo frozen = new("2026-11-13T17:30:00Z");
+        ulong frozenAt = (ulong)DateTimeOffset.Parse(frozen.Timestamp!).ToUnixTimeMilliseconds();
+        foreach (CertificateTransparencyLog.State state in new CertificateTransparencyLog.State[] { new(null, frozen, null, null, null, null), new(null, null, frozen, null, null, null) })
+            Check(CertificateTransparencyLog.IsAcceptedLogState(state, frozenAt - 1) && !CertificateTransparencyLog.IsAcceptedLogState(state, frozenAt + 1),
+                "A frozen CT log vouches only for what it signed before freezing");
+        Check(!CertificateTransparencyLog.IsAcceptedLogState(new(null, null, null, null, null, frozen), frozenAt - 1), "Rejected CT log accepted");
         using var key = ECDsa.Create();
         var request = new CertificateRequest("CN=example.com", key, HashAlgorithmName.SHA256);
         using var leaf = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));

@@ -1,6 +1,8 @@
 // What the shared screen or camera will send: encoder, size, frame rate and bitrate.
-// The settings window, the source picker and the transmission all read the same plan.
-// roomState fields: screenShareConfig, voiceState, nativeCapabilities, mediaEvidence (written),
+// The settings window, the source picker and the transmission all read the same plan, and it serves both directions:
+// `share` is our own screen or the screen of a contact we are asking for (see call-remote-screen.js). Both offer
+// config, encoders, heights, rates, android and receivers(target, codecId).
+// roomState fields: screenShareConfig, remoteShare, voiceState, nativeCapabilities, mediaEvidence (written),
 // mediaEvidencePromise (written).
 (globalThis.QuicNetMedia ??= {}).createScreenQuality = function({
   roomState, androidCapture, screenReception, normalizePeerId, activeCallsList, localScreenAllowed,
@@ -11,10 +13,22 @@
   const heights = [360, 480, 720, 1080, 1440, 2160, 4320];
   const rates = [15, 24, 30, 60, 90, 120, 144];
 
-  // 8 Mb/s for 1080p at 30 FPS. Larger pictures and higher rates compress better, so the growth is not linear.
-  function recommendedBitrate({ width, height, fps }) {
-    const target = 8e6 * (width * height / (1920 * 1080)) ** 0.85 * (fps / 30) ** 0.6;
-    return bitrates.reduce((best, value) => Math.abs(value - target) < Math.abs(best - target) ? value : best);
+  const gopSteps = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
+  const bufferSteps = [16, 25, 33, 50, 75, 100, 150, 200, 250];
+  const efforts = ['speed', 'balanced', 'quality'];
+  const own = { android: androidCapture, heights, rates, receivers,
+    get config() { return roomState.screenShareConfig; },
+    get encoders() { return roomState.nativeCapabilities?.nativeEncoders || []; } };
+  const currentShare = () => roomState.remoteShare || own;
+
+  function nearestStep(steps, value) {
+    return steps.reduce((best, step, i) => Math.abs(step - value) < Math.abs(steps[best] - value) ? i : best, 0);
+  }
+
+  // 8 Mb/s for 1080p at 30 FPS in H.264. Larger pictures and higher rates compress better, so the growth is not linear.
+  function recommendedBitrate({ width, height, fps }, codec) {
+    const factor = screenCodecDefinitions.find(item => item.name === codec)?.bitrateFactor ?? 1;
+    return bitrates[nearestStep(bitrates, factor * 8e6 * (width * height / (1920 * 1080)) ** 0.85 * (fps / 30) ** 0.6)];
   }
 
   function receivers(target, codec) {
@@ -31,7 +45,7 @@
       const bit = codecMaskBit(codec), known = profile => profile.codecId === codec;
       const advertised = mask ? !!(mask & bit) : !!(decoder?.hardware || decoder?.software);
       const incompatible = mask ? !advertised : decoder?.hardware === false && decoder.software === false;
-      return [{ name: info?.name || call.peerName || resolvePeerName(id),
+      return [{ name: info?.name || call.peerName || resolvePeerName(id), loss: call.network?.lossPercent ?? 0,
         announced: (info?.capabilities?.profiles || []).filter(known),
         verified: (current?.status.verifiedProfiles || info?.verifiedProfiles || []).filter(known),
         struggling: ['decoding', 'presentation'].includes(reception?.bottleneck),
@@ -53,13 +67,13 @@
       ? { width: 1920, height: 1080, fps: 30 } : { width: 1280, height: 720, fps: 30 }, size);
   }
 
-  function automaticEncoder(target) {
+  function automaticEncoder(target, share) {
     const fallback = [];
     let bestGpu = null;
     for (const { name, id, bitrateFactor } of screenCodecDefinitions) {
-      const encoder = encodersFor(name)[0];
+      const encoder = encodersFor(name, share)[0];
       if (!encoder) continue;
-      const peers = receivers(target, id);
+      const peers = share.receivers(target, id);
       if (peers.some(peer => peer.incompatible)) continue;
       const accelerated = peers.filter(peer => peer.accelerated).length;
       // One GPU decoder is enough. Other recipients may use software.
@@ -74,15 +88,15 @@
       Number(b.encoder.Codec === 'h264') - Number(a.encoder.Codec === 'h264'))[0]?.encoder || null;
   }
 
-  function encodersFor(codec) {
-    return (roomState.nativeCapabilities?.nativeEncoders || []).filter(encoder => encoder.Available && encoder.Codec === codec)
+  function encodersFor(codec, share = currentShare()) {
+    return share.encoders.filter(encoder => encoder.Available && encoder.Codec === codec)
       .sort((a, b) => Number(encoderHardware(b)) - Number(encoderHardware(a)));
   }
 
-  function selectedEncoder(target = '') {
-    const config = roomState.screenShareConfig;
-    if (!config.codecExplicit) return automaticEncoder(target);
-    const available = encodersFor(config.codec);
+  function selectedEncoder(target = '', share = own) {
+    const { config } = share;
+    if (!config.codecExplicit) return automaticEncoder(target, share);
+    const available = encodersFor(config.codec, share);
     return available.find(encoder => encoder.Id === config.encoder) || available[0] || null;
   }
 
@@ -92,43 +106,96 @@
     return scale === 1 ? size : { width: Math.floor(size.width * scale / 2) * 2, height: Math.floor(size.height * scale / 2) * 2 };
   }
 
-  function automaticQuality(bounds, peers, encoder, codec) {
-    const maximum = Math.min(androidCapture || !encoder || !encoderHardware(encoder) ? 30 : 60, bounds?.fps || 60);
-    const candidates = ['native', '1080', '720', '480', '360'].flatMap(resolution => [60, 30, 24, 15].filter(fps => fps <= maximum)
-      .map(fps => ({ ...sizeFor(bounds, resolution, codec), resolution, fps })))
-      .filter(size => Math.min(size.width, size.height) <= 1080 && Math.max(size.width, size.height) <= 1920)
+  // Up to 1440p60 when the GPU does the work and everybody is known to follow it; 1080p is trusted to any GPU decoder.
+  function automaticQuality(share, bounds, peers, encoder, codec) {
+    const gpu = !share.android && !!encoder && encoderHardware(encoder);
+    // Displays report 59 or 119 Hz for 59.94 and 119.88.
+    const refresh = share.rates.find(rate => Math.abs(rate - bounds?.fps) <= 1) ?? bounds?.fps ?? 60;
+    const lossy = peers.filter(peer => peer.loss >= 3);
+    const maximum = Math.min(gpu && !lossy.length ? 60 : 30, refresh);
+    const candidates = ['native', '1440', '1080', '720', '480', '360'].filter(value => value === 'native' || share.heights.includes(Number(value)))
+      .flatMap(resolution => [60, 30, 24, 15].filter(fps => fps <= maximum && share.rates.includes(fps))
+        .map(fps => ({ ...sizeFor(bounds, resolution, codec), resolution, fps })))
+      // A larger picture is worth it only at the full rate.
+      .filter(size => fits(size, 1080) || gpu && !lossy.length && size.fps === maximum && fits(size, 1440))
       .sort((a, b) => b.width * b.height - a.width * a.height || b.fps - a.fps || Number(b.resolution === '1080') - Number(a.resolution === '1080'));
-    const best = candidates[0];
+    const usual = candidates.find(size => fits(size, 1080));
     const chosen = candidates.find(size => peers.every(peer => canReceive(peer, size))) || { resolution: '720', fps: Math.min(30, maximum) };
-    return { resolution: chosen.resolution, fps: chosen.fps,
-      limitedBy: best && (best.resolution !== chosen.resolution || best.fps !== chosen.fps) ? peers.filter(peer => !canReceive(peer, best)) : [] };
+    const area = size => (size.width || 0) * (size.height || 0);
+    const limited = usual && (area(chosen) < area(usual) || area(chosen) === area(usual) && chosen.fps < usual.fps);
+    return { resolution: chosen.resolution, fps: chosen.fps, lossy,
+      limitedBy: limited ? peers.filter(peer => !canReceive(peer, usual)) : [] };
+  }
+  function fits(size, height) {
+    return Math.min(size.width, size.height) <= height && Math.max(size.width, size.height) <= height * 16 / 9;
   }
 
-  function planTransmission(peerId, bounds) {
-    const config = roomState.screenShareConfig, target = normalizePeerId(peerId);
-    const encoder = selectedEncoder(target), codec = encoder?.Codec || config.codec;
-    const peers = receivers(target, getCodecId(codec));
-    const quality = config.content === 'auto' ? automaticQuality(bounds, peers, encoder, codec) :
-      config.content === 'detail' ? { resolution: 'native', fps: 30 } :
-      config.content === 'motion' ? { resolution: '1080', fps: 60 } : { resolution: String(config.resolution), fps: Number(config.fps) };
-    if (androidCapture) quality.fps = Math.min(60, quality.fps);
-    const size = sizeFor(bounds, quality.resolution, codec);
-    const recommended = recommendedBitrate({ ...size, fps: quality.fps });
-    const modes = encoder?.RateControls || ['cbr', 'vbr'];
-    const presets = encoder?.Presets || [];
-    const preset = presets.includes(config.encoderPreset) ? config.encoderPreset : '';
+  // The recommended stretch of every encoder control. An automatic value is always the first stop of its stretch.
+  function encoderAdvice({ encoder, presets, recommendedBitrate: target, profile }, bitrate, share = currentShare()) {
+    const { width, height, fps, codec, rateControl } = profile;
+    // Keep the bitrate stretch independent of the thumb. Its ends are the
+    // selectable rates that meet the same budget limits as the other controls.
+    const minimum = target * 0.8, maximum = target * 1.5;
+    const bitrateRange = [bitrates.findIndex(rate => rate >= minimum), bitrates.findLastIndex(rate => rate <= maximum)];
+    if (!encoder) return { bitrate: bitrateRange };
+    const tight = bitrate < minimum, ample = bitrate > maximum;
+    const clamp = (n, low, high) => Math.max(low, Math.min(n, high));
+    const quality = clamp(Math.round(({ hevc: 26, av1: 28 }[codec] || 23) - 4 * Math.log2(bitrate / target)), 16, 36);
+
+    // Start from the engine's balanced preset. Prefer speed under high pixel load,
+    // and spend spare processing time on compression when bandwidth is scarce.
+    const steps = presets.length ? presets : efforts;
+    const balanced = automaticPreset(encoder.Id, 'balanced', steps);
+    const center = balanced ? steps.indexOf(balanced) : Math.floor(steps.length / 2);
+    const load = width * height * fps / (1920 * 1080 * (encoderHardware(encoder) ? 60 : 30));
+    const first = clamp(center + (load > 1 ? -1 : load <= 0.5 && tight ? 1 : 0), 0, steps.length - 1);
+    const last = clamp(first + (load > 2 || ample || steps.length <= 3 ? 0 : 1), first, steps.length - 1);
+
+    // Space full frames further apart on a tight budget. Size the buffer in
+    // frame periods, respecting FFmpeg's one-frame minimum and the UI steps.
+    const interval = tight ? 1500 : ample ? 500 : 1000;
+    const frames = (tight ? 2 : ample ? 1 : 1.5) + (rateControl === 'cbr' ? 0.5 : 0);
+    const gop = [nearestStep(gopSteps, interval), nearestStep(gopSteps, interval + 500)];
+    const buffer = [nearestStep(bufferSteps, frames * 1000 / fps), nearestStep(bufferSteps, (frames + 0.75) * 1000 / fps)];
     return {
-      encoder, codec, peers, modes, presets, preset: preset || automaticPreset(encoder?.Id, config.preset, presets),
-      resolution: quality.resolution, limitedBy: quality.limitedBy || [], recommendedBitrate: recommended,
-      profile: { ...size, fps: quality.fps, codec, encoder: encoder?.Id || config.encoder || 'auto', encoderPreset: preset, preset: config.preset,
-        bitrate: config.content === 'custom' && config.bitrateExplicit ? config.bitrate : recommended,
-        rateControl: modes.includes(config.rateControl) ? config.rateControl : 'vbr',
-        quality: config.quality, keyFrameIntervalMs: config.keyFrameIntervalMs, bufferMs: config.bufferMs }
+      bitrate: bitrateRange, quality: [quality - 2, quality + 2], effort: share.android ? null : [first, last], gop,
+      // FfmpegScreenEncoder omits -bufsize for SVT-AV1 in variable mode.
+      buffer: encoder.Id === 'libsvtav1' && rateControl !== 'cbr' ? null : buffer,
+      automatic: { quality, effort: share.android ? '' : steps[first], keyFrameIntervalMs: gopSteps[gop[0]], bufferMs: bufferSteps[buffer[0]] }
     };
   }
 
+  // Quality, effort, key frames and buffer are automatic while they are null in the config.
+  function planTransmission(peerId, bounds, share = currentShare()) {
+    const { config } = share, target = normalizePeerId(peerId);
+    const encoder = selectedEncoder(target, share), codec = encoder?.Codec || config.codec;
+    const peers = share.receivers(target, getCodecId(codec));
+    const quality = config.content === 'auto' ? automaticQuality(share, bounds, peers, encoder, codec) :
+      config.content === 'detail' ? { resolution: 'native', fps: 30 } :
+      config.content === 'motion' ? { resolution: '1080', fps: 60 } : { resolution: String(config.resolution), fps: Number(config.fps) };
+    if (share.android) quality.fps = Math.min(60, quality.fps);
+    const size = sizeFor(bounds, quality.resolution, codec);
+    const recommended = recommendedBitrate({ ...size, fps: quality.fps }, codec);
+    const bitrate = config.content === 'custom' && config.bitrateExplicit ? config.bitrate : recommended;
+    const modes = encoder?.RateControls || ['cbr', 'vbr'], presets = encoder?.Presets || [];
+    const rateControl = modes.includes(config.rateControl) || !modes.length ? config.rateControl : modes.includes('vbr') ? 'vbr' : modes[0];
+    const automatic = encoderAdvice({ encoder, presets, recommendedBitrate: recommended,
+      profile: { ...size, fps: quality.fps, codec, rateControl } }, bitrate, share).automatic || {};
+    const effort = presets.includes(config.encoderPreset) ? config.encoderPreset :
+      (presets.length ? automaticPreset(encoder.Id, config.preset, presets) : config.preset) || automatic.effort || '';
+    return {
+      encoder, codec, peers, modes, presets, preset: effort, resolution: quality.resolution,
+      limitedBy: quality.limitedBy || [], lossy: quality.lossy || [], recommendedBitrate: recommended,
+      profile: { ...size, fps: quality.fps, codec, encoder: encoder?.Id || config.encoder || 'auto',
+        encoderPreset: presets.length ? effort : '', preset: presets.length ? config.preset || 'balanced' : effort || 'balanced', bitrate, rateControl,
+        quality: config.quality ?? automatic.quality ?? 23, keyFrameIntervalMs: config.keyFrameIntervalMs ?? automatic.keyFrameIntervalMs ?? 1000,
+        bufferMs: config.bufferMs ?? automatic.bufferMs ?? 50 }
+    };
+  }
+
+  // What we send never depends on the screen being asked for at that moment.
   function screenTransmission(peerId, bounds) {
-    const plan = planTransmission(peerId, bounds);
+    const plan = planTransmission(peerId, bounds, own);
     if (!plan.encoder && !roomState.screenShareConfig.codecExplicit) {
       const excluded = plan.peers.filter(peer => peer.incompatible);
       if (excluded.length) throw new Error('No hay un formato de vídeo común con ' + excluded.map(peer => peer.name).join(', ') + '.');
@@ -138,7 +205,7 @@
 
   // A camera chooses its own mode, so the automatic qualities ask for an ordinary webcam picture.
   function cameraTransmission(bounds) {
-    const plan = planTransmission(null, bounds || { width: 1920, height: 1080 });
+    const plan = planTransmission(null, bounds || { width: 1920, height: 1080 }, own);
     const manual = roomState.screenShareConfig.content === 'custom';
     return manual ? { ...plan.profile, fps: Math.min(60, plan.profile.fps) }
       : { ...plan.profile, width: 1920, height: 1080, fps: 60, bitrate: 8e6 };
@@ -170,6 +237,6 @@
     return roomState.mediaEvidencePromise;
   }
 
-  return { bitrates, heights, rates, planTransmission, planWarnings, screenTransmission, cameraTransmission,
-    encodersFor, selectedEncoder, refreshMediaEvidence };
+  return { bitrates, gopSteps, bufferSteps, efforts, nearestStep, currentShare, planTransmission, planWarnings, encoderAdvice,
+    screenTransmission, cameraTransmission, encodersFor, selectedEncoder, refreshMediaEvidence };
 };

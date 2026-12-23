@@ -67,6 +67,7 @@ public sealed partial class PeerDiscoveryManager
             bool needsV4 = interfaces.Any(path => path.Address.AddressFamily == AddressFamily.InterNetwork);
             bool needsV6 = Socket.OSSupportsIPv6 && interfaces.Any(path => path.Address.AddressFamily == AddressFamily.InterNetworkV6);
             if (previous != null && previous.Port == LanDiscoveryPort && previous.Interfaces.SequenceEqual(interfaces) &&
+                previous.GroupV6.Equals(GetLanGroupV6(_context.PoolId)) &&
                 (!needsV4 || previous.ReceiveV4 is { IsCompleted: false }) &&
                 (!needsV6 || previous.ReceiveV6 is { IsCompleted: false })) return;
 

@@ -1,11 +1,13 @@
 // Isolated design preview. All identities and responses are fixtures; no P2P, VPN or microphone is started.
-// Run: node scripts/preview-webui.mjs [--empty] [--interactive] [--call[=participants]] [--sharing] [--receiving] [--port=5099]
+// Run: node scripts/preview-webui.mjs [--empty] [--interactive] [--call[=participants]] [--sharing] [--receiving] [--chat] [--port=5099]
+import {previewSpeech} from './preview-speech.mjs';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, extname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createCallPreview } from './preview-call.mjs';
+import { chatPreview } from './preview-chat.mjs';
 const root = fileURLToPath(new URL('../QuicNet.Shared/wwwroot/', import.meta.url));
 const watchRoot = fileURLToPath(new URL('../QuicNet.Shared/Watch/wwwroot/', import.meta.url));
 const port = Number(process.argv.find(a => a.startsWith('--port='))?.split('=')[1] ?? 5099);
@@ -15,6 +17,8 @@ const people = ['Ana · Portátil', 'Mi ordenador', 'Dispositivo nuevo'].map((na
 let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil · Vista de prueba',certHash:'A7'.repeat(32),torCertHash:'B8'.repeat(32),torName:'Mi perfil Tor',wanToken:'PREVIEW-INVITATION-NOT-A-REAL-TOKEN',torToken:'',listenerPort:5000,networkType:'Cone'},wan:{isStarted:true,running:true,enabled:true,desiredEnabled:true},tor:{running:false,enabled:false},discovery:{running:true,enabled:true,desiredEnabled:true,connectedRelays:2,relayCount:2},preferences:{WanEnabled:true},peers:process.argv.includes('--empty')?[]:people,savedPeers:process.argv.includes('--empty')?[]:people.slice(0,2),discoveredPeers:[],activeInterrogations:[],pendingPetitions:[],activeChats:[],activeVoiceCalls:[],notifications:[],logs:[],quicTelemetry:[],chatMessages:[],disappearingMessages:{},apps:{chat:{active:0},voice:{active:0}},stun:{publicAddresses:[],localAddresses:[],ports:[],exactMappings:[],serverCount:0}};
 let failFirstTorMode = process.argv.includes('--mode-fail-first-tor');
 let routerPortMode = 'automatic';
+const firewallPreview = process.argv.includes('--firewall');
+let firewallAllowed = false;
 let routerPortRetrySucceeded = false;
 function refreshRouterPorts() {
   const wan = state.wan.isStarted;
@@ -29,7 +33,7 @@ function refreshRouterPorts() {
     { protocol: 'NAT-PMP (RFC 6886)', outcome: 'failed', timestamp }
   );
   state.directNetwork = {
-    lanListening: wan, lanPort: 5555, mappingProtocol: mapped ? method : null, canCheckFirewall: false,
+    lanListening: wan, lanPort: 5555, mappingProtocol: mapped ? method : null, canCheckFirewall: firewallPreview,
     routerPorts: {
       mode: routerPortMode,
       state: disabled ? 'disabled' : !wan ? 'wan-off' : mapped ? 'mapped' : 'unavailable',
@@ -53,6 +57,7 @@ const callOption=process.argv.find(arg=>/^--call(=\d)?$/.test(arg));
 const call=callOption?createCallPreview({people,count:Number(callOption.split('=')[1]??2),sharing:process.argv.includes('--sharing'),
   receiving:process.argv.includes('--receiving'),notify:(type,data)=>{for(const socket of sockets)send(socket,{type,data});}}):null;
 if(call)state.activeVoiceCalls=call.state.activeCalls;
+if(process.argv.includes('--chat')){state.chatMessages=chatPreview(people);state.activeChats=[{peerId:people[0].id}];}
 let statusRevision=0;
 let previewProfile={customName:'',displayName:state.node.name,deviceName:'Mi portátil'};
 let previewOutgoingTone = true;
@@ -61,10 +66,19 @@ if(interactive){
   state.presence={isAfk:false,acceptsNotifications:true,doNotDisturb:false,idleAfterMinutes:5,activitySource:'app'};
   state.peerPresence=Object.fromEntries(people.map(p=>[p.id,{isAfk:false,acceptsNotifications:true}]));
 }
+// Two example zones, one active and one paused, so the private network can be reviewed without a VPN.
+const vpnMember=(identity,name,address,reserved=false)=>({identity,name,address,reserved});
+const vpnZone=(id,name,kind,subnet,enabled,members)=>({zone:{id,name,kind,subnet,revision:1,allowAddressRequests:true,members},
+  state:enabled?'active':'paused',enabled,localIdentity:'local',owned:true,mtu:1420,
+  connectedPeers:enabled?members.length-1:0,connectedMembers:enabled?members.slice(1).map(m=>m.identity):[]});
+const vpnWorkspace={requiresAdmin:false,suggestions:['10.0.1.0/24','192.168.21.0/24'],contacts:[{identity:'ana',name:people[0].name}],zones:[
+  vpnZone('games','Juegos con amigos',0,'10.0.2.0/24',true,[vpnMember('local','Mi portátil','10.0.2.10',true),vpnMember('ana',people[0].name,'10.0.2.11')]),
+  vpnZone('services','Servicios de casa',1,'192.168.20.0/24',false,[vpnMember('local','Mi portátil','192.168.20.10',true),vpnMember('nas','Servidor multimedia','192.168.20.11',true)])
+]};
 const watchState={local:{peerId:'preview-local',name:state.node.name,token:state.node.wanToken},
   peers:people.slice(0,2).map(p=>({peerId:p.id,name:p.name,connected:p.isQuicConnected,inRoom:false,role:'Viewer'})),
   room:null,canPickMedia:false,canSelectPath:true};
-const socialActions=[];
+const socialActions=process.argv.includes('--chat')?[{peerId:people[0].id,msgId:'m3',kind:'reaction',key:'🎉',active:true,mine:false,revision:1},{peerId:people[0].id,msgId:'m5',kind:'reaction',key:'❤️',active:true,mine:true,revision:1}]:[];
 const chatDrafts=new Map();
 function socialSnapshot(peerId){
   const messages=state.chatMessages.filter(m=>m.peerId===peerId&&(!m.deliveryState||m.deliveryState==='sent'));
@@ -72,21 +86,24 @@ function socialSnapshot(peerId){
   const pins=messages.filter(m=>states.filter(a=>a.msgId===m.msgId&&a.kind==='pin').sort((a,b)=>b.revision-a.revision||Number(b.active)-Number(a.active))[0]?.active);
   return {success:true,peerId,states,pins};
 }
-function send(socket, data){const payload=Buffer.from(JSON.stringify(data));const header=Buffer.alloc(payload.length<126?2:4);header[0]=0x81;if(payload.length<126)header[1]=payload.length;else{header[1]=126;header.writeUInt16BE(payload.length,2);}if(!socket.destroyed)socket.write(Buffer.concat([header,payload]));}
+function send(socket, data){const payload=Buffer.from(JSON.stringify(data));const header=Buffer.alloc(payload.length<126?2:payload.length<65536?4:10);header[0]=0x81;if(payload.length<126)header[1]=payload.length;else if(payload.length<65536){header[1]=126;header.writeUInt16BE(payload.length,2);}else{header[1]=127;header.writeBigUInt64BE(BigInt(payload.length),2);}if(!socket.destroyed)socket.write(Buffer.concat([header,payload]));}
 function sendLiveStatus(socket){
  const request=liveRequests.get(socket);
  if(request?.id==null||request.revision===statusRevision)return;
  send(socket,{type:'live_updates',id:request.id,events:[{type:'status_updated',data:state}]});
  request.id=null;request.revision=statusRevision;
 }
+const speech=previewSpeech(process.argv.find(arg=>arg.startsWith('--speech='))?.slice(9));
 function broadcast(){statusRevision++;for(const socket of sockets)sendLiveStatus(socket);}
 async function html(file,base){let content=await readFile(resolve(base,file),'utf8');const matches=[...content.matchAll(/<!--\s*@include\s+([^\s]+)\s*-->/g)];for(const match of matches)content=content.replace(match[0],await html(match[1],base));return content;}
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://127.0.0.1');const path=url.pathname;
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin');res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
   let body={};if(req.method==='POST'){let raw='';for await(const part of req)raw+=part;body=JSON.parse(raw||'{}');}
   const json=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   if(path==='/api/status')return json(state);
+  if(speech(path,req.method,res,json))return;
   if(path==='/api/chat/disappearing'&&req.method==='POST'){
     const {peerId,seconds}=body;
     if(typeof peerId!=='string'||!peerId||![0,60,3600,86400,604800,2592000].includes(seconds))
@@ -152,6 +169,23 @@ const server=http.createServer(async(req,res)=>{
     return json(state.presence);
   }
   if(interactive&&path==='/api/notifications/test')return json({sent:false,message:'Vista de demostración: no se envían notificaciones al sistema.',reason:'preview'});
+  if(path==='/api/local-network/firewall'){
+    if(req.method==='POST')firewallAllowed=true;
+    return json([{name:'Private',enabled:'True',defaultInboundAction:'Block',allowInboundRules:'True',appRule:firewallAllowed?'Allow':'None',blocksApp:!firewallAllowed}]);
+  }
+  if(path==='/api/local-network/invitations')return json([['192.168.1.34','Wi-Fi'],['fe80::1c2a:7bff:fe12:9d04%12','Wi-Fi'],['172.24.96.1','vEthernet (WSL)']]
+    .map(([address,network],i)=>({address,network,code:'qlan1.'+'AbCdEf0123456789'.repeat(4)+i})));
+  if(path==='/api/vpn/zones'){
+    if(req.method==='GET')return json(interactive?vpnWorkspace:{...vpnWorkspace,zones:[]});
+    const item=vpnWorkspace.zones.find(entry=>entry.zone.id===body.id);
+    if(interactive&&item&&body.action==='preferences'){
+      item.enabled=body.enabled;item.state=body.enabled?'active':'paused';
+      item.connectedMembers=body.enabled?item.zone.members.slice(1).map(m=>m.identity):[];
+      item.connectedPeers=item.connectedMembers.length;
+      return json({success:true,workspace:vpnWorkspace});
+    }
+    return json({success:false,error:'La vista de ejemplo no modifica zonas.'},409);
+  }
   if(path==='/api/virtual-disk/mounts')return json({autoSupported:true,connectedPeers:[],mounts:[]});
   if(interactive&&path==='/api/virtual-disk/operation'){
     const request=body.request||{};
@@ -298,7 +332,7 @@ const server=http.createServer(async(req,res)=>{
   const absolute=resolve(base,file);if(!absolute.startsWith(resolve(base)+sep))return json({error:'Not found'},404);
   let data=extname(file)==='.html'?await html(file,base):await readFile(absolute);
   if(extname(file)==='.html'){data=data.replace('__QUICWATCH_CSRF__','preview').replace('</head>',`<script>window.__qp_csrf='preview';window.__qp_capabilities=${JSON.stringify(caps)};</script></head>`);}
-  res.writeHead(200,{'Content-Type':({'.html':'text/html; charset=utf-8','.css':'text/css','.js':'application/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'})[extname(file)]||'application/octet-stream','Cache-Control':'no-store'});res.end(data);
+  res.writeHead(200,{'Content-Type':({'.html':'text/html; charset=utf-8','.css':'text/css','.js':'application/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.mjs':'application/javascript','.wasm':'application/wasm','.woff2':'font/woff2'})[extname(file)]||'application/octet-stream','Cache-Control':'no-store'});res.end(data);
  }catch(error){res.writeHead(500,{'Content-Type':'text/plain'});res.end(error.message);}
 });
 server.on('upgrade',(req,socket)=>{

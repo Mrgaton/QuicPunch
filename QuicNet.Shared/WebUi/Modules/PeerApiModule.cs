@@ -504,7 +504,9 @@ internal sealed partial class PeerApiModule
 
         if (path == "/api/local-network/invitations" && req.HttpMethod == "GET")
         {
-            var codes = _qcc.GetLocalInvitationCodes().Select(item => new global::QuicNet.Serialization.LocalInvitationCode(item.Address, item.Code)).ToArray();
+            var networks = LocalNetworkNames();
+            var codes = _qcc.GetLocalInvitationCodes().Select(item => new global::QuicNet.Serialization.LocalInvitationCode(
+                item.Address, item.Code, networks.GetValueOrDefault(item.Address))).ToArray();
             await WebUiContext.WriteJsonAsync(resp, codes).ConfigureAwait(false);
             return true;
         }
@@ -690,7 +692,7 @@ internal sealed partial class PeerApiModule
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             string id = doc.RootElement.GetProperty("id").GetString() ?? "";
-            bool success = _qcc.CancelInterrogation(id);
+            bool success = _qcc.StopSearch(id);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(success), success ? 200 : 404).ConfigureAwait(false);
             return true;
         }

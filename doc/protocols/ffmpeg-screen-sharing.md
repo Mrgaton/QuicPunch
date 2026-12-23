@@ -115,7 +115,7 @@ It is mono, 48 kHz, 20 ms per packet, encoded once for every viewer with the
 Opus "audio" application (music and effects, not only speech).
 
 The bitrate is its own setting, independent from the microphone: 24–256 kbps,
-96 kbps by default, saved in the preferences and applied while sharing.
+128 kbps by default, saved in the preferences and applied while sharing.
 
 - `GET /api/voice/screen-share/audio-settings` returns `codec`, `bitrate`,
   `minimumBitrate`, `maximumBitrate`, `defaultBitrate`, `channels` and `frameMs`.
@@ -155,8 +155,8 @@ for a normal retransmission.
 The second byte of `0x2F` says what a peer understands: 1 voice copies, 2 screen audio
 copies, 4 video shards. Nothing extra is sent to a peer that did not announce it, or
 over a connection that is not native QUIC. The policy is in
-`VoiceCallHandler.Redundancy.cs`, and the connection tab shows the delay and loss of
-each person.
+`VoiceCallHandler.Redundancy.cs`, and the connection tab shows, for
+each person, the delay, the loss and what is being added at that moment.
 
 ## Codec compatibility
 

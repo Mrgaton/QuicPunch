@@ -180,6 +180,20 @@ internal sealed partial class VoiceApiModule
                 ScreenAudioFormat.DefaultBitrate, ScreenAudioFormat.Channels, ScreenAudioFormat.FrameMs)).ConfigureAwait(false);
             return true;
         }
+        if (path == "/api/voice/screen-share/choices" && req.HttpMethod is "GET" or "POST")
+        {
+            if (req.HttpMethod == "POST")
+            {
+                using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                string choices = doc.RootElement.GetRawText();
+                if (doc.RootElement.ValueKind != JsonValueKind.Object || choices.Length > global::QuicNet.Settings.AppPreferencesStore.CallChoicesLimit)
+                    throw new ArgumentException("Los ajustes de la llamada no son válidos.");
+                _preferences?.Update(p => p.CallChoices = choices);
+            }
+            using var saved = JsonDocument.Parse(_preferences?.Snapshot().CallChoices ?? "{}");
+            await WebUiContext.WriteJsonAsync(resp, saved.RootElement).ConfigureAwait(false);
+            return true;
+        }
         if (path is "/api/voice/screen-share/system-audio/start" or "/api/voice/screen-share/system-audio/stop" && req.HttpMethod == "POST")
         {
             using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);

@@ -1,0 +1,9 @@
+ONNX Runtime Web 1.31.1 (npm: onnxruntime-web), Microsoft, licencia MIT (LICENSE).
+Aquí solo están los dos módulos JavaScript. El archivo WebAssembly se descarga junto al modelo de voz,
+cuando el usuario lo pide, y se comprueba con el SHA-256 de QuicNet.Shared/Speech/SpeechModelStore.cs.
+
+Modelo de voz (no incluido en la aplicación): Parakeet TDT 0.6B v3 de NVIDIA, comprimido por moondream como
+Parakeet Redux y exportado a ONNX por Olicorne. Licencia CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/).
+https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-redux-onnx
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3

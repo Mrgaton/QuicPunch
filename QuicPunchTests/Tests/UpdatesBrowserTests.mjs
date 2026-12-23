@@ -184,7 +184,7 @@ try {
     await options.press('Enter');
     await panel.waitFor();
     const actions = panel.getByRole('button');
-    assert.deepEqual(await actions.allTextContents(), ['Cambiar nombre local…','Cerrar conversación','Borrar historial local…']);
+    assert.deepEqual(await actions.allTextContents(), ['Buscar en la conversación','Cambiar nombre local…','Cerrar conversación','Borrar historial local…']);
     assert.ok(await actions.evaluateAll(buttons => buttons.every(button => {
       const {x,y,width,height} = button.getBoundingClientRect();
       return width >= 44 && height >= 44 && button.contains(document.elementFromPoint(x+width/2,y+height/2));

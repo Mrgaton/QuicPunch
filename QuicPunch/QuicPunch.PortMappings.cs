@@ -123,13 +123,13 @@ public partial class QuicPunch
         long networkGeneration = Volatile.Read(ref _networkGeneration);
         try
         {
-            if (!IsWanStarted || _controlMapping is not { Lease: not null, Mapper.ActiveMode: { } provider }) return null;
+            if (!IsWanStarted || _controlMapping is not { Lease: not null, Mapper: { ActiveMode: { } provider } router }) return null;
             if (_tunnelMappings.TryGetValue(port, out var existing)) lease = existing;
             else
             {
                 CancellationToken wanToken = _wanLoopCts?.Token ?? LifecycleToken;
                 lease = ManagedPortMapping.Start(port, "tunnel", provider,
-                    _ => RouterPortMappingsChanged?.Invoke(), wanToken, token);
+                    _ => RouterPortMappingsChanged?.Invoke(), wanToken, token, router);
                 _tunnelMappings[port] = lease;
                 var monitor = MonitorTunnelMappingAsync(port, lease, networkGeneration, wanToken);
                 _mappingMonitors[lease] = monitor;

@@ -30,6 +30,14 @@
     { name: 'av1', id: 4, bitrateFactor: 0.7, label: 'AV1', note: 'La que menos datos necesita, para equipos recientes' }
   ];
 
+  // Choices about a screen, ours or a contact's. content: auto, detail, motion or custom; size, rate and bitrate only count in
+  // custom. null follows the recommendation for the codec, size and rate in use.
+  const shareDefaults = {
+    version: 3, content: 'auto', resolution: '1080', fps: 60, bitrate: 12000000, bitrateExplicit: false,
+    codec: 'h264', codecExplicit: false, encoder: '', encoderPreset: '', preset: null,
+    rateControl: 'vbr', quality: null, keyFrameIntervalMs: null, bufferMs: null, source: ''
+  };
+
   function codecMaskBit(codecId) {
     return 1 << codecId;
   }
@@ -70,6 +78,6 @@
     }
   }
 
-  return { screenCodecDefinitions, codecMaskBit, encoderCodec, encoderHardware, formatOutput,
+  return { shareDefaults, screenCodecDefinitions, codecMaskBit, encoderCodec, encoderHardware, formatOutput,
     dimensionsForResolution, getCodecId, getCodecNameFromId, automaticPreset, encoderLabel };
 })();

@@ -153,6 +153,8 @@ namespace QuicPunch
                 _activeOutboundNegotiations.TryRemove(new KeyValuePair<(Guid PeerId, Guid ProtocolId), OutboundNegotiation>(negotiationKey, outbound));
             }
         }
+        private static readonly TimeSpan RouterMappingMargin = TimeSpan.FromMilliseconds(300);
+
         internal async Task<(UdpClient Socket, ushort BoundPort, List<CandidateEndpoint> Candidates)> CreateBoundSocketAndGatherCandidatesAsync(
             ushort localPort, string? logLabel = null, CancellationToken cancellationToken = default,
             IPEndPoint? authenticatedControl = null)
@@ -184,10 +186,10 @@ namespace QuicPunch
                 mappingBudget.CancelAfter(TimeSpan.FromSeconds(1));
                 var mappingTask = MapTunnelAsync(boundPort, mappingBudget.Token);
                 var candidates = await gatherTask.ConfigureAwait(false);
-                // A live STUN candidate can proceed immediately. Give the router
-                // the remaining collection budget only when STUN found no route.
+                // STUN usually answers first. A known router needs only a couple of local round trips, and an
+                // open data port is what lets a peer behind a symmetric NAT reach us, so give it a short margin.
                 if (!mappingTask.IsCompleted && candidates.Any(candidate => candidate.Type == CandidateType.ServerReflexive))
-                    mappingBudget.Cancel();
+                    mappingBudget.CancelAfter(RouterMappingMargin);
                 var mapped = await mappingTask.ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (mapped is { Success: true, ExternalIp: not null, ExternalPort: > 0 and <= 65535 })
@@ -490,7 +492,7 @@ namespace QuicPunch
                 }
 
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationSource.Token, cancellationToken, TransportLifetime(peer.ActiveTransport));
-                var connection = await QuicPunchConnection.InitQuicConnectionCore(this, CurrentPeer, nudp!, peer, decision.Candidates, (ushort)decision.Port!, connectionGuid, CertManager.Device, linkedCts.Token, probeKey.Bytes,decision.Agreement).ConfigureAwait(false);
+                var connection = await QuicPunchConnection.InitQuicConnectionCore(this, CurrentPeer, nudp!, peer, decision.Candidates, (ushort)decision.Port!, connectionGuid, CertManager.Device, linkedCts.Token, probeKey.Bytes,decision.Agreement,decision.ControlRoute).ConfigureAwait(false);
 
                 if (connection.Connection == null || connection.Stream == null)
                 {

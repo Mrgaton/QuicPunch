@@ -11,9 +11,20 @@
   <link rel="stylesheet" href="/dialogs.css">
   <link rel="stylesheet" href="/onboarding.css">
   <script defer src="/tor-discovery-warning.js"></script>
+  <script defer src="/context-menu.js"></script>
   <script defer src="/onboarding.js"></script>
 </head>
 <body>
+<svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><defs>
+  <symbol id="menu-icon-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.5 7.7 12 8.800M8.5 16.300l12-8.8"/></symbol>
+  <symbol id="menu-icon-paste" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="8" y="3" width="8" height="4" rx="1.5"/></symbol>
+  <symbol id="menu-icon-select" viewBox="0 0 24 24"><path stroke-dasharray="3 2.6" d="M4 4h16v16H4z"/><path d="M8.5 9h7M8.5 12h7M8.5 15h4"/></symbol>
+  <symbol id="menu-icon-erase" viewBox="0 0 24 24"><path d="M8.5 6H20a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8.500L3 12zM11.5 9.500l5 5m0-5-5 5"/></symbol>
+  <symbol id="menu-icon-open" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14m0-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="menu-icon-link" viewBox="0 0 24 24"><path d="m10 14 4-4M8 11l-2.5 2.500a3.9 3.9 0 0 0 5.5 5.500l2.5-2.500M16 13l2.5-2.500A3.9 3.9 0 0 0 13 5l-2.5 2.5"/></symbol>
+  <symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="ui-icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+</defs></svg>
   <main class="onboarding">
     <header class="onboarding-header">
       <div class="onboarding-brand"><img src="/quicnet-icon.png" width="36" height="36" alt="">QuicNet</div>

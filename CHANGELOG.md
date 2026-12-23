@@ -3,6 +3,10 @@
 ## Sin publicar
 
 - **Importante: identidad nueva, hay que volver a añadir los contactos.** QuicNet usa ahora identidades poscuánticas, incompatibles con las anteriores. Actualiza los dos equipos y añadid de nuevo el contacto. Se copian el nombre, la foto y los ajustes del perfil; las identidades, los contactos y las conversaciones se quedan en el perfil anterior.
+- **Mensajes.** Nuevo diseño de la conversación, con emojis Twemoji y selector completo con categorías, recientes, búsqueda y tono de piel. El clip abre un menú para elegir fotos y vídeos, cámara, audio, archivo o nota de voz, y enviar es un botón con icono.
+- **Voz a texto.** El micrófono de la barra de escritura dicta el mensaje y cada nota de voz se puede transcribir. Todo se procesa en el equipo, con la gráfica cuando es compatible, tras una descarga única y opcional de 237 MB.
+- **Menús contextuales.** El clic derecho, o una pulsación larga en el móvil, ofrece acciones propias en Contactos, Mensajes, Llamadas, Ajustes y herramientas en lugar del menú del navegador.
+- **Android.** «Fotos y vídeos» abre la galería del sistema y «Hacer una foto», la cámara.
 - **Android.** Los datos de QuicNet, incluidas las claves de identidad, ya no entran en las copias de seguridad ni en el traspaso a otro móvil.
 - **Actualizaciones.** La pantalla se ha rediseñado: muestra primero el estado y su acción, explica los errores con palabras sencillas y deja el mensaje original en «Detalles técnicos». Con las actualizaciones automáticas desactivadas ya no aparece el aviso de versión pendiente fuera de Ajustes.
 - **Ajustes.** Se rediseñan todos los apartados con una estructura común: la etiqueta y su explicación a la izquierda, el control a la derecha. El menú lateral incorpora iconos, el texto pequeño crece y las conexiones directa y Tor se muestran una debajo de otra.

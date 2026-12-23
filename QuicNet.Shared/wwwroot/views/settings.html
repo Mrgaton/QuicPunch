@@ -50,16 +50,14 @@
 </div>
 <div id="settings-media" data-settings-panel="media" role="tabpanel" aria-labelledby="settings-tab-media" tabindex="0" hidden>
 <header class="set-head"><div><h2>Voz y vídeo</h2></div></header>
-<div class="set-list media-shortcuts">
-<button type="button" class="set-row set-link" data-open-media="audio"><span class="set-copy"><strong>Audio</strong><small>Micrófono, altavoces y calidad de la voz</small></span></button>
-<button type="button" class="set-row set-link" data-open-media="video"><span class="set-copy"><strong>Lo que envío</strong><small>Resolución, FPS, códec y sonido de la pantalla y la cámara</small></span></button>
-<button type="button" class="set-row set-link" data-open-media="playback"><span class="set-copy"><strong>Lo que recibo</strong><small>Menos retardo o más fluidez en el vídeo de los demás</small></span></button>
-<button type="button" class="set-row set-link" data-open-media="connection"><span class="set-copy"><strong>Conexión</strong><small>Protección de la voz y el vídeo ante cortes</small></span></button>
-<button type="button" class="set-row set-link" data-open-media="virtual" hidden><span class="set-copy"><strong>Usar otro dispositivo en este PC</strong><small>Elegir quién comparte su cámara o micrófono</small></span></button>
-</div>
+<div id="mediaSettingsHost"></div>
+<section class="set-group" id="speechSettings"><h3>Voz a texto</h3><div class="set-list">
+<div class="set-row"><div class="set-copy"><strong>Reconocimiento de voz en este equipo</strong><small id="speechState" role="status">Consultando…</small><progress id="speechProgress" max="1" value="0" aria-label="Descarga del reconocimiento de voz" hidden></progress></div><div class="set-actions"><button class="btn primary" type="button" id="speechDownload" hidden>Descargar</button><button class="btn" type="button" id="speechCancel" hidden>Cancelar</button><button class="btn danger" type="button" id="speechRemove" hidden>Borrar</button></div></div>
+<div class="set-row" id="speechEngineRow" hidden><div class="set-copy"><label for="speechEngine">Dónde se ejecuta</label><small id="speechEngineHelp"></small></div><select class="select set-control" id="speechEngine"><option value="auto">Automático (tarjeta gráfica)</option><option value="cpu">Solo procesador</option></select></div>
+</div><p class="set-note">Usa Parakeet, de NVIDIA, en la versión comprimida de moondream (<a href="https://creativecommons.org/licenses/by/4.0/deed.es" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>).</p></section>
 </div>
 <form id="appBehaviorForm" class="app-behavior-settings" hidden>
-<header class="set-head"><div><h2 id="settingsBehaviorTitle">Notificaciones</h2><p>Cada cambio se aplica automáticamente.</p></div><div class="set-save"><span class="behavior-save-state" id="appBehaviorStatus" role="status" aria-live="polite">Cargando ajustes…</span><button class="btn hidden" id="retryAppBehavior" type="button">Reintentar</button></div></header>
+<header class="set-head"><div><h2 id="settingsBehaviorTitle">Notificaciones</h2></div><div class="set-save"><span class="behavior-save-state" id="appBehaviorStatus" role="status" aria-live="polite">Cargando ajustes…</span><button class="btn hidden" id="retryAppBehavior" type="button">Reintentar</button></div></header>
 <fieldset id="appBehaviorFields" disabled>
 <div id="settings-startup" data-settings-panel="startup" role="tabpanel" aria-labelledby="settings-tab-startup" tabindex="0" hidden>
 <section class="set-group"><div class="set-list">
@@ -203,6 +201,10 @@
 </div>
 <section class="set-group set-list" id="wanConnectionCard" aria-labelledby="wanConnectionTitle">
 <div class="set-row connection-service"><span class="connection-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></span><div class="set-copy"><h3 id="wanConnectionTitle">Conexión directa</h3><small>Conecta directamente con tus contactos por Internet.</small><button type="button" class="connection-error" id="wanErrorLogs" hidden>Ver error en el registro</button></div><div class="set-actions"><span class="connection-status" id="homeWanServiceStatus" role="status">Consultando…</span><button class="btn" id="homeWanToggleBtn" type="button" aria-pressed="false" aria-describedby="homeWanServiceStatus" disabled>Activar WAN</button></div></div>
+<div class="set-row firewall-notice" id="hostFirewallNotice" role="status" hidden>
+  <div class="set-copy"><strong id="hostFirewallTitle"></strong><small id="hostFirewallMessage"></small></div>
+  <div class="set-actions"><button class="btn primary" id="allowInFirewall" type="button">Permitir QuicNet</button></div>
+</div>
 <div class="set-row" id="localNetworkPermission" hidden>
   <p class="set-copy" id="localNetworkPermissionMessage" role="status" tabindex="-1"></p>
   <div class="set-actions"><button class="btn" id="requestLocalNetworkPermission" type="button" hidden>Permitir acceso a la red local</button><button class="btn" id="openLocalNetworkPermissionSettings" type="button" hidden>Ajustes de Android</button></div>
@@ -213,14 +215,11 @@
   <summary><span>Opciones de conexión directa</span></summary>
   <div class="set-more-body set-sublist">
     <div class="set-row"><div class="set-copy"><label for="listenerPortInput">Puerto de escucha</label><small>Cámbialo solo si necesitas usar un puerto concreto.</small><small id="listenerPortFeedback" role="status"></small></div><div class="set-actions"><input class="input mono short-input" id="listenerPortInput" type="number" min="1" max="65535" step="1" aria-label="Puerto de escucha" aria-describedby="listenerPortFeedback"><button class="btn" id="applyPortBtn" type="button">Aplicar</button><button class="btn ghost" id="discardPortBtn" type="button" hidden>Descartar</button></div></div>
-    <div class="set-row"><div class="set-copy"><strong>Red local</strong><small id="localInvitationFeedback" role="status"></small></div><div class="set-actions"><button class="btn" id="localInvitationCodes" type="button">Ver invitaciones para la red local</button></div></div>
-    <div id="localInvitationList"></div>
-    <dl class="set-facts"><div><dt>Estado del servicio</dt><dd id="wanMeta">Consultando…</dd></div><div><dt>Tipo de red detectado</dt><dd id="nodeNetwork">—</dd></div></dl>
-    <div id="directNetworkDiagnostics" hidden>
-      <dl class="set-facts"><div><dt>Escucha de descubrimiento local</dt><dd id="lanSocketStatus"></dd></div></dl>
-      <button class="btn" id="checkHostFirewall" type="button" hidden>Consultar firewall de Windows</button>
-      <p class="set-note" id="hostFirewallStatus" role="status"></p>
-    </div>
+    <section class="local-invitations" aria-labelledby="localInvitationTitle">
+      <div class="set-copy"><strong id="localInvitationTitle">Invitación para la red local</strong><small id="localInvitationFeedback" role="status">Para un dispositivo conectado a tu misma red, aunque no haya Internet.</small></div>
+      <ul class="set-entries" id="localInvitationList" aria-labelledby="localInvitationTitle"></ul>
+    </section>
+    <dl class="set-facts"><div><dt>Estado del servicio</dt><dd id="wanMeta">Consultando…</dd></div><div><dt>Tipo de red detectado</dt><dd id="nodeNetwork">—</dd></div><div id="lanSocketRow" hidden><dt>Descubrimiento en la red local</dt><dd id="lanSocketStatus"></dd></div><div id="hostFirewallRow" hidden><dt>Firewall de Windows</dt><dd id="hostFirewallStatus">Comprobando…</dd></div></dl>
   </div>
 </details>
 </section>
@@ -231,23 +230,14 @@
 <details class="set-more connection-transport">
   <summary><span>Método de conexión a Tor</span><span class="muted" id="torTransportCurrent">Consultando…</span></summary>
   <form id="torTransportForm" class="set-more-body">
-    <label class="sr-only" for="torTransportMode">Método de conexión a Tor</label>
-    <div class="connection-transport-controls">
-      <select class="select" id="torTransportMode" aria-describedby="torTransportHelp" disabled>
-        <option value="AutoCascade">Automático</option><option value="Direct">Directa</option><option value="Snowflake">Snowflake</option><option value="Obfs4">obfs4</option>
-      </select>
-      <button type="submit" class="btn" id="torTransportSave" disabled>Guardar conexión Tor</button>
-    </div>
-    <p class="set-note" id="torTransportHelp" aria-live="polite"></p>
+    <div class="set-choices" id="torTransportMode" role="radiogroup" aria-label="Método de conexión a Tor"></div>
+    <p class="set-note" id="torTransportHelp" hidden>Este paquete de QuicNet solo incluye la conexión directa a Tor.</p>
     <div class="tor-transport-feedback">
       <p class="set-note" id="torTransportStatus" role="status"></p>
-      <button type="button" class="btn" id="torTransportCancel" hidden>Cancelar</button>
+      <button type="submit" class="btn primary" id="torTransportSave" hidden>Guardar conexión Tor</button>
+      <button type="button" class="btn ghost" id="torTransportCancel" hidden>Cancelar</button>
     </div>
-    <details id="torTransportCompare">
-      <summary>Comparar métodos</summary>
-      <div id="torTransportDescriptions"></div>
-      <a href="https://support.torproject.org/tor-browser/circumvention/unblocking-tor/" target="_blank" rel="noopener noreferrer">Más información en el Proyecto Tor</a>
-    </details>
+    <a class="set-note" href="https://support.torproject.org/tor-browser/circumvention/unblocking-tor/" target="_blank" rel="noopener noreferrer">Más sobre estos métodos en el Proyecto Tor</a>
   </form>
 </details>
 <details class="set-more" id="torConnectionDetails"><summary><span>Circuitos y detalles de Tor</span></summary><div class="set-more-body set-sublist">
@@ -262,14 +252,14 @@
   <form method="dialog" class="dialog-actions"><button class="btn" type="submit" autofocus>Cerrar</button></form>
 </dialog>
 <section class="set-group router-ports" aria-labelledby="routerPortsTitle">
-  <header class="set-group-head"><div><h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3><p class="set-note">Consulta y configura los mapeos UDP que QuicNet solicita para la conexión directa.</p></div>
+  <header class="set-group-head"><div><h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3><p class="set-note">QuicNet pide al router que le abra un puerto para que tus contactos puedan llegar a ti.</p></div>
     <p id="routerPortsState" class="connection-status" role="status">Consultando…</p></header>
   <div class="set-list set-form">
     <form id="routerPortsForm" class="router-ports-controls">
       <div>
         <label for="routerPortsMode">Método de apertura</label>
         <div class="router-ports-actions">
-          <select class="input" id="routerPortsMode" aria-describedby="routerPortsHelp" disabled>
+          <select class="select" id="routerPortsMode" aria-describedby="routerPortsHelp" disabled>
             <option value="automatic">Automático</option>
             <option value="pcp">PCP</option>
             <option value="natpmp">NAT-PMP</option>
@@ -284,21 +274,18 @@
       <p class="router-ports-note" id="routerPortsFeedback" role="status"></p>
     </form>
     <div class="router-ports-details">
-      <div>
-        <h4>Mapeos activos</h4>
-        <p id="routerPortsListener" class="router-ports-note" hidden></p>
-        <p id="routerPortsEmpty" class="router-ports-note">Consultando los mapeos de QuicNet…</p>
-        <ul id="routerPortsLeases" class="router-ports-leases" aria-label="Mapeos activos" hidden></ul>
-        <p class="router-ports-note">Un mapeo concedido por el router no confirma que el puerto sea accesible desde Internet.</p>
-      </div>
-      <div>
-        <h4>Último intento de apertura por método</h4>
+      <h4>Puertos abiertos</h4>
+      <p id="routerPortsEmpty" class="router-ports-note">Consultando los puertos de QuicNet…</p>
+      <ul id="routerPortsLeases" class="set-entries" aria-label="Puertos abiertos" hidden></ul>
+      <p id="routerPortsListener" class="router-ports-note" hidden></p>
+      <details class="disclosure" id="routerPortsHistory"><summary>Resultado de cada método</summary>
         <dl class="router-ports-attempts">
           <div><dt>PCP</dt><dd id="routerPortsPcp">—</dd></div>
           <div><dt>NAT-PMP</dt><dd id="routerPortsNatPmp">—</dd></div>
           <div><dt>UPnP</dt><dd id="routerPortsUpnp">—</dd></div>
         </dl>
-      </div>
+        <p class="router-ports-note">Que el router conceda un puerto no confirma que se pueda llegar a él desde Internet.</p>
+      </details>
     </div>
   </div>
 </section>
@@ -308,11 +295,11 @@
 <div id="settings-contacts" data-settings-panel="contacts" role="tabpanel" aria-labelledby="settings-tab-contacts" tabindex="0" hidden>
       <header class="set-head"><div><h2 id="contactsDirectoryTitle">Contactos y permisos</h2><p>Quién puede conectar contigo y qué acepta QuicNet sin preguntar.</p></div></header>
       <section class="section" id="advancedContacts" aria-labelledby="contactsDirectoryTitle">
-        <div class="subtabs-bar">
-          <button class="subtab-btn active" data-group="peerdir" data-subtab="tab-saved-peers">Guardados</button>
-          <button class="subtab-btn" data-group="peerdir" data-subtab="tab-discovered-peers">Descubiertos</button>
-          <button class="subtab-btn" data-group="peerdir" data-subtab="tab-active-apps">Sesiones activas</button>
-          <button class="subtab-btn" data-group="peerdir" data-subtab="tab-untrusted-peers">Por revisar <span class="peer-attention-count hidden" id="untrustedTabCount"></span></button>
+        <div class="segmented subtabs-bar" role="group" aria-label="Vistas de contactos">
+          <button type="button" class="subtab-btn active" aria-pressed="true" data-group="peerdir" data-subtab="tab-saved-peers">Guardados</button>
+          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-discovered-peers">Descubiertos</button>
+          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-active-apps">Sesiones activas</button>
+          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-untrusted-peers">Por revisar <span class="peer-attention-count hidden" id="untrustedTabCount"></span></button>
         </div>
 
         <div id="tab-saved-peers" data-group-target="peerdir">
@@ -459,7 +446,7 @@
 <div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><header class="set-head"><div><h2>Diagnóstico de red</h2><p>Rendimiento, direcciones detectadas y registro de este dispositivo.</p></div></header>
 <details class="settings-disclosure" id="networkDiagnostics"><summary hidden>Diagnóstico de red</summary><div class="disclosure-body">
       <section class="section network-diagnostics-panel">
-        <div class="subtabs-bar diagnostics-tabs" role="group" aria-label="Vistas de diagnóstico">
+        <div class="segmented subtabs-bar diagnostics-tabs" role="group" aria-label="Vistas de diagnóstico">
           <button type="button" class="subtab-btn active" data-group="diagtabs" data-subtab="quicTelemetrySection" aria-controls="quicTelemetrySection" aria-pressed="true" aria-label="Rendimiento QUIC">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Rendimiento<span class="diag-long"> QUIC</span></span></button>
           <button type="button" class="subtab-btn" data-group="diagtabs" data-subtab="tab-stun-mapping" aria-controls="tab-stun-mapping" aria-pressed="false" aria-label="Mapeos STUN / NAT">
@@ -616,7 +603,7 @@
         <div id="tab-activity-logs" data-group-target="diagtabs" class="hidden">
           <div class="diagnostics-logs">
             <div class="log-toolbar">
-              <div class="log-source" role="group" aria-label="Origen de los eventos">
+              <div class="segmented" role="group" aria-label="Origen de los eventos">
                 <button type="button" id="logLive" aria-pressed="true">En directo</button>
                 <button type="button" id="logHistory" aria-pressed="false">Historial</button>
               </div>

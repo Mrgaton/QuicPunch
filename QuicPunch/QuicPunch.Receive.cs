@@ -26,6 +26,9 @@ namespace QuicPunch
                 return;
 
             if (length > buffer.Length || length > 16384) return;
+            bool returnVerified = false;
+            // In a room a beacon only counts when it came sealed, through a RoomOffer.
+            if (isLanDiscovery && _controlExchange.Room != null && !ControlExchange.IsFrame(buffer.AsSpan(0,length))) return;
             if (transport == TransportType.Wan && ControlExchange.IsFrame(buffer.AsSpan(0,length)))
             {
                 if (remoteEndPoint is not IPEndPoint source || udp is not { } controlSocket ||
@@ -36,6 +39,7 @@ namespace QuicPunch
                 buffer = incoming.Record;
                 length = buffer.Length;
                 isLanDiscovery = incoming.Lan;
+                returnVerified = incoming.Verified;
             }
 
             var span = buffer.AsSpan(0, length);
@@ -67,7 +71,7 @@ namespace QuicPunch
                         break;
 
                     case (byte)MessageType.Handshake:
-                        HandshakeHandler.HandleHandshake(this, r, udp, remoteEndPoint, buffer, transport, torChannel);
+                        HandshakeHandler.HandleHandshake(this, r, udp, remoteEndPoint, buffer, transport, torChannel, returnVerified);
                         break;
 
                     case (byte)MessageType.Disconnect:

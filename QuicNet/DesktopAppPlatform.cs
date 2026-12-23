@@ -32,6 +32,8 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     public bool SupportsFirewallDiagnostics => OperatingSystem.IsWindows();
     public Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
         WindowsFirewallDiagnostics.ReadAsync(token);
+    public Task<QuicNet.Networking.HostFirewallProfile[]> AllowInFirewallAsync(CancellationToken token) =>
+        WindowsFirewallDiagnostics.AllowAsync(token);
     public bool StartupSupported => !DesktopIntegration.IsDevelopmentBuild && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux());
     public string? ElevatedStartupHelp => ElevatedStartup.Help;
     public string Description => DesktopIntegration.IsDevelopmentBuild

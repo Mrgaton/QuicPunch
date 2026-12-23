@@ -34,11 +34,10 @@ try {
     if(viewport.width<=680) {assert.ok(geometry.dateWidth>=geometry.formWidth-1,'Mobile date picker is squeezed into half a row');assert.ok(geometry.font>=16);}
     await page.goto(url+'chat.html?peer='+peerId);
     await page.waitForFunction(()=>document.querySelectorAll('#messages .message-row').length===12&&!document.getElementById('messageInput').disabled);
-    await page.locator('#messages .message-row').last().locator('summary').tap();
-    await page.getByRole('button',{name:'Añadir reacción',exact:true}).tap();await settle();
-    const menu=await page.locator('.message-menu[open]').evaluate(menu=>{
-      const bounds=menu.querySelector('.message-menu-actions').getBoundingClientRect(),hit=menu.querySelector('summary').getBoundingClientRect();
-      return {left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom,width:innerWidth,height:innerHeight,hitWidth:hit.width,hitHeight:hit.height,emoji:[...menu.querySelectorAll('.message-reaction-picker .btn')].map(btn=>({width:btn.getBoundingClientRect().width,height:btn.getBoundingClientRect().height}))};
+    await page.locator('#messages .message-row').last().locator('.message').click({button:'right'});await page.locator('.context-menu-panel').evaluate(panel=>Promise.all(panel.getAnimations().map(animation=>animation.finished)));
+    const menu=await page.locator('.context-menu').evaluate(menu=>{
+      const bounds=menu.querySelector('.context-menu-panel').getBoundingClientRect(),hit=menu.querySelector('.context-menu-item').getBoundingClientRect();
+      return {left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom,width:innerWidth,height:innerHeight,hitWidth:hit.width,hitHeight:hit.height,emoji:[...menu.querySelectorAll('.context-menu-choice')].map(btn=>({width:btn.getBoundingClientRect().width,height:btn.getBoundingClientRect().height}))};
     });
     assert.ok(menu.left>=0&&menu.top>=0&&menu.right<=menu.width&&menu.bottom<=menu.height,'Message menu escapes the viewport');
     assert.ok(menu.hitWidth>=44&&menu.hitHeight>=44&&menu.emoji.every(b=>b.width>=44&&b.height>=44),'Message actions are too small for touch');
@@ -56,9 +55,9 @@ try {
   await page.screenshot({path:'.artifacts/responsive-settings-mobile.png'});
   await page.goto(url+'chat.html?peer='+peerId);await page.locator('#messages .message-row').last().waitFor();
   await page.screenshot({path:'.artifacts/responsive-chat-mobile.png'});
-  await page.locator('#messages .message-row').last().locator('summary').tap();
+  await page.locator('#messages .message-row').last().locator('.message').click({button:'right'});await page.locator('.context-menu').waitFor();
   await page.setViewportSize({width:844,height:390});await settle();
-  assert.equal(await page.locator('.message-menu[open]').count(),0,'Rotation leaves a stale floating menu');
+  assert.equal(await page.locator('.context-menu').count(),0,'Rotation leaves a stale floating menu');
   await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>QP.navigate('settings','/settings.html?section=notifications'));await settle();
   for (const [first, second] of [
     ['.set-group:has(#noticeSound)', '.set-group:has(#noticeDnd)'],

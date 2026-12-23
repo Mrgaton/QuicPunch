@@ -38,14 +38,13 @@ namespace QuicPunch
             return this;
         }
 
+        /// <summary>
+        /// Joins a room: discovery only finds, and can only be read by, nodes using the same identifier.
+        /// Use an unguessable one if the room is private. Without it the node is on the public channel.
+        /// </summary>
         public QuicPunchBuilder UsePool(string poolNameOrHash)
         {
-            if (string.IsNullOrWhiteSpace(poolNameOrHash))
-                throw new ArgumentException("Pool identifier cannot be null or empty.", nameof(poolNameOrHash));
-
-            if (poolNameOrHash.Length == 40 && IsHexString(poolNameOrHash))
-                throw new ArgumentException("A legacy SHA-1 group needs its original name.", nameof(poolNameOrHash));
-            _poolId = DiscoveryGroup.FromName(Encoding.UTF8.GetBytes(poolNameOrHash));
+            _poolId = DiscoveryGroup.FromRoomName(poolNameOrHash);
             return this;
         }
 
@@ -193,16 +192,6 @@ namespace QuicPunch
             await quicPunch.StartAsync(cancellationToken).ConfigureAwait(false);
 
             return quicPunch;
-        }
-
-        private static bool IsHexString(string input)
-        {
-            foreach (char c in input)
-            {
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                    return false;
-            }
-            return true;
         }
     }
 }

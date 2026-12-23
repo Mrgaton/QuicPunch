@@ -9,11 +9,38 @@
 | Property | Value |
 | :--- | :--- |
 | **Nostr Event Kind** | `27227` (Ephemeral P2P Signaling Event) |
-| **Channel Tag** | `p2p:room:<SHA256_HEX(PoolId)>` |
+| **Channel Tag** | `x` tag: SHA3-384 hex of the scope and the room, see [Rooms](#rooms) |
 | **Curve** | secp256k1 ($y^2 = x^3 + 7 \pmod p$) |
 | **Signature Format** | 64-byte BIP-340 Schnorr Signature ($R_x || s$) |
-| **Payload Format** | Base64-encoded encrypted token or plain candidate rendezvous |
+| **Payload Format** | Signed announcement: clear JSON on the public channel, sealed in a room |
 | **Default Relays** | `wss://purplerelay.com`, `wss://nostr.oxtr.dev`, `wss://relay.primal.net`, `wss://offchain.pub`, `wss://nostr.bitcoiner.social` |
+
+---
+
+## Rooms
+
+`UsePool("id")` puts a library node in a room. Discovery then finds only nodes with the same identifier, and only they can read what it publishes. Nodes without a room (QuicNet) share the public channel, as before. A room also has to match to open a session, and it does not affect connecting from a token.
+
+| | Public channel | Room |
+| :--- | :--- | :--- |
+| Nostr channel | `SHA3-384(scope ‖ "-public")` | `SHA3-384(scope ‖ "/sealed" ‖ room)` |
+| Nostr content | announcement JSON | `base64(sealed(brotli(announcement)))`, bound to the author key |
+| LAN beacon | `Offer` (44 bytes), record in clear | `RoomOffer` (44 bytes) with a 16-byte member tag, record sealed |
+| IPv6 multicast group | derived from no room | derived from the room |
+
+`room` is `SHA3-384("QuicNet/group/v2\0" ‖ id)`. A sealed box is `nonce(12) ‖ AES-256-GCM ‖ tag(16)`, with a key derived from the room. The member tag is an HMAC of the offer ID and port, so it changes in every beacon. Other nodes, older versions included, drop a `RoomOffer` without answering.
+
+What an observer still sees: that some node publishes on a channel, its Nostr public key, the size and timing, and the IP address each relay or neighbour sees anyway. **A room is as private as its identifier is hard to guess**: anyone who knows or guesses it is a member, so use a random one (`Guid.NewGuid().ToString("N")`) when that matters and add `WithPassword` to restrict sessions.
+
+---
+
+### Changing room while running
+
+```csharp
+await node.JoinRoomAsync("another-room");
+```
+
+Discovery restarts in the new room and the list of discovered peers starts empty. Strangers met before are sent a disconnect, so they stop listing the node; saved or trusted contacts and peers with open protocol sessions stay. There is no call to go back to the public channel, which would publish in clear: build a node without a room for that.
 
 ---
 

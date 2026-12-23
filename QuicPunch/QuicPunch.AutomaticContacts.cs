@@ -36,11 +36,14 @@ public partial class QuicPunch
 
     private DateTime _automaticContactsStartedUtc;
     private Task? _automaticContactProbeTask;
-    private readonly ConcurrentDictionary<string, byte> _reactivatedAutomaticContacts = new(StringComparer.Ordinal);
+    // Last verified announcement of each contact in this run.
+    private readonly ConcurrentDictionary<string, DateTime> _reactivatedAutomaticContacts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _pendingContactRouteProbes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, Multiplexer.QuicPeerMultiplexer> _wanTransportRechecks = new();
     private readonly SemaphoreSlim _automaticContactWake = new(0, 1);
     internal static readonly TimeSpan AutomaticContactActivityWindow = TimeSpan.FromDays(2);
+    // Time to find a recent contact again after starting or losing it, before waiting for its announcement.
+    internal static readonly TimeSpan AutomaticContactGracePeriod = TimeSpan.FromMinutes(2);
 
     // Eligibility is anchored to this boot. A contact does not age out mid-run.
     internal bool IsAutomaticContactEligible(PeerStore.SavedPeer contact) => !contact.ConnectionPaused && contact.AutoConnect &&
@@ -49,7 +52,24 @@ public partial class QuicPunch
 
     private bool ShouldProbeSavedWanContact(PeerStore.SavedPeer contact) =>
         contact.NetworkType != NetworkType.Tor && contact.Addresses.Length > 0 &&
-        !contact.ConnectionPaused && contact.AutoConnect && (contact.ContinuousWanSearch || IsAutomaticContactEligible(contact));
+        !contact.ConnectionPaused && contact.AutoConnect &&
+        (contact.ContinuousWanSearch || (IsAutomaticContactEligible(contact) && MayBeOnline(contact, DateTime.UtcNow)));
+
+    // While discovery works, a contact that stops announcing itself is treated as switched off: only the
+    // continuous search insists. Without discovery there is no such signal, so recent contacts keep being tried.
+    private bool MayBeOnline(PeerStore.SavedPeer contact, DateTime now)
+    {
+        if (Discovery.WanNostrDiscovery is not { ConnectedRelayCount: > 0 }) return true;
+        string key = Convert.ToHexString(contact.CertHash);
+        return IsRecentSighting(now, _automaticContactsStartedUtc, contact.LastAuthenticatedActivityUtc,
+            _reactivatedAutomaticContacts.TryGetValue(key, out var announced) ? announced : null) ||
+            (Discovery.DiscoveredPeers.TryGetValue(key, out var discovered) && discovered.DiscoveryAvailableUntilUtc > now);
+    }
+
+    internal static bool IsRecentSighting(DateTime now, DateTime startupUtc, DateTime? authenticatedUtc, DateTime? announcedUtc) =>
+        now - startupUtc < AutomaticContactGracePeriod ||
+        (authenticatedUtc is { } seen && now - seen < AutomaticContactGracePeriod) ||
+        (announcedUtc is { } announced && now - announced < NostrDiscovery.AnnouncementMaxAge);
 
     internal static bool HasRecentAuthenticatedActivity(PeerStore.SavedPeer contact, DateTime startupUtc)
     {
@@ -70,7 +90,7 @@ public partial class QuicPunch
         if (saved.AutoConnect && !saved.ConnectionPaused)
         {
             string key = Convert.ToHexString(hash);
-            _reactivatedAutomaticContacts[key] = 0;
+            _reactivatedAutomaticContacts[key] = DateTime.UtcNow;
             if (restartProbe)
             {
                 _pendingContactRouteProbes[key] = 0;
@@ -80,6 +100,19 @@ public partial class QuicPunch
             WakeAutomaticContacts();
         }
         return true;
+    }
+
+    // Cancelling an automatic search has to pause the contact: otherwise the probe loop would restart it at once.
+    public bool StopSearch(string interrogationId)
+    {
+        if (ActiveInterrogations.TryGetValue(interrogationId, out var attempt) && attempt.IsAutomaticContact &&
+            attempt.Peer.TryGetCertificateHash(out var hash) && PeerStore?.TryGet(hash, out var saved) == true && saved != null)
+        {
+            DisconnectPeerManually(saved.PeerId);
+            CancelInterrogation(interrogationId);
+            return true;
+        }
+        return CancelInterrogation(interrogationId);
     }
 
     private void WakeAutomaticContacts()

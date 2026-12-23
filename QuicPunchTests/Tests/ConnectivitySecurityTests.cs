@@ -186,7 +186,7 @@ internal static class ConnectivitySecurityTests
         while (record == null)
         {
             var frame = await transport.ReceiveAsync(timeout.Token);
-            (record, _) = await exchange.ProcessAsync(transport, frame.Buffer, frame.RemoteEndPoint, false, ep => ep, timeout.Token);
+            (record, _, _) = await exchange.ProcessAsync(transport, frame.Buffer, frame.RemoteEndPoint, false, ep => ep, timeout.Token);
         }
         using var packet = new BinaryReader(new MemoryStream(record));
         packet.BaseStream.Position = QP.MagicHeader.Length + 1 + 32;

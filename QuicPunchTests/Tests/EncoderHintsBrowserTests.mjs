@@ -77,7 +77,7 @@ try {
   })));
 
   await choose('codec', 'vp9');
-  assert.equal(await hint('Bitrate'), 'Recomendado 3–5 Mb/s');
+  assert.equal(await hint('Bitrate'), 'Recomendado 3–4 Mb/s');
   await choose('codec', 'av1');
   assert.equal(await hint('Bitrate'), 'Recomendado 3–4 Mb/s');
   assert.ok(await page.locator('#screenQualityRow').isHidden());

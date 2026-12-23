@@ -73,6 +73,15 @@ internal sealed partial class PqIdentity
             || CryptographicOperations.FixedTimeEquals(tag,payload.AsSpan(1088));
     }
 
+    // Unlike CheckReunion, an unknown epoch or a missing tag is not enough: only this device and the
+    // sender can compute the tag, so the request was written for us and not for another contact.
+    internal bool ProvesReunion(byte[] pin, byte[] device, Guid attempt, byte[] payload)
+    {
+        if (payload.Length!=1136) return false;
+        var tag = ReunionTag(pin,device,attempt,payload[..1088],false);
+        return tag != null && CryptographicOperations.FixedTimeEquals(tag,payload.AsSpan(1088));
+    }
+
     internal byte[] PublishedRevocations() => _profile != null && File.Exists(_profile+".published")
         ? ReadLimited(_profile+".published",16384) : [];
 

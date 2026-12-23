@@ -22,6 +22,8 @@ internal sealed record ScreenEncoderOptions
     public int BufferMs { get; init; } = 50;
     public Guid? TargetPeerId { get; init; }
     public bool ShareAudio { get; init; }
+    /// <summary>False when the person who shares does not want to receive requests to control this screen.</summary>
+    public bool AllowControl { get; init; } = true;
     internal Guid? VirtualDeviceSession { get; init; }
 
     public byte CodecId => CodecIdFor(Codec);

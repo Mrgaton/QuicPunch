@@ -17,7 +17,7 @@ internal static class ScreenAudioFormat
     public const int FrameSamples = SampleRate * FrameMs / 1000;
     public const int MinimumBitrate = 24_000;
     public const int MaximumBitrate = 256_000;
-    public const int DefaultBitrate = 96_000;
+    public const int DefaultBitrate = 128_000;
 
     public static int ClampBitrate(int value) =>
         value is >= MinimumBitrate and <= MaximumBitrate ? value : DefaultBitrate;

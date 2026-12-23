@@ -30,8 +30,10 @@ internal static class ControlExchangeTests
 
         // Una sola lectura pendiente por socket, compartida entre intercambios.
         Task<UdpReceiveResult>? toReceiver = null, toSender = null;
+        bool verified = false;
 
         Check((await Exchange(record)).SequenceEqual(record), "A fragmented record arrives intact");
+        Check(verified, "A source that echoes the token has proven its return path");
         byte[] repeated = sender.Publish(record);
         Check((await Exchange(record, offer: repeated)).SequenceEqual(record) &&
             (await Exchange(record, offer: repeated)).SequenceEqual(record), "A retransmitted offer is served again");
@@ -51,6 +53,7 @@ internal static class ControlExchangeTests
         }
         Check((await Exchange(record)).SequenceEqual(record), "Spoofed offers cannot block a legitimate record");
         Check((await Exchange(record, withoutEcho: true)).SequenceEqual(record), "A sender that predates the echoed token still delivers");
+        Check(!verified, "Without the echoed token the return path is not proven");
 
         async Task<byte[]> Exchange(byte[] payload, bool withoutEcho = false, byte[]? offer = null)
         {
@@ -68,6 +71,7 @@ internal static class ControlExchangeTests
                 {
                     var done = await receiver.ProcessAsync(receiverSocket, datagram.Buffer, senderAt, false, x => x, deadline.Token);
                     toReceiver = receiverSocket.ReceiveAsync(deadline.Token).AsTask();
+                    verified = done.Verified;
                     if (done.Record != null) return done.Record;
                 }
                 else

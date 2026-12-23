@@ -23,10 +23,34 @@ public static class ScreenShareTests
             X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
     }
 
+    // Interfaces that do not send the choice keep allowing the request, and a kept 96 kbps was the old default, not a choice.
+    private static void TestStoredChoices()
+    {
+        static ScreenEncoderOptions Read(string json)
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            return QuicNet.WebUi.WebUiContext.ReadJsonValue<ScreenEncoderOptions>(document.RootElement,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        }
+        if (!Read("{\"source\":\"desktop\"}").AllowControl) throw new Exception("Remote control was disabled by an interface that does not know the choice.");
+        if (Read("{\"source\":\"desktop\",\"allowControl\":false}").AllowControl) throw new Exception("Disabling remote control was ignored.");
+
+        string path = Path.Combine(Path.GetTempPath(), "quicnet-choices-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, "{\"ScreenAudioBitrate\":96000}");
+            if (new QuicNet.Settings.AppPreferencesStore(path).Snapshot().ScreenAudioBitrate != 128_000) throw new Exception("The old default bitrate was kept.");
+            File.WriteAllText(path, "{\"ScreenAudioBitrate\":96000,\"MediaDefaultsVersion\":1}");
+            if (new QuicNet.Settings.AppPreferencesStore(path).Snapshot().ScreenAudioBitrate != 96_000) throw new Exception("A chosen bitrate was replaced.");
+        }
+        finally { File.Delete(path); }
+    }
+
     public static async Task RunAsync()
     {
         TestDecoderProbeContracts();
         TestRemoteDesktopInputValidation();
+        TestStoredChoices();
         await ScreenPreviewTransportTests.RunAsync();
         if (!VoiceCallHandler.ActiveCalls.IsEmpty) throw new Exception("Screen test requires isolated call state.");
         try

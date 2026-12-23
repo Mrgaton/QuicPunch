@@ -39,13 +39,15 @@ PeerInfo Memory & State
 ```csharp
 // Example: Creating and starting a QuicPunch node via builder
 var quicPunch = await QuicPunch.CreateBuilder()
-    .UsePool("my-p2p-mesh-room")               // SHA1 derived pool ID for Nostr rendezvous
+    .UsePool("my-p2p-mesh-room")               // Room: only its members discover and read each other
     .WithPort(5000)                            // Preferred UDP discovery port
     .WithPassword("SecretPassword123!")        // Optional HMAC challenge-response authentication
     .WithAutoDiscovery(enabled: true)          // Enables both WAN STUN and Nostr signaling
     .WithNostrRelays(new[] { "wss://purplerelay.com", "wss://relay.primal.net" })
     .BuildAndStartAsync();
 ```
+
+See [rooms](../discovery/nostr-signaling.md#rooms) for what a room hides and what it does not.
 
 ---
 
@@ -69,6 +71,7 @@ To protect against memory exhaustion from untrusted network scanners, [`Availabl
 | :--- | :--- |
 | `Task StartWanAsync(ushort port = 0)` | Dynamically opens the UDP socket, initializes STUN, and connects WAN Nostr relays. |
 | `Task StopWanAsync()` | Closes UDP listener and STUN, clears WAN addresses, and disconnects WAN relays. |
+| `Task JoinRoomAsync(string room)` | Moves a running node to another [room](../discovery/nostr-signaling.md#rooms). |
 | `Task StartTorAsync(int virtualPort = 443)` | Initializes the Tor daemon, publishes a v3 onion service, and starts Tor transport. |
 | `Task StopTorAsync()` | Shuts down the Tor onion service and disconnects Tor transports. |
 | `Task SetWanPeerDiscoveryEnabledAsync(bool)` | Enables or disables Nostr signaling for WAN candidates without touching the UDP socket. |

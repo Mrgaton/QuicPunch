@@ -63,19 +63,21 @@ internal static class BirthdayPunchTests
             hard.CurrentPeer.ConnectionFlags.PortMode = PortMode.Range;
             easy.CurrentPeer.ConnectionFlags.PortMode = PortMode.Single;
             easy.CurrentPeer.Addresses = [IPAddress.Parse("93.184.216.34")];
-            Check(QuicPunchConnection.BirthdayTarget(hard.CurrentPeer, easy.CurrentPeer, null, 45000)?.Port == 45000,
-                "one hard NAT enables bounded many-socket punching toward a stable peer");
-            hard.CurrentPeer.ConnectionFlags.PortMode = PortMode.Single;
-            Check(QuicPunchConnection.BirthdayTarget(hard.CurrentPeer, easy.CurrentPeer, null, 45000) == null,
-                "an unchanged single local port does not open a birthday socket pool");
-            hard.CurrentPeer.ConnectionFlags.ExternalPortMayDiffer = true;
-            Check(QuicPunchConnection.BirthdayTarget(hard.CurrentPeer, easy.CurrentPeer, null, 45000)?.Port == 45000,
-                "a translated single local port enables the bounded birthday socket pool");
-            hard.CurrentPeer.ConnectionFlags.ExternalPortMayDiffer = false;
-            hard.CurrentPeer.ConnectionFlags.PortMode = PortMode.Range;
-            easy.CurrentPeer.ConnectionFlags.PortMode = PortMode.Range;
-            Check(QuicPunchConnection.BirthdayTarget(hard.CurrentPeer, easy.CurrentPeer, null, 45000) == null,
-                "two hard NATs do not trigger an ineffective socket explosion");
+            var stun = IPAddress.Parse("93.184.216.34"); var observed = IPAddress.Parse("93.184.216.35");
+            easy.CurrentPeer.ActiveEndPoint = new IPEndPoint(observed, 65310);
+            foreach (var mode in new[] { PortMode.Single, PortMode.Range })
+            {
+                easy.CurrentPeer.ConnectionFlags.PortMode = mode;
+                Check(QuicPunchConnection.BirthdayTargets(easy.CurrentPeer, [new(new(stun, 50000), CandidateType.ServerReflexive)], 45000)
+                    .SequenceEqual([new IPEndPoint(observed, 50000), new IPEndPoint(stun, 50000)]),
+                    $"extra sockets aim at the data port, first on the address in use, whatever port mode the peer announces ({mode})");
+            }
+            easy.CurrentPeer.ActiveEndPoint = new IPEndPoint(IPAddress.Parse("192.168.5.47"), 65310);
+            easy.CurrentPeer.Addresses = [IPAddress.Parse("192.168.5.47"), IPAddress.Parse("2606:4700::1111")];
+            Check(QuicPunchConnection.BirthdayTargets(easy.CurrentPeer, null, 45000).Length == 0,
+                "LAN and IPv6 addresses never trigger a port search");
+            easy.CurrentPeer.ActiveEndPoint = null;
+            easy.CurrentPeer.Addresses = [stun];
             await TestMappingFastPath(hard);
             await TestRestartHandshake(hard, easy);
             await TestLastSocketAndHandoff(hard, easy, IPAddress.Loopback);
@@ -271,7 +273,7 @@ internal static class BirthdayPunchTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Guid connection = Guid.NewGuid(), challenge = Guid.NewGuid();
         byte[] password = RandomNumberGenerator.GetBytes(32);
-        var opening = QuicPunchConnection.OpenBirthdaySocketsAsync(endpoint, connection,
+        var opening = QuicPunchConnection.OpenBirthdaySocketsAsync([endpoint], connection,
             hard.CurrentPeer, easy.CurrentPeer, password, deadline.Token);
         var ports = new HashSet<int>();
         IPEndPoint? selected = null;
@@ -292,7 +294,7 @@ internal static class BirthdayPunchTests
             var response = await remote.ReceiveAsync(deadline.Token);
             if (!response.RemoteEndPoint.Equals(selected)) continue;
             if (!ConnectivityProbe.TryVerify(response.Buffer, connection, easy.CurrentPeer, hard.CurrentPeer,
-                password, out var newChallenge, out var echo) || echo != challenge) continue;
+                password, out var newChallenge, out var echo) || (echo != challenge && echo != Guid.Empty) || newChallenge == firstChallenge) continue;
             await remote.SendAsync(ConnectivityProbe.Create(connection, Guid.NewGuid(), newChallenge,
                 easy.CurrentPeer, hard.CurrentPeer, password), selected!, deadline.Token);
             break;
@@ -344,12 +346,12 @@ internal static class BirthdayPunchTests
         using var remote = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
         using var key = new ProbeKey(PqIdentity.Encapsulate(easy.CertManager.Device.ProbePublicKey, new byte[1088]));
-        var result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
+        var result = await QuicPunchConnection.OpenBirthdaySocketsAsync([(IPEndPoint)remote.Client.LocalEndPoint!],
             Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, key.Bytes, deadline.Token);
         Check(result.Socket == null && result.Endpoint == null, "cancellation closes all temporary paths without nominating an endpoint");
         using var alreadyCancelled = new CancellationTokenSource(); alreadyCancelled.Cancel();
-        result = await QuicPunchConnection.OpenBirthdaySocketsAsync((IPEndPoint)remote.Client.LocalEndPoint!,
+        result = await QuicPunchConnection.OpenBirthdaySocketsAsync([(IPEndPoint)remote.Client.LocalEndPoint!],
             Guid.NewGuid(), hard.CurrentPeer, easy.CurrentPeer, key.Bytes, alreadyCancelled.Token);
-        Check(result.Socket == null, "cancellation during direct-path head start leaves the pool gate reusable");
+        Check(result.Socket == null, "a cancelled attempt leaves the pool gate reusable");
     }
 }

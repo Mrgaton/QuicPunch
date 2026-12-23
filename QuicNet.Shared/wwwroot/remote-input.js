@@ -184,9 +184,15 @@ globalThis.QuicNetRemoteInput = (() => {
     let pointer = null, showKeyboard = false, captureKeys = false, monitor = null, monitorList = null, monitorSignature = '';
     const heldKeys = new Set();
 
-    if (mobile) entry.headerEl.querySelector('.screen-tile-meta').append(authorized);
+    if (mobile) {
+      entry.cardEl.classList.add('has-touch-input');
+      entry.headerEl.querySelector('.screen-tile-meta').append(authorized);
+    }
     const viewer = {
       mobile,
+      // Why the sender could not be controlled now. `check` asks it again, since it may have changed.
+      issue: '', check: null,
+      setIssue(text) { if (viewer.issue !== text) { viewer.issue = text; viewer.render(); } },
       request() { control.click(); },
       get approved() { return session?.active && !session.incoming && session.peerId === entry.peerId; },
       videoReady() {
@@ -215,13 +221,14 @@ globalThis.QuicNetRemoteInput = (() => {
         control.hidden = entry.kind === 'camera' || !!session && !ours;
         control.disabled = ours && !session.active;
         control.classList.toggle('is-request', !ours);
+        control.setAttribute('aria-disabled', String(!ours && !!viewer.issue));
         const label = viewer.driving ? 'Solo ver' : approved ? 'Controlar' : ours ? 'Esperando permiso…' : 'Solicitar control';
         if (mobile) {
-          control.title = label;
+          control.title = !ours && viewer.issue || label;
           control.setAttribute('aria-label', label);
           control.setAttribute('aria-pressed', String(!!approved));
           if (!control.firstChild) control.append(icon('pointer'));
-        } else control.textContent = viewer.driving ? 'Vista y zoom' : label;
+        } else { control.textContent = viewer.driving ? 'Vista y zoom' : label; control.title = !ours && viewer.issue || ''; }
         keyboard.hidden = !viewer.driving || session?.keyboardAvailable === false;
         fullKeyboard.hidden = keyboard.hidden || !session?.fullKeyboard;
         fullKeyboard.setAttribute('aria-pressed', String(captureKeys));
@@ -321,14 +328,8 @@ globalThis.QuicNetRemoteInput = (() => {
     control.addEventListener('click', async () => {
       if (viewer.pause()) return;
       if (!session) {
-        if (busy || capturePending) return;
-        if (QP.returnToLive && !await QP.returnToLive(entry.peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
-        if (busy || capturePending || session) return;
-        busy = true;
-        try { requested(await post('request', { peerId: entry.peerId })); }
-        catch (error) { QP.toast(error.message, 'error'); }
-        finally { busy = false; }
-        return;
+        if (viewer.issue) await viewer.check?.();
+        return viewer.issue ? QP.toast(viewer.issue, 'warning') : requestCurrent(entry.peerId);
       }
       await startDriving();
     });
@@ -593,6 +594,21 @@ globalThis.QuicNetRemoteInput = (() => {
     }, 1500);
   });
 
+  async function requestCurrent(peerId) {
+    if (busy || capturePending) return;
+    if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
+    if (busy || capturePending || document.hidden) return;
+    busy = true;
+    try {
+      // Reconfiguring the encoder invalidates the old input lease. Ask for
+      // permission again on the current stream, without starting a new capture.
+      if (session) update(await QP.api(endpoint));
+      if (session) return QP.toast('Ya hay una solicitud o sesión de control remoto.', 'warning');
+      requested(await post('request', { peerId }));
+    } catch (error) { QP.toast(error.message, 'error'); }
+    finally { busy = false; }
+  }
+
   async function requestWithCapture(peerId) {
     if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
     if (capturePending || busy) return;
@@ -607,5 +623,5 @@ globalThis.QuicNetRemoteInput = (() => {
     finally { capturePending = false; }
   }
 
-  return { attach, requestWithCapture, get isHosting() { return !!session?.incoming; } };
+  return { attach, requestCurrent, requestWithCapture, get isHosting() { return !!session?.incoming; } };
 })();

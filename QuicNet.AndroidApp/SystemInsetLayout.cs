@@ -8,8 +8,6 @@ namespace QuicNet.AndroidApp;
 /// <summary>Fits the WebView and native video to the same viewport.</summary>
 internal sealed class SystemInsetLayout(Context context) : FrameLayout(context)
 {
-    public bool Fullscreen { get; set; }
-
     public override WindowInsets? OnApplyWindowInsets(WindowInsets? insets)
     {
         // Older Android versions fit the activity content to system bars themselves.
@@ -17,9 +15,8 @@ internal sealed class SystemInsetLayout(Context context) : FrameLayout(context)
             return base.OnApplyWindowInsets(insets);
 
         int types = WindowInsets.Type.SystemBars() | WindowInsets.Type.Ime();
-        // Fullscreen video can extend behind the camera. Leave the cutout insets
-        // for the viewer's CSS safe-area padding on the controls.
-        if (!Fullscreen) types |= WindowInsets.Type.DisplayCutout();
+        // Let backgrounds and video extend behind the camera. Forward the
+        // cutout to the WebView for safe-area spacing on interactive elements.
         var safe = insets.GetInsets(types);
         SetPadding(safe.Left, safe.Top, safe.Right, safe.Bottom);
 

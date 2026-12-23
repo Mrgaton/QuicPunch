@@ -253,6 +253,13 @@ namespace QuicPunch.Discovery
             PruneStaleDiscoveredPeers();
         }
 
+        // The node changed room. The cooldowns go too, so that going back finds everyone at once.
+        internal void ForgetDiscovered()
+        {
+            lock (_nostrCandidateLock) _nostrCandidates.Clear();
+            DiscoveredPeers.Clear();
+        }
+
         public void PruneStaleDiscoveredPeers(TimeSpan? maxAge = null) =>
             PruneStaleDiscoveredPeersWithLocalAddresses(Utilities.GetValidLocalIPAddresses(), maxAge);
 

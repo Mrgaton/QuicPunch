@@ -94,7 +94,7 @@
     }
     function description(peer,state) {
       return [peer.isQuicConnected ? 'Conectado' : QP.userPresence?.(peer,state)?.label || 'Sin conexión',
-        peer.deviceName || (peer.isTor || peer.networkType === 'Tor' ? 'Tor' : select.id === 'virtualDevicePeer' ? '' : peer.networkType),
+        peer.deviceName || (peer.isTor || peer.networkType === 'Tor' ? 'Tor' : select.id === 'virtualDevicePeer' ? '' : peer.networkType?.toUpperCase()),
         Number.isFinite(peer.ping) && select.id === 'speedTestPeerSelect' ? peer.ping + ' ms' : ''].filter(Boolean).join(' · ');
     }
     let triggerKey = null;
@@ -171,9 +171,12 @@
     pickers.set(select.id,sync);
     sync();
   }
+  // Android's Back button closes the topmost thing first, and a menu is always above a dialog.
   QP.dismissWorkflowDialog = () => {
+    if (QuicMenu.isOpen) { QuicMenu.close(); return true; }
+    if (globalThis.EmojiPicker?.isOpen()) { EmojiPicker.close(true); return true; }
     const current = [...document.querySelectorAll('dialog[open]')].at(-1);
-    if (!current?.matches('.peer-picker,.speed-report,.reaction-details')) return false;
+    if (!current?.matches('.peer-picker,.speed-report,.reaction-details,.speech-dialog')) return false;
     current.close();
     return true;
   };

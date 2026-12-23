@@ -44,7 +44,7 @@
       const snapshot = await QP.api('/api/chat/interactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({peerId:item.peerId,msgId:item.msgId,kind,key,active})});
       snapshots.set(item.peerId,snapshot); revisions.set(item.peerId,(revisions.get(item.peerId)||0)+1);
       if (item.peerId===current()) { bridge.render(); renderBars(); }
-    } catch (error) { QP.toast(error.message,'error'); }
+    } catch (error) { QP.toast(error.message, 'warn'); }
     finally { if (button?.isConnected) button.disabled=false; }
   }
   function reply(item) {
@@ -75,7 +75,7 @@
         if (current()!==peerId) return;
         bridge.merge([response.message]); bridge.render();
         target=[...$('messages').querySelectorAll('[data-message-id]')].find(row=>row.dataset.messageId===messageId);
-      } catch { QP.toast('Este mensaje ya no está disponible.', 'error'); return; }
+      } catch { QP.toast('Este mensaje ya no está disponible.', 'warn'); return; }
     }
     if (!target) return;
     const box=$('messages'), rect=target.getBoundingClientRect(), viewport=box.getBoundingClientRect();
@@ -90,72 +90,68 @@
       quote.append(QP.el('strong','',target ? target.isMe?'Tú':target.sender : 'Mensaje citado'),QP.el('span','',data.replyTo.excerpt));
       quote.setAttribute('aria-label','Ir al mensaje citado'); body.querySelector('.message').prepend(quote);
     }
-    if (pinned(peerId,item.msgId)) body.querySelector('.message-meta').prepend(QP.el('span','message-pin-label','📌 Fijado'));
+    if (pinned(peerId,item.msgId)) body.querySelector('.message-meta').prepend(pinLabel());
     const actions=states(peerId,item.msgId).filter(state=>state.kind==='reaction'&&state.active);
     if (actions.length) {
       const bar=QP.el('div','message-reactions'); bar.setAttribute('aria-label','Reacciones al mensaje');
-      const status = bridge?.status();
-      const contact = [...(status?.peers || []), ...(status?.savedPeers || [])].find(peer => peer.id === peerId);
-      const nameOf = user => user.mine ? 'Tú' : user.name || contact?.name || 'Contacto';
+      const nameOf=namer(peerId);
       for (const symbol of emoji) {
         const users=actions.filter(state=>state.key===symbol); if (!users.length) continue;
         const mine=users.some(state=>state.mine);
-        const button=QP.button(`${symbol} ${users.length}`,`reaction-chip${mine?' mine':''}`,()=>change(item,'reaction',symbol,!mine,button));
+        const button=QP.button(symbol,`reaction-chip${mine?' mine':''}`,()=>change(item,'reaction',symbol,!mine,button));
+        if (users.length>1) button.append(QP.el('span','',String(users.length)));
         button.title = users.map(nameOf).join(', ');
         button.setAttribute('aria-pressed',String(mine)); button.setAttribute('aria-label',`${mine?'Quitar':'Añadir'} reacción ${symbol}, ${users.length}`);bar.append(button);
       }
-      const details = QP.button('…','reaction-details-button', () => {
-        const dialog = QP.el('dialog','chat-pins-dialog reaction-details');
-        dialog.setAttribute('aria-label','Reacciones');
-        dialog.append(QP.el('h2','','Reacciones'));
-        for (const symbol of emoji) {
-          const names = actions.filter(user => user.key === symbol).map(nameOf);
-          if (!names.length) continue;
-          const row = QP.el('div','reaction-details-row');
-          row.append(QP.el('span','',symbol),QP.el('span','',names.join(', ')));
-          dialog.append(row);
-        }
-        dialog.append(QP.button('Cerrar','btn',()=>dialog.close()));
-        dialog.addEventListener('close',()=>{ dialog.remove(); if (details.isConnected) details.focus(); }, {once:true});
-        document.body.append(dialog);
-        dialog.showModal();
-      });
-      details.setAttribute('aria-label','Ver quién ha reaccionado');
-      details.setAttribute('aria-haspopup','dialog');
-      details.title = 'Ver quién ha reaccionado';
-      bar.append(details);
       body.append(bar);
     }
     if (!item.isMe&&data.mentions.length) body.querySelector('.message').classList.add('mentioned');
   }
-  function menu(item, parent) {
-    const fragment=document.createDocumentFragment(), enabled=item.peerId!=='global'&&(!item.deliveryState||item.deliveryState==='sent');
-    const answer=QP.button('Responder','',()=>{parent.open=false;reply(item);}); answer.disabled=!enabled;
-    const pin=QP.button(pinned(item.peerId,item.msgId)?'Desfijar mensaje':'Fijar mensaje','',()=>{parent.open=false;change(item,'pin','',!pinned(item.peerId,item.msgId));});pin.disabled=!enabled;
-    const choices=QP.el('div','message-reaction-picker hidden');choices.setAttribute('aria-label','Elegir reacción');
-    const react=QP.button('Añadir reacción','',()=>{const hidden=choices.classList.toggle('hidden');react.setAttribute('aria-expanded',String(!hidden));parent.dispatchEvent(new Event('toggle'));});react.disabled=!enabled;
-    answer.prepend(chatSymbol('chat-icon-reply'));
-    pin.prepend(chatSymbol('ui-icon-pin'));
-    react.setAttribute('aria-expanded','false');
-    react.prepend(chatSymbol('chat-icon-reaction'));
-    for (const symbol of emoji) {
-      const button=QP.button(symbol,'',()=>{parent.open=false;change(item,'reaction',symbol,!states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active));});
-      button.setAttribute('aria-pressed',String(states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active)));
-      button.setAttribute('aria-label','Reaccionar con '+symbol);choices.append(button);
-    }
-    fragment.append(answer,pin,react,choices);return fragment;
+  function pinLabel() {
+    const label=QP.el('span','message-pin-label');label.title='Mensaje fijado';
+    label.append(chatSymbol('ui-icon-pin'),QP.el('span','sr-only','Fijado'));return label;
   }
+  function namer(peerId) {
+    const status=bridge?.status();
+    const contact=[...(status?.peers || []),...(status?.savedPeers || [])].find(peer=>peer.id===peerId);
+    return user=>user.mine ? 'Tú' : user.name || contact?.name || 'Contacto';
+  }
+  function showReactions(item) {
+    const actions=states(item.peerId,item.msgId).filter(state=>state.kind==='reaction'&&state.active), nameOf=namer(item.peerId), opener=document.activeElement;
+    const dialog=QP.el('dialog','chat-pins-dialog reaction-details');
+    dialog.setAttribute('aria-label','Reacciones');
+    const head=QP.el('header','dialog-head');head.append(QP.el('h2','','Reacciones'),QP.closeButton(()=>dialog.close()));dialog.append(head);
+    for (const symbol of emoji) {
+      const names=actions.filter(user=>user.key===symbol).map(nameOf);
+      if (!names.length) continue;
+      const row=QP.el('div','reaction-details-row');
+      row.append(QP.el('span','',symbol),QP.el('span','',names.join(', ')));
+      dialog.append(row);
+    }
+    dialog.addEventListener('close',()=>{dialog.remove();if(opener?.isConnected)opener.focus({preventScroll:true});},{once:true});
+    document.body.append(dialog);dialog.showModal();
+  }
+  // Entradas para el menú de un mensaje (messageActions en chat.js).
+  const canInteract=item=>item.peerId!=='global'&&(!item.deliveryState||item.deliveryState==='sent');
+  const mine=(item,symbol)=>states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.key===symbol&&state.mine&&state.active);
+  const reactionRow=item=>canInteract(item)&&{title:'Elegir reacción',row:emoji.map(symbol=>({label:symbol,title:'Reaccionar con '+symbol,checked:mine(item,symbol),
+    action:()=>change(item,'reaction',symbol,!mine(item,symbol))}))};
+  const replyAction=item=>canInteract(item)&&{label:'Responder',icon:'chat-icon-reply',restoreFocus:false,action:()=>reply(item)};
+  const pinAction=item=>canInteract(item)&&{label:pinned(item.peerId,item.msgId)?'Desfijar mensaje':'Fijar mensaje',icon:'ui-icon-pin',
+    action:()=>change(item,'pin','',!pinned(item.peerId,item.msgId))};
+  const detailsAction=item=>states(item.peerId,item.msgId).some(state=>state.kind==='reaction'&&state.active)&&
+    {label:'Ver quién ha reaccionado',icon:'chat-icon-reaction',restoreFocus:false,action:()=>showReactions(item)};
   function showPins() {
     const peerId=current(), dialog=QP.el('dialog','chat-pins-dialog');dialog.setAttribute('aria-label','Mensajes fijados');
-    dialog.append(QP.el('h2','','Mensajes fijados'));
+    const head=QP.el('header','dialog-head');head.append(QP.el('h2','','Mensajes fijados'),QP.closeButton(()=>dialog.close()));dialog.append(head);
     const pins=snapshots.get(peerId)?.pins || [];
     for (const item of pins) {
       const row=QP.el('div','chat-pin-row');
       const open=QP.button('', '',()=>{dialog.close();jump(peerId,item.msgId);});open.append(QP.el('strong','',item.isMe?'Tú':item.sender),QP.el('span','',decode(item.message).text.slice(0,180)));open.title='Ir al mensaje';
-      const remove=QP.button('×','',()=>{dialog.close();change(item,'pin','',false);});remove.setAttribute('aria-label','Desfijar mensaje');row.append(open,remove);dialog.append(row);
+      const remove=QP.button('','icon-btn',()=>{dialog.close();change(item,'pin','',false);});remove.setAttribute('aria-label','Desfijar mensaje');remove.title='Desfijar mensaje';remove.append(chatSymbol('presence-icon-close'));row.append(open,remove);dialog.append(row);
     }
     if (!pins.length) dialog.append(QP.el('p','','No hay mensajes fijados.'));
-    dialog.append(QP.button('Cerrar','',()=>dialog.close()));document.body.append(dialog);
+    document.body.append(dialog);
     dialog.addEventListener('close',()=>{dialog.remove();$('chatPinnedButton').focus();},{once:true});dialog.showModal();
   }
   function suggestMention() {
@@ -203,7 +199,7 @@
     if(activePeer!==current()){activePeer=current();mention=null;$('chatMentionSuggestions').classList.add('hidden');$('messageInput').removeAttribute('aria-activedescendant');}
     renderBars();void refresh();
   } }
-  globalThis.ChatSocial={configure,select,decode,encode,menu,decorate,reply:peerId=>replies.get(peerId),signature:peerId=>revisions.get(peerId)||0,rowSignature:(peerId,messageId)=>JSON.stringify(states(peerId,messageId)),
+  globalThis.ChatSocial={configure,select,decode,encode,decorate,canInteract,answer:reply,reactionRow,replyAction,pinAction,detailsAction,showPins,reply:peerId=>replies.get(peerId),signature:peerId=>revisions.get(peerId)||0,rowSignature:(peerId,messageId)=>JSON.stringify(states(peerId,messageId)),
     restore(item){const data=decode(item.message);if(data.replyTo)replies.set(item.peerId,{...data.replyTo,author:'un mensaje'});if(item.peerId===current())renderBars();return data.text;},
     sent(peerId,original){if(replies.get(peerId)===original){replies.delete(peerId);if(peerId===current())renderBars();}}};
 })();

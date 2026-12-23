@@ -1,0 +1,131 @@
+/* Barra de escritura: adjuntar, texto, emojis, dictado, nota de voz y envío. Incluye el selector de emojis. */
+.chat-composer-region { flex:none; min-width:0; padding:6px 16px 14px; container:conversation / inline-size; }
+.direct-composer { display:flex; align-items:flex-end; gap:8px; }
+.chat-message-entry {
+  display:flex; flex:1 1 0; align-items:flex-end; min-width:0; min-height:48px; box-sizing:border-box; padding:2px 4px;
+  border:1px solid var(--line-strong); border-radius:24px; background:var(--surface-2); transition:border-color .15s, box-shadow .15s;
+}
+.chat-message-entry:focus-within { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.direct-composer .textarea {
+  flex:1 1 0; min-width:0; height:42px; min-height:42px; max-height:160px; box-sizing:border-box; padding:10px 6px; border:0; border-radius:0; outline:none;
+  background:none; box-shadow:none; color:var(--text-strong); font-size:15px; line-height:22px; resize:none; scrollbar-width:thin; caret-color:var(--accent);
+}
+.direct-composer .textarea:focus-visible { outline:none; }
+.direct-composer .textarea::placeholder { overflow:hidden; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+.direct-composer .composer-btn {
+  display:grid; place-items:center; flex:none; width:42px; min-width:0; height:42px; min-height:0; padding:0; border:0; border-radius:50%;
+  background:none; box-shadow:none; color:var(--muted); transition:background .12s, color .12s;
+}
+.direct-composer .composer-btn .icon { width:23px; height:23px; }
+.direct-composer .composer-btn:is(:hover, [aria-expanded=true]):not(:disabled) { background:var(--surface-3); color:var(--text-strong); }
+.direct-composer .composer-btn:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.direct-composer .composer-btn:disabled { opacity:.42; }
+.direct-composer .composer-btn[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); }
+.direct-composer #sendBtn {
+  display:grid; place-items:center; flex:none; width:48px; min-width:0; height:48px; min-height:0; padding:0; border:0; border-radius:50%;
+  background:var(--accent); color:var(--on-accent); transition:background .15s, color .15s, transform .1s;
+}
+.direct-composer #sendBtn .icon { width:23px; height:23px; }
+.direct-composer #sendBtn:hover:not(:disabled) { background:var(--accent-hover); }
+.direct-composer #sendBtn:active:not(:disabled) { transform:scale(.94); }
+.direct-composer #sendBtn:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+/* With nothing written there is nothing to send: the button stays in place but stops asking for attention. */
+.direct-composer:has(#messageInput:placeholder-shown) #sendBtn, .direct-composer #sendBtn:disabled { background:var(--surface-2); color:var(--muted); opacity:1; }
+.chat-composer-hint:not(.sr-only) { margin:0; padding:6px 14px 0; color:var(--muted); font-size:12px; line-height:1.4; }
+
+/* The strip above the editor: reply, mention, files being prepared and dictation. */
+.chat-reply-bar { display:flex; align-items:center; gap:10px; min-width:0; margin:0 56px 6px 0; padding:7px 6px 7px 14px; border-radius:16px; background:var(--surface-2); }
+.chat-reply-bar > div { flex:1; min-width:0; padding-inline-start:10px; border-inline-start:3px solid var(--accent); }
+.chat-reply-bar :is(strong, span) { display:block; overflow:hidden; font-size:13px; line-height:1.4; text-overflow:ellipsis; white-space:nowrap; }
+.chat-reply-bar strong { color:var(--accent); font-weight:600; }
+.chat-reply-bar span { color:var(--muted); }
+.chat-reply-bar .btn { flex:none; width:36px; min-width:0; height:36px; min-height:0; padding:0; border-radius:50%; }
+.chat-reply-bar .btn .icon { width:18px; height:18px; }
+.chat-mention-suggestions { margin:0 56px 6px 0; padding:4px; border:1px solid var(--line-strong); border-radius:14px; background:var(--surface); }
+.chat-mention-suggestions .btn { justify-content:flex-start; width:100%; border:0; border-radius:10px; background:var(--accent-soft); }
+
+.voice-recording-bar, .dictation-bar { display:flex; align-items:center; gap:10px; min-width:0; min-height:48px; box-sizing:border-box; padding:2px 6px 2px 16px; border-radius:24px; background:var(--surface-2); }
+.voice-recording-bar:not(.hidden) ~ .direct-composer, .voice-recording-bar:not(.hidden) ~ .chat-composer-hint { display:none; }
+.voice-recording-bar { flex-wrap:nowrap; padding-inline:6px 0; background:none; }
+.voice-recording-track { display:flex; flex:1 1 0; align-items:center; gap:10px; min-width:0; height:48px; box-sizing:border-box; padding:0 16px; border-radius:24px; background:var(--surface-2); }
+.voice-recording-pulse { flex:none; width:10px; height:10px; border-radius:50%; background:var(--danger); animation:voice-recording 1s infinite alternate; }
+@keyframes voice-recording { to { opacity:.35; } }
+.voice-timer { flex:none; color:var(--text-strong); font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
+.voice-recording-label { flex:0 1 auto; min-width:0; overflow:hidden; color:var(--muted); font-size:13px; text-overflow:ellipsis; white-space:nowrap; }
+.voice-level { flex:1 1 60px; min-width:0; height:30px; color:var(--accent); }
+.voice-recording-bar .btn { display:grid; place-items:center; flex:none; width:48px; min-width:0; height:48px; min-height:0; padding:0; border:0; border-radius:50%; }
+.voice-recording-bar .btn .icon { width:23px; height:23px; }
+#voiceCancelBtn { background:none; color:var(--danger); }
+#voiceCancelBtn:hover { background:var(--danger-soft); }
+.dictation-bar { margin:0 56px 6px 0; padding:0 6px 0 16px; min-height:44px; border-radius:16px; }
+.dictation-bar .voice-level { flex:0 1 72px; height:22px; }
+.dictation-status { flex:1; min-width:0; color:var(--text); font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
+.dictation-bar .btn { min-height:34px; padding:4px 12px; border-radius:999px; font-size:13px; }
+.dictation-bar progress { flex:0 1 120px; height:6px; accent-color:var(--accent); }
+
+@media (max-width:680px) {
+  .chat-composer-region { padding:4px 8px calc(8px + env(safe-area-inset-bottom)); }
+  .direct-composer { gap:6px; }
+  .direct-composer .textarea { font-size:16px; }
+  .direct-composer .composer-btn { width:44px; height:44px; }
+  .direct-composer .textarea { height:44px; min-height:44px; padding-block:11px; }
+  .chat-message-entry { padding:1px 2px; }
+  .chat-reply-bar, .chat-mention-suggestions, .dictation-bar { margin-inline-end:0; }
+  .chat-reply-bar .btn { width:44px; height:44px; margin-block:-4px; }
+  .voice-recording-label { display:none; }
+}
+/* A split view can be narrower than a phone: the text gets the whole row and the buttons go below. */
+@container conversation (max-width:300px) {
+  .chat-message-entry { flex-wrap:wrap; }
+  .direct-composer .textarea { flex-basis:100%; order:-1; padding-inline:12px; }
+}
+@media (max-height:520px) {
+  .chat-composer-region { padding-block:3px 5px; }
+  .direct-composer .textarea { max-height:88px; }
+  .chat-reply-bar { margin-bottom:3px; padding-block:2px; }
+  .chat-reply-bar span { display:none; }
+  .chat-mention-suggestions { margin-bottom:3px; padding:2px; }
+  .chat-mention-suggestions .btn { min-height:28px; padding:4px 8px; font-size:12px; }
+}
+@media (prefers-reduced-motion:reduce) { .voice-recording-pulse { animation:none; } }
+
+/* ---- Emoji picker ---- */
+.emoji-popover {
+  position:fixed; z-index:90; display:flex; flex-direction:column; box-sizing:border-box; width:min(368px, calc(100vw - 16px)); height:min(420px, calc(100dvh - 24px)); max-height:var(--emoji-room, none);
+  overflow:hidden; border:1px solid var(--line-strong); border-radius:16px; background:var(--surface); box-shadow:var(--shadow-lg);
+}
+.emoji-popover.hidden { display:none; }
+.emoji-search { flex:none; width:auto; min-width:0; min-height:40px; margin:10px 10px 6px; font-size:14px; border-radius:10px; }
+.emoji-tabs { display:flex; flex:none; gap:1px; padding:0 8px 6px; border-bottom:1px solid var(--line); }
+.emoji-tabs button { display:grid; place-items:center; flex:1; min-width:0; height:34px; padding:0; border:0; border-radius:8px; background:none; font-size:18px; line-height:1; opacity:.55; filter:grayscale(1); cursor:pointer; transition:opacity .12s, filter .12s; }
+.emoji-tabs button:is(:hover, [aria-current=true]) { opacity:1; filter:none; }
+.emoji-tabs button[aria-current=true] { background:var(--accent-soft); box-shadow:inset 0 -2px 0 var(--accent); }
+.emoji-tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.emoji-grid { flex:1 1 0; min-height:0; overflow:hidden auto; overscroll-behavior:contain; padding:0 8px 8px; scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
+.emoji-section { position:relative; }
+.emoji-section h3 { position:sticky; top:0; z-index:1; margin:0; padding:9px 4px 5px; background:var(--surface); color:var(--muted); font-size:12px; font-weight:600; }
+.emoji-section > div { display:grid; grid-template-columns:repeat(auto-fill, minmax(40px, 1fr)); content-visibility:auto; contain-intrinsic-size:auto 340px 840px; }
+.emoji-item { position:relative; min-width:0; height:40px; padding:0; border:0; border-radius:9px; background:none; color:var(--text-strong); font-size:25px; line-height:1; cursor:pointer; }
+.emoji-item:is(:hover, :focus-visible) { background:var(--surface-3); outline:none; }
+.emoji-item:focus-visible { box-shadow:inset 0 0 0 2px var(--accent); }
+.emoji-empty { margin:28px 16px; color:var(--muted); font-size:14px; text-align:center; }
+.emoji-footer { display:flex; flex:none; align-items:center; gap:10px; height:46px; box-sizing:border-box; padding:0 8px 0 12px; border-top:1px solid var(--line); }
+.emoji-footer > span:first-child { flex:none; font-size:26px; line-height:1; }
+#emojiName { flex:1; min-width:0; overflow:hidden; color:var(--text); font-size:13px; text-overflow:ellipsis; white-space:nowrap; }
+#emojiTone { display:grid; place-items:center; flex:none; width:36px; height:36px; padding:0; border:0; border-radius:9px; background:none; font-size:20px; cursor:pointer; }
+#emojiTone:hover { background:var(--surface-3); }
+@media (max-width:680px), (pointer:coarse) {
+  .emoji-section > div { grid-template-columns:repeat(auto-fill, minmax(44px, 1fr)); }
+  .emoji-item { height:44px; font-size:28px; }
+  .emoji-search { font-size:16px; }
+}
+@media (max-width:680px) { .emoji-popover { width:calc(100vw - 16px); height:min(400px, 60dvh); } }
+@media (max-height:480px) { .emoji-footer { display:none; } }
+
+/* First use of dictation or transcription. */
+.speech-dialog { width:min(460px, calc(100vw - 24px)); }
+.speech-dialog p { margin:0 0 12px; line-height:1.5; }
+.speech-dialog .speech-dialog-detail { color:var(--muted); font-size:13.5px; }
+.speech-dialog-detail.is-error { color:var(--danger); }
+.speech-dialog progress { width:100%; height:8px; margin-bottom:12px; accent-color:var(--accent); }
+.speech-dialog .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }

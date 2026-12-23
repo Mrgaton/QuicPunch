@@ -165,7 +165,8 @@ public partial class QuicPunch
                 // A locally open QUIC connection may already be dead remotely.
                 // Check before sending SessionRequest: replacement is then safe
                 // without replaying consent or resuming an unaccepted session.
-                if (await mux.ProbeLivenessAsync(deadline.Token).ConfigureAwait(false)) return mux;
+                TimeSpan? patience = mux.PhysicalConnection.IsTor ? null : Multiplexer.QuicPeerMultiplexer.SessionProbeTimeout(mux.SmoothedRttMs);
+                if (await mux.ProbeLivenessAsync(deadline.Token, patience).ConfigureAwait(false)) return mux;
                 QuicPunchLog.Info($"[SESSION CONNECT] {peer.Name}: transport did not respond; replacing it before requesting the application session.");
             }
         }

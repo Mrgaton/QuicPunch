@@ -210,7 +210,7 @@ namespace QuicPunch
 
             if (discoveryId != null)
             {
-                _poolId = DiscoveryGroup.Parse(discoveryId);
+                _controlExchange.Room = _poolId = DiscoveryGroup.Parse(discoveryId);
             }
 
             _connectionPassword = connectionPassword;
@@ -363,28 +363,6 @@ namespace QuicPunch
             PasswordHash = Sha3Crypto.Pbkdf2Sha3_512(_connectionPassword, salt, 600_000, 64);
         }
 
-        private byte[] _poolId = [];
-        public byte[] PoolId
-        {
-            get => (byte[])_poolId.Clone();
-            set
-            {
-                value = DiscoveryGroup.Require(value);
-
-                _poolId = value;
-
-                if (_connectionPassword != null)
-                    DerivePasswordHash();
-
-                if (IsStarted)
-                {
-                    if (Discovery.WanNostrDiscoveryEnabled && Discovery.WanNostrDiscovery != null)
-                        _ = Discovery.RestartWanNostrDiscoveryAsync(LifecycleToken);
-                    if (Discovery.TorNostrDiscoveryEnabled && Discovery.TorNostrDiscovery != null)
-                        _ = Discovery.RestartTorNostrDiscoveryAsync(LifecycleToken);
-                }
-            }
-        }
         internal byte[]? PasswordHash { get; set; }
         public PeerAccessController AccessController { get; }
 

@@ -16,7 +16,7 @@ namespace QuicPunch.PacketHandler
 {
     internal class HandshakeHandler
     {
-        internal static void HandleHandshake(QuicPunch qc, BinaryReader r, UdpClient? udp, EndPoint remoteEndPoint, byte[] buffer, TransportType transport = TransportType.Wan, TorQuicConnectionManager? torChannel = null)
+        internal static void HandleHandshake(QuicPunch qc, BinaryReader r, UdpClient? udp, EndPoint remoteEndPoint, byte[] buffer, TransportType transport = TransportType.Wan, TorQuicConnectionManager? torChannel = null, bool returnVerified = false)
         {
             if (qc.LifecycleState != QuicPunchLifecycleState.Started || qc.CancellationSource == null || qc.CancellationSource.IsCancellationRequested)
                 return;
@@ -101,7 +101,12 @@ namespace QuicPunch.PacketHandler
 
             // Discovery owns control routing. A signed datagram does not prove that
             // its source address belongs to the signer, even during negotiation.
-            if (transport == TransportType.Wan && !Equals(handshakePeer.ActiveEndPoint, remoteEndPoint))
+            // Two devices often see each other through different addresses (IPv6, LAN, public). Such a route may
+            // carry this attempt, without becoming the control route, if the source proved that it receives there
+            // and the message was written for us: a response by its attempt id, a request by the pairwise tag.
+            bool alternateRoute = transport == TransportType.Wan && !Equals(handshakePeer.ActiveEndPoint, remoteEndPoint);
+            if (alternateRoute && (!returnVerified || (handShakeType == HandShakeType.Request &&
+                !qc.CertManager.Device.ProvesReunion(handshakePeer.CertHash,signedDevice,guid,encapsulation))))
             {
                 QuicPunchLog.Info($"[HANDSHAKE ROUTING] Ignored authenticated {handShakeType} from {handshakePeer.Name} at {remoteEndPoint}: discovery control endpoint is {handshakePeer.ActiveEndPoint} (session {guid}).");
                 qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedRoute, remoteEndPoint.ToString());
@@ -111,6 +116,14 @@ namespace QuicPunch.PacketHandler
             if (transport == TransportType.Tor && (torChannel == null || !ReferenceEquals(handshakePeer.TorChannel, torChannel)))
                 return;
             handshakePeer.MarkSeen();
+            IPEndPoint? alternateControl = alternateRoute ? (IPEndPoint)remoteEndPoint : null;
+            if (alternateControl != null)
+            {
+                QuicPunchLog.Info($"[HANDSHAKE ROUTING] {handShakeType} from {handshakePeer.Name} accepted through {remoteEndPoint}; its control endpoint is still {handshakePeer.ActiveEndPoint}.");
+                var data = remotePort > 0 ? new IPEndPoint(alternateControl.Address, remotePort) : null;
+                if (data != null && !remoteCandidates.Any(candidate => candidate.EndPoint.Equals(data)))
+                    remoteCandidates.Insert(0, new CandidateEndpoint(data, CandidateType.PeerReflexive, 1862270975));
+            }
 
             switch (handShakeType)
             {
@@ -230,9 +243,10 @@ namespace QuicPunch.PacketHandler
                                     // The remote app may have restarted while our old QUIC
                                     // connection still looks open. Only a correlated reply
                                     // justifies declining its replacement request.
-                                    // Idle tunnels have no application state to preserve;
-                                    // do not spend a full heartbeat window blocking restart.
-                                    TimeSpan? probeTimeout = transport == TransportType.Tor || existingMux.HasApplicationSessions ? null : TimeSpan.FromSeconds(1);
+                                    // Do not spend a full heartbeat window blocking a restart.
+                                    // Idle tunnels have no application state to preserve.
+                                    TimeSpan? probeTimeout = transport == TransportType.Tor ? null : existingMux.HasApplicationSessions
+                                        ? Multiplexer.QuicPeerMultiplexer.ReplacementProbeTimeout(existingMux.SmoothedRttMs) : TimeSpan.FromSeconds(1);
                                     if (await existingMux.ProbeLivenessAsync(token, probeTimeout).ConfigureAwait(false))
                                     {
                                         QuicPunchLog.Info($"[Handshake] Existing tunnel with {peerId} answered its liveness probe; preserving active sessions.");
@@ -357,7 +371,7 @@ namespace QuicPunch.PacketHandler
                                     if (transport == TransportType.Wan && nudp != null)
                                     {
                                         using var probeKey = new ProbeKey(qc.CertManager.Device.Decapsulate(encapsulation[..1088]));
-                                        var connection = await QuicPunchConnection.InitQuicConnectionCore(qc, qc.GetCurrentPeer(transport), nudp, targetPeer, remoteCandidates, remotePort, guid, qc.GetCertManager(transport).Device, token, probeKey.Bytes,agreement).ConfigureAwait(false);
+                                        var connection = await QuicPunchConnection.InitQuicConnectionCore(qc, qc.GetCurrentPeer(transport), nudp, targetPeer, remoteCandidates, remotePort, guid, qc.GetCertManager(transport).Device, token, probeKey.Bytes,agreement,alternateControl).ConfigureAwait(false);
 
                                         token.ThrowIfCancellationRequested();
 
@@ -479,7 +493,7 @@ namespace QuicPunch.PacketHandler
 
                 case HandShakeType.Accept:
                     if ((transport == TransportType.Tor || remotePort > 0) && qc._manager.CompleteRemote(guid, peerId, handshakePeer.CertHash, connectionType,
-                        transport, remoteEndPoint, new HandshakeDecision(true, remotePort, null, remoteCandidates) { Offer=remoteOffer }))
+                        transport, remoteEndPoint, new HandshakeDecision(true, remotePort, null, remoteCandidates) { Offer=remoteOffer, ControlRoute=alternateControl }, alternateRoute))
                     {
                         QuicPunchLog.Info($"Received handshake ACCEPT from {remoteEndPoint} (Candidates: {remoteCandidates.Count})");
                     }
@@ -488,7 +502,7 @@ namespace QuicPunch.PacketHandler
                 case HandShakeType.Decline or HandShakeType.Unsupported:
                     QuicPunchLog.Info($"Handshake {handShakeType} from {remoteEndPoint}");
                     qc._manager.CompleteRemote(guid, peerId, handshakePeer.CertHash, connectionType,
-                        transport, remoteEndPoint, new HandshakeDecision(false, null, null));
+                        transport, remoteEndPoint, new HandshakeDecision(false, null, null), alternateRoute);
                     return;
             }
         }

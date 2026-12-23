@@ -29,16 +29,16 @@ try {
   const row = page.locator('[data-message-id="photo"]');
   const receipt = row.locator('.chat-check');
   await receipt.waitFor();
-  assert.equal(await receipt.textContent(), '✓ Enviado');
+  assert.equal(await receipt.textContent(), 'Enviado');
   await row.locator('img').evaluate(img => { window.originalAttachment = img; });
   const emit = (event, data) => page.evaluate(({event, data}) => QP.emit(event, data), {event, data});
   await emit('chat_read', {peerId:bob, msgIds:['photo']});
   assert.equal(await receipt.getAttribute('data-state'), 'sent');
   await emit('chat_ack', {peerId:alice, msgId:'photo'});
-  assert.equal(await receipt.textContent(), '✓✓ Entregado');
+  assert.equal(await receipt.textContent(), 'Entregado');
   await emit('chat_read', {peerId:alice, msgIds:['photo']});
   await emit('chat_ack', {peerId:alice, msgId:'photo'});
-  assert.equal(await receipt.textContent(), '✓✓ Visto');
+  assert.equal(await receipt.textContent(), 'Visto');
   assert.equal(await row.locator('img').evaluate(img => img === window.originalAttachment), true,
     'A receipt replaced the attachment element');
 

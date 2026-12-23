@@ -46,11 +46,13 @@ Las muestras de arranque son sintéticas, 640×360, ocho fotogramas. No certific
 
 Un hilo por flujo posee el decodificador, el contexto de presentación y su cierre. Esto evita que los contextos EGL migren entre continuaciones asíncronas. Las superficies se crean y mueven en el hilo de interfaz.
 
-La recepción permite 0–500 ms de buffer y 2–96 unidades comprimidas pendientes, con un límite adicional de 16 MiB y 2 MiB por unidad. «Menor retardo» usa 0 ms y cuatro unidades; «Equilibrado», 80 ms y 16; «Más fluido», 350 ms y 64. «Película» guarda 5 s de margen. Con buffer, el reproductor programa los fotogramas por su PTS respecto a un origen local y limita las discontinuidades del reloj remoto. Este buffer de vídeo no constituye todavía sincronización audiovisual completa.
+La recepción permite 0–500 ms de buffer y 2–96 unidades comprimidas pendientes, con un límite adicional de 16 MiB y 2 MiB por unidad. El ajuste «Margen contra cortes» es una sola escala: «Mínimo» usa 0 ms y cuatro unidades; «Normal», 80 ms y 16; «Alto», 350 ms y 64; «Máximo», 5 s. Con buffer, el reproductor programa los fotogramas por su PTS respecto a un origen local y limita las discontinuidades del reloj remoto. Este buffer de vídeo no constituye todavía sincronización audiovisual completa.
 
 Al saturarse la cola, se descartan las unidades pendientes y se espera una imagen clave. No se descarta una referencia comprimida para seguir decodificando sus dependencias como si siguieran siendo válidas. Una unidad con retraso excesivo también exige una imagen clave. Los fotogramas ya decodificados intermedios pueden descartarse con seguridad al presentar el más reciente.
 
 Al ocultar un vídeo se dejan de aceptar paquetes, se libera el decodificador y se espera una nueva imagen clave al volver. Los cambios de geometría se agrupan y se envían en orden. Los diálogos ocultan las superficies nativas para conservar accesibles los controles.
+
+Una pantalla quieta no envía fotogramas. Por eso el puente conserva el último presentado y `qpv_present_again` lo dibuja de nuevo cuando cambian el tamaño, el zoom o la visibilidad; sin ello, Windows estiraría la imagen anterior hasta el siguiente fotograma. En Android la escala la hace la vista.
 
 El selector de recepción ofrece automático, solo hardware y solo software. Automático puede recuperarse por software ante un fallo hardware; «solo hardware» informa del error. El códec de salida seleccionado no cambia silenciosamente por la incompatibilidad de un receptor.
 

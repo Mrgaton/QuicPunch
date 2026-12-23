@@ -8,7 +8,7 @@ namespace QuicPunch;
 
 internal partial class QuicPunchConnection
 {
-    internal const int MaxBirthdaySockets = 64;
+    internal const int MaxBirthdaySockets = 256;
     private static readonly SemaphoreSlim BirthdayPoolGate = new(1, 1);
 
     internal static bool HasTranslatedSinglePort(PeerInfo peer) =>
@@ -19,28 +19,117 @@ internal partial class QuicPunchConnection
     internal static (int Minimum, int Maximum) TranslatedSinglePortWindow(int port, int round) =>
         (round <= 16 ? port : Math.Max(1, port - 1024), Math.Min(65535, port + (round <= 8 ? 512 : 1024)));
 
-    internal static IPEndPoint? BirthdayTarget(PeerInfo ownPeer, PeerInfo remotePeer,
-        IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort)
+    // Public addresses where the peer's data socket may answer, best first. STUN describes the control socket and
+    // other destinations: some mobile networks spread one device over several addresses, so the address that the
+    // peer uses towards us goes first.
+    private static IPAddress[] PublicAddresses(PeerInfo peer, IReadOnlyList<CandidateEndpoint>? candidates)
     {
-        // A many-socket side helps against one hard NAT and one stable NAT. Two
-        // destination-dependent NATs are a different problem, not a reason to flood.
-        if ((ownPeer.ConnectionFlags.PortMode == PortMode.Single && !HasTranslatedSinglePort(ownPeer)) ||
-            remotePeer.ConnectionFlags.PortMode != PortMode.Single) return null;
         bool Public(IPAddress address) => address.AddressFamily == AddressFamily.InterNetwork &&
-            !Utilities.IsPrivateLanAddress(address) && !IPAddress.IsLoopback(address);
-        var reflexive = candidates?.Where(c => c.Type == CandidateType.ServerReflexive && Public(c.EndPoint.Address))
-            .OrderByDescending(c => c.Priority).FirstOrDefault();
-        if (reflexive != null) return reflexive.EndPoint;
-        IPAddress? address = remotePeer.ActiveEndPoint is { } active && Public(active.Address)
-            ? active.Address : remotePeer.Addresses.FirstOrDefault(Public);
-        return address != null && askedPort > 0 ? new IPEndPoint(address, askedPort) : null;
+            !Utilities.IsPrivateLanAddress(address) && !IPAddress.IsLoopback(address) && Utilities.IsValidPeerAddress(address);
+        return new[] { peer.ActiveEndPoint?.Address ?? IPAddress.None }
+            .Concat((candidates ?? []).Where(c => c.Type == CandidateType.ServerReflexive).OrderByDescending(c => c.Priority).Select(c => c.EndPoint.Address))
+            .Concat(peer.Addresses).Where(Public).Distinct().Take(8).ToArray();
+    }
+
+    private static int PublicDataPort(IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort) =>
+        candidates?.Where(c => c.Type == CandidateType.ServerReflexive && c.EndPoint.Address.AddressFamily == AddressFamily.InterNetwork)
+            .OrderByDescending(c => c.Priority).FirstOrDefault()?.EndPoint.Port ?? askedPort;
+
+    // Where the extra sockets of this side aim: the peer's primary data socket.
+    internal static IPEndPoint[] BirthdayTargets(PeerInfo remotePeer, IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort)
+    {
+        int port = PublicDataPort(candidates, askedPort);
+        return port == 0 ? [] : PublicAddresses(remotePeer, candidates).Take(2).Select(address => new IPEndPoint(address, port)).ToArray();
+    }
+
+    // The port mode that peers advertise is measured on the control socket. The data socket may get another kind of
+    // mapping, so once the exact candidates have failed neither side trusts it. One side opens many sockets while the
+    // other one walks its port space, and then they swap: it works whichever of the two is behind the difficult NAT.
+    // Turns also keep both sides from nominating different sockets.
+    /// <summary>The one socket of this side that may confirm a path. Without it, two sockets that succeed almost
+    /// together leave each side with a different one.</summary>
+    internal sealed class PathClaim
+    {
+        private UdpClient? _owner;
+        internal volatile bool Competing;
+        internal bool TryTake(UdpClient socket) => (Interlocked.CompareExchange(ref _owner, socket, null) ?? socket) == socket;
+    }
+
+    internal static readonly TimeSpan SearchDelay = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan SearchTurn = TimeSpan.FromMilliseconds(4500);
+
+    internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> SearchPortsAsync(bool openFirst, UdpClient primary,
+        Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer, IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort,
+        byte[] secret, Func<IPEndPoint, IPEndPoint>? translate, Action? peerMasks, CancellationToken token, PathClaim claim)
+    {
+        var targets = BirthdayTargets(remotePeer, candidates, askedPort);
+        if (targets.Length == 0) return (null, null);
+        try
+        {
+            await Task.Delay(SearchDelay, token).ConfigureAwait(false);
+            var schedule = new PortProbeSchedule();
+            for (bool open = openFirst; ; open = !open)
+            {
+                using var turn = CancellationTokenSource.CreateLinkedTokenSource(token);
+                turn.CancelAfter(SearchTurn);
+                // Only the side with many sockets decides. If the other one asked again too, its question would let
+                // any of them confirm.
+                claim.Competing = open;
+                if (open)
+                {
+                    var found = await OpenBirthdaySocketsAsync([.. targets.Select(target => translate?.Invoke(target) ?? target)],
+                        connectionGuid, ownPeer, remotePeer, secret, turn.Token, peerMasks, claim).ConfigureAwait(false);
+                    if (found.Socket != null) return found;
+                }
+                else await WalkPortsAsync(primary, schedule, connectionGuid, ownPeer, remotePeer, candidates, askedPort,
+                    secret, translate, turn.Token).ConfigureAwait(false);
+                // Another contact may own the socket pool: keep the pace of the turns anyway.
+                try { await Task.Delay(Timeout.Infinite, turn.Token).ConfigureAwait(false); } catch (OperationCanceledException) { }
+                await Task.Delay(250, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return (null, null); }
+    }
+
+    // About 320 probes per second. A quarter of them stay near the known port, where NATs that assign ports in order
+    // or in blocks put the new sockets of the peer. The rest cover the whole range.
+    private static async Task WalkPortsAsync(UdpClient socket, PortProbeSchedule schedule, Guid connectionGuid, PeerInfo ownPeer,
+        PeerInfo remotePeer, IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort, byte[] secret,
+        Func<IPEndPoint, IPEndPoint>? translate, CancellationToken token)
+    {
+        var addresses = PublicAddresses(remotePeer, candidates);
+        int known = PublicDataPort(candidates, askedPort);
+        QuicPunchLog.Info($"[BIRTHDAY] Exact candidates failed. Walking the public ports of {remotePeer.Name} over {addresses.Length} address(es).");
+        try
+        {
+            long started = Environment.TickCount64;
+            for (int round = 0; !token.IsCancellationRequested; round++)
+            {
+                // The address observed on the control channel gets three of every four rounds.
+                var address = round % 4 == 3 ? addresses[round / 4 % addresses.Length] : addresses[0];
+                byte[] probe = ConnectivityProbe.Create(connectionGuid, ConnectivityProbe.NewChallenge(secret), Guid.Empty, ownPeer, remotePeer, secret);
+                foreach (ushort port in schedule.Take(Math.Max(1024, known - 1024), Math.Min(65535, known + 2048), 4)
+                             .Concat(schedule.Take(1024, 65535, 12)))
+                {
+                    var target = new IPEndPoint(address, port);
+                    try { await socket.SendAsync(probe, translate?.Invoke(target) ?? target, token).ConfigureAwait(false); }
+                    catch (SocketException swallowed) { QuicPunchLog.Recovered("UDP port search probe not sent", swallowed); }
+                }
+                // Timers wake up late: follow the clock instead of adding up the delays.
+                long wait = (round + 1) * 50 - (Environment.TickCount64 - started);
+                if (wait > 0) await Task.Delay((int)wait, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (ObjectDisposedException) { }
     }
 
     internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> OpenBirthdaySocketsAsync(
-        IPEndPoint target, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
-        byte[]? passwordHash, CancellationToken token)
+        IPEndPoint[] targets, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
+        byte[] secret, CancellationToken token, Action? peerMasks = null, PathClaim? claim = null)
     {
         if (!BirthdayPoolGate.Wait(0)) return (null, null);
+        claim ??= new PathClaim { Competing = true };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var sockets = new List<UdpClient>(MaxBirthdaySockets);
         var receivers = new List<Task<(UdpClient Socket, IPEndPoint? Endpoint)>>();
@@ -48,11 +137,10 @@ internal partial class QuicPunchConnection
         Task sender = Task.CompletedTask;
         try
         {
-            // LAN/exact candidates get a head start and usually finish before this.
-            await Task.Delay(250, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             for (int i = 0; i < MaxBirthdaySockets; i++)
             {
-                var socket = new UdpClient(target.AddressFamily);
+                var socket = new UdpClient(targets[0].AddressFamily);
                 try
                 {
                     QuicPunch.ConfigureUdpSocket(socket);
@@ -63,7 +151,7 @@ internal partial class QuicPunchConnection
                 catch (SocketException) { socket.Dispose(); break; }
             }
             if (sockets.Count == 0) return (null, null);
-            QuicPunchLog.Info($"[BIRTHDAY] Opening {sockets.Count} authenticated UDP paths toward the single-port peer; at most 128 probes/s.");
+            QuicPunchLog.Info($"[BIRTHDAY] Opening {sockets.Count} authenticated UDP paths toward the data port of the peer.");
             sender = SendAsync();
             var pending = new List<Task<(UdpClient Socket, IPEndPoint? Endpoint)>>(receivers);
             while (pending.Count > 0)
@@ -91,23 +179,31 @@ internal partial class QuicPunchConnection
         }
 
         async Task<(UdpClient Socket, IPEndPoint? Endpoint)> Receive(UdpClient socket) =>
-            (socket, await ReceiveHoleLoopAsync(socket, connectionGuid, ownPeer, remotePeer, passwordHash, stop.Token).ConfigureAwait(false));
+            (socket, await ReceiveHoleLoopAsync(socket, connectionGuid, ownPeer, remotePeer, secret, stop.Token,
+                peerMasks: peerMasks, bufferSize: 2048, claim: claim).ConfigureAwait(false));
         async Task SendAsync()
         {
             try
             {
                 while (!stop.IsCancellationRequested)
                 {
-                    byte[] probe = ConnectivityProbe.Create(connectionGuid, Guid.NewGuid(), Guid.Empty,
-                        ownPeer, remotePeer, passwordHash);
+                    byte[] probe = ConnectivityProbe.Create(connectionGuid, ConnectivityProbe.NewChallenge(secret), Guid.Empty,
+                        ownPeer, remotePeer, secret);
+                    int sent = 0;
                     foreach (var socket in sockets)
                     {
                         stop.Token.ThrowIfCancellationRequested();
-                        try { await socket.SendAsync(probe, target, stop.Token).ConfigureAwait(false); }
-                        catch (SocketException swallowed) { QuicPunchLog.Recovered("Birthday probe not sent", swallowed, target); }
-                        catch (ObjectDisposedException) { }
+                        foreach (var target in targets)
+                        {
+                            try { await socket.SendAsync(probe, target, stop.Token).ConfigureAwait(false); }
+                            catch (SocketException swallowed) { QuicPunchLog.Recovered("Birthday probe not sent", swallowed, target); }
+                            catch (ObjectDisposedException) { }
+                        }
+                        // The whole pool opens in about half a second instead of in one burst.
+                        if (++sent % 32 == 0) await Task.Delay(50, stop.Token).ConfigureAwait(false);
                     }
-                    await Task.Delay(500, stop.Token).ConfigureAwait(false);
+                    // The mappings are open by now. Repeat only in case the first packets were lost.
+                    await Task.Delay(1000, stop.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }

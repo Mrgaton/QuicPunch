@@ -1,13 +1,17 @@
-// Gallery of displays and windows. Resolves with the chosen source id, or 'cancel'.
-async function openNativeScreenSourcePicker({ initialSource, getSources, onSources, onSelection, setCancel, onCancel, onEncodingSettings }) {
+// Gallery of displays and windows, ours or of a contact. Resolves with the chosen source id, or 'cancel'.
+// getSources gives { sources, initial, message }: a message stands for a source that cannot be chosen from here.
+// With onStart the dialog stays open until it finishes; the text it returns, or its error, is shown there.
+async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?', action = 'Compartir', busy = action, waiting = 'Buscando pantallas y ventanas…',
+  previews = true, initialSource, getSources, onSources, onSelection, setCancel, onCancel, onEncodingSettings, onStart }) {
   const byId = id => document.getElementById(id);
   const modal = byId('screenNativeCaptureModal'), gallery = byId('screenCaptureGallery'), search = byId('screenCaptureSearch');
-  const status = byId('screenCaptureStatus'), start = byId('screenNativeCaptureStart');
+  const status = byId('screenCaptureStatus'), start = byId('screenNativeCaptureStart'), problem = byId('screenCaptureError');
   if (!modal || !gallery || !search) throw new Error('No se pudo abrir el selector de captura.');
   const parallel = 4, refreshMs = 2000;
   const cards = new Map(), queue = [], loading = new Map();
-  let selected = initialSource, sources = [], closed = false, listing = 0, refreshTimer = null;
-  start.disabled = true;
+  let selected = initialSource, sources = [], message = '', sending = false, closed = false, listing = 0, refreshTimer = null;
+  start.disabled = true; start.textContent = action; problem.textContent = '';
+  QP.setText('screenNativeCaptureTitle', title);
 
   // --- Previews: a few at a time, and only of what is on screen ---
   const visible = new IntersectionObserver(entries => {
@@ -69,7 +73,7 @@ async function openNativeScreenSourcePicker({ initialSource, getSources, onSourc
       card.button.setAttribute('aria-selected', String(active)); card.button.tabIndex = active ? 0 : -1;
       if (active && focus) { card.button.focus({ preventScroll: true }); card.button.scrollIntoView({ block: 'nearest' }); }
     }
-    start.disabled = !selected;
+    start.disabled = sending || !selected && !message;
     onSelection?.(sources.find(source => source.Id === selected) || null);
   }
   function render() {
@@ -84,6 +88,7 @@ async function openNativeScreenSourcePicker({ initialSource, getSources, onSourc
       for (const source of items) {
         const size = source.Width ? `${source.Width}×${source.Height}` : '';
         const button = QP.el('button', 'capture-source-card'), frame = QP.el('span', 'capture-frame');
+        if (!previews) frame.append(screenShape(source));
         button.type = 'button'; button.dataset.sourceId = source.Id; button.title = source.Name;
         button.setAttribute('role', 'option'); button.setAttribute('aria-label', [source.Name, size].filter(Boolean).join(' · '));
         const copy = QP.el('span', 'capture-copy');
@@ -92,21 +97,30 @@ async function openNativeScreenSourcePicker({ initialSource, getSources, onSourc
         button.onclick = () => select(source.Id);
         button.ondblclick = () => { select(source.Id); if (!start.disabled) start.click(); };
         cards.set(source.Id, { id: source.Id, kind, button, frame, visible: false, loaded: false, failed: false });
-        grid.append(button); visible.observe(button);
+        grid.append(button); if (previews) visible.observe(button);
       }
       group.append(QP.el('h3', '', title), grid); gallery.append(group);
     }
-    status.textContent = matches.length ? '' : query ? 'No hay nada con ese nombre.' : 'No se ha encontrado ninguna pantalla ni ventana.';
+    search.hidden = !previews || !sources.length;
+    status.textContent = matches.length ? '' : message ? message : query ? 'No hay nada con ese nombre.' : 'No se ha encontrado ninguna pantalla ni ventana.';
     select(cards.has(selected) ? selected : cards.keys().next().value);
-    scheduleRefresh();
+    if (previews) scheduleRefresh();
+  }
+  // The screen of a contact is not looked at before it is shared: its shape and size tell one from another.
+  function screenShape({ Width, Height, Id, Name }) {
+    const shape = QP.el('span', 'capture-shape', Id === 'desktop' ? 'Todas' : Name.match(/\d+/)?.[0] || '');
+    shape.style.aspectRatio = `${Width || 16} / ${Height || 9}`;
+    shape.classList.toggle('is-tall', Height > Width);
+    return shape;
   }
   async function refresh() {
     const version = ++listing;
-    if (!sources.length) status.textContent = 'Buscando pantallas y ventanas…';
+    if (!sources.length) status.textContent = waiting;
     try {
       const data = await getSources();
       if (closed || version !== listing) return;
-      sources = data.sources || []; onSources(sources);
+      sources = data.sources || []; message = data.message || ''; onSources?.(sources);
+      if (!selected) selected = data.initial;
       // The primary display is the most common choice, before a desktop made of every monitor.
       if (!sources.some(source => source.Id === selected))
         selected = (sources.find(source => /principal/i.test(source.Name)) || sources.find(source => source.Kind !== 'window') || sources[0])?.Id;
@@ -128,9 +142,23 @@ async function openNativeScreenSourcePicker({ initialSource, getSources, onSourc
 
   modal.classList.remove('hidden');
   onSelection?.(null);
-  search.value = '';
+  search.value = ''; search.hidden = !previews;
   return new Promise(resolve => {
-    const actions = { screenNativeCaptureStart: () => { if (selected) done(selected); }, screenNativeCaptureCancel: () => done('cancel'),
+    async function confirm() {
+      if (sending || !selected && !message) return;
+      if (!onStart) { done(selected); return; }
+      sending = start.disabled = true; start.textContent = busy; problem.textContent = '';
+      let failure;
+      try {
+        failure = await onStart(selected);
+        if (!failure) { done(selected || 'start'); return; }
+        await refresh();
+      } catch (error) { failure = error.message; }
+      if (closed) return;
+      sending = false; start.textContent = action; problem.textContent = failure;
+      start.disabled = !selected && !message;
+    }
+    const actions = { screenNativeCaptureStart: confirm, screenNativeCaptureCancel: () => done('cancel'),
       screenCaptureRefresh: refresh, screenCaptureEncodingBtn: () => { modal.classList.add('hidden'); onEncodingSettings(); } };
     function keydown(event) {
       if (closed || modal.classList.contains('hidden') || event.isComposing || !modal.contains(event.target)) return;
@@ -139,7 +167,7 @@ async function openNativeScreenSourcePicker({ initialSource, getSources, onSourc
       if (!browsing || event.ctrlKey || event.metaKey || event.altKey) return;
       // Typing on a source searches, without a keyboard covering the gallery on a phone.
       if (event.key.length === 1 && event.key !== ' ' && event.target !== search) { search.focus(); return; }
-      if (event.key === 'Enter' && selected && !start.disabled) { event.preventDefault(); event.stopPropagation(); done(selected); }
+      if (event.key === 'Enter' && selected && !start.disabled) { event.preventDefault(); event.stopPropagation(); void confirm(); }
       if (['ArrowUp', 'ArrowDown'].includes(event.key) || gallery.contains(event.target) && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
         event.preventDefault(); event.stopPropagation();
         const target = neighbour(event.key);

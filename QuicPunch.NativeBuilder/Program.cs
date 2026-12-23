@@ -68,6 +68,10 @@ internal static partial class NativeBuilder
             if (!File.ReadAllText(Path.Combine(sourceDirectory,"src","core","connection.c")).Contains(
                 "QuicPathGetActive(&Connection->Paths)->DestCid->CID.Length == 0 ||",StringComparison.Ordinal))
                 Run(tools.Git,["-C",sourceDirectory,"apply",guard],null,tools.Path);
+            string mask = Path.Combine(repositoryRoot,"QuicPunch.NativeBuilder","msquic-mask.patch");
+            if (!File.ReadAllText(Path.Combine(sourceDirectory,"src","core","library.c")).Contains(
+                "QUICNET_PARAM_GLOBAL_MASK_VERSION",StringComparison.Ordinal))
+                Run(tools.Git,["-C",sourceDirectory,"apply",mask],null,tools.Path);
             VerifyPinnedOpenSsl(sourceDirectory, buildLock.OpenSslVersion);
             if (prepareSource)
             {

@@ -1,20 +1,14 @@
-body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:100dvh; }
 .disk-workspace { overflow-wrap:anywhere; caret-color:var(--accent); }
 .disk-workspace [hidden], .disk-workspace :is(#diskStatus,#diskTransfer,.disk-queue,#diskActions,#diskRecipientHelp):empty { display:none!important; }
 .disk-workspace :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-.disk-workspace .section { border-color:var(--line); box-shadow:none; border-radius:14px; }
-.disk-workspace .section-head h2 { font-size:1.12rem; }
-.disk-workspace .section-head, .disk-workspace .section-body { padding-inline:22px; }
-.disk-workspace .section-head { padding-block:20px 14px; }
 .disk-workspace :is(.field,.select,.input,.btn) { min-width:0; max-width:100%; }
 .disk-workspace .btn { white-space:normal; }
 .disk-workspace .select { text-overflow:ellipsis; }
-.disk-workspace .disk-heading, .disk-controls, .disk-source, .disk-tabs, .disk-unit, .disk-file {
+.disk-workspace .disk-heading, .disk-controls, .disk-source, .disk-unit, .disk-file {
   display:flex; flex-wrap:wrap; align-items:center; gap:10px;
 }
-.disk-workspace .disk-heading { justify-content:space-between; margin-bottom:18px; }
-.disk-heading h1 { font-size:clamp(1.7rem,3vw,2.25rem); letter-spacing:-.025em; }
-.disk-heading .btn, .disk-quick .btn { min-height:44px; }
+.disk-workspace .disk-heading { justify-content:space-between; }
+.disk-quick .btn { min-height:44px; }
 .disk-controls { align-items:end; }
 .disk-grow { flex:1; }
 .disk-quick { margin-block:14px; }
@@ -38,22 +32,15 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
   .disk-quick-controls { grid-template-columns:minmax(0, 1fr); }
 }
 .disk-sharing-help { margin-top:12px; }
-.disk-sharing-help summary, .disk-units summary { cursor:pointer; padding-block:12px; }
 .disk-sharing-help p { max-width:70ch; line-height:1.6; }
-.disk-source { justify-content:space-between; border-bottom:1px solid var(--line); flex-wrap:nowrap; }
+.disk-source { justify-content:space-between; flex-wrap:nowrap; }
 .disk-source .icon-btn { width:42px; min-height:42px; background:transparent; border-color:transparent; }
-.disk-tabs { gap:22px; flex-wrap:nowrap; }
-.disk-tabs button {
-  display:flex; gap:8px; align-items:center; min-height:52px; border:0; border-bottom:2px solid transparent;
-  cursor:pointer; background:none; padding:0 3px; color:var(--muted); font:inherit; font-weight:600;
-}
-.disk-tabs button:hover { color:var(--text-strong); }
-.disk-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.disk-tabs { width:min(100%,400px); }
+.disk-tabs .icon { width:17px; height:17px; }
 #diskStatus, #diskDropHint, #diskTransfer, #diskRecipientHelp { color:var(--muted); margin:12px 0 0; line-height:1.5; }
 #diskStatus[data-error=true], .disk-queue [data-state=error] { color:var(--danger); }
 .disk-units { border-bottom:1px solid var(--line); }
-.disk-units summary { color:var(--accent); font-weight:600; }
-.disk-units summary svg { vertical-align:middle; margin:0 8px; }
+.disk-units summary svg { width:18px; height:18px; color:var(--accent); }
 .disk-unit { padding:12px 0; border-top:1px solid var(--line); justify-content:space-between; }
 .disk-unit div { min-width:0; flex:1 1 12rem; }
 .disk-layout {
@@ -65,14 +52,11 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
   border-radius:14px 0 0 14px; border-right:1px solid var(--line); background:color-mix(in srgb,var(--surface) 52%,var(--bg));
 }
 .disk-library .section-body, .disk-library .section-head { padding-inline:16px; }
-.disk-switch { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:3px; background:var(--bg); border-radius:10px; }
-.disk-switch .btn { background:none; border-color:transparent; min-height:36px; }
-.disk-switch .btn[aria-pressed=true] { background:var(--surface-3); color:var(--text-strong); }
 #diskPeerPanel { display:grid; gap:10px; }
 #diskPersonFilterField, .disk-automatic, #diskShares { margin-top:14px; }
-.disk-automatic p, #diskAutoHelp, #diskMountPanel p { margin:6px 0; font-size:.9rem; line-height:1.5; }
+.disk-automatic p, #diskAutoHelp, #diskMountPanel p { margin:6px 0; font-size:13px; line-height:1.5; }
 #diskShares { max-height:65vh; overflow:auto; padding:4px; margin-inline:-4px; scrollbar-color:var(--line-strong) transparent; }
-.disk-person-heading { font-size:1rem; margin:14px 0 6px; color:var(--text-strong); }
+.disk-person-heading { font-size:14px; margin:14px 0 6px; color:var(--text-strong); }
 .disk-share + .disk-share { margin-top:4px; }
 .disk-share button.disk-name, .disk-file .disk-name {
   display:flex; gap:12px; align-items:center; min-width:0; font:inherit; color:inherit; text-align:left;
@@ -83,8 +67,8 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
 .disk-share .disk-name span { min-width:0; }
 .disk-share .disk-name .icon, .disk-folder-name .icon { color:var(--accent); }
 .disk-share strong { font-weight:650; }
-.disk-share small, .disk-unit small { display:block; font-size:.87rem; margin-top:4px; color:var(--muted); font-weight:400; }
-.disk-share .disk-root { color:var(--muted-2); font-size:.81rem; }
+.disk-share small, .disk-unit small { display:block; font-size:13px; margin-top:2px; color:var(--muted); font-weight:400; }
+.disk-share .disk-root { color:var(--muted-2); font-size:12px; }
 .disk-share .disk-offline { color:var(--warn); }
 .disk-workspace .disk-mounted { color:var(--accent); }
 .disk-workspace button.disk-name { cursor:pointer; }
@@ -98,20 +82,19 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
 #diskPath, #diskMountPath, .disk-workspace progress { width:100%; }
 .disk-folder-actions { align-self:start; }
 .disk-grant { margin-top:16px; padding:18px; background:var(--surface-2); border-radius:10px; }
-.disk-grant h3 { font-size:1.04rem; }
 .disk-grant p { margin:6px 0 14px; line-height:1.5; }
 .disk-grant .field { flex:1 1 10rem; }
 .disk-grant .check-line { flex-basis:100%; margin-block:4px; }
 .disk-file-area { min-width:0; display:flex; flex-direction:column; }
 .disk-file-area:has(.disk-files:empty) { flex:1; justify-content:center; min-height:17rem; }
 .disk-file-empty { display:grid; justify-items:center; gap:16px; }
-.disk-file-empty svg { width:54px; height:54px; color:var(--accent); stroke-width:1.3; }
+.disk-file-empty svg { width:44px; height:44px; color:var(--accent); stroke-width:1.4; }
 .disk-files:not(:empty) + .disk-file-empty { display:none; }
 .disk-empty-state { display:grid; justify-items:center; gap:6px; color:var(--muted); margin:0; text-align:center; line-height:1.5; }
-.disk-empty-state strong { color:var(--text-strong); font-size:1.16rem; }
+.disk-empty-state strong { color:var(--text-strong); font-size:17px; font-weight:600; }
 .disk-empty-state span { max-width:42ch; }
 #diskShares .disk-empty-state { padding:24px 8px; text-align:left; justify-items:start; }
-#diskShares .disk-empty-state strong { font-size:1rem; }
+#diskShares .disk-empty-state strong { font-size:14px; }
 .disk-files:not(:empty) { margin-top:16px; }
 .disk-file { border-top:1px solid var(--line); padding-block:10px; }
 .disk-file:last-child { border-bottom:1px solid var(--line); }
@@ -134,7 +117,7 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
 .disk-workspace :is(#diskTransfer, .disk-queue):empty { display:none; }
 .disk-workspace ::selection { background:var(--accent-soft); color:var(--text-strong); }
 @media(prefers-reduced-motion:no-preference) {
-  .disk-tabs button, .disk-share button.disk-name { transition:background-color .16s ease-out,color .16s ease-out,border-color .16s ease-out; }
+  .disk-share button.disk-name { transition:background-color .16s ease-out,color .16s ease-out,border-color .16s ease-out; }
   .disk-grant { animation:disk-reveal .2s ease-out; }
   @keyframes disk-reveal { from { opacity:.65; transform:translateY(-4px); } }
 }
@@ -145,11 +128,8 @@ body[data-page="virtual-disk"] #spaContainer { background:var(--bg); min-height:
   .disk-layout:has(#diskBackToList:not([hidden])) > .disk-library { border-radius:0 0 14px 14px; border-bottom:0; border-top:1px solid var(--line); }
   #diskBackToList { display:inline-flex; align-self:start; margin:8px 14px 0; padding-inline:0; color:var(--accent); background:none; border-color:transparent; scroll-margin-top:12px; }
   #diskBackToList:not([hidden]) + .section-head { padding-top:4px; }
-  .disk-workspace .section-head, .disk-workspace .section-body { padding-inline:14px; }
   .disk-heading .disk-controls { width:100%; }
   .disk-heading .btn { flex:1; padding-inline:8px; }
-  .disk-tabs { gap:10px; }
-  .disk-tabs button { font-size:.92rem; }
   .disk-tabs .icon { display:none; }
   .disk-workspace .btn, .disk-workspace button.disk-name { min-height:44px; }
   #diskShares { max-height:36vh; }

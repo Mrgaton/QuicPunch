@@ -115,7 +115,8 @@ try {
    const messages=document.getElementById('messages'),composer=document.querySelector('.direct-composer');
    return {search:[search.width,search.height],more:[more.width,more.height],padding:parseFloat(getComputedStyle(messages).paddingLeft),composerPadding:parseFloat(getComputedStyle(composer).paddingLeft),overflow:document.documentElement.scrollWidth-innerWidth};
   });
-  assert.deepEqual(size.search,[44,44]);assert.deepEqual(size.more,size.search);
+  assert.deepEqual(size.more,[44,44]);
+  assert.deepEqual(size.search,viewport.width>680?size.more:[0,0],'On a phone the search lives in the options menu');
   assert.ok(size.padding<=24&&size.composerPadding<=24,`Wide chat margins returned at ${viewport.width}px`);
   assert.ok(size.overflow<=1);
  }

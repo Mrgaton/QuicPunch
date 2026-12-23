@@ -53,8 +53,16 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         _connectionSignal = NativeWaitSignal.TryRegister(context, MsQuicBridgeNative.SetConnectionSignal);
     }
 
+    private static readonly Lazy<bool> _maskSupported = new(() =>
+    {
+        try { return MsQuicBridgeNative.MaskSupported() == 1; }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException) { return false; }
+    });
+    /// <summary>The native libraries can hide QUIC headers from observers (msquic-mask.patch).</summary>
+    internal static bool MaskSupported => _maskSupported.Value;
+
     public static MsQuicBridgeTransport Create(PqIdentity ownCertificate, byte[] peerCertificateHash,
-        IPEndPoint? remote = null, string targetHost = QuicPunchConnection.DefaultDisguiseHost, PeerAuthentication? authentication = null)
+        IPEndPoint? remote = null, string targetHost = QuicPunchConnection.NoServerName, PeerAuthentication? authentication = null, byte[]? mask = null)
     {
         ArgumentNullException.ThrowIfNull(peerCertificateHash);
         if (peerCertificateHash.Length != 32)
@@ -73,6 +81,11 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         {
             MsQuicBridgeNative.Close(context);
             throw new InvalidOperationException("Native QUIC configuration rejected.");
+        }
+        if (mask != null && (mask.Length != 32 || MsQuicBridgeNative.SetMask(context, mask) == 0))
+        {
+            MsQuicBridgeNative.Close(context);
+            throw new InvalidOperationException("Native QUIC masking rejected.");
         }
         return new MsQuicBridgeTransport(context, remote, targetHost)
         {
@@ -672,6 +685,8 @@ internal static partial class MsQuicBridgeNative
 {
     private const string Library = "qp_transport";
     [LibraryImport(Library, EntryPoint = "qp_initialize")] internal static partial int Initialize(int requestXdp);
+    [LibraryImport(Library, EntryPoint = "qp_mask_supported")] internal static partial int MaskSupported();
+    [LibraryImport(Library, EntryPoint = "qp_set_mask")] internal static partial int SetMask(nint context, byte[] key);
     [LibraryImport(Library, EntryPoint = "qp_stream_get_stats")] internal static partial int StreamGetStats(nint stream, ref uint length, nint output);
     [LibraryImport(Library, EntryPoint = "qp_configure_v2")] internal static partial int Configure(nint context, in NativePolicy policy);
     [LibraryImport(Library, EntryPoint = "qp_read_policy")] internal static partial int ReadPolicy(nint context,int active,out NativePolicy policy,uint size);

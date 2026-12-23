@@ -13,6 +13,7 @@
   <script defer src="/ui-values.js"></script>
   <link rel="stylesheet" href="/workflows.css">
   <script defer src="/app.js"></script>
+  <script defer src="/context-menu.js"></script>
   <script defer src="/contact-picker.js"></script>
   <script defer src="/notification-history.js"></script>
   <script defer src="/dialogs.js"></script>
@@ -26,8 +27,13 @@
   <script defer src="/chat-drafts.js"></script>
   <script defer src="/chat.js"></script>
   <script defer src="/chat-social.js"></script>
+  <script defer src="/speech.js"></script>
+  <script defer src="/emoji-picker.js"></script>
+  <script defer src="/chat-composer.js"></script>
+  <script defer src="/chat-dictation.js"></script>
   <script defer src="/screen-audio-capture.js"></script>
   <script defer src="/screen-audio-playback.js"></script>
+  <script defer src="/call-choices.js"></script>
   <script defer src="/native-video.js"></script>
   <script defer src="/remote-gestures.js"></script>
   <script defer src="/remote-toolbar.js"></script>
@@ -58,6 +64,7 @@
   <script defer src="/settings-navigation.js"></script>
   <script defer src="/feedback.js"></script>
   <script defer src="/design-usability.js"></script>
+  <script defer src="/context-actions.js"></script>
   <script type="module" src="/profile-photo.js"></script>
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/dialogs.css">
@@ -76,12 +83,22 @@
   document.body.dataset.page = window.QuicNetRoutes[location.pathname.toLowerCase()] || 'dashboard';
 </script>
 <template id="route-scripts">
+  <script src="/speedtest-chart.js" data-view="speedtest"></script>
   <script src="/speedtest.js" data-view="speedtest"></script>
   <script src="/virtual-disk.js" data-view="virtual-disk"></script>
   <script src="/router-ports.js" data-view="settings"></script>
 </template>
 <svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><defs>
   <symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="menu-icon-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.5 7.7 12 8.800M8.5 16.300l12-8.8"/></symbol>
+  <symbol id="menu-icon-paste" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="8" y="3" width="8" height="4" rx="1.5"/></symbol>
+  <symbol id="menu-icon-select" viewBox="0 0 24 24"><path stroke-dasharray="3 2.6" d="M4 4h16v16H4z"/><path d="M8.5 9h7M8.5 12h7M8.5 15h4"/></symbol>
+  <symbol id="menu-icon-erase" viewBox="0 0 24 24"><path d="M8.5 6H20a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8.500L3 12zM11.5 9.500l5 5m0-5-5 5"/></symbol>
+  <symbol id="menu-icon-open" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14m0-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="menu-icon-link" viewBox="0 0 24 24"><path d="m10 14 4-4M8 11l-2.5 2.500a3.9 3.9 0 0 0 5.5 5.500l2.5-2.500M16 13l2.5-2.500A3.9 3.9 0 0 0 13 5l-2.5 2.5"/></symbol>
+  <symbol id="menu-icon-sort" viewBox="0 0 24 24"><path d="M7 4v16m-3-3 3 3 3-3M13 6h7M13 11h5M13 16h3"/></symbol>
+  <symbol id="menu-icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="menu-icon-read" viewBox="0 0 24 24"><path d="m3 10 9-6 9 6v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3.5 10.5 12 16l8.5-5.5"/></symbol>
   <symbol id="ui-icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="ui-icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
 <symbol id="ui-icon-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4L12 4Zm0 6v4.5m0 2.6v.1"/></symbol>
@@ -226,22 +243,26 @@
   <symbol id="presence-icon-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
 </defs></svg>
 <dialog id="userPresenceDialog" class="user-presence-dialog" aria-labelledby="userPresenceTitle" aria-describedby="presenceIntro">
-  <header><div><h2 id="userPresenceTitle">Tu estado</h2><p id="presenceIntro">Elige cómo quieres aparecer.</p></div><button class="presence-close" id="presenceClose" type="button" aria-label="Cerrar estado"><svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></header>
+  <header><div><h2 id="userPresenceTitle">Tu estado</h2><p id="presenceIntro">Elige cómo quieres aparecer.</p></div><button class="btn dialog-close" id="presenceClose" type="button" aria-label="Cerrar estado"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></header>
   <div class="presence-current" id="presenceCurrentBadge"><svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use id="presenceCurrentIcon" href="#presence-icon-available"/></svg><p id="userPresenceCurrent" role="status"></p></div>
   <div class="presence-choices" role="group" aria-label="Notificaciones y disponibilidad">
     <button class="presence-choice" id="presenceAvailable" type="button" aria-pressed="false"><span class="presence-choice-icon" data-user-presence="available"><svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-available"/></svg></span><span class="presence-choice-copy"><strong>Disponible</strong><small>Recibe mensajes y llamadas.</small></span><span class="presence-selection" aria-hidden="true"><svg class="presence-icon" viewBox="0 0 24 24"><use href="#presence-icon-check"/></svg></span></button>
     <button class="presence-choice" id="presenceDnd" type="button" aria-pressed="false"><span class="presence-choice-icon" data-user-presence="dnd"><svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-dnd"/></svg></span><span class="presence-choice-copy"><strong>No molestar</strong><small>Silencia avisos y llamadas hasta que lo desactives.</small></span><span class="presence-selection" aria-hidden="true"><svg class="presence-icon" viewBox="0 0 24 24"><use href="#presence-icon-check"/></svg></span></button>
   </div>
   <section class="presence-idle" aria-labelledby="presenceIdleLabel">
-    <div class="presence-idle-heading"><div class="presence-idle-title"><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="afk" aria-hidden="true"><use href="#presence-icon-afk"/></svg><div><label id="presenceIdleLabel" for="presenceIdleMinutes">Ausencia automática</label><span>Mostrar «Ausente» tras</span></div></div><div class="presence-select-wrap"><select class="select" id="presenceIdleMinutes" aria-describedby="presenceActivityHelp"><option value="1">1 minuto</option><option value="2">2 minutos</option><option value="5">5 minutos</option><option value="10">10 minutos</option><option value="15">15 minutos</option><option value="30">30 minutos</option><option value="60">1 hora</option></select><svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-chevron"/></svg></div></div>
+    <div class="presence-idle-heading"><div class="presence-idle-title"><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="afk" aria-hidden="true"><use href="#presence-icon-afk"/></svg><div><label id="presenceIdleLabel" for="presenceIdleMinutes">Ausencia automática</label><span>Mostrar «Ausente» tras</span></div></div><div class="presence-select-wrap"><select class="select" id="presenceIdleMinutes" aria-describedby="presenceActivityHelp"><option value="1">1 minuto</option><option value="2">2 minutos</option><option value="5">5 minutos</option><option value="10">10 minutos</option><option value="15">15 minutos</option><option value="30">30 minutos</option><option value="60">1 hora</option></select></div></div>
     <p id="presenceActivityHelp" class="muted"></p>
   </section>
-  <details class="presence-state-guide"><summary>Cómo se muestran los estados<svg class="presence-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-chevron"/></svg></summary>
+  <details class="disclosure presence-state-guide"><summary>Cómo se muestran los estados</summary>
     <div class="user-presence-legend" aria-label="Significado de los estados">
       <div><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="available" aria-hidden="true"><use href="#presence-icon-available"/></svg><span><strong>Disponible</strong><small>Notificaciones activadas</small></span></div>
       <div><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="afk" aria-hidden="true"><use href="#presence-icon-afk"/></svg><span><strong>Ausente (AFK)</strong><small>Inactivo · Notificaciones activadas</small></span></div>
       <div><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="dnd" aria-hidden="true"><use href="#presence-icon-dnd"/></svg><span><strong>No molestar</strong><small>Notificaciones silenciadas</small></span></div>
       <div><svg class="presence-icon" viewBox="0 0 24 24" data-user-presence="afk-dnd" aria-hidden="true"><use href="#presence-icon-afk-dnd"/></svg><span><strong>Ausente y no molestar</strong><small>Inactivo · Notificaciones silenciadas</small></span></div>
+      <div><span class="user-presence-dot" data-user-presence="available" data-presence-tor aria-hidden="true"></span><span><strong>Disponible por Tor</strong><small>El morado indica siempre la red Tor</small></span></div>
+      <div><span class="user-presence-dot" data-user-presence="discovered" aria-hidden="true"></span><span><strong>Anuncio reciente</strong><small>Está disponible, pero sin conectar</small></span></div>
+      <div><span class="user-presence-dot" data-user-presence="connecting" data-presence-announced aria-hidden="true"></span><span><strong>Conectando con centro</strong><small>El contacto se ha anunciado</small></span></div>
+      <div><span class="user-presence-dot" data-user-presence="connecting" aria-hidden="true"></span><span><strong>Conectando sin centro</strong><small>Todavía se está buscando</small></span></div>
     </div>
   </details>
   <footer><p id="presenceSaveStatus" role="status" data-state="idle">Los cambios se guardan automáticamente.</p></footer>
@@ -261,16 +282,16 @@
       initialView.classList.remove('hidden');
     }
   </script>
-  <dialog id="privacyOverlay" class="privacy-overlay" aria-label="Privacidad de QuicNet">
-    <div class="privacy-overlay-header"><button class="btn ghost" type="button" id="closePrivacyOverlay" autofocus>Cerrar</button></div>
-    <iframe id="privacyOverlayContent" title="Privacidad de QuicNet"></iframe>
+  <dialog id="privacyOverlay" class="privacy-overlay" aria-labelledby="privacyOverlayTitle">
+    <div class="dialog-head privacy-overlay-header"><h2 id="privacyOverlayTitle">Privacidad</h2><button class="btn dialog-close" type="button" id="closePrivacyOverlay" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div>
+    <div class="privacy-overlay-body"><iframe id="privacyOverlayContent" title="Privacidad de QuicNet"></iframe></div>
   </dialog>
 </div>
 
 <!-- MODALS -->
 <div class="modal-backdrop hidden" id="savedPeerModal">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="savedPeerModalTitle">
-    <div class="modal-head"><div><h2 id="savedPeerModalTitle">Editar contacto</h2><p>Los cambios se guardan en este dispositivo.</p></div><button class="btn sm ghost" id="closeSavedPeerModalBtn">Cerrar</button></div>
+    <div class="modal-head"><div><h2 id="savedPeerModalTitle">Editar contacto</h2><p>Los cambios se guardan en este dispositivo.</p></div><button class="btn dialog-close" id="closeSavedPeerModalBtn" type="button" aria-label="Cerrar"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div>
     <div class="modal-body">
       <div class="form-grid two-col">
         <div class="field"><label for="savedName">Nombre</label><input class="input" id="savedName" maxlength="128"></div>
@@ -279,7 +300,7 @@
       <div class="field space-top"><label for="savedCertHash">Huella del certificado (Base64)</label><input class="input mono" id="savedCertHash" autocomplete="off" spellcheck="false" autocapitalize="none" aria-required="true"></div>
       <div class="field space-top" id="savedOnionField" hidden><label for="savedOnion">Dirección Onion</label><input class="input mono" id="savedOnion" spellcheck="false" autocapitalize="none" placeholder="example.onion"></div>
       <label class="check-line space-top"><input id="savedAutoConnect" type="checkbox"><span>Reconectar al iniciar</span></label>
-      <details class="saved-peer-advanced space-top" id="savedPeerAdvanced">
+      <details class="disclosure saved-peer-advanced space-top" id="savedPeerAdvanced">
         <summary>Opciones avanzadas de conexión</summary>
         <div class="saved-peer-advanced-body">
           <div class="form-grid two-col" id="savedAddressFields">
@@ -312,7 +333,7 @@
 <dialog id="stunModal" class="stun-diagnostics-dialog" aria-labelledby="stunModalTitle">
   <header class="diagnostics-heading">
     <h2 id="stunModalTitle">Respuestas STUN</h2>
-    <button class="btn sm ghost" id="closeStunModalBtn" type="button" autofocus>Cerrar</button>
+    <button class="btn dialog-close" id="closeStunModalBtn" type="button" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button>
   </header>
   <dl class="stun-facts" id="stunModalStats"></dl>
   <ul class="stun-values stun-endpoints" id="stunModalList" role="list"></ul>
@@ -332,6 +353,7 @@
       <button type="button" id="mediaVideoTab" role="tab" aria-selected="false" aria-controls="mediaVideoPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 13V8m-2.5 2L12 7.5 14.5 10"/></svg><span>Lo que envío</span></button>
       <button type="button" id="mediaPlaybackTab" role="tab" aria-selected="false" aria-controls="mediaPlaybackPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></svg><span>Lo que recibo</span></button>
       <button type="button" id="mediaConnectionTab" role="tab" aria-selected="false" aria-controls="mediaConnectionPanel" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18v-3M9 18v-6M14 18V9M19 18V6"/></svg><span>Conexión</span></button>
+      <button type="button" id="mediaVirtualTab" role="tab" aria-selected="false" aria-controls="mediaVirtualPanel" tabindex="-1" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="13" height="10" rx="2"/><path d="M6 19h5M8.5 15v4"/><rect x="17" y="8" width="5" height="11" rx="1.5"/></svg><span>Otro dispositivo</span></button>
     </div>
     <div class="modal-body">
       <section id="mediaAudioPanel" role="tabpanel" aria-labelledby="mediaAudioTab">
@@ -351,6 +373,10 @@
           <button id="virtualDeviceOpen" class="set-row set-link" type="button" aria-haspopup="dialog" aria-controls="virtualDevicePicker" hidden><span class="set-copy"><strong>Usar otro dispositivo en este PC</strong><small>La cámara o el micrófono de un contacto, como si fueran tuyos.</small></span></button>
           <button id="openCallSounds" class="set-row set-link" type="button"><span class="set-copy"><strong>Tono y otros sonidos</strong><small>Se cambian en los ajustes de avisos.</small></span></button>
         </div></section>
+      </section>
+      <section id="mediaVirtualPanel" role="tabpanel" aria-labelledby="mediaVirtualTab" class="hidden">
+        <p class="media-virtual-intro">Usa la cámara o el micrófono de un contacto en las aplicaciones de este PC, como si fueran tuyos.</p>
+        <div id="virtualDeviceHost"></div>
       </section>
       <section id="mediaVideoPanel" role="tabpanel" aria-labelledby="mediaVideoTab" class="hidden">
         <section id="ffmpegInstallationGuide" class="capture-setup hidden" aria-labelledby="captureSetupTitle"></section>
@@ -374,17 +400,18 @@
           <div class="set-row"><span class="set-copy"><label for="screenGopInput">Fotogramas clave</label><small>Cada cuánto se envía una imagen completa. Más seguido se recupera antes de un corte y gasta más.</small></span><div class="set-range"><input type="range" id="screenGopInput" aria-describedby="screenGopHint" data-media="keyFrameIntervalMs" min="0" max="10" step="1"><output for="screenGopInput"></output><small id="screenGopHint"></small></div></div>
           <div class="set-row" id="screenBufferRow"><span class="set-copy"><label for="screenBufferInput">Búfer de bitrate</label><small>Margen para las escenas difíciles. Menos búfer da menos retardo; más búfer, imagen más estable.</small></span><div class="set-range"><input type="range" id="screenBufferInput" aria-describedby="screenBufferHint" data-media="bufferMs" min="0" max="10" step="1"><output for="screenBufferInput"></output><small id="screenBufferHint"></small></div></div>
         </div></section>
-        <section class="set-group"><h3>Sonido de la pantalla</h3>
+        <section class="set-group" data-share="own"><h3>Sonido de la pantalla</h3>
         <div class="set-list">
           <div class="set-row" id="screenShareAudioRow"><span class="set-copy"><label for="screenShareAudio">Compartir el sonido del equipo</label><small><span data-sound-note></span></small></span><input type="checkbox" role="switch" id="screenShareAudio" data-media="shareAudio"></div>
-          <div class="set-row"><span class="set-copy"><label for="screenAudioBitrateSelect">Calidad del sonido</label></span><div class="set-control"><select class="select" id="screenAudioBitrateSelect"><option value="24000">24 kb/s · ahorro</option><option value="48000">48 kb/s</option><option value="64000">64 kb/s</option><option value="96000">96 kb/s · recomendada</option><option value="128000">128 kb/s</option><option value="192000">192 kb/s</option><option value="256000">256 kb/s · música</option></select></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenAudioBitrateSelect">Calidad del sonido</label></span><div class="set-control"><select class="select" id="screenAudioBitrateSelect"><option value="24000">24 kb/s · ahorro</option><option value="48000">48 kb/s</option><option value="64000">64 kb/s</option><option value="96000">96 kb/s</option><option value="128000">128 kb/s · recomendada</option><option value="192000">192 kb/s</option><option value="256000">256 kb/s · música</option></select></div></div>
         </div></section>
-        <section class="set-group" id="androidRemoteScreenOptions" hidden><h3>Control remoto</h3>
+        <section class="set-group" data-share="own"><h3>Control remoto</h3>
         <div class="set-list">
-          <div class="set-row"><span class="set-copy"><label for="androidRemoteScreenCapture">Compartir toda la pantalla</label><small>Permite que un contacto te pida el control.</small></span><input type="checkbox" role="switch" id="androidRemoteScreenCapture"></div>
-          <button class="set-row set-link" type="button" id="androidRemoteAccessibility"><span class="set-copy"><strong>Permiso de accesibilidad</strong><small>Android lo exige para tocar la pantalla a distancia.</small></span></button>
+          <div class="set-row" id="screenAllowControlRow"><span class="set-copy"><label for="screenAllowControl">Permitir control remoto</label><small data-control-note></small></span><input type="checkbox" role="switch" id="screenAllowControl" data-media="allowControl"></div>
+          <div class="set-row" data-android hidden><span class="set-copy"><label for="androidRemoteScreenCapture">Permitir control remoto</label><small>Comparte la pantalla entera para que puedan pedirte el control. Tú aceptas cada petición, salvo las de tus administradores.</small></span><input type="checkbox" role="switch" id="androidRemoteScreenCapture"></div>
+          <button class="set-row set-link" type="button" id="androidRemoteAccessibility" data-android hidden><span class="set-copy"><strong>Permiso de accesibilidad</strong><small>Android lo exige para tocar la pantalla a distancia.</small></span></button>
         </div></section>
-        <section class="set-group"><h3>Tu equipo</h3>
+        <section class="set-group" data-share="own"><h3>Tu equipo</h3>
         <div class="set-list">
           <div class="set-row"><span class="set-copy"><strong>Tarjeta gráfica y codificadores</strong><small id="mediaDetectionStatus">Consultando el equipo…</small></span><button class="btn" id="refreshMediaCapabilitiesBtn" type="button">Volver a detectar</button></div>
         </div></section>
@@ -393,9 +420,9 @@
         <section class="set-group"><h3>Vídeo que recibes</h3>
         <div class="set-list">
           <p class="set-row playback-scope" id="playbackScope" hidden></p>
-          <div class="set-row"><span class="set-copy"><label for="nativePlaybackPreset">Retardo o fluidez</label><small id="nativePlaybackDescription"></small></span><div class="set-control"><select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription"><option value="0">Menor retardo</option><option value="80" selected>Equilibrado</option><option value="350">Más fluido</option><option value="5000">Película · 5 s de margen</option><option value="custom">Personalizado</option></select></div></div>
+          <div class="set-row"><span class="set-copy"><label for="nativePlaybackPreset">Margen contra cortes</label><small id="nativePlaybackDescription"></small></span><div class="set-control"><select class="select" id="nativePlaybackPreset" aria-describedby="nativePlaybackDescription"><option value="0">Mínimo · 0 ms</option><option value="80" selected>Normal · 80 ms</option><option value="350">Alto · 350 ms</option><option value="5000">Máximo · 5 s</option><option value="custom">A medida</option></select></div></div>
           <div id="nativePlaybackManual" hidden>
-          <div class="set-row"><span class="set-copy"><label for="nativePlaybackBuffer">Búfer</label><small>Entre 0 y 500 ms. Más búfer tapa más cortes y añade retardo.</small></span><div class="set-control set-unit"><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required><span>ms</span></div></div>
+          <div class="set-row"><span class="set-copy"><label for="nativePlaybackBuffer">Margen</label><small>Entre 0 y 500 ms.</small></span><div class="set-control set-unit"><input class="input" id="nativePlaybackBuffer" type="number" min="0" max="500" value="80" required><span>ms</span></div></div>
           <div class="set-row"><span class="set-copy"><label for="nativePlaybackFrames">Fotogramas en espera</label><small>Entre 2 y 96.</small></span><div class="set-control"><input class="input" id="nativePlaybackFrames" type="number" min="2" max="96" value="16" required></div></div>
           </div>
           <div class="set-row"><span class="set-copy"><label for="playbackDecoder">Decodificar con</label><small>Automático usa la GPU y pasa a la CPU si hace falta.</small></span><div class="set-control"><select class="select" id="playbackDecoder"><option value="auto">Automático</option><option value="hardware">Solo GPU</option><option value="software">Solo CPU</option></select></div></div>
@@ -405,14 +432,14 @@
       <section id="mediaConnectionPanel" role="tabpanel" aria-labelledby="mediaConnectionTab" class="hidden">
         <section class="set-group"><h3>Personas</h3>
         <div class="set-list" id="callConnectionPeople" hidden></div>
-        <p class="set-note" id="callConnectionEmpty">Durante una llamada verás aquí el retardo y las pérdidas de cada persona.</p></section>
-        <section class="set-group"><h3>Protección ante cortes</h3>
+        <p class="set-note" id="callConnectionEmpty">Durante una llamada verás aquí el retardo, las pérdidas y la protección que se usa con cada persona.</p></section>
+        <section class="set-group"><h3>Protección contra pérdidas</h3>
         <div class="set-list">
-          <div class="set-row set-wide"><span class="set-copy"><strong>Voz</strong><small id="redundancy-voice"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección de la voz"><label><input type="radio" name="redundancyVoice" value="off" data-redundancy="voice"><span>No</span></label><label><input type="radio" name="redundancyVoice" value="auto" data-redundancy="voice"><span>Auto</span></label><label><input type="radio" name="redundancyVoice" value="medium" data-redundancy="voice"><span>Media</span></label><label><input type="radio" name="redundancyVoice" value="high" data-redundancy="voice"><span>Alta</span></label></div></div>
-          <div class="set-row set-wide"><span class="set-copy"><strong>Sonido de la pantalla</strong><small id="redundancy-screenAudio"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del sonido de la pantalla"><label><input type="radio" name="redundancyScreenAudio" value="off" data-redundancy="screenAudio"><span>No</span></label><label><input type="radio" name="redundancyScreenAudio" value="auto" data-redundancy="screenAudio"><span>Auto</span></label><label><input type="radio" name="redundancyScreenAudio" value="medium" data-redundancy="screenAudio"><span>Media</span></label><label><input type="radio" name="redundancyScreenAudio" value="high" data-redundancy="screenAudio"><span>Alta</span></label></div></div>
-          <div class="set-row set-wide"><span class="set-copy"><strong>Vídeo</strong><small id="redundancy-video"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del vídeo"><label><input type="radio" name="redundancyVideo" value="off" data-redundancy="video"><span>No</span></label><label><input type="radio" name="redundancyVideo" value="auto" data-redundancy="video"><span>Auto</span></label><label><input type="radio" name="redundancyVideo" value="medium" data-redundancy="video"><span>Media</span></label><label><input type="radio" name="redundancyVideo" value="high" data-redundancy="video"><span>Alta</span></label></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Voz</strong><small id="redundancy-voice"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección de la voz"><label><input type="radio" name="redundancyVoice" value="off" data-redundancy="voice"><span>No</span></label><label><input type="radio" name="redundancyVoice" value="auto" data-redundancy="voice"><span>Auto</span></label><label><input type="radio" name="redundancyVoice" value="medium" data-redundancy="voice"><span>1 copia</span></label><label><input type="radio" name="redundancyVoice" value="high" data-redundancy="voice"><span>2 copias</span></label></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Sonido de la pantalla</strong><small id="redundancy-screenAudio"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del sonido de la pantalla"><label><input type="radio" name="redundancyScreenAudio" value="off" data-redundancy="screenAudio"><span>No</span></label><label><input type="radio" name="redundancyScreenAudio" value="auto" data-redundancy="screenAudio"><span>Auto</span></label><label><input type="radio" name="redundancyScreenAudio" value="medium" data-redundancy="screenAudio"><span>1 copia</span></label><label><input type="radio" name="redundancyScreenAudio" value="high" data-redundancy="screenAudio"><span>2 copias</span></label></div></div>
+          <div class="set-row set-wide"><span class="set-copy"><strong>Vídeo</strong><small id="redundancy-video"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del vídeo"><label><input type="radio" name="redundancyVideo" value="off" data-redundancy="video"><span>No</span></label><label><input type="radio" name="redundancyVideo" value="auto" data-redundancy="video"><span>Auto</span></label><label><input type="radio" name="redundancyVideo" value="medium" data-redundancy="video"><span>+13 %</span></label><label><input type="radio" name="redundancyVideo" value="high" data-redundancy="video"><span>+25 %</span></label></div></div>
         </div></section>
-        <p class="set-note">Envía datos repetidos para recuperar lo que se pierde por el camino sin esperar a que llegue otra vez. En una buena conexión no hace falta: Auto la enciende y la apaga por ti.</p>
+        <p class="set-note">Son datos repetidos que envías para que los demás recuperen lo que se pierde sin esperar a que llegue otra vez. Auto los añade y los quita según las pérdidas de cada persona: arriba ves lo que se está usando ahora.</p>
       </section>
     </div>
     <div class="modal-foot" id="screenApplyBar" hidden>
@@ -437,10 +464,14 @@
         <div class="set-segments" role="radiogroup" aria-label="Prioridad"><label><input type="radio" name="screenCaptureContent" value="auto" data-media="content"><span>Automática</span></label><label><input type="radio" name="screenCaptureContent" value="detail" data-media="content"><span>Nitidez</span></label><label><input type="radio" name="screenCaptureContent" value="motion" data-media="content"><span>Fluidez</span></label><label><input type="radio" name="screenCaptureContent" value="custom" data-media="content"><span>Personalizada</span></label></div>
         <select class="select" id="screenCaptureResolutionSelect" data-media="resolution" aria-label="Resolución"></select>
         <select class="select" id="screenCaptureFpsSelect" data-media="fps" aria-label="Fotogramas por segundo"></select>
-        <label class="capture-sound" id="screenCaptureSound"><input type="checkbox" role="switch" data-media="shareAudio"><span>Sonido del equipo</span></label>
         <button class="btn ghost" id="screenCaptureEncodingBtn" type="button">Más ajustes</button>
       </div>
-      <div class="capture-summary"><strong data-plan></strong><p data-plan-note role="status"></p><p data-sound-note></p></div>
+      <div class="capture-switches">
+        <label class="capture-switch" id="screenCaptureSound" data-share="own"><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-volume"/></svg><span>Sonido del equipo</span><input type="checkbox" role="switch" data-media="shareAudio"></label>
+        <label class="capture-switch" id="screenCaptureAllowControl" data-share="own"><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-pointer"/></svg><span>Permitir control remoto</span><input type="checkbox" role="switch" data-media="allowControl"></label>
+        <label class="capture-switch" id="screenCaptureControl" data-share="remote" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-pointer"/></svg><span>Pedir también el control</span><input type="checkbox" role="switch" data-media="control"></label>
+      </div>
+      <div class="capture-summary"><strong data-plan></strong><p data-plan-note role="status"></p><p data-sound-note data-share="own"></p><p data-control-note></p><p id="screenCaptureError" role="alert"></p></div>
       <button class="btn" id="screenNativeCaptureCancel" type="button">Cancelar</button>
       <button class="btn primary" id="screenNativeCaptureStart" type="button" disabled>Compartir</button>
     </div>
@@ -448,7 +479,7 @@
 </div>
 <div id="avatarCropModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle">
 <div class="modal-card avatar-crop-dialog">
-<div class="modal-head"><div><h2 id="avatarCropTitle">Recortar foto de perfil</h2><p>Arrastra la imagen y ajusta el encuadre.</p></div><button class="btn ghost" id="avatarCropClose" type="button" aria-label="Cancelar recorte">×</button></div>
+<div class="modal-head"><div><h2 id="avatarCropTitle">Recortar foto de perfil</h2><p>Arrastra la imagen y ajusta el encuadre.</p></div><button class="btn dialog-close" id="avatarCropClose" type="button" aria-label="Cancelar recorte"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div>
 <div class="modal-body avatar-crop-body">
 <div class="avatar-crop-stage"><canvas id="avatarCropCanvas" width="512" height="512" tabindex="0" aria-label="Encuadre cuadrado. Arrastra para mover la foto o utiliza las flechas del teclado."></canvas><div class="avatar-crop-guides" aria-hidden="true"></div></div>
 <div class="avatar-crop-tools"><label for="avatarCropZoom">Zoom <output id="avatarCropZoomValue">100 %</output></label><input id="avatarCropZoom" type="range" min="1" max="4" step="0.01" value="1"><div class="toolbar"><button class="btn sm" id="avatarCropRotate" type="button">Girar 90°</button><button class="btn sm" id="avatarCropReset" type="button">Centrar</button></div></div>
@@ -463,24 +494,27 @@
 </div>
 <div class="modal-foot"><button class="btn" id="avatarCropCancel" type="button">Cancelar</button><button class="btn accent" id="avatarCropSave" type="button">Guardar foto</button></div>
 </div></div>
-<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="add-contact-heading"><h2 id="addContactTitle">Códigos de invitación</h2><button class="btn" id="closeAddContact" type="button" autofocus>Cerrar</button></div><div class="invitation-content" id="connectArea">
-<section class="section connect-card" id="invitationReceive"><div class="section-body"><p>Pega o escribe la invitación que recibiste. Buscar no concede confianza.</p><label class="invitation-label" for="tokenInput">Código o enlace de invitación</label><div class="manual-connect"><input class="input" id="tokenInput" placeholder="Código QP://…" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn" id="pasteClipboardBtn" type="button">Pegar</button></div><div class="connect-footer"><button class="btn primary" id="connectTokenBtn">Buscar contacto</button><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><span id="connectFeedback" class="inline-help" role="status"></span><button class="btn" id="reviewInvitation" type="button" hidden>Revisar identidad</button><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div></div></section>
-<section class="section" id="invitationShare" aria-labelledby="shareCodeTitle"><div class="section-body">
-<h3 id="shareCodeTitle">Mi invitación</h3>
-<p class="inline-help">Comparte el código solo con quien quieras conectar. El código WAN incluye tus direcciones de red.</p>
+<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="dialog-head"><h2 id="addContactTitle">Códigos de invitación</h2><button class="btn dialog-close" id="closeAddContact" type="button" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div><div class="invitation-content" id="connectArea">
+<section id="invitationReceive">
+<label class="invitation-label" for="tokenInput">Añadir a alguien</label>
+<div class="invitation-search"><div class="invitation-field"><input class="input" id="tokenInput" placeholder="Pega aquí su código o enlace" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn ghost" id="pasteClipboardBtn" type="button">Pegar</button></div><button class="btn primary" id="connectTokenBtn">Buscar contacto</button></div>
+<p class="inline-help">Al encontrarlo podrás comprobar quién es antes de confiar.</p>
+<div class="invitation-result"><span id="connectFeedback" role="status"></span><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><button class="btn" id="reviewInvitation" type="button" hidden>Revisar identidad</button><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div>
+</section>
+<section id="invitationShare" aria-labelledby="shareCodeTitle">
+<h3 class="invitation-label" id="shareCodeTitle">Tu código</h3>
 <div class="own-invitation" data-invitation="wan">
-<label class="invitation-label" for="ownWanCode">WAN · Conexión directa</label>
-<div class="manual-connect"><input id="ownWanCode" class="input selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación WAN" disabled>Copiar</button></div>
+<label for="ownWanCode"><strong>Directa</strong><small>WAN</small></label><input id="ownWanCode" class="selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación WAN" disabled>Copiar</button>
 </div>
 <div class="own-invitation" data-invitation="tor">
-<label class="invitation-label" for="ownTorCode">Tor · Servicio onion</label>
-<div class="manual-connect"><input id="ownTorCode" class="input selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación Tor" disabled>Copiar</button></div>
+<label for="ownTorCode"><strong>Tor</strong><small>.onion</small></label><input id="ownTorCode" class="selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación Tor" disabled>Copiar</button>
 </div>
+<p class="inline-help">Dalo solo a quien quieras añadir. El código directo incluye tus direcciones de red.</p>
 <span id="ownCodeFeedback" class="inline-help" role="status"></span>
-</div></section></div>
+</section></div>
 </dialog>
 <dialog id="mobileToolsDialog" class="permission-dialog mobile-tools-dialog" aria-labelledby="mobileToolsTitle">
-  <header class="mobile-tools-heading"><h2 id="mobileToolsTitle">Más</h2><button type="button" class="btn" id="closeMobileTools" autofocus>Cerrar</button></header>
+  <header class="mobile-tools-heading"><h2 id="mobileToolsTitle">Más</h2><button type="button" class="btn dialog-close" id="closeMobileTools" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></header>
   <nav class="mobile-tools-list" aria-label="Herramientas de QuicNet">
     <a href="/virtual-disk.html" data-page="virtual-disk" data-workspace-tool>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-icon-virtual-disk"/></svg>

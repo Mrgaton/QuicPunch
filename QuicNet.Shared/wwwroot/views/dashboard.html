@@ -5,6 +5,7 @@
   <symbol id="contact-icon-edit" viewBox="0 0 24 24"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 20h8"/></symbol>
   <symbol id="contact-icon-delete" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
   <symbol id="contact-icon-message" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z"/></symbol>
+  <symbol id="contact-icon-options" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
   <symbol id="notice-icon-warning" viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3ZM12 9v5m0 3h.01"/></symbol>
   <symbol id="notice-icon-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 7v6m0 4h.01"/></symbol>
 </svg>
@@ -14,9 +15,9 @@
 <dialog class="notification-history" id="notificationHistory" aria-labelledby="notificationHistoryTitle">
   <header>
     <h2 id="notificationHistoryTitle">Historial de notificaciones</h2>
-    <form method="dialog"><button type="submit" aria-label="Cerrar" title="Cerrar" autofocus><svg class="icon ui-icon" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></form>
+    <form method="dialog"><button class="btn dialog-close" type="submit" aria-label="Cerrar" title="Cerrar" autofocus><svg class="icon ui-icon" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></form>
   </header>
-  <div id="notificationHistoryFilter" role="group" aria-label="Filtrar notificaciones">
+  <div class="segmented" id="notificationHistoryFilter" role="group" aria-label="Filtrar notificaciones">
     <button type="button" value="all" aria-pressed="true">Todas <span aria-hidden="true"></span></button>
     <button type="button" value="notice" aria-pressed="false">Avisos <span aria-hidden="true"></span></button>
     <button type="button" value="error" aria-pressed="false">Errores <span aria-hidden="true"></span></button>
@@ -27,12 +28,12 @@
     <li>
       <svg class="icon ui-icon notice-symbol" role="img"><use/></svg>
       <div><p></p><time></time></div>
-      <button type="button" title="Eliminar notificación" aria-label="Eliminar notificación"><svg class="icon ui-icon" aria-hidden="true"><use href="#contact-icon-delete"/></svg></button>
+      <button class="btn dialog-close" type="button" title="Eliminar notificación" aria-label="Eliminar notificación"><svg class="icon ui-icon" aria-hidden="true"><use href="#contact-icon-delete"/></svg></button>
     </li>
   </template>
   <footer>
-    <button type="button" id="undoNotificationDelete" hidden>Deshacer</button>
-    <button type="button" id="clearNotifications">Borrar todo</button>
+    <button class="btn ghost sm" type="button" id="undoNotificationDelete" hidden>Deshacer</button>
+    <button class="btn ghost sm" type="button" id="clearNotifications">Borrar todo</button>
   </footer>
   <span class="sr-only" role="status"></span>
 </dialog>
@@ -51,11 +52,17 @@
 
 
 
-<section class="contacts-section" aria-label="Agenda"><div class="contact-controls"><div class="contact-filters" role="group" aria-label="Filtrar contactos"><button class="filter-chip active" data-contact-filter="all" aria-pressed="true">Todos <span class="filter-count" id="homeAllFilterCount">0</span></button><button class="filter-chip" data-contact-filter="saved" aria-pressed="false">Guardados <span class="filter-count" id="homeSavedFilterCount">0</span></button><button class="filter-chip" data-contact-filter="review" aria-pressed="false">Por revisar <span class="filter-count hidden" id="homeReviewCount">0</span></button></div>
-<label class="search-field"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-search"/></svg><input id="contactSearch" type="search" placeholder="Buscar" aria-label="Buscar contactos"></label><details class="contact-options"><summary>Filtros y conexión</summary><div class="contact-options-body"><label class="contact-order" for="contactConnectionFilter"><span>Filtrar por estado</span><select id="contactConnectionFilter" class="select"><option value="all">Todos</option><option value="connected" id="homeConnectedFilterCount">Conectados</option><option value="connecting" id="homeConnectingFilterCount">Conectando</option><option value="available" id="homeAvailableFilterCount">Detectados</option><option value="disconnected">Sin conexión</option></select></label><label class="contact-order" for="contactSort"><span>Ordenar por</span><select id="contactSort" class="select"><option value="activity">Actividad</option><option value="recent">Conexión</option><option value="usage">Usados</option><option value="name">Nombre</option></select></label><div class="home-network-summary"><span id="homeDiscoveryStatus" role="status">Consultando descubrimiento…</span><a href="/settings.html?section=connection">Configurar conexión</a></div></div></details></div>
+<section class="contacts-section" aria-label="Agenda"><div class="contact-controls"><label class="search-field"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-search"/></svg><input id="contactSearch" type="search" placeholder="Buscar contacto" aria-label="Buscar contactos"></label>
+<div class="contact-filters segmented" role="group" aria-label="Filtrar contactos"><button class="filter-chip" data-contact-filter="all" aria-pressed="true">Todos <span class="filter-count" id="homeAllFilterCount">0</span></button><button class="filter-chip" data-contact-filter="saved" aria-pressed="false">Guardados <span class="filter-count" id="homeSavedFilterCount">0</span></button><button class="filter-chip" data-contact-filter="review" aria-pressed="false">Por revisar <span class="filter-count hidden" id="homeReviewCount">0</span></button></div>
+<details class="contact-options"><summary aria-label="Filtros y conexión" title="Filtros y conexión"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#contact-icon-options"/></svg></summary><div class="contact-options-body"><label class="contact-order" for="contactConnectionFilter"><span>Estado</span><select id="contactConnectionFilter" class="select"><option value="all">Todos</option><option value="connected" id="homeConnectedFilterCount">Conectados</option><option value="connecting" id="homeConnectingFilterCount">Conectando</option><option value="available" id="homeAvailableFilterCount">Detectados</option><option value="disconnected">Sin conexión</option></select></label><label class="contact-order" for="contactSort"><span>Orden</span><select id="contactSort" class="select"><option value="activity">Actividad</option><option value="recent">Última conexión</option><option value="usage">Más usados</option><option value="name">Nombre</option></select></label><div class="home-network-summary"><span id="homeDiscoveryStatus" role="status">Consultando descubrimiento…</span><a href="/settings.html?section=connection">Configurar conexión</a></div></div></details></div>
+      <div id="firewallAlert" class="untrusted-alert hidden" role="status">
+        <strong>El firewall de Windows puede impedir que tus contactos conecten contigo</strong>
+        <button class="btn sm" id="firewallAlertAllow" type="button">Permitir QuicNet</button>
+        <button class="btn sm" id="firewallAlertDismiss" type="button">Ahora no</button>
+      </div>
       <div id="untrustedAlert" class="untrusted-alert hidden" role="status" aria-live="polite">
         <strong id="untrustedAlertTitle">Hay contactos pendientes de revisión</strong>
-        <button class="btn sm" id="openUntrustedBtn" type="button">Revisar contactos</button>
+        <button class="btn sm" id="openUntrustedBtn" type="button">Revisar</button>
       </div>
 <p class="sr-only" id="contactSearchStatus" role="status">Cargando contactos…</p>
 <div id="homeContacts" class="contact-list" aria-busy="true">

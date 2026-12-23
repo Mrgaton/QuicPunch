@@ -300,6 +300,15 @@
       return peers.map(p => new Option((p.name || 'Contacto') +
         (counts.get(p.name) > 1 ? ' · ' + p.id.slice(-6) : ''), p.id));
     }
+    // Settings shows the form inside its page; every other place opens it as a dialog.
+    let pageHost = null;
+    QP.embedVirtualDevices = host => {
+      if (host === pageHost) return;
+      if (picker.open && pageHost) picker.close();
+      pageHost = host;
+      picker.classList.toggle('in-page', !!host);
+      if (host) void QP.openVirtualDevices();
+    };
     QP.openVirtualDevices = async (peerId = null) => {
       const current = session;
       if (current && (!receiving() || (peerId && peerId !== current.peerId)))
@@ -330,6 +339,14 @@
         microphone.checked = !!current?.microphone;
         applySupport(support);
         // Settings makes the rest of the app inert. Keep the picker in the active branch.
+        if (pageHost && !peerId) {
+          const focused = document.activeElement;
+          pageHost.append(picker);
+          picker.show();
+          focused?.focus({preventScroll:true});
+          return;
+        }
+        picker.classList.remove('in-page');
         (settings || document.body).append(picker);
         if (settings) {
           open.disabled = false;

@@ -1015,6 +1015,17 @@ namespace QuicPunch.Multiplexer
             return true;
         }
 
+        // The peer only asks for a new tunnel once it has lost the old one, so a few round trips are enough to
+        // tell a crossed request from a dead tunnel. Waiting the whole heartbeat window delayed every reconnection.
+        internal static TimeSpan ReplacementProbeTimeout(double rttMs) =>
+            TimeSpan.FromMilliseconds(Math.Clamp(500 + 4 * rttMs, 1000, 2500));
+
+        // Before opening a session nothing says that the tunnel is dead: be more patient, but not eight seconds.
+        internal static TimeSpan SessionProbeTimeout(double rttMs) =>
+            TimeSpan.FromMilliseconds(Math.Clamp(2000 + 6 * rttMs, 3000, 6000));
+
+        internal double SmoothedRttMs => TryGetTelemetry(out var telemetry) && double.IsFinite(telemetry.RttMs) ? telemetry.RttMs : 0;
+
         /// <summary>Verifies a correlated reply before preserving an apparently active tunnel.</summary>
         public async Task<bool> ProbeLivenessAsync(CancellationToken ct = default, TimeSpan? timeout = null)
         {

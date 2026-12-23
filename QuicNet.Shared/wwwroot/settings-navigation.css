@@ -1,11 +1,15 @@
 /* Pieces that Settings shares with other views and dialogs. The view itself
    lives in settings.css. */
 dialog.privacy-overlay { --dialog-width: 680px; --dialog-padding: 0px; }
-.privacy-overlay-header { display: flex; justify-content: flex-end; padding: 6px 12px; border-bottom: 1px solid var(--line); }
-.privacy-overlay-header .btn { min-height: 44px; }
-.privacy-overlay iframe { display: block; width: 100%; max-height: calc(100dvh - 88px); border: 0; background: var(--surface); }
+dialog.privacy-overlay[open] { display: flex; flex-direction: column; overflow: hidden; }
+.privacy-overlay-header { flex: none; margin: 0; padding: 12px clamp(20px, 5vw, 32px); border-bottom: 1px solid var(--line); }
+/* The notice grows to its full height, so this is the only thing that scrolls. */
+.privacy-overlay-body { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.privacy-overlay iframe { display: block; width: 100%; border: 0; background: var(--surface); }
 .privacy-notice { box-sizing: border-box; max-width: 720px; margin-inline: auto; padding: clamp(20px, 5vw, 36px); overflow-wrap: anywhere; }
-.privacy-notice-embedded { background: var(--surface); }
+.privacy-notice-embedded { padding: 0; background: var(--surface); }
+.privacy-notice-embedded .privacy-notice { padding-block: 4px 24px; }
+.privacy-notice-embedded h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .privacy-notice section { margin-block: 22px; }
 .privacy-notice section h2 { font-size: 17px; margin-bottom: 8px; }
 .privacy-notice section p { color: var(--muted); margin-block: 8px; }
@@ -28,8 +32,7 @@ dialog.privacy-overlay { --dialog-width: 680px; --dialog-padding: 0px; }
 #savedPeerModal > .modal-card { display: flex; flex-direction: column; overflow: hidden; }
 #savedPeerModal .modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 #savedPeerModal :is(.modal-head, .modal-foot) { flex-shrink: 0; }
-.saved-peer-advanced { border-block: 1px solid var(--line); }
-.saved-peer-advanced > summary { min-height: 44px; padding-block: 13px; font-weight: 600; cursor: pointer; }
+.saved-peer-advanced { margin-bottom: 12px; border-block: 1px solid var(--line); }
 .saved-peer-advanced-body { display: grid; gap: 14px; padding-block: 4px 14px; }
 .saved-peer-advanced-body .form-grid { gap: 10px 16px; }
 .saved-peer-advanced-body .inline-help { margin-top: 5px; }

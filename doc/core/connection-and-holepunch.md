@@ -66,6 +66,8 @@ NAT classification uses a FIFO of up to 40 burst responses and a separate FIFO o
 - Binds a UDP socket with `SocketOptionName.ReuseAddress = true`.
 - Concurrently queries multiple public STUN servers (e.g., `stun.l.google.com:19302`, `stun1.l.google.com:19302`).
 - Assembles local host interfaces and server-reflexive public IP/ports, filtering out bogon/loopback IPs.
+- Ends about one round trip after the first IPv4 answer (40–150 ms; 250 ms if only IPv6 has answered). That margin lets another server reveal a second port, the sign of a symmetric NAT. The one-second budget is spent only when nobody answers.
+- Asks the router for the data port at the same time, through the gateway that already granted the control port, without a new SSDP search. If STUN finishes first the mapping gets 300 ms more, because an open data port is what lets a peer behind a symmetric NAT reach this one.
 
 ### 2. Simultaneous Hole Punching in [`QuicPunchConnection.OpenPortCore`](../../QuicPunch/QuicPunchConnection.cs)
 - Spawns background task `SendLoopAsync`, sending `FinalHandshake` packets to all target endpoints every `125ms`.
@@ -75,11 +77,11 @@ NAT classification uses a FIFO of up to 40 burst responses and a separate FIFO o
 ### 3. Server Listener Handoff in [`QuicPunchConnection.TryRunServer`](../../QuicPunch/QuicPunchConnection.cs)
 - Disposes the initial hole-punch UDP socket.
 - Binds `QuicListener` on `IPAddress.Any` and `localPort`.
-- Sends signed `QuicReady` message to remote peer via `SendQuicReadyAsync`.
+- Sends `QuicReady` to the remote peer via `SendQuicReadyAsync`. The compact form is one datagram of 55 bytes authenticated with the key of the UDP checks, bound to the attempt and to the server's certificate, so it is valid from any source address. The signed form is still sent once for versions that do not know the compact one; it exceeds 1024 bytes and needs the 2.5 round trips of `ControlExchange`.
 - Accepts native inbound QUIC connection and bidirectional stream.
 
 ### 4. Client Connection in [`QuicPunchConnection.TryRunClient`](../../QuicPunch/QuicPunchConnection.cs)
-- Awaits `WaitForQuicReadyAsync` notification from the server.
+- Awaits `WaitForQuicReadyAsync` notification from the server for at most 600 ms, then connects anyway.
 - Connects to server endpoint with exponential backoff (`50ms` -> `400ms`).
 - Injects client certificate in `ClientAuthenticationOptions`.
 - Validates server certificate hash in `RemoteCertificateValidationCallback`.
@@ -153,18 +155,29 @@ endpoints for dynamic transport rounds. QUIC socket traversal retains its fast
 seconds and bounded automatic discovery at 30. Eligible saved contacts use
 persistent control retries without that deadline; see [peer transport](peer-transport.md).
 
-For the QUIC data socket, a dynamic-port local peer facing a stable-port remote
-peer can additionally open up to 64 temporary local UDP sockets toward the
-remote endpoint. This begins after a 250 ms head start for ordinary candidates,
-runs at at most 128 initial probes per second, and allows only one extra pool per
-process. All paths use the existing signed/password-bound connectivity envelope
-and fresh endpoint challenges. No unverified response can nominate a path. The
-winning **socket and its local port** are retained for the native QUIC handoff;
-losing sockets and their receive/send workers are cancelled, closed and awaited.
-The primary sender is also awaited before native QUIC starts using the port.
-This is the many-open-ports half of the birthday technique, paired with rotating
-remote target ports. Two hard NATs do not cause an unbounded socket/packet search.
-It is a probabilistic improvement, not a guarantee for two strict symmetric NATs.
+If the exact candidates have not answered after 750 ms, both sides start a port
+search in turns ([`SearchPortsAsync`](../../QuicPunch/QuicPunchConnection.Birthday.cs)).
+In each 4.5 second turn one side opens up to 256 temporary sockets towards the data
+port of the other, which meanwhile sends about 320 probes per second from its own
+data socket to random ports. A quarter of those stay near the known port, where NATs
+that assign ports in order or in blocks put new sockets. Then they swap. A useful
+turn finds a pair about 98 % of the time, and a 15 second attempt has three turns.
+
+- The search does not depend on the announced port mode. That mode is measured on the
+  control socket, and a NAT may treat the data socket differently: both peers looked
+  stable and neither searched.
+- Who opens sockets first comes from the signed route offers, which both sides hold:
+  the one with the lower `Stability`, or the client on a tie.
+- The public address that the peer uses towards this one gets three of every four
+  rounds, because mobile operators may spread a device over several addresses.
+- Only one socket of the side that opens them may confirm a path (`PathClaim`). Otherwise two that
+  succeed almost together would leave each peer with a different one.
+- LAN and IPv6 addresses are never searched, and a process has one socket pool.
+
+All paths use the same authenticated probes and fresh challenges, so no unverified
+response can nominate a path. The winning **socket and its local port** are kept for
+QUIC; the others are closed and awaited first. Two NATs that both change the port with
+every destination still cannot be crossed this way: they need Tor, IPv6 or an open port.
 See the [NAT traversal explanation from Tailscale](https://tailscale.com/blog/how-nat-traversal-works).
 
 For `PortMode.Single` with `ExternalPortMayDiffer = true`, QUIC traversal also
@@ -174,8 +187,7 @@ valid UDP ports 1-65535. `P` is the public QUIC socket candidate when available,
 then the requested tunnel port, then the sole advertised control port. Exact
 candidates keep priority, private/LAN endpoints do not expand, and each round
 retains the 16-endpoint budget. Random permutations continue exploring each
-window instead of repeating a fixed grid. A translated Single local endpoint
-may also use the existing 64-socket birthday pool toward a Single remote peer.
+window instead of repeating a fixed grid.
 Single peers without the bit and existing Multiple/Range traversal are unchanged;
 the published port array is never rewritten into a synthetic range.
 
@@ -190,9 +202,35 @@ succeeds, subsequent sockets can request their own mappings.
 `--test-birthday-punch` verifies full port-space traversal without replacement,
 bounded rounds, LAN exclusion, expansion beyond explicit lists, stable/public
 router leases, the no-mapper fast path, authentication, cancellation, retaining
-the last of 64 opened sockets, and cleanup of losing sockets. Existing
+the last of the opened sockets, and cleanup of losing sockets. `--test-nat-search`
+runs the turns against simulated NATs, and `scripts/test-nat-lab.sh` against real Linux
+NATs with an optional filter that drops QUIC. Existing
 `--test-connectivity-security` checks endpoint-bound return proof and native QUIC.
 
+
+### Networks that inspect packets
+
+A QUIC Initial is encrypted with keys derived from a connection ID in the packet itself, so
+any middlebox can read the server name and the ALPN of the ClientHello. Some networks
+filter by them or drop unknown QUIC. Two measures apply:
+
+- TLS sends **no server name**: the client passes an IP literal. The former fixed name of
+  someone else's website was a signature of its own.
+- When both versions support it, the first 64 bytes of every QUIC datagram are XORed with
+  a ChaCha20 block. The key is derived from the secret of the attempt and the nonce is the
+  end of the datagram, so its size does not change. The patch is
+  [`msquic-mask.patch`](../../QuicPunch.NativeBuilder/msquic-mask.patch) and covers
+  handshake, data, stateless packets and migrated sockets.
+
+Support is announced inside the random challenge of the UDP probes: with masking, its last
+8 bytes are an HMAC of the first 8 under the secret of the attempt. Earlier versions see a
+random number. Each side only ends the UDP checks after verifying a probe of the other one,
+so both reach the same conclusion; otherwise QUIC goes out unmasked.
+
+This is obfuscation, not security: TLS and the pinned identities protect the content as
+before. It does not hide sizes, timing or the control and probe packets, whose first bytes
+(`QNv2`, `QNX2`, `QCP3`) are constant. If a network blocks all UDP or any unknown
+UDP, only the Tor transport with bridges remains.
 
 ### Mobile restart and duplicate network notifications
 
@@ -208,11 +246,27 @@ An incoming replacement multiplexer request now checks an apparently active old
 tunnel with a correlated QUIC control ping before declining it. A responding
 tunnel retains its application sessions. An unresponsive old tunnel is disposed
 and the **same incoming request** proceeds, rather than declining the restarted
-phone and forcing another 5/10/20-second retry cycle. Idle tunnels use a one-second correlated liveness check; tunnels with application
-sessions retain the existing heartbeat deadline. This is an authenticated QUIC
+phone and forcing another 5/10/20-second retry cycle. Idle tunnels use a one-second correlated liveness check. Tunnels with application
+sessions wait 500 ms plus four round trips, between 1 and 2.5 seconds: a peer only asks for a new tunnel, without naming the old one
+as its parent, after losing it. Before opening a session on an existing tunnel the check lasts between 3 and 6 seconds. Tor keeps the
+heartbeat deadline. This is an authenticated QUIC
 control ping, not an unauthenticated UDP ping. A regression
 uses a transport whose writes succeed but which never returns a correlated pong
 and verifies that the replacement request is accepted after liveness fails.
+
+### Handshakes that arrive through another address
+
+Two devices can see each other through different addresses: link-local IPv6 on one side and the public IPv4 on the other, for example.
+Discovery still owns `ActiveEndPoint`, and a signed datagram does not prove where its signer is, so a handshake from another source is
+used only for its own attempt and only if:
+
+- the source completed the token echo of `ControlExchange`, so it receives at that address;
+- a request also carries the pairwise reunion tag of an earlier connection, which proves that it was written for this device and not
+  forwarded by another contact. A response is bound by its random attempt id.
+
+The answer goes back to that source, `ActiveEndPoint` does not change, and its address with the announced data port joins the UDP checks
+as a `PeerReflexive` candidate. Everything else is still ignored and recorded as `reject.route`; in particular, a first contact must be
+verified by discovery at that address. Test: `--test-fast-connection`.
 
 ---
 

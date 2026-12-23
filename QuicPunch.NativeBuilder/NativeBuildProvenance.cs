@@ -51,7 +51,7 @@ internal static class NativeBuildProvenance
         const string builder = "QuicPunch.NativeBuilder/";
         const string bridge = "QuicPunch.AndroidProbe/native/";
         string[] inputs = [builder + "native-build.lock.json", builder + "msquic-openssl-pqc.patch",
-            builder + "msquic-callback-query.patch", builder + "msquic-ack-frequency.patch", builder + "msquic-migration-guard.patch", builder + "msquic-openssl4.patch", builder + "msquic-cms.patch", builder + "msquic-bbr-implicit.patch",
+            builder + "msquic-callback-query.patch", builder + "msquic-ack-frequency.patch", builder + "msquic-migration-guard.patch", builder + "msquic-openssl4.patch", builder + "msquic-cms.patch", builder + "msquic-bbr-implicit.patch", builder + "msquic-mask.patch",
             builder + "Program.cs", builder + "NativeBuildProvenance.cs", bridge + "qp_identity.h", bridge + "qp_transport.c", bridge + "qp_platform.h", bridge + "qp_datagram_queue.h"];
         string[] platformInputs = rid.StartsWith("android-", StringComparison.Ordinal)
             ? [bridge + "qp_probe.c", "QuicPunch.AndroidProbe/build-native-android.sh"]

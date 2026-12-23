@@ -45,6 +45,8 @@ public interface IAppPlatform
     bool SupportsFirewallDiagnostics => false;
     Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
         Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
+    Task<QuicNet.Networking.HostFirewallProfile[]> AllowInFirewallAsync(CancellationToken token) =>
+        Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
     void DismissNotification(string id) { }
     void DismissChatNotifications(Guid peerId) { }
     bool IsInBackground => false;

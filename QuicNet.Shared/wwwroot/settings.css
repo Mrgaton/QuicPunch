@@ -80,11 +80,11 @@
 :is(#view-settings, .set-scope) :is(.set-row.set-link, summary):focus-visible { outline-offset: -3px; border-radius: 12px; }
 :is(#view-settings, .set-scope) a:not(.btn, .set-link) { color: var(--accent); text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 3px; }
 :is(#view-settings, .set-scope) a:not(.btn, .set-link):hover { text-decoration-color: currentColor; }
-:is(#view-settings, .set-scope) :is(.set-segments, .profile-network-options, .connection-mode-selector) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(88px, 1fr); gap: 3px; flex: none; padding: 3px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--bg); }
+:is(#view-settings, .set-scope) :is(.set-segments, .profile-network-options, .connection-mode-selector) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(88px, 1fr); gap: 3px; flex: none; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--bg) 60%, var(--surface)); }
 :is(#view-settings, .set-scope) :is(.set-segments label, .profile-network-options label, .connection-mode-selector button) { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; margin: 0; padding: 4px 14px; border: 0; border-radius: 8px; background: none; box-shadow: none; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
 :is(#view-settings, .set-scope) .set-segments label[hidden] { display: none; }
 :is(#view-settings, .set-scope) :is(.set-segments label, .profile-network-options label, .connection-mode-selector button):hover { color: var(--text-strong); }
-:is(#view-settings, .set-scope) :is(.set-segments label:has(:checked), .profile-network-options label:has(:checked), .connection-mode-selector button[aria-pressed=true]) { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
+:is(#view-settings, .set-scope) :is(.set-segments label:has(:checked), .profile-network-options label:has(:checked), .connection-mode-selector button[aria-pressed=true]) { background: var(--accent-soft); color: var(--accent); }
 :is(#view-settings, .set-scope) :is(.set-segments, .profile-network-options) input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 :is(#view-settings, .set-scope) :is(.set-segments, .profile-network-options) label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 :is(#view-settings, .set-scope) :is(.set-segments, .profile-network-options) label:has(:disabled) { opacity: .6; cursor: wait; }
@@ -92,13 +92,13 @@
 
 /* Rows that open something share one chevron: right for a link, down for a disclosure. */
 :is(#view-settings, .set-scope) .set-link { border: 0; background: none; font: inherit; font-size: 14px; text-decoration: none; cursor: pointer; transition: background-color .15s; }
-:is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details, [id=torTransportCompare]) > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; color: var(--text-strong); font-size: 14px; font-weight: 600; transition: background-color .15s; }
+:is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details) > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; color: var(--text-strong); font-size: 14px; font-weight: 600; transition: background-color .15s; }
 :is(#view-settings, .set-scope) summary::-webkit-details-marker { display: none; }
 :is(#view-settings, .set-scope) .set-more > summary { min-height: 56px; padding: 12px var(--set-pad); }
 :is(#view-settings, .set-scope) .set-more > summary > span:first-child { flex: 1; }
 :is(#view-settings, .set-scope) summary .muted { font-size: 13px; font-weight: 400; }
 :is(#view-settings, .set-scope) :is(.set-link, .set-more > summary, .notice-contact > summary):hover { background: var(--surface-2); }
-:is(#view-settings, .set-scope) .set-link::after, :is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details, [id=torTransportCompare]) > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg) translate(-2px, -2px); transition: transform .18s; }
+:is(#view-settings, .set-scope) .set-link::after, :is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details) > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg) translate(-2px, -2px); transition: transform .18s; }
 :is(#view-settings, .set-scope) .set-link::after { transform: rotate(-45deg); }
 :is(#view-settings, .set-scope) details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px); }
 :is(#view-settings, .set-scope) .set-more-body { padding: 4px var(--set-pad) var(--set-pad); }
@@ -116,7 +116,7 @@
 
 /* Profile */
 #view-settings .profile-photo-row { flex-wrap: nowrap; border-bottom: 0; }
-#view-settings .profile-photo-preview { flex: none; width: 64px; height: 64px; border-radius: 16px; font-size: 20px; }
+#view-settings .profile-photo-preview { flex: none; width: 64px; height: 64px; font-size: 20px; }
 #view-settings .profile-name { max-width: none; align-items: flex-start; padding-block: 18px; }
 #view-settings .profile-name-edit { display: grid; gap: 10px; flex: 0 1 380px; min-width: 0; }
 #view-settings .profile-name-edit .set-note { margin: 0; text-align: end; }
@@ -217,12 +217,7 @@
 #view-settings .router-ports [data-state=error] { color: var(--danger); }
 #view-settings .connection-error { min-height: 32px; padding: 4px 0; border: 0; background: none; color: var(--danger); font-size: 13px; text-align: start; text-decoration: underline; text-underline-offset: 3px; }
 #view-settings .short-input { width: 110px; }
-#view-settings .connection-transport-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-#view-settings .connection-transport-controls .select { flex: 0 1 240px; width: auto; }
-#view-settings .tor-transport-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-#view-settings #torTransportCompare { margin-top: 8px; font-size: 13px; }
-#view-settings #torTransportCompare > summary { justify-content: flex-start; min-height: 40px; color: var(--accent); font-size: 13px; }
-#view-settings #torTransportDescriptions p { max-width: 72ch; margin: 0 0 8px; }
+#view-settings .tor-transport-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-block: 12px; }
 #connectionCodeDialog { max-width: min(34rem, calc(100vw - 24px)); }
 #connectionCodeDialog [hidden] { display: none; }
 #view-settings .connection-code-value { max-height: min(160px, 30dvh); margin-block: 16px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -231,52 +226,72 @@
 #view-settings .router-ports-actions select { width: auto; min-width: min(100%, 10rem); }
 #view-settings .router-ports-note { max-width: 72ch; margin: 0; color: var(--muted); font-size: 13px; }
 #view-settings .router-ports-note:empty { display: none; }
-#view-settings .router-ports-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 24px 36px; margin: var(--set-pad) calc(-1 * var(--set-pad)) 0; padding: var(--set-pad) var(--set-pad) 0; border-top: 1px solid var(--line); }
-#view-settings .router-ports-details h4 { margin-bottom: 8px; }
-#view-settings .router-ports-leases { margin: 8px 0; padding: 0; list-style: none; }
-#view-settings .router-ports-leases li { padding-block: 10px; border-top: 1px solid var(--line); font-size: 13px; }
-#view-settings .router-ports-leases li p { font-size: 13px; }
-#view-settings .router-ports-lease-title { color: var(--text-strong); font-weight: 600; }
-#view-settings .router-ports-lease-data, #view-settings .router-ports-attempts time { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-#view-settings .router-ports-attempts { margin: 0; font-size: 13px; }
-#view-settings .router-ports-attempts > div { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: 12px; padding-block: 9px; border-top: 1px solid var(--line); }
-#view-settings .router-ports-attempts > div:first-child { border-top: 0; }
+#view-settings .router-ports-details { display: grid; gap: 10px; margin: var(--set-pad) calc(-1 * var(--set-pad)) 0; padding: var(--set-pad) var(--set-pad) 0; border-top: 1px solid var(--line); }
+#view-settings .router-ports-details h4 { margin: 0; }
+#view-settings .router-ports-attempts { display: grid; margin: 4px 0 12px; font-size: 13px; }
+#view-settings .router-ports-attempts > div { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; min-height: 36px; }
 #view-settings .router-ports-attempts dt { font-weight: 600; }
-#view-settings .router-ports-attempts dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+#view-settings .router-ports-attempts dd { display: flex; justify-content: space-between; gap: 12px; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+#view-settings .port-route { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 4px 24px; margin: 0; font-size: 13px; text-align: end; }
+#view-settings .port-route dt { color: var(--muted); font-size: 12px; }
+#view-settings .port-route dd { margin: 0; color: var(--text-strong); font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; }
+
+/* Short lists of things that belong to one setting: a name, its data and one action per line */
+#view-settings .set-entries { display: grid; margin: 0; padding: 0; list-style: none; }
+#view-settings .set-entries:empty { display: none; }
+#view-settings .set-entries > li { display: flex; align-items: center; gap: 8px 16px; min-height: 56px; padding-block: 8px; border-top: 1px solid var(--line); }
+#view-settings .set-entries > li:first-child { border-top: 0; }
+#view-settings .set-entries .set-copy { flex: 1 1 12rem; min-width: 0; }
+#view-settings .set-entries .btn { flex: none; }
+#view-settings .set-entries .mono { overflow-wrap: anywhere; user-select: text; }
+#view-settings .set-tag { flex: none; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 12px; }
+#view-settings .local-invitations { padding-block: 14px 4px; border-block: 1px solid var(--line); }
+
+/* One option per line with its explanation, so nothing has to be opened to choose */
+#view-settings .set-choices { display: grid; margin-inline: calc(-1 * var(--set-pad)); }
+#view-settings .set-choice { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px var(--set-pad); cursor: pointer; }
+#view-settings .set-choice + .set-choice { border-top: 1px solid var(--line); }
+#view-settings .set-choice:hover { background: var(--surface-2); }
+#view-settings .set-choice:has(:checked) { background: var(--accent-soft); }
+#view-settings .set-choice:has(:disabled) { opacity: .55; cursor: not-allowed; }
+#view-settings .set-choice .set-copy { flex: 1; }
+#view-settings .set-choice-use { flex: none; color: var(--ok); font-size: 12px; font-weight: 600; }
+
+/* A problem with a fix, first in its card */
+#view-settings .firewall-notice { background: var(--warn-soft); }
+#view-settings .firewall-notice strong { color: var(--warn); }
 #view-settings .connection-footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 24px; margin: 24px var(--set-pad); font-size: 13px; }
 #view-settings .connection-footer p { margin: 0; }
 #view-settings .connection-footer strong { color: var(--text); overflow-wrap: anywhere; }
 
 /* Contacts and diagnostics: the same list surface, with tabs on top. */
 #view-settings .section { margin: 0; border-radius: 14px; }
-#view-settings .subtabs-bar { display: flex; flex-wrap: nowrap; gap: 24px; padding: 0 var(--set-pad); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
-#view-settings .subtab-btn { display: flex; align-items: center; gap: 8px; flex: none; min-height: 52px; padding: 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); font-size: 14px; font-weight: 500; white-space: nowrap; }
-#view-settings .subtab-btn:hover { color: var(--text-strong); }
-#view-settings .subtab-btn.active { border-bottom-color: var(--accent); background: none; color: var(--accent); font-weight: 600; }
-#view-settings .subtab-btn:focus-visible { outline-offset: -4px; }
+#view-settings .subtabs-bar { margin: 14px var(--set-pad) 0; }
 #view-settings .contact-directory-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px var(--set-pad); }
 #view-settings .contact-directory-toolbar > .input { flex: 1 1 150px; width: auto; min-width: 0; }
 #view-settings .contact-directory-toolbar > label { margin-left: 6px; color: var(--muted); font-size: 13px; }
 #view-settings .contact-directory-toolbar > .select { flex: none; width: auto; min-width: 116px; }
 #view-settings :is(.saved-contacts-empty, .saved-results) { margin: 0; padding: 8px var(--set-pad) 20px; color: var(--muted); font-size: 14px; }
 #view-settings .saved-contacts { display: grid; margin: 0; padding: 0; list-style: none; }
-#view-settings .saved-contact { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 24px; min-width: 0; padding: 14px var(--set-pad) 8px; border-top: 1px solid var(--line); }
+#view-settings .saved-contact { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 24px; min-width: 0; padding: 16px var(--set-pad) 10px; border-top: 1px solid var(--line); }
 #view-settings .saved-contact-header, #view-settings .saved-contact-footer { display: contents; }
-#view-settings .saved-contact-identity { grid-column: 1; min-width: 0; }
-#view-settings .saved-contact-identity .ci { min-width: min(100%, 220px); }
+#view-settings .saved-contact-identity { grid-column: 1; grid-row: 1; min-width: 0; }
+#view-settings .saved-contact-identity .ci { --ci-avatar-size: 40px; --ci-text-size: 15px; --ci-gap: 12px; }
 #view-settings .saved-contact-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; grid-column: 2; grid-row: 1; }
 #view-settings .saved-contact-actions .btn.ghost { color: var(--danger); }
-#view-settings .saved-contact-switches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 24px; grid-column: 2; grid-row: 2; align-self: start; }
-#view-settings .saved-contact-switches .connection-switch-row { gap: 10px; min-height: 48px; color: var(--muted); font-size: 13px; }
-#view-settings .saved-connection { grid-column: 1; grid-row: 2; min-width: 0; align-self: start; }
-#view-settings .peer-permissions { grid-column: 1 / -1; border: 0; }
-#view-settings :is(.saved-connection, .peer-permissions) > summary { justify-content: flex-start; min-height: 48px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
-#view-settings .peer-permissions > summary { min-height: 40px; }
+#view-settings .saved-contact-switches { display: flex; flex-wrap: wrap; gap: 0 32px; grid-column: 1 / -1; grid-row: 2; }
+#view-settings .saved-contact-switches .connection-switch-row { flex-direction: row-reverse; gap: 10px; min-height: 44px; color: var(--text); font-size: 13px; }
+#view-settings :is(.saved-connection, .peer-permissions) { grid-column: 1 / -1; min-width: 0; border: 0; }
+#view-settings :is(.saved-connection, .peer-permissions) > summary { justify-content: flex-start; min-height: 40px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
 #view-settings :is(.saved-connection, .peer-permissions) > summary:hover { color: var(--text-strong); }
-#view-settings .saved-contact-facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 10px; }
-#view-settings .saved-contact-facts > div { min-width: 0; }
-#view-settings .saved-contact-facts dt { color: var(--muted); font-size: 13px; }
-#view-settings .saved-contact-facts dd { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+#view-settings .saved-contact-facts { display: grid; gap: 6px; padding-bottom: 12px; font-size: 13px; }
+#view-settings .saved-contact-facts h4 { margin: 6px 0 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+#view-settings .saved-addresses { display: grid; margin: 0; padding: 0; list-style: none; }
+#view-settings .saved-addresses li { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 40px; }
+#view-settings .saved-addresses li + li { border-top: 1px solid var(--line); }
+#view-settings .saved-addresses .set-tag { text-align: center; padding-inline: 4px; }
+#view-settings .saved-addresses .mono { overflow-wrap: anywhere; user-select: text; }
+#view-settings .saved-ports { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
 #view-settings .saved-access-note { grid-column: 1 / -1; max-width: 72ch; margin: 0; padding: 0 0 8px; color: var(--muted); font-size: 13px; }
 #view-settings .peer-permission-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 0 20px; padding: 0 0 8px; }
 #view-settings .peer-permission-choice { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border: 0; font-size: 14px; cursor: pointer; }
@@ -295,7 +310,7 @@
 #view-settings .data-table .peer-sub { font-size: 12px; }
 #view-settings .data-table td > .btn { margin: 2px 4px 2px 0; }
 #view-settings .data-table thead:has(+ tbody .empty-cell) { display: none; }
-#view-settings .data-table .empty-cell { padding: 16px var(--set-pad) !important; font-size: 14px; text-align: left; }
+#view-settings .data-table .empty-cell { padding: 16px var(--set-pad); font-size: 14px; text-align: left; }
 #view-settings :is(.badge, .peer-attention-count) { font-size: 12px; }
 #view-settings :is(.settings-disclosure, .disclosure-body) { margin: 0; padding: 0; border: 0; background: none; }
 
@@ -342,20 +357,20 @@
   #view-settings .update-actions { grid-column: 1 / -1; }
   #view-settings .update-actions .btn { flex: 1 1 auto; }
   #view-settings .set-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #view-settings .set-entries > li:has(.port-route) { display: grid; }
+  #view-settings .port-route { grid-template-columns: minmax(0, 1fr) auto; text-align: start; }
+  #view-settings .set-entries .set-tag { display: none; }
   #view-settings .set-head > .btn.ghost { margin-inline: -14px 0; }
-  #view-settings #settings-contacts .subtabs-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
-  #view-settings #settings-contacts .subtab-btn { min-height: 44px; }
+  #view-settings #settings-contacts .subtabs-bar { display: grid; grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #view-settings .contact-directory-toolbar > .input { flex-basis: 100%; }
   #view-settings .contact-directory-toolbar > label { margin: 0; }
   #view-settings .contact-directory-toolbar > .btn.primary { flex: 1 1 auto; }
-  #view-settings .data-table td::before { font-family: Inter, 'Segoe UI', system-ui, sans-serif; font-size: 13px; }
+  #view-settings .data-table td::before { font-family: var(--font); font-size: 13px; }
   #view-settings .data-table tr { padding-inline: 0; }
   #view-settings .data-table td { padding: 8px var(--set-pad); }
   #view-settings .saved-contact { grid-template-columns: minmax(0, 1fr); }
-  #view-settings :is(.saved-contact-identity, .saved-contact-actions, .saved-contact-switches, .saved-connection, .peer-permissions) { grid-column: 1; grid-row: auto; }
-  #view-settings .saved-contact-identity .ci { width: 100%; }
-  #view-settings .saved-contact-switches { justify-content: stretch; }
-  #view-settings .saved-contact-switches .connection-switch-row { width: 100%; color: var(--text); font-size: 14px; }
+  #view-settings :is(.saved-contact-identity, .saved-contact-actions, .saved-contact-switches) { grid-column: 1; grid-row: auto; }
+  #view-settings .saved-contact-switches .connection-switch-row { flex-direction: row; width: 100%; font-size: 14px; }
   #view-settings .saved-contact-actions { justify-content: flex-start; }
   #view-settings .saved-contact-actions .btn { flex: 1 1 auto; }
 }
@@ -367,3 +382,8 @@
   #view-settings input[role=switch]::before { display: none; }
   #view-settings :is(.settings-tabs button[aria-selected=true], .profile-network-options label:has(:checked), .connection-mode-selector button[aria-pressed=true]) { outline: 2px solid Highlight; }
 }
+
+/* Voz a texto */
+#speechSettings { max-width: 720px; }
+#speechSettings progress { width: 100%; max-width: 360px; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+#speechState.is-error { color: var(--danger); }

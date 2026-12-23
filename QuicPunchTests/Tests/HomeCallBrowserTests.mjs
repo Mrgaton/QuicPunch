@@ -34,7 +34,7 @@ try {
   const settings = detail.getByRole('button', {name: 'Ajustes de Contacto de prueba'});
   const call = detail.getByRole('button', {name: 'Llamar', exact: true});
   await settings.click();
-  assert.equal(await call.count(), 0);
+  assert.equal(await call.isVisible(), true, 'The actions stay in place while the settings are open');
   assert.equal(await detail.getByRole('button',{name:'Eliminar contacto'}).isVisible(), true);
   await settings.click();
   await call.click();

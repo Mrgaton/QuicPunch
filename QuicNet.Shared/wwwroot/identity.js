@@ -143,7 +143,7 @@
     if (peer.hasNameCollision) host.append(QP.el('p', 'identity-name-warning',
       'El nombre coincide con un contacto guardado, pero su certificado es distinto. Comprueba su identidad antes de confiar.'));
     host.append(QP.el('p', 'identity-explanation',
-      'El diseño se mantiene aunque cambien el nombre o la foto. Para confirmar la identidad, compara la huella completa por otro canal.'));
+      'Este dibujo sale de la huella y no cambia con el nombre ni la foto. Para confirmar la identidad, compara la huella completa por otro canal.'));
     const label = QP.el('h3', 'identity-fingerprint-label', 'Huella completa del certificado');
     const fingerprint = QP.el('code', 'identity-fingerprint');
     if (hex) {
@@ -175,7 +175,7 @@
     const header = QP.el('div', 'identity-dialog-header');
     const title = QP.el('h2', '', `Identidad de ${peer.name || 'este contacto'}`);
     title.id = 'identityDialogTitle';
-    const close = QP.button('Cerrar', '', () => dialog.close());
+    const close = QP.closeButton(() => dialog.close());
     header.append(title, close); dialog.append(header);
     const photo = opener?.querySelector('.ci-avatar img');
     if (photo) {

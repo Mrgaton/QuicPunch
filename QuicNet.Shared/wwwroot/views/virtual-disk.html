@@ -32,17 +32,17 @@
         <button class="btn primary" id="diskAddContact" type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Añadir un contacto</button>
         <button class="btn" id="diskReviewContacts" type="button">Revisar contactos pendientes</button>
       </div>
-      <details class="disk-sharing-help"><summary>Cómo funciona el envío y la recepción</summary><p class="muted">Los archivos que envías van a una carpeta de solo lectura para el contacto. En tu bandeja, el contacto puede depositar archivos nuevos. Solo tú puedes consultar su contenido desde este acceso. Puedes cambiar la duración o revocar el acceso después.</p></details>
+      <details class="disclosure disk-sharing-help"><summary>Cómo funciona el envío y la recepción</summary><p class="muted">Los archivos que envías van a una carpeta de solo lectura para el contacto. En tu bandeja, el contacto puede depositar archivos nuevos. Solo tú puedes consultar su contenido desde este acceso. Puedes cambiar la duración o revocar el acceso después.</p></details>
     </div></section>
     <div class="disk-source">
-      <div class="disk-tabs" role="group" aria-label="Origen de las carpetas">
+      <div class="disk-tabs segmented" role="group" aria-label="Origen de las carpetas">
         <button type="button" id="diskOutgoing" aria-pressed="true"><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-share"/></svg>Comparto</button>
         <button type="button" id="diskIncoming" aria-pressed="false"><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-down"/></svg>Compartido conmigo</button>
       </div>
       <button class="btn icon-btn" id="diskRefresh" type="button" aria-label="Actualizar recursos" title="Actualizar recursos"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-retry"/></svg></button>
     </div>
     <p id="diskStatus" role="status" aria-live="polite"></p>
-    <details class="disk-units" id="diskUnits" hidden>
+    <details class="disclosure disk-units" id="diskUnits" hidden>
       <summary><svg class="icon ui-icon" aria-hidden="true"><use href="#disk-icon-drive"/></svg><span id="diskUnitsTitle">Mis unidades</span></summary>
       <div id="diskUnitList"></div>
     </details>
@@ -55,9 +55,9 @@
             <button class="btn" id="diskConnect" type="button" hidden>Conectar</button>
           </div>
           <div id="diskOrganize">
-            <div class="disk-switch" role="group" aria-label="Organizar accesos">
-              <button class="btn sm" id="diskByResource" type="button" aria-pressed="true">Por carpeta</button>
-              <button class="btn sm" id="diskByPerson" type="button" aria-pressed="false">Por contacto</button>
+            <div class="segmented" role="group" aria-label="Organizar accesos">
+              <button id="diskByResource" type="button" aria-pressed="true">Por carpeta</button>
+              <button id="diskByPerson" type="button" aria-pressed="false">Por contacto</button>
             </div>
             <div class="field" id="diskPersonFilterField" hidden><label for="diskPersonFilter">Ver accesos de</label><select class="select" id="diskPersonFilter"></select></div>
             <div class="disk-automatic" id="diskAutomaticPanel" hidden>

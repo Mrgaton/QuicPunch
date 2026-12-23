@@ -66,6 +66,7 @@ public sealed partial class WebUiServer
         Volatile.Write(ref _updateStartup, new(token, confirm));
     }
     private readonly LocalProfileApiModule? _profileModule;
+    private readonly SpeechApiModule? _speechModule;
     private readonly WatchWebServer? _watchWeb;
     private readonly VirtualDiskApiModule? _diskModule;
     public QuicNet.VirtualDisk.IVirtualDiskDocuments? DiskDocuments
@@ -194,6 +195,7 @@ public sealed partial class WebUiServer
             _diskModule = new(qcc, cts.Token);
             cts.Token.Register(_diskModule.Dispose);
         }
+        _speechModule = new(new(QuicPunch.QuicPunch.AppDataPath, cts.Token));
 
         _hub = new WebUiWebSocketHub(_cts, shutdownWhenNoClients: Capabilities.Platform != "android");
         _hub.KeepRunning = () => !temporary && _preferences.Snapshot().RunInBackground;
@@ -601,7 +603,8 @@ public sealed partial class WebUiServer
 
             if (_temporary && req.HttpMethod == "POST" &&
                 path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install"
-                    or "/api/voice/virtual-devices/sound-settings" or "/api/voice/virtual-devices/install" or "/api/voice/virtual-devices/rdp-audio" or "/api/chat/open-file")
+                    or "/api/voice/virtual-devices/sound-settings" or "/api/voice/virtual-devices/install" or "/api/voice/virtual-devices/rdp-audio" or "/api/chat/open-file"
+                    or "/api/speech/install" or "/api/speech/remove")
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(
                     false, "Esta acción no está disponible en una sesión temporal."), 403).ConfigureAwait(false);
@@ -623,6 +626,7 @@ public sealed partial class WebUiServer
             if (_diskModule != null && await _diskModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_voiceModule != null && await _voiceModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_lanModule != null && await _lanModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_speechModule != null && await _speechModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_speedTestModule != null && await _speedTestModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_peerModule != null && await _peerModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
 
@@ -879,6 +883,9 @@ public sealed partial class WebUiServer
         resp.Headers["X-Content-Type-Options"] = "nosniff";
         resp.Headers["Referrer-Policy"] = "no-referrer";
         resp.Headers["Cache-Control"] = "no-store";
+        // Página aislada: permite que el reconocimiento de voz use varios hilos cuando no hay GPU.
+        resp.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
+        resp.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
         resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
     }
 

@@ -54,7 +54,7 @@ try {
     }),true,'Presence must sit on the avatar corner');
   }
   const sendButton=page.locator('#sendBtn');
-  assert.equal(await sendButton.textContent(),'Enviar');
+  assert.equal(await sendButton.getAttribute('aria-label'),'Enviar');
   assert.match(await page.locator('#chatHistoryLabel').textContent(),/Historial/);
   assert.match(await page.locator('#chatExpiryHint').textContent(),/Sin borrado automático local/);
   await page.locator('#chatHistoryHelp summary').click();
@@ -107,7 +107,7 @@ try {
   assert.equal(await page.locator('#chatNewDialog .chat-new-peer').count(),1);
   assert.equal(await page.locator('#chatNewPeers .chat-new-peer-id:visible').textContent(), `ID · …${bob.slice(-8)}`);
   await page.locator('#chatNewDialog .chat-new-peer').click();
-  assert.equal(await sendButton.textContent(),'Enviar');
+  assert.equal(await sendButton.getAttribute('aria-label'),'Enviar');
   assert.equal(await sendButton.isEnabled(),true);
   assert.doesNotMatch(await page.locator('#chatComposerHint').textContent(),/reconectar/);
   assert.equal(await page.locator('#attachBtn').isDisabled(),true);

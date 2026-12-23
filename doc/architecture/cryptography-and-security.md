@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Node identity** | ML-DSA-65: autoridad raíz que delega en un dispositivo | [`PqIdentity`](../../QuicPunch/Helpers/PqIdentity.cs), credenciales DER emitidas con OpenSSL |
 | **Identity pin** | 32 bytes calculados al validar la delegación | `PqIdentity.Validate`; el pin, no la credencial, identifica al contacto |
-| **Control messages** | Firma ML-DSA-65 (3309 bytes) | Hello, Ack, Handshake, QuicReady y Disconnect |
+| **Control messages** | Firma ML-DSA-65 (3309 bytes) | Hello, Ack, Handshake, QuicReady y Disconnect. QuicReady tiene además una forma compacta con HMAC-SHA3-256 y la clave de las comprobaciones UDP del intento |
 | **Fragmented control records** | Retorno demostrado con token HMAC-SHA256 sin estado | [`ControlExchange`](../../QuicPunch/Security/ControlExchange.cs) |
 | **Connectivity probes** | Secreto ML-KEM-768 por intento y HMAC-SHA3-256 | [`ConnectivityProbe`](../../QuicPunch/Security/ConnectivityProbe.cs) |
 | **Application transport** | TLS 1.3 de MsQuic (`X25519MLKEM768` primero) sobre QUIC o sobre Tor | Certificado TLS delegado, distinto de la clave de firma; ambos extremos se autentican en el canal |

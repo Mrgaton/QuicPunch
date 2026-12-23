@@ -14,7 +14,7 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
   const receivers = [decoders([1, 5, 3, 4]), decoders([1, 5]), decoders([1], [1, 5, 3])];
   const guests = people.slice(0, count);
   const started = Date.now() - 754_000;
-  let screenAudio = 96000, voiceBitrate = 96000, redundancy = { voice: 'auto', screenAudio: 'auto', video: 'auto' }, generation = 1;
+  let screenAudio = 128000, choices = {}, voiceBitrate = 96000, redundancy = { voice: 'auto', screenAudio: 'auto', video: 'auto' }, generation = 1;
   const state = {
     isMuted: false, isDeafened: false, masterVolume: 1, isTestLoopback: false, currentInputDevice: 'default', currentOutputDevice: 'default',
     backendName: 'WASAPI', captureRunning: true, playbackRunning: true, captureError: null, playbackError: null, opusBitrate: 96000, requestedOpusBitrate: 96000,
@@ -25,7 +25,7 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
       screenDecoderHardwarePreferenceMask: receivers[index].hardwareMask, screenCapabilitiesReceived: true, startedAtUnixMs: started,
       screenAudioSupported: index !== 1,
       network: [{ rttMs: 24, lossPercent: 0, redundancySupported: true, voiceCopies: 0, screenAudioCopies: 0, videoParity: 0 },
-        { rttMs: 96, lossPercent: 3.4, redundancySupported: true, voiceCopies: 2, screenAudioCopies: 2, videoParity: 1 },
+        { rttMs: 96, lossPercent: 3.4, redundancySupported: true, voiceCopies: 2, screenAudioCopies: 2, videoParity: 0, videoPause: 'queue', rebuiltVideo: 37 },
         { rttMs: 41, lossPercent: 0.2, redundancySupported: false, voiceCopies: 0, screenAudioCopies: 0, videoParity: 0 }][index]
     }))
   };
@@ -54,6 +54,28 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
     Object.assign(state, { isScreenSharing: true, isNativeScreenSharing: true, nativeEncoder: profile, nativeSettings: options, screenShareTargetPeerId: options.targetPeerId ?? null });
     notify('voice_state', state);
     return { success: true, profile };
+  }
+  // The first contact is a computer we administer; the second, a phone without the accessibility permission; the third, an old version.
+  const remote = { revision: 1, live: receiving, current: { Codec: 'h264', Encoder: 'h264_nvenc', Width: 1920, Height: 1080, Fps: 60, Bitrate: 12000000,
+    Preset: 'balanced', RateControl: 'vbr', Quality: 23, KeyFrameIntervalMs: 1000, BufferMs: 50, Source: 'desktop' } };
+  function remoteScreen({ peerId, action, settings }) {
+    const index = guests.findIndex(person => person.id === peerId);
+    if (index === 2) return { Success: false, Code: 'Failed', Error: 'Actualiza la aplicación del emisor para modificar su transmisión.' };
+    const limits = { MinQuality: 0, MaxQuality: 51, MinBitrate: 500000, MaxBitrate: 100000000, MinKeyFrameIntervalMs: 250, MaxKeyFrameIntervalMs: 5000, MinBufferMs: 16, MaxBufferMs: 250 };
+    if (index === 1) return { Success: true, Capabilities: { Version: 1, Revision: 1, Sharing: false, CanStart: false, CanConfigure: false, AdministersScreen: false, Backend: 'platform',
+      Codecs: ['h264'], Encoders: ['auto'], Heights: [720, 1080], FrameRates: [30, 60], Presets: [], RateControls: [], ...limits, Current: remote.current, ControlIssue: 'accessibility' } };
+    if (action !== 'capabilities') {
+      const began = !remote.live;
+      Object.assign(remote, { live: true, revision: remote.revision + 1, current: settings });
+      state.activeCalls[0].isRemoteScreenSharing = true;
+      if (began) notify('screen_share_started', tile(0));
+    }
+    return { Success: true, Code: 'Completed', Capabilities: { Version: 1, Revision: remote.revision, Sharing: remote.live, CanStart: true, CanConfigure: true, AdministersScreen: remote.live, Backend: 'native',
+      Codecs: ['h264', 'hevc'], Encoders: ['h264_nvenc', 'hevc_nvenc', 'libx264'], Heights: [720, 1080, 1440, 2160, 4320], FrameRates: [5, 10, 15, 24, 30, 60, 120, 144],
+      Presets: ['speed', 'balanced', 'quality'], RateControls: ['cbr', 'vbr', 'crf'], ...limits, Current: remote.current, HeightLimit: remote.current.Height,
+      Displays: [{ Id: 'desktop', Name: 'Todas las pantallas', Width: 3640, Height: 1920 }, { Id: 'display:1', Name: 'Pantalla 1 · principal', Width: 2560, Height: 1440, RefreshRate: 60 },
+        { Id: 'display:2', Name: 'Pantalla 2', Width: 1080, Height: 1920, RefreshRate: 60 }],
+      Receivers: remote.live ? [{ Name: 'Yo', IsRequester: true, HardwareMask: 42, SoftwareMask: 58 }, { Name: 'Mi ordenador', HardwareMask: 2, SoftwareMask: 58 }] : null } };
   }
   if (sharing) start({ source: 'display:main', codec: 'h264', encoder: 'h264_nvenc', width: 1920, height: 1080, fps: 30, bitrate: 8_000_000 });
   const thumbnail = id => {
@@ -90,13 +112,10 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
         case '/api/voice/screen-share/capabilities': return { success: true, encoderCodecMask: 58, decoderCodecMask: 58 };
         case '/api/voice/screen-share/sources': return { sources };
         case '/api/voice/screen-share/audio-settings': if (post) screenAudio = body.bitrate;
-          return { success: true, codec: 'opus', bitrate: screenAudio, minimumBitrate: 24000, maximumBitrate: 256000, defaultBitrate: 96000, channels: 1, frameMs: 20 };
-        case '/api/voice/screen-share/remote': return { Success: true, Capabilities: { Version: 1, Revision: 1, Sharing: true, CanConfigure: true, AdministersScreen: true, Backend: 'native',
-          Codecs: ['h264', 'hevc'], Encoders: ['auto', 'h264_nvenc', 'hevc_nvenc', 'libx264'], Heights: [720, 1080, 1440], FrameRates: [15, 30, 60],
-          Presets: ['speed', 'balanced', 'quality'], RateControls: ['cbr', 'vbr', 'crf'], MinQuality: 0, MaxQuality: 51, MinBitrate: 500000, MaxBitrate: 100000000,
-          MinKeyFrameIntervalMs: 250, MaxKeyFrameIntervalMs: 5000, MinBufferMs: 16, MaxBufferMs: 250,
-          Current: { Codec: 'h264', Encoder: 'h264_nvenc', Width: 1920, Height: 1080, Fps: 60, Bitrate: 12000000, Preset: 'balanced', RateControl: 'vbr', Quality: 23, KeyFrameIntervalMs: 1000, BufferMs: 50 },
-          Receivers: [{ Name: 'Yo', IsRequester: true, HardwareMask: 42, SoftwareMask: 58 }, { Name: 'Mi ordenador', HardwareMask: 2, SoftwareMask: 58 }] } };
+          return { success: true, codec: 'opus', bitrate: screenAudio, minimumBitrate: 24000, maximumBitrate: 256000, defaultBitrate: 128000, channels: 1, frameMs: 20 };
+        case '/api/voice/screen-share/remote': return remoteScreen(body);
+        case '/api/voice/screen-share/request': return { Success: false, Code: 'ConsentRequired', Error: 'La otra persona debe aceptar compartir su pantalla.' };
+        case '/api/voice/screen-share/choices': if (post) choices = body; return choices;
         case '/api/voice/screen-share/native-start': return start(body);
         case '/api/voice/screen-share/stop':
           Object.assign(state, { isScreenSharing: false, isNativeScreenSharing: false, nativeEncoder: null, nativeSettings: null }); return { success: true };

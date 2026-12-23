@@ -433,7 +433,7 @@ internal static class WanMobilityTests
         while (true)
         {
             var packet = await oldRoute.ReceiveAsync(deadline.Token);
-            var (record, _) = await exchange.ProcessAsync(oldRoute, packet.Buffer, packet.RemoteEndPoint,
+            var (record, _, _) = await exchange.ProcessAsync(oldRoute, packet.Buffer, packet.RemoteEndPoint,
                 false, static address => address, deadline.Token);
             if (record != null && record.AsSpan().StartsWith(QP.MagicHeader) &&
                 record[QP.MagicHeader.Length] == (byte)MessageType.Handshake) break;

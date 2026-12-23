@@ -134,6 +134,15 @@ internal static unsafe class NativeMedia
         presentUs = -1;
         return false;
     }
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern int qpv_present_again(nint decoder);
+    private static bool _legacyRedraw;
+    // Draws the last picture again after the surface changed. Libraries without it wait for the next frame.
+    internal static int PresentAgain(nint decoder)
+    {
+        if (OperatingSystem.IsAndroid() || Volatile.Read(ref _legacyRedraw)) return 0;
+        try { return qpv_present_again(decoder); }
+        catch (EntryPointNotFoundException) { Volatile.Write(ref _legacyRedraw, true); return 0; }
+    }
     [StructLayout(LayoutKind.Sequential)] internal struct Statistics
     {
         public int Width, Height, Hardware, Reserved;
@@ -444,6 +453,8 @@ internal sealed class NativeVideoRuntime : IDisposable
         private double _fps;
         private long _bitrate;
         private volatile bool _visible, _decoding;
+        private bool _redraw;
+        private (double, double, double, double, double, double, double, double) _shape;
         private volatile VideoReceiverView? _view;
         private volatile bool _bufferLimited, _camera;
         private long _queuedGeneration = -1;
@@ -519,9 +530,12 @@ internal sealed class NativeVideoRuntime : IDisposable
                     _needsKey = _resetDecoder = true;
                     _ready.Set();
                 }
-                if (_visible != visible)
+                var shape = (layout.width, layout.height, layout.scale, layout.clipX, layout.clipY, layout.clipWidth, layout.clipHeight, layout.zoom);
+                if (_visible != visible || shape != _shape)
                 {
                     _visible = visible;
+                    _shape = shape;
+                    _redraw = visible;
                     _ready.Set();
                 }
                 if (_decoding == decoding) return;
@@ -694,6 +708,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                     }
                     if(item.Data==null)
                     {
+                        Redraw(fps, bitrate);
                         bool androidDrain = OperatingSystem.IsAndroid() && decoder != 0 && Stopwatch.GetElapsedTime(lastPacket).TotalMilliseconds < 100;
                         if (decoder != 0 && (androidDrain || pendingPresentation))
                             DrainReadyFrames(androidDrain, fps, bitrate);
@@ -724,6 +739,7 @@ internal sealed class NativeVideoRuntime : IDisposable
                             {
                                 lock(_gate){if(_stopped)return;if(_resetDecoder)break;}
                                 if (Playback.bufferMs != bufferMs) break;
+                                Redraw(fps, bitrate);
                                 bool androidDrain = OperatingSystem.IsAndroid() && Stopwatch.GetElapsedTime(lastPacket).TotalMilliseconds < 100;
                                 bool drain = decoder != 0 && (pendingPresentation || androidDrain);
                                 if (drain) DrainReadyFrames(androidDrain, fps, bitrate);
@@ -769,6 +785,18 @@ internal sealed class NativeVideoRuntime : IDisposable
                 }
             }
             finally {if(decoder!=0)NativeMedia.qpv_close(decoder);}
+
+            void Redraw(double fps, long bitrate)
+            {
+                lock (_gate)
+                {
+                    if (!_redraw) return;
+                    _redraw = false;
+                }
+                if (decoder == 0 || !_visible) return;
+                if (NativeMedia.PresentAgain(decoder) < 0) DecoderFailed();
+                else UpdateState(fps, bitrate, decodeCall: false);
+            }
 
             void DrainReadyFrames(bool androidDrain, double fps, long bitrate)
             {

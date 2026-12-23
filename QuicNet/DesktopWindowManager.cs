@@ -62,6 +62,7 @@ public static class DesktopWindowManager
                 }
                 var window = new PhotinoWindow()
                     .SetTitle(temporary ? "QuicNet · Sesión temporal" : "QuicNet")
+                    // La interfaz tiene sus propios menús (context-menu.js); el del navegador solo sale con Mayús + clic derecho.
                     .SetContextMenuEnabled(true)
                     .SetUseOsDefaultSize(false);
                 if (temporary) window.SetTemporaryFilesPath(Path.Combine(nodeAppDataPath, "webview"));

@@ -17,6 +17,14 @@
       ? { state: 'discovered', label: 'Anuncio reciente' } : { state: 'offline', label: 'Sin conexión' };
     return describe(status?.peerPresence?.[peer.id]);
   };
+  // The mark carries the state, the network it is reached through and whether the contact announced itself.
+  QP.markPresence = (host, peer, presence) => {
+    const tor = !!(peer?.isTor || peer?.networkType === 'Tor' || peer?.activeTransport?.toLowerCase() === 'tor');
+    host.dataset.userPresence = presence.state;
+    host.toggleAttribute('data-presence-tor', tor);
+    host.toggleAttribute('data-presence-announced', !peer?.isQuicConnected && QP.hasRecentDiscovery(peer));
+    return presence.label + (tor && presence.state !== 'offline' ? ' · Tor' : '');
+  };
   document.addEventListener('DOMContentLoaded', () => {
     const $ = id => document.getElementById(id);
     const dialog = $('userPresenceDialog');

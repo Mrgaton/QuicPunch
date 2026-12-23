@@ -209,6 +209,7 @@
     phase = ''; stages = []; baseline = null; cancelIntent = false;
     phaseElapsedSeconds = 0;
     liveUploadedBytes = liveDownloadedBytes = 0; liveUploadMbps = liveDownloadMbps = null;
+    window.SpeedChart?.reset();
     hide('speedTestError', true);
     if (el('speedTestErrorDetails')) el('speedTestErrorDetails').open = false;
     setText('speedTestErrorTechnical', '');
@@ -324,8 +325,12 @@
         const index = modes(planMode).indexOf(phase) + 1;
         setText('speedTestGaugeHelp', (labels[phase] || phase) + ' · fase ' + index + ' de ' + modes(planMode).length + ' · ' + elapsed.toFixed(1) + ' / ' + data.totalSeconds + ' s');
         setProgress(100 * elapsed / data.totalSeconds);
+        const at = elapsed / data.totalSeconds;
+        if (data.direction !== 'Upload') window.SpeedChart?.add(phase, 'Download', at, liveDownloadMbps);
+        if (data.direction !== 'Download') window.SpeedChart?.add(phase, 'Upload', at, liveUploadMbps);
       }
     }
+    renderChart();
   }
 
   // Only completed stages provide final rates. A plan summary may contain zero placeholders.
@@ -351,6 +356,8 @@
         else metric.textContent = value;
       }
       metric.setAttribute('data-measured', String(value.endsWith(' Mbps')));
+      el('speedTestRate' + direction)?.setAttribute('data-included', String(included));
+      el('speedTestRate' + direction)?.setAttribute('data-live', String(isRunning && (phase === direction || phase === 'Both')));
       metric.setAttribute('data-empty', String(value === '—'));
       metric.setAttribute('aria-label', (direction === 'Download' ? 'Bajada: ' : 'Subida: ') + (value === '—' ? 'sin medir' : value));
       const simultaneous = stages.find(s => s.mode === 'Both');
@@ -364,6 +371,11 @@
     setText('speedTestRttHelp', last ? 'Durante: ' + labels[last.mode] : 'Tiempo de ida y vuelta');
     const total = stages.reduce((sum, s) => sum + (s.totalBytes || 0), 0) + (isRunning ? liveUploadedBytes + liveDownloadedBytes : 0);
     setText('speedTestMetricBytes', stages.length || isRunning ? bytes(total) : '—');
+    renderChart();
+  }
+
+  function renderChart() {
+    window.SpeedChart?.render(modes(planMode), stages, isRunning || stages.length > 0);
   }
 
   function renderPhaseList() {
@@ -580,9 +592,7 @@
     const metadata = make('div', null, 'speed-report-meta');
     metadata.append(status, make('span', [item.time, labels[item.mode] || item.mode].filter(Boolean).join(' · ')));
     identity.append(title, metadata);
-    const close = make('button', 'Cerrar', 'btn sm');
-    close.type = 'button';
-    close.addEventListener('click', () => panel.close());
+    const close = QP.closeButton(() => panel.close());
     head.append(identity, close);
     const content = make('div', null, 'speed-report-content');
     content.tabIndex = 0;
@@ -596,7 +606,7 @@
     renderComparison(metrics, item.baseline, results, false);
     content.append(metrics);
     if (item.error) {
-      const error = make('details', null, 'speed-method-help');
+      const error = make('details', null, 'disclosure speed-method-help');
       error.append(make('summary', state === 'cancelled' ? 'Detalle de la cancelación' : 'Detalle de la interrupción'), make('pre', item.error));
       content.append(error);
     }

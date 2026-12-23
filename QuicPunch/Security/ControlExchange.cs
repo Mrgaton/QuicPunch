@@ -13,12 +13,15 @@ namespace QuicPunch;
 // Fetch carries a token derived from the sender's address, the Challenge echoes it, and only that
 // echo creates a reassembly entry. The sender side keeps no per-challenge state either.
 // Peers that predate the echo use a small separate pool.
+//
+// In a room, the LAN beacon is a RoomOffer: the same frame with a member tag in the cookie field,
+// and the record sealed for the room. Other nodes drop it without answering.
 internal sealed class ControlExchange
 {
     private const int Header = 44, Echo = 16, Chunk = 1024, Maximum = 16384, Capacity = 128;
     private const int OfferCapacity = 512, IncomingCapacity = 256, LegacyCapacity = 32, PerAddress = 16;
     private const long EpochMilliseconds = 10000;
-    private const byte Offer = 1, Fetch = 2, Challenge = 3, Confirm = 4, Data = 5;
+    private const byte Offer = 1, Fetch = 2, Challenge = 3, Confirm = 4, Data = 5, RoomOffer = 6;
     private readonly object _gate = new();
     private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
     private readonly Dictionary<Guid, Outbound> _published = new();
@@ -36,6 +39,9 @@ internal sealed class ControlExchange
         internal byte[]? Payload;
         internal int Mask;
     }
+
+    /// <summary>48-byte room. LAN beacons are then only exchanged with its members.</summary>
+    internal byte[]? Room { get; set; }
 
     private static byte[] Frame(byte kind, Guid id, Guid cookie = default, ushort port = 0)
     {
@@ -95,7 +101,9 @@ internal sealed class ControlExchange
 
     internal byte[] Publish(byte[] record, ushort lanPort = 0)
     {
-        if (record.Length <= Chunk) return record;
+        byte[]? room = lanPort != 0 ? Room : null; // Only the beacon announces a port.
+        if (room == null && record.Length <= Chunk) return record;
+        if (room != null) record = DiscoveryGroup.Seal(room, record, "lan"u8);
         if (record.Length > Maximum) throw new InvalidDataException("Control record too large.");
         var id = Guid.NewGuid();
         lock (_gate)
@@ -105,24 +113,26 @@ internal sealed class ControlExchange
             MakeRoom(_published, Capacity, x=>x.Until);
             _published.Add(id,new(record.ToArray(),now+10000));
         }
-        return Frame(Offer,id,port:lanPort);
+        return room == null ? Frame(Offer,id,port:lanPort) : Frame(RoomOffer,id,DiscoveryGroup.OfferTag(room,id,lanPort),lanPort);
     }
 
     internal static bool IsFrame(ReadOnlySpan<byte> packet) => packet.StartsWith("QNX2"u8);
 
-    internal async Task<(byte[]? Record, bool Lan)> ProcessAsync(UdpClient socket, ReadOnlyMemory<byte> packet,
+    // Verified: the source echoed a token sent to its address, so it really receives there.
+    internal async Task<(byte[]? Record, bool Lan, bool Verified)> ProcessAsync(UdpClient socket, ReadOnlyMemory<byte> packet,
         IPEndPoint source, bool lan, Func<IPEndPoint,IPEndPoint> translate, CancellationToken token)
     {
         if (packet.Length < Header || packet.Length > Header+Chunk || !IsFrame(packet.Span)) return default;
         byte kind = packet.Span[4];
+        byte[]? room = Room;
         bool echoes = kind == Challenge && packet.Length == Header + Echo;
-        if ((lan && kind != Offer) || (kind != Data && !echoes && packet.Length != Header)) return default;
+        if ((lan && kind != (room == null ? Offer : RoomOffer)) || (kind != Data && !echoes && packet.Length != Header)) return default;
         Guid id = new(packet.Span.Slice(5,16)), cookie = new(packet.Span.Slice(21,16));
         if (id == Guid.Empty) return default;
         if (lan)
         {
             ushort port = BinaryPrimitives.ReadUInt16BigEndian(packet.Span[37..]);
-            if (port == 0) return default;
+            if (port == 0 || (room != null && cookie != DiscoveryGroup.OfferTag(room,id,port))) return default;
             source = new(source.Address,port);
         }
         var key = (source,id);
@@ -136,6 +146,7 @@ internal sealed class ControlExchange
             switch (kind)
             {
                 case Offer:
+                case RoomOffer when lan:
                     if (_offers.ContainsKey(key) || _incoming.ContainsKey(key)) return default;
                     MakeRoom(_offers, OfferCapacity, x=>x.Until);
                     _offers.Add(key,new(lan,now+5000));
@@ -200,7 +211,9 @@ internal sealed class ControlExchange
                     rx.Mask |= 1<<index;
                     if (rx.Mask != (1<<((total+Chunk-1)/Chunk))-1) return default;
                     _incoming.Remove(key);
-                    return (rx.Payload,rx.Lan);
+                    // In a room every LAN exchange started from a RoomOffer, so its record is sealed.
+                    var record = rx.Lan && room != null ? DiscoveryGroup.Open(room,rx.Payload,"lan"u8) : rx.Payload;
+                    return record == null ? default : (record,rx.Lan,!rx.Legacy);
                 default: return default;
             }
         }

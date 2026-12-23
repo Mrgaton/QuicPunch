@@ -51,8 +51,7 @@ try {
    const context=new AudioContext(),destination=context.createMediaStreamDestination(),oscillator=context.createOscillator();oscillator.connect(destination);oscillator.start();await context.resume();
    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>destination.stream});
    try {
-    await startVoiceRecording();await new Promise(resolve=>setTimeout(resolve,250));selectChatPeer(testPeers.b);
-    const stopped=new Promise(resolve=>mediaRecorder.addEventListener('stop',resolve,{once:true}));stopVoiceRecording();await stopped;
+    await VoiceNote.start();await new Promise(resolve=>setTimeout(resolve,250));selectChatPeer(testPeers.b);VoiceNote.stop();
     for(let attempt=0;attempt<50&&!testRequests.some(item=>item.path==='/api/chat-send');attempt++)await new Promise(resolve=>setTimeout(resolve,20));
     return testRequests.find(item=>item.path==='/api/chat-send')?.body.peerId;
    }finally {destination.stream.getTracks().forEach(track=>track.stop());await context.close();}
@@ -62,26 +61,27 @@ try {
  if(run('microphone')) {
   const page=await chatPage();
   const outcomes=await page.evaluate(async()=>{
-   const context=new AudioContext();await context.resume();const outcomes=[];
+   const context=new AudioContext();await context.resume();const outcomes=[],Recorder=MediaRecorder;let recorder;
+   window.MediaRecorder=class extends Recorder {constructor(...options){super(...options);recorder=this;}};
    try {
     for(const action of ['send','cancel','leave']) {
      const destination=context.createMediaStreamDestination(),oscillator=context.createOscillator();oscillator.connect(destination);oscillator.start();
      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>destination.stream});
-     testRequests.length=0;await startVoiceRecording();await new Promise(resolve=>setTimeout(resolve,250));
-     const recorder=mediaRecorder,stopped=new Promise(resolve=>recorder.addEventListener('stop',resolve,{once:true}));
-     if(action==='leave')QP.emit('view_changed',{page:'settings'});else stopVoiceRecording(action==='cancel');
+     testRequests.length=0;await VoiceNote.start();await new Promise(resolve=>setTimeout(resolve,250));
+     const stopped=new Promise(resolve=>recorder.addEventListener('stop',resolve,{once:true}));
+     if(action==='leave')QP.emit('view_changed',{page:'settings'});else VoiceNote.stop(action==='cancel');
      const closedImmediately=destination.stream.getTracks().every(track=>track.readyState==='ended');
      await stopped;await new Promise(resolve=>setTimeout(resolve,100));
      outcomes.push({action,closedImmediately,inactive:recorder.state==='inactive',sent:testRequests.filter(item=>item.path==='/api/chat-send').length});oscillator.stop();
     }
     let release,requests=0;const lateStream=context.createMediaStreamDestination().stream;
     Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:()=>{requests++;return new Promise(resolve=>release=resolve);}});
-    const pending=startVoiceRecording();await startVoiceRecording();stopVoiceRecording(true);release(lateStream);await pending;
+    const pending=VoiceNote.start();await VoiceNote.start();VoiceNote.stop(true);release(lateStream);await pending;
     outcomes.push({action:'cancel-pending-permission',closedImmediately:lateStream.getTracks().every(track=>track.readyState==='ended'),requests});
     const failed=context.createMediaStreamDestination().stream,original=MediaRecorder;
     Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>failed});
     window.MediaRecorder=class {constructor(){throw Error('Unsupported recording format');}};
-    try {await startVoiceRecording();}finally {window.MediaRecorder=original;}
+    try {await VoiceNote.start();}finally {window.MediaRecorder=original;}
     outcomes.push({action:'constructor-failure',closedImmediately:failed.getTracks().every(track=>track.readyState==='ended')});
    }finally {await context.close();}return outcomes;
   });
@@ -187,18 +187,15 @@ try {
   const result=await page.evaluate(async ()=>{
    const original={peerId:testPeers.a,msgId:'stable-menu',sender:'Tú',message:'Mensaje con menú',isMe:true,isConfirmed:false,time:'10:00',timestampMs:Date.now()};
    onRealtimeMessage(original);
-   const row=document.querySelector('[data-message-id="stable-menu"]'),menu=row.querySelector('.message-menu');
-   if(menu.querySelector('button')) throw new Error('Closed menus should not build actions before first use');
-   const opened=new Promise(resolve=>menu.addEventListener('toggle',resolve,{once:true}));
-   menu.open=true;
-   await opened;
-   const copy=[...menu.querySelectorAll('button')].find(button=>button.textContent==='Copiar contenido');copy.focus();
+   const row=document.querySelector('[data-message-id="stable-menu"]');
+   if(document.querySelector('.context-menu')) throw new Error('Closed menus should not build actions before first use');
+   row.querySelector('.message').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:300,clientY:300}));
+   const copy=[...document.querySelectorAll('.context-menu [role=menuitem]')].find(button=>button.textContent.startsWith('Copiar texto'));copy.focus();
    onRealtimeMessage({peerId:testPeers.a,msgId:'another-message',sender:'Ana',message:'Nuevo mensaje',isMe:false,isConfirmed:true,time:'10:01',timestampMs:Date.now()+1});
-   const unchanged=row===document.querySelector('[data-message-id="stable-menu"]')&&menu.open&&document.activeElement===copy;
-   onRealtimeAck({msgId:'stable-menu'});
-   const changed=document.querySelector('[data-message-id="stable-menu"]');
-   return {unchanged,ackMenuOpen:changed.querySelector('.message-menu').open,focused:document.activeElement?.textContent};
-  });assert.ok(result.unchanged);assert.ok(result.ackMenuOpen);assert.equal(result.focused,'Copiar contenido');
+   const unchanged=row===document.querySelector('[data-message-id="stable-menu"]')&&copy.isConnected&&document.activeElement===copy;
+   onRealtimeAck({peerId:testPeers.a,msgId:'stable-menu'});
+   return {unchanged,ackMenuOpen:copy.isConnected,focused:document.activeElement===copy,state:document.querySelector('[data-message-id="stable-menu"] .chat-check').dataset.state};
+  });assert.ok(result.unchanged);assert.ok(result.ackMenuOpen);assert.ok(result.focused);assert.equal(result.state,'delivered');
   await page.close();console.log('PASS chat stability: new messages retain row/menu/focus; delivery changes preserve the open menu and action focus');
  }
 } finally {await closeBrowserFixture(browser, server);}

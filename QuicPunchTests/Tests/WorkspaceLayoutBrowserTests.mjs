@@ -99,7 +99,7 @@ try {
   await touchToggle.tap();
   assert.equal(await touchToggle.getAttribute('aria-expanded'), 'true');
   await touch.close();
-  // Pages use the available width, with reading limits for Speed and VPN.
+  // Pages use the available width, up to the same reading limit.
   for (const width of [2560,1280,920,390,320]) {
     await page.setViewportSize({width,height:900});
     for (const view of ['dashboard','voice','vpn','speedtest','settings']) {
@@ -110,7 +110,7 @@ try {
         const style = getComputedStyle(document.querySelector(`#view-${view} .workspace`));
         return {gap:host.width-main.width,hostWidth:host.width,padding:parseFloat(style.paddingLeft),overflow:document.documentElement.scrollWidth-innerWidth};
       }, view);
-      const expectedGap = view === 'speedtest' ? Math.max(0, bounds.hostWidth - 1260) : view === 'vpn' ? Math.max(0, bounds.hostWidth - 1600) : 0;
+      const expectedGap = ['speedtest','vpn','settings'].includes(view) ? Math.max(0, bounds.hostWidth - 1480) : 0;
       assert.ok(Math.abs(bounds.gap - expectedGap) <= 1 && bounds.padding <= 40, `${view} wastes horizontal space at ${width}px: ${JSON.stringify(bounds)}`);
       assert.ok(bounds.overflow <= 1, `${view} overflows horizontally at ${width}px`);
       assert.equal(await page.locator('.topbar').isVisible(), view === 'dashboard');
@@ -130,7 +130,7 @@ try {
   await page.waitForFunction(() => !document.getElementById('messageInput').disabled);
   await page.waitForFunction(() => document.querySelectorAll('#messages .message-row').length === 100);
   const input = page.locator('#messageInput');
-  const voice = page.getByRole('button', {name:'Grabar mensaje de voz'});
+  const dictate = page.getByRole('button', {name:'Dictar', exact:true});
   const composerGeometry = () => input.evaluate(node => {
     const box = node.getBoundingClientRect();
     const send = document.getElementById('sendBtn').getBoundingClientRect();
@@ -138,18 +138,15 @@ try {
   });
   const settleComposer = () => input.evaluate(node =>
     Promise.all(node.parentElement.getAnimations().map(animation => animation.finished)));
-  async function assertExpanded(empty, voiceWidth) {
-    await voice.waitFor({state:'hidden'});
+  async function assertStable(empty) {
     await settleComposer();
-    const {width, ...position} = await composerGeometry();
-    assert.ok(width > empty.width + voiceWidth, 'The editor takes the microphone width and its gap');
-    assert.deepEqual({...position, width:empty.width}, empty, 'Expanding keeps the editor height, its position and Send in place');
+    assert.equal(await dictate.isVisible(), true, 'Dictation stays at hand while writing');
+    assert.deepEqual(await composerGeometry(), empty, 'Typing one line must not move the editor or Send');
   }
   async function clearComposer(empty) {
     await input.press('ControlOrMeta+a');
     await input.press('Backspace');
     assert.equal(await input.inputValue(), '');
-    await voice.waitFor({state:'visible'});
     await settleComposer();
     assert.deepEqual(await composerGeometry(), empty);
   }
@@ -160,14 +157,13 @@ try {
     await input.focus();
     await settleComposer();
     const empty = await composerGeometry();
-    const voiceWidth = (await voice.boundingBox()).width;
     await input.press('a');
     assert.equal(await input.inputValue(), 'a');
-    await assertExpanded(empty, voiceWidth);
+    await assertStable(empty);
     await clearComposer(empty);
     await input.press('ControlOrMeta+v');
     assert.equal(await input.inputValue(), pasted);
-    await assertExpanded(empty, voiceWidth);
+    await assertStable(empty);
     await clearComposer(empty);
   }
   await input.blur();
@@ -221,7 +217,7 @@ try {
   assert.equal(await page.locator('.dm-pane').isVisible(), true, 'Repeated taps keep the list open');
   await conversation.click();
   assert.equal(await page.locator('#messageInput').inputValue(), draft, 'The shortcut preserves the per-contact draft');
-  await voice.waitFor({state:'hidden'});
+  await dictate.waitFor({state:'visible'});
   await assertChatFits('mobile return to conversation');
   await page.screenshot({path:'.artifacts/chat-layout-mobile.png'});
   await page.setViewportSize({width:1440,height:900});

@@ -2,6 +2,8 @@
 
 QuicPunch can use an application-local `msquic.dll` on Windows x64 or `libmsquic.so` on Linux x64, built with the OpenSSL version pinned by MsQuic. The native patch makes TLS 1.3 offer `X25519MLKEM768` first and keeps `X25519` as the classical fallback. Peer authentication uses the ML-DSA-65 device identity; see [cryptography and security](../architecture/cryptography-and-security.md).
 
+Another patch, `msquic-mask.patch`, hides the QUIC headers from networks that inspect them, without changing TLS; see [networks that inspect packets](connection-and-holepunch.md#networks-that-inspect-packets).
+
 ## Prerequisites
 
 The repository has one cross-platform .NET native-builder project. It validates the host and toolchain, checks out the exact commits from `native-build.lock.json`, builds, verifies, and copies the correct native library.

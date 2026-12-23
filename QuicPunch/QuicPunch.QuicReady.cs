@@ -4,6 +4,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using static QuicPunch.QuicPunchStructures;
 
 namespace QuicPunch
 {
@@ -15,6 +17,50 @@ namespace QuicPunch
         private readonly object _quicReadyCacheLock = new();
         private const int MaxReceivedQuicReadyCache = 128;
         private static readonly TimeSpan ReceivedQuicReadyTtl = TimeSpan.FromSeconds(15);
+
+        // The peers already share the key of the UDP checks when the listener opens. Authenticated with it, the notice is
+        // a single small datagram; a signed one needs 2.5 round trips to prove its return path and send its fragments.
+        private readonly ConcurrentDictionary<Guid, QuicReadyKey> _quicReadyKeys = new();
+        private static readonly int CompactQuicReadyBytes = MagicHeader.Length + 1 + 16 + 2 + 32;
+
+        private sealed class QuicReadyKey(QuicPunch owner, Guid connection, Guid peerId, byte[] serverHash, byte[] key) : IDisposable
+        {
+            internal Guid PeerId => peerId;
+            internal bool Matches(ReadOnlySpan<byte> packet) => CryptographicOperations.FixedTimeEquals(
+                packet[^32..], CompactQuicReadyMac(packet[..^32], serverHash, key));
+            public void Dispose()
+            {
+                owner._quicReadyKeys.TryRemove(new KeyValuePair<Guid, QuicReadyKey>(connection, this));
+                owner._receivedQuicReady.TryRemove(connection, out _);
+            }
+        }
+
+        internal IDisposable ExpectQuicReady(Guid connectionGuid, PeerInfo server, byte[] routeKey)
+        {
+            var expected = new QuicReadyKey(this, connectionGuid, server.Id, server.CertHash.ToArray(), routeKey.ToArray());
+            _quicReadyKeys[connectionGuid] = expected;
+            return expected;
+        }
+
+        private static byte[] CompactQuicReadyMac(ReadOnlySpan<byte> body, byte[] serverHash, byte[] routeKey) =>
+            Sha3Crypto.Hmac256(routeKey, [.. "QuicNet/quic-ready/1"u8, .. serverHash, .. body]);
+
+        internal static byte[] BuildCompactQuicReady(Guid connectionGuid, ushort port, byte[] serverHash, byte[] routeKey)
+        {
+            byte[] body = [.. MagicHeader, (byte)MessageType.QuicReady, .. connectionGuid.ToByteArray(), .. BitConverter.GetBytes(port)];
+            return [.. body, .. CompactQuicReadyMac(body, serverHash, routeKey)];
+        }
+
+        private void HandleCompactQuicReady(ReadOnlySpan<byte> packet, EndPoint source)
+        {
+            var body = packet[(MagicHeader.Length + 1)..];
+            var connectionGuid = new Guid(body[..16]);
+            ushort port = BitConverter.ToUInt16(body.Slice(16, 2));
+            // The key belongs to one attempt, so neither the source address nor a timestamp adds anything.
+            if (port == 0 || !_quicReadyKeys.TryGetValue(connectionGuid, out var expected) || !expected.Matches(packet)) return;
+            QuicPunchLog.Info($"[QUIC READY] Received compact QUIC_READY from {source} (Guid: {connectionGuid}, Port: {port})");
+            DeliverQuicReady(connectionGuid, expected.PeerId, port);
+        }
 
         private bool TryTakeCachedQuicReady(Guid connectionGuid, Guid expectedPeerId, out ushort port)
         {
@@ -110,7 +156,10 @@ namespace QuicPunch
         public Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport = TransportType.Wan) =>
             SendQuicReadyAsync(peer, connectionGuid, listeningPort, transport, LifecycleToken);
 
-        internal async Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport, CancellationToken token)
+        /// <param name="routeKey">Key of the UDP checks. With it the notice fits in one datagram instead of a signed exchange.</param>
+        /// <param name="controlRoute">Proven control source used by this attempt when it is not the peer's active endpoint.</param>
+        internal async Task SendQuicReadyAsync(PeerInfo peer, Guid connectionGuid, ushort listeningPort, TransportType transport, CancellationToken token,
+            byte[]? routeKey = null, IPEndPoint? controlRoute = null)
         {
             if (!peer.HasCertificate || !peer.IsSessionReady) throw new InvalidOperationException("Peer identity must be authenticated before preparing QUIC.");
             token.ThrowIfCancellationRequested();
@@ -129,17 +178,34 @@ namespace QuicPunch
 
             // The client can connect on the punched data path even if no control datagram arrives.
             bool loggedSocketFailure = false;
+            if (controlRoute != null) targets = [controlRoute, .. targets];
+            byte[]? compact = routeKey == null ? null : BuildCompactQuicReady(connectionGuid, listeningPort, CurrentPeer.CertHash, routeKey);
+            if (compact != null)
+                foreach (IPEndPoint target in targets)
+                    await TrySendReadyAsync(target, compact).ConfigureAwait(false);
+            // Versions without the compact notice only understand the signed one.
             foreach (IPEndPoint target in targets)
-                await TrySendReadyAsync(target).ConfigureAwait(false);
+                await TrySendReadyAsync(target, _controlExchange.Publish(packet)).ConfigureAwait(false);
+            // The listener is already up: the repeats must not delay accepting the connection.
+            _ = RepeatAsync();
 
-            for (int i = 0; i < 3 && IsWanStarted; i++)
+            async Task RepeatAsync()
             {
-                await Task.Delay(25, token).ConfigureAwait(false);
-                if (peer.ActiveEndPoint is { } current && (clock == null || current.Equals(proofRoute)))
-                    await TrySendReadyAsync(current).ConfigureAwait(false);
+                try
+                {
+                    for (int i = 0; i < 3 && IsWanStarted; i++)
+                    {
+                        await Task.Delay(25 << i, token).ConfigureAwait(false);
+                        if (controlRoute != null) await TrySendReadyAsync(controlRoute, compact ?? _controlExchange.Publish(packet)).ConfigureAwait(false);
+                        if (peer.ActiveEndPoint is { } current && (clock == null || current.Equals(proofRoute)))
+                            await TrySendReadyAsync(current, compact ?? _controlExchange.Publish(packet)).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { /* The attempt ended. */ }
+                catch (Exception swallowed) { QuicPunchLog.Recovered("QUIC_READY repeat not sent", swallowed); }
             }
 
-            async Task TrySendReadyAsync(IPEndPoint target)
+            async Task TrySendReadyAsync(IPEndPoint target, byte[] datagram)
             {
                 token.ThrowIfCancellationRequested();
                 if (udp is not { } socket || !IsStarted) return;
@@ -147,7 +213,7 @@ namespace QuicPunch
                 var destination = TranslateWanTarget(target);
                 try
                 {
-                    await socket.SendAsync(_controlExchange.Publish(packet).AsMemory(), destination, token).ConfigureAwait(false);
+                    await socket.SendAsync(datagram.AsMemory(), destination, token).ConfigureAwait(false);
                 }
                 catch (SocketException ex)
                 {
@@ -163,6 +229,11 @@ namespace QuicPunch
 
         private void HandleQuicReady(BinaryReader r, EndPoint remoteEndPoint, byte[] buffer, TransportType transport, TorQuicConnectionManager? torChannel)
         {
+            if (transport == TransportType.Wan && r.BaseStream.Length == CompactQuicReadyBytes)
+            {
+                HandleCompactQuicReady(buffer.AsSpan(0, CompactQuicReadyBytes), remoteEndPoint);
+                return;
+            }
             const int FixedPayloadBytes = 16 + 16 + 2 + 8;
             if (r.BaseStream.Length - r.BaseStream.Position != FixedPayloadBytes + CertManager.SignatureLength)
                 return;
@@ -207,9 +278,13 @@ namespace QuicPunch
                 return;
             }
 
-            long currentGen = _lifecycleGeneration;
             QuicPunchLog.Info($"[QUIC READY] Received QUIC_READY from peer {peer.Name} (Guid: {connectionGuid}, Port: {listeningPort})");
+            DeliverQuicReady(connectionGuid, peerId, listeningPort);
+        }
 
+        private void DeliverQuicReady(Guid connectionGuid, Guid peerId, ushort listeningPort)
+        {
+            long currentGen = _lifecycleGeneration;
             if (_pendingQuicReady.TryGetValue(connectionGuid, out var pending))
             {
                 if (pending.PeerId != peerId)

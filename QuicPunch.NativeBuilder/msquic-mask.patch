@@ -1,0 +1,309 @@
+diff --git a/src/core/binding.c b/src/core/binding.c
+index b1dd0b1..6507d42 100644
+--- a/src/core/binding.c
++++ b/src/core/binding.c
+@@ -1093,6 +1093,8 @@ QuicBindingProcessStatelessOperation(
+         goto Exit;
+     }
+ 
++    QuicBindingMaskDatagram(Binding, SendDatagram->Buffer, SendDatagram->Length);
++
+     QuicBindingSend(
+         Binding,
+         Partition,
+@@ -1629,6 +1631,68 @@ QuicBindingDeliverPackets(
+     return TRUE;
+ }
+ 
++//
++// QuicNet: an observer can derive the keys of a QUIC Initial packet from its
++// connection ID and read the ClientHello. XORing the first bytes with a ChaCha20
++// block hides the header and that connection ID. The nonce is the end of the
++// datagram, normally an AEAD tag, so the size and the MTU stay the same. This is
++// obfuscation: TLS still provides all the security.
++//
++void
++QuicBindingSetMask(
++    _Inout_ QUIC_BINDING* Binding,
++    _In_reads_(QUICNET_MASK_KEY_LENGTH) const uint8_t* Key
++    )
++{
++    CxPlatCopyMemory(Binding->MaskKey, Key, QUICNET_MASK_KEY_LENGTH);
++    Binding->MaskEnabled = TRUE;
++}
++
++#define QUICNET_ROTL(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
++#define QUICNET_QUARTER(a, b, c, d) \
++    a += b; d ^= a; d = QUICNET_ROTL(d, 16); \
++    c += d; b ^= c; b = QUICNET_ROTL(b, 12); \
++    a += b; d ^= a; d = QUICNET_ROTL(d, 8); \
++    c += d; b ^= c; b = QUICNET_ROTL(b, 7)
++
++void
++QuicBindingMaskDatagram(
++    _In_ const QUIC_BINDING* Binding,
++    _Inout_updates_bytes_(Length) uint8_t* Buffer,
++    _In_ uint32_t Length
++    )
++{
++    const uint32_t Sample = 16;
++    if (!Binding->MaskEnabled || Length <= Sample) {
++        return;
++    }
++
++    uint32_t Input[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 };
++    uint32_t Block[16];
++    CxPlatCopyMemory(&Input[4], Binding->MaskKey, QUICNET_MASK_KEY_LENGTH);
++    CxPlatCopyMemory(&Input[12], Buffer + Length - Sample, Sample);
++    CxPlatCopyMemory(Block, Input, sizeof(Block));
++    for (uint32_t i = 0; i < 10; ++i) {
++        QUICNET_QUARTER(Block[0], Block[4], Block[8], Block[12]);
++        QUICNET_QUARTER(Block[1], Block[5], Block[9], Block[13]);
++        QUICNET_QUARTER(Block[2], Block[6], Block[10], Block[14]);
++        QUICNET_QUARTER(Block[3], Block[7], Block[11], Block[15]);
++        QUICNET_QUARTER(Block[0], Block[5], Block[10], Block[15]);
++        QUICNET_QUARTER(Block[1], Block[6], Block[11], Block[12]);
++        QUICNET_QUARTER(Block[2], Block[7], Block[8], Block[13]);
++        QUICNET_QUARTER(Block[3], Block[4], Block[9], Block[14]);
++    }
++    for (uint32_t i = 0; i < 16; ++i) {
++        Block[i] += Input[i];
++    }
++
++    const uint8_t* Mask = (const uint8_t*)Block;
++    const uint32_t Count = CXPLAT_MIN((uint32_t)sizeof(Block), Length - Sample);
++    for (uint32_t i = 0; i < Count; ++i) {
++        Buffer[i] ^= Mask[i];
++    }
++}
++
+ _IRQL_requires_max_(DISPATCH_LEVEL)
+ _Function_class_(CXPLAT_DATAPATH_RECEIVE_CALLBACK)
+ void
+@@ -1680,6 +1744,8 @@ QuicBindingReceive(
+         DatagramChain = Datagram->Next;
+         Datagram->Next = NULL;
+ 
++        QuicBindingMaskDatagram(Binding, Datagram->Buffer, Datagram->BufferLength);
++
+         QUIC_RX_PACKET* Packet = (QUIC_RX_PACKET*)Datagram;
+         Packet->PacketId =
+             PartitionShifted | InterlockedIncrement64((int64_t*)&Partition->ReceivePacketId);
+diff --git a/src/core/binding.h b/src/core/binding.h
+index d2e5645..2a474d4 100644
+--- a/src/core/binding.h
++++ b/src/core/binding.h
+@@ -183,6 +183,8 @@ typedef enum QUIC_BINDING_LOOKUP_TYPE {
+ // Represents a UDP binding of local IP address and UDP port, and optionally
+ // remote IP address.
+ //
++#define QUICNET_MASK_KEY_LENGTH 32
++
+ typedef struct QUIC_BINDING {
+ 
+     //
+@@ -245,6 +247,12 @@ typedef struct QUIC_BINDING {
+     //
+     CXPLAT_SOCKET* Socket;
+ 
++    //
++    // QuicNet: per-attempt key that hides the QUIC headers from observers.
++    //
++    BOOLEAN MaskEnabled;
++    uint8_t MaskKey[32];
++
+     //
+     // Lock for accessing the listeners.
+     //
+@@ -286,6 +294,25 @@ typedef struct QUIC_BINDING {
+ 
+ } QUIC_BINDING;
+ 
++//
++// QuicNet: enables masking. Must be called before the binding is used.
++//
++void
++QuicBindingSetMask(
++    _Inout_ QUIC_BINDING* Binding,
++    _In_reads_(QUICNET_MASK_KEY_LENGTH) const uint8_t* Key
++    );
++
++//
++// QuicNet: masks or unmasks one UDP payload in place. The size never changes.
++//
++void
++QuicBindingMaskDatagram(
++    _In_ const QUIC_BINDING* Binding,
++    _Inout_updates_bytes_(Length) uint8_t* Buffer,
++    _In_ uint32_t Length
++    );
++
+ //
+ // Global callbacks for all QUIC UDP bindings.
+ //
+diff --git a/src/core/connection.c b/src/core/connection.c
+index d4b8b26..879ce1f 100644
+--- a/src/core/connection.c
++++ b/src/core/connection.c
+@@ -1921,6 +1921,9 @@ QuicConnStart(
+     if (QUIC_FAILED(Status)) {
+         goto Exit;
+     }
++    if (Connection->MaskEnabled) {
++        QuicBindingSetMask(Path->Binding, Connection->MaskKey);
++    }
+ 
+     //
+     // Clients only need to generate a non-zero length source CID if it
+@@ -6473,6 +6476,20 @@ QuicConnParamSet(
+ 
+     switch (Param) {
+ 
++    case 0x0500FF52: // QUICNET_PARAM_CONN_MASK_KEY
++        if (BufferLength != sizeof(Connection->MaskKey) || Buffer == NULL) {
++            Status = QUIC_STATUS_INVALID_PARAMETER;
++            break;
++        }
++        if (Connection->State.Started || QuicConnIsServer(Connection)) {
++            Status = QUIC_STATUS_INVALID_STATE;
++            break;
++        }
++        CxPlatCopyMemory(Connection->MaskKey, Buffer, sizeof(Connection->MaskKey));
++        Connection->MaskEnabled = TRUE;
++        Status = QUIC_STATUS_SUCCESS;
++        break;
++
+     case QUIC_PARAM_CONN_LOCAL_ADDRESS: {
+ 
+         if (BufferLength != sizeof(QUIC_ADDR)) {
+@@ -6553,6 +6570,11 @@ QuicConnParamSet(
+                 QuicPathGetActive(&Connection->Paths)->Binding = OldBinding;
+                 break;
+             }
++            if (OldBinding->MaskEnabled) {
++                QuicBindingSetMask(
++                    QuicPathGetActive(&Connection->Paths)->Binding,
++                    OldBinding->MaskKey);
++            }
+             QuicPathGetActive(&Connection->Paths)->Route.State = RouteUnresolved;
+             QuicPathGetActive(&Connection->Paths)->Route.Queue = NULL;
+ 
+diff --git a/src/core/connection.h b/src/core/connection.h
+index 0bbe13c..34aafdb 100644
+--- a/src/core/connection.h
++++ b/src/core/connection.h
+@@ -660,6 +660,12 @@ typedef struct QUIC_CONNECTION {
+     //
+     QUIC_CONNECTION_CALLBACK_HANDLER ClientCallbackHandler;
+ 
++    //
++    // QuicNet: mask for the client's first binding. Later bindings inherit it.
++    //
++    BOOLEAN MaskEnabled;
++    uint8_t MaskKey[32];
++
+     //
+     // (Server-only) Transport parameters used during handshake.
+     // Only non-null when resumption is enabled.
+diff --git a/src/core/library.c b/src/core/library.c
+index d73f7e0..10643ab 100644
+--- a/src/core/library.c
++++ b/src/core/library.c
+@@ -1556,6 +1556,22 @@ QuicLibraryGetGlobalParam(
+     CXPLAT_DBG_ASSERT(MsQuicLib.Loaded);
+ 
+     switch (Param) {
++
++    case 0x0100FF52: // QUICNET_PARAM_GLOBAL_MASK_VERSION
++        if (*BufferLength < sizeof(uint32_t)) {
++            *BufferLength = sizeof(uint32_t);
++            Status = QUIC_STATUS_BUFFER_TOO_SMALL;
++            break;
++        }
++        if (Buffer == NULL) {
++            Status = QUIC_STATUS_INVALID_PARAMETER;
++            break;
++        }
++        *BufferLength = sizeof(uint32_t);
++        *(uint32_t*)Buffer = 1;
++        Status = QUIC_STATUS_SUCCESS;
++        break;
++
+     case QUIC_PARAM_GLOBAL_RETRY_MEMORY_PERCENT:
+ 
+         if (*BufferLength < sizeof(MsQuicLib.Settings.RetryMemoryLimit)) {
+diff --git a/src/core/listener.c b/src/core/listener.c
+index 15ec8a9..b50cdca 100644
+--- a/src/core/listener.c
++++ b/src/core/listener.c
+@@ -372,6 +372,10 @@ MsQuicListenerStart(
+         goto Error;
+     }
+ 
++    if (Listener->MaskEnabled) {
++        QuicBindingSetMask(Listener->Binding, Listener->MaskKey);
++    }
++
+     Listener->Stopped = FALSE;
+     CxPlatEventReset(Listener->StopEvent);
+     CxPlatRefInitialize(&Listener->StartRefCount);
+@@ -862,6 +866,18 @@ QuicListenerParamSet(
+         const void* Buffer
+     )
+ {
++    if (Param == 0x0400FF52) { // QUICNET_PARAM_LISTENER_MASK_KEY
++        if (BufferLength != sizeof(Listener->MaskKey) || Buffer == NULL) {
++            return QUIC_STATUS_INVALID_PARAMETER;
++        }
++        if (Listener->Binding != NULL) {
++            return QUIC_STATUS_INVALID_STATE;
++        }
++        CxPlatCopyMemory(Listener->MaskKey, Buffer, sizeof(Listener->MaskKey));
++        Listener->MaskEnabled = TRUE;
++        return QUIC_STATUS_SUCCESS;
++    }
++
+     if (Param == QUIC_PARAM_LISTENER_CIBIR_ID) {
+         if (BufferLength > QUIC_MAX_CIBIR_LENGTH + 1) {
+             return QUIC_STATUS_INVALID_PARAMETER;
+diff --git a/src/core/listener.h b/src/core/listener.h
+index 6b4f7a1..61cc6b6 100644
+--- a/src/core/listener.h
++++ b/src/core/listener.h
+@@ -166,6 +166,12 @@ typedef struct QUIC_LISTENER {
+     // connections.
+     //
+     uint16_t PartitionIndex;
++    //
++    // QuicNet: mask for the listener's binding.
++    //
++    BOOLEAN MaskEnabled;
++    uint8_t MaskKey[32];
++
+ } QUIC_LISTENER;
+ 
+ #ifdef QUIC_SILO
+diff --git a/src/core/packet_builder.c b/src/core/packet_builder.c
+index e1d129f..2e60af4 100644
+--- a/src/core/packet_builder.c
++++ b/src/core/packet_builder.c
+@@ -1038,6 +1038,19 @@ Exit:
+                 ++Connection->Send.NumPacketsSentWithEct;
+             }
+             Builder->Datagram->Length = Builder->DatagramLength;
++            if (Builder->Path->Binding->MaskEnabled) {
++                //
++                // QuicNet: the mask covers the final bytes, so header protection
++                // cannot stay batched beyond this datagram.
++                //
++                if (Builder->BatchCount != 0) {
++                    QuicPacketBuilderFinalizeHeaderProtection(Builder);
++                }
++                QuicBindingMaskDatagram(
++                    Builder->Path->Binding,
++                    Builder->Datagram->Buffer,
++                    Builder->DatagramLength);
++            }
+             Builder->Datagram = NULL;
+             ++Builder->TotalCountDatagrams;
+             Builder->TotalDatagramsLength += Builder->DatagramLength;

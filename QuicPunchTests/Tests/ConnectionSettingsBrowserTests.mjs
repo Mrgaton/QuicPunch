@@ -84,9 +84,9 @@ try {
   const modeSelect = page.getByLabel('Método de apertura');
   const saveMode = page.getByRole('button', {name:'Guardar método'});
   const retryMapping = page.getByRole('button', {name:'Reintentar apertura'});
-  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
-  assert.match(await page.locator('#routerPortsLeases').innerText(),/UDP local 60000 → externo 5021/);
-  assert.match(await page.locator('#routerPortsPcp').innerText(),/Tiempo de espera agotado/);
+  await mapping.filter({hasText:'Puerto abierto'}).waitFor();
+  assert.match(await page.locator('#routerPortsLeases').innerText(),/5021[\s\S]*UDP 60000/);
+  assert.match(await page.locator('#routerPortsPcp').textContent(),/Sin respuesta/);
   assert.equal(await retryMapping.isDisabled(),true);
   await modeSelect.selectOption('natpmp');
   await page.evaluate(async()=>{await refreshDashboard();});
@@ -96,10 +96,10 @@ try {
   await page.locator('#routerPortsFeedback').filter({hasText:'No se pudo guardar el método'}).waitFor();
   assert.equal(await modeSelect.inputValue(),'natpmp');
   await saveMode.click();
-  await mapping.filter({hasText:'Puerto de escucha sin mapeo'}).waitFor();
+  await mapping.filter({hasText:'El router no abre el puerto'}).waitFor();
   await retryMapping.click();
-  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
-  assert.match(await page.locator('#routerPortsLeases').innerText(),/Escucha · NAT-PMP/);
+  await mapping.filter({hasText:'Puerto abierto'}).waitFor();
+  assert.match(await page.locator('#routerPortsLeases').innerText(),/Entrada de contactos\s+NAT-PMP/);
   await modeSelect.selectOption('disabled');
   await saveMode.click();
   await mapping.filter({hasText:'Apertura desactivada'}).waitFor();
@@ -107,7 +107,7 @@ try {
   assert.equal(await retryMapping.isDisabled(),true);
   await modeSelect.selectOption('automatic');
   await saveMode.click();
-  await mapping.filter({hasText:'Puerto de escucha mapeado'}).waitFor();
+  await mapping.filter({hasText:'Puerto abierto'}).waitFor();
   await page.locator('.toast').evaluateAll(nodes=>nodes.forEach(node=>node.remove()));
   for(const width of [1920,1536,1280,1201,844,390,320]) {
     await page.setViewportSize({width,height:1080});await page.evaluate(()=>scrollTo(0,0));
@@ -134,16 +134,15 @@ try {
     await transport.click();
     const mode = page.locator('#torTransportMode');
     await mode.waitFor();
-    const savedMode = await mode.inputValue();
-    await mode.selectOption(savedMode === 'Direct' ? 'AutoCascade' : 'Direct');
-    assert.match(await page.locator('#torTransportStatus').innerText(),/Guardado.*Pendiente/);
-    await page.locator('#torTransportCompare summary').click();
-    assert.equal(await page.locator('#torTransportDescriptions p').count(),4);
+    const chosen = mode.locator('input:checked');
+    const savedMode = await chosen.inputValue();
+    await mode.locator(`input[value=${savedMode === 'Direct' ? 'AutoCascade' : 'Direct'}]`).check();
+    assert.match(await page.locator('#torTransportStatus').innerText(),/Se usará .* en lugar de/);
+    assert.equal(await mode.locator('.set-choice small:not(.set-choice-use)').count(),4,'Every method explains itself');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await page.locator('#torTransportCompare summary').click();
     await page.locator('#torTransportCancel').click();
-    assert.equal(await mode.inputValue(),savedMode);
-    assert.ok(await mode.evaluate(el=>document.activeElement===el));
+    assert.equal(await chosen.inputValue(),savedMode);
+    assert.ok(await chosen.evaluate(el=>document.activeElement===el));
     assert.deepEqual(await cardGeometry(), closedCards, 'Opening the Tor method must leave the cards in place');
     await transport.click();
     for (const service of ['wan', 'tor']) {

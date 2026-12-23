@@ -9,6 +9,7 @@ internal sealed class AppPreferencesStore
     internal const string FileName = "ui-settings.json";
     internal const int PrivacyNoticeVersion = 1;
     internal const int ErrorReportingNoticeVersion = 1;
+    internal const int CallChoicesLimit = 16_384;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly object _sync = new();
     private readonly string _path;
@@ -119,6 +120,9 @@ internal sealed class AppPreferencesStore
                         if (legacy.ValueKind == JsonValueKind.False) value.WanDiscoveryChoice = false;
                     }
                     value.WanNostrDiscoveryEnabled = value.WanDiscoveryChoice == true;
+                    // 96 kb/s was written as the default of the screen sound, not as a choice. Any other value was chosen.
+                    if (!root.TryGetProperty(nameof(AppPreferences.MediaDefaultsVersion), out _) && value.ScreenAudioBitrate == 96_000)
+                        value.ScreenAudioBitrate = QuicNet.Video.ScreenAudioFormat.DefaultBitrate;
                     Normalize(value);
                     return value;
                 }
@@ -152,6 +156,8 @@ internal sealed class AppPreferencesStore
         RouterPortMappingMode = value.RouterPortMappingMode,
         VoiceBitrate = value.VoiceBitrate,
         ScreenAudioBitrate = value.ScreenAudioBitrate,
+        MediaDefaultsVersion = value.MediaDefaultsVersion,
+        CallChoices = value.CallChoices,
         VoiceRedundancy = value.VoiceRedundancy,
         ScreenAudioRedundancy = value.ScreenAudioRedundancy,
         VideoRedundancy = value.VideoRedundancy,
@@ -168,6 +174,7 @@ internal sealed class AppPreferencesStore
         if (value.VoiceBitrate is < QuicPunch.Helpers.OpusVoiceCodec.MinimumBitrate or > QuicPunch.Helpers.OpusVoiceCodec.MaximumBitrate)
             value.VoiceBitrate = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
         value.ScreenAudioBitrate = QuicNet.Video.ScreenAudioFormat.ClampBitrate(value.ScreenAudioBitrate);
+        if (value.CallChoices?.Length > CallChoicesLimit) value.CallChoices = null;
         if (!Enum.IsDefined(value.VoiceRedundancy)) value.VoiceRedundancy = RedundancyMode.auto;
         if (!Enum.IsDefined(value.ScreenAudioRedundancy)) value.ScreenAudioRedundancy = RedundancyMode.auto;
         if (!Enum.IsDefined(value.VideoRedundancy)) value.VideoRedundancy = RedundancyMode.auto;
@@ -229,6 +236,10 @@ internal sealed class AppPreferences
     public bool WanEnabled { get; set; } = true;
     public int VoiceBitrate { get; set; } = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
     public int ScreenAudioBitrate { get; set; } = QuicNet.Video.ScreenAudioFormat.DefaultBitrate;
+    /// <summary>Absent in files from before the screen sound went from 96 to 128 kb/s by default.</summary>
+    public int MediaDefaultsVersion { get; set; } = 1;
+    /// <summary>Sharing and playback choices of the interface, as the JSON it wrote. The browser storage depends on the port.</summary>
+    public string? CallChoices { get; set; }
     public RedundancyMode VoiceRedundancy { get; set; } = RedundancyMode.auto;
     public RedundancyMode ScreenAudioRedundancy { get; set; } = RedundancyMode.auto;
     public RedundancyMode VideoRedundancy { get; set; } = RedundancyMode.auto;

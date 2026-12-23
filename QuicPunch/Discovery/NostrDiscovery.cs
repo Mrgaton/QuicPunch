@@ -38,6 +38,7 @@ namespace QuicPunch
         private readonly Func<string?> _tokenProvider;
         private readonly string? _scope;
         private readonly string _channelTag;
+        private readonly byte[]? _room; // Announcements are sealed for it; see DiscoveryGroup.
         private readonly byte[] _secretKey;
         private readonly string _publicKeyHex;
         private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -81,7 +82,8 @@ namespace QuicPunch
             _scope = scope;
             _proxy = proxy;
             _proxyProvider = proxyProvider;
-            _channelTag = CreateChannelTag(poolId, scope);
+            _room = DiscoveryGroup.ForAnnouncement(poolId);
+            _channelTag = CreateChannelTag(_room, scope);
             _secretKey = nostrPrivateKey is { Length: 32 } ? (byte[])nostrPrivateKey.Clone() : NostrSchnorr.CreatePrivateKey();
             _publicKeyHex = Convert.ToHexString(NostrSchnorr.GetPublicKeyX(_secretKey)).ToLowerInvariant();
         }
@@ -305,7 +307,9 @@ namespace QuicPunch
                 new[] { "t", "quicpunch" }
             };
 
-            byte[] serialized = SerializeForId(_publicKeyHex, createdAt, DiscoveryKind, tags, tokenValue);
+            // The author is bound to the sealed box: nobody can republish it as their own.
+            string content = _room == null ? tokenValue : DiscoveryGroup.SealText(_room, tokenValue, _publicKeyHex);
+            byte[] serialized = SerializeForId(_publicKeyHex, createdAt, DiscoveryKind, tags, content);
             byte[] idBytes = SHA256.HashData(serialized);
             string id = Convert.ToHexString(idBytes).ToLowerInvariant();
             string sig = Convert.ToHexString(NostrSchnorr.Sign(idBytes, _secretKey)).ToLowerInvariant();
@@ -317,7 +321,7 @@ namespace QuicPunch
                 CreatedAt = createdAt,
                 Kind = DiscoveryKind,
                 Tags = tags,
-                Content = tokenValue,
+                Content = content,
                 Sig = sig
             };
 
@@ -419,6 +423,13 @@ namespace QuicPunch
                 if (!_seenEvents.TryAdd(id, Stopwatch.GetTimestamp()))
                     return;
                 PruneSeenEvents();
+
+                if (_room != null)
+                {
+                    if (DiscoveryGroup.OpenText(_room, content, pubKey.ToLowerInvariant(), MaxTokenLength) is not { } opened)
+                        return;
+                    content = opened;
+                }
 
                 OnAnnouncementDiscovered?.Invoke(pubKey, content, DateTimeOffset.FromUnixTimeSeconds(createdAt).UtcDateTime);
                 OnEventDiscovered?.Invoke(pubKey, content);
@@ -563,7 +574,7 @@ namespace QuicPunch
                 : $"QuicNet-Nostr-Discovery-{scope.Trim().ToLowerInvariant()}-v2";
             byte[] prefix = Encoding.UTF8.GetBytes(prefixString);
             byte[] seed = poolId is { Length: > 0 }
-                ? prefix.Concat(DiscoveryGroup.Require(poolId)).ToArray()
+                ? [.. prefix, .. "/sealed"u8, .. DiscoveryGroup.Require(poolId)]
                 : prefix.Concat(Encoding.UTF8.GetBytes("-public")).ToArray();
             return Convert.ToHexString(Sha3Crypto.Hash384(seed)).ToLowerInvariant();
         }

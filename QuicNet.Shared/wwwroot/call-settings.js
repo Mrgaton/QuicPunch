@@ -1,16 +1,18 @@
 // Settings window of the call: what is sent, what is received and the connection of each person.
 // Every change is saved at once. While something is being shared, one bar offers to apply it.
+// The controls of "what is sent" edit currentShare(): our own screen, or the one we are asking a contact for.
 // roomState fields: screenShareConfig (written), voiceState, nativeCapabilities, nativeSharing, capturePickerSource,
 // codecPreviewTarget, settingsReturnToPicker, activeScreenTargetPeerId, mediaEvidence.
 (globalThis.QuicNetMedia ??= {}).createCallSettings = function({
-  roomState, androidCapture, captureBounds, planTransmission, planWarnings, bitrates, heights, rates, encodersFor,
-  codecReceiverState, codecReception, onChange
+  roomState, androidCapture, captureBounds, quality, codecReceiverState, codecReception, onChange
 }) {
-  const { screenCodecDefinitions, encoderHardware, encoderLabel, automaticPreset } = QuicNetMedia.callCodecs;
-  const defaults = { codecExplicit: false, encoder: '', encoderPreset: '', preset: 'balanced', rateControl: 'vbr', quality: 23,
-    keyFrameIntervalMs: 1000, bufferMs: 50 };
+  const { bitrates, gopSteps, bufferSteps, efforts, nearestStep, currentShare, planTransmission, planWarnings, encoderAdvice, encodersFor } = quality;
+  const { screenCodecDefinitions, encoderHardware, encoderLabel } = QuicNetMedia.callCodecs;
+  // null follows the recommendation for the codec, size and rate in use.
+  const defaults = { codecExplicit: false, encoder: '', encoderPreset: '', preset: null, rateControl: 'vbr', quality: null,
+    keyFrameIntervalMs: null, bufferMs: null };
   const contentNotes = {
-    auto: 'Se ajusta a tu equipo y a lo que pueden recibir los demás.',
+    auto: 'Se ajusta al equipo que envía y a quien lo recibe.',
     detail: 'Tamaño original a 30 FPS. Para texto, documentos y código.',
     motion: '1080p a 60 FPS. Para juegos y vídeo.',
     custom: 'Tú decides el tamaño, los FPS y los datos.'
@@ -21,12 +23,6 @@
     crf: 'Mantiene la misma calidad y gasta lo que haga falta, sin pasar del máximo.'
   };
   const presetNotes = { speed: 'Rápido', balanced: 'Equilibrado', quality: 'Mejor imagen' };
-  const gopSteps = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
-  const bufferSteps = [16, 25, 33, 50, 75, 100, 150, 200, 250];
-  const redundancyNotes = {
-    off: () => 'Sin datos extra.', auto: () => 'Solo se activa cuando se pierden paquetes.',
-    medium: cost => `Siempre activa. Gasta ${cost(1)} más.`, high: cost => `Siempre activa, aguanta más cortes. Gasta ${cost(2)} más.`
-  };
   const number = (value, digits = 1) => value.toLocaleString('es', { maximumFractionDigits: digits });
   const megabits = value => `${number(value / 1e6)} Mb/s`;
   const element = id => document.getElementById(id);
@@ -38,22 +34,25 @@
   function surfacePlan(surface) {
     const picking = surface === 'picker' || roomState.settingsReturnToPicker;
     const source = picking ? roomState.capturePickerSource : null;
-    const bounds = source?.Width && source?.Height ? { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true } : captureBounds();
+    const share = currentShare();
+    const bounds = source?.Width && source?.Height ? { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true }
+      : share.remote ? share.bounds : captureBounds();
     return { bounds, plan: planTransmission(picking ? roomState.codecPreviewTarget : roomState.activeScreenTargetPeerId, bounds) };
   }
 
-  function planText({ encoder, profile }) {
+  function planText({ encoder, profile, resolution }, bounds) {
     const codec = screenCodecDefinitions.find(item => item.name === profile.codec)?.label.split(' / ')[0] || profile.codec;
-    return [`${profile.width}×${profile.height}`, `${profile.fps} FPS`,
-      encoder ? `${codec} con tu ${encoderHardware(encoder) ? 'GPU' : 'CPU'}` : codec, `hasta ${megabits(profile.bitrate)}`].join(' · ');
+    return [bounds?.estimated && resolution === 'native' ? 'Tamaño original' : `${profile.width}×${profile.height}`, `${profile.fps} FPS`,
+      encoder ? `${codec} con ${currentShare().remote ? 'su' : 'tu'} ${encoderHardware(encoder) ? 'GPU' : 'CPU'}` : codec,
+      `hasta ${megabits(profile.bitrate)}`].join(' · ');
   }
 
   function effortText(value) { return presetNotes[value] || value.replace(/^p(?=\d$)/, 'P'); }
-  function effortValues(plan) { return plan.presets.length ? plan.presets : ['speed', 'balanced', 'quality']; }
+  function effortValues(plan) { return plan.presets.length ? plan.presets : efforts; }
 
   // --- Changes ---
   function change(key, value, surface) {
-    const config = roomState.screenShareConfig, { plan } = surfacePlan(surface);
+    const { config } = currentShare(), { plan } = surfacePlan(surface);
     if (roomState.nativeSharing && !roomState.settingsReturnToPicker) baseline ??= { ...config };
     if (['resolution', 'fps', 'bitrate'].includes(key) || key === 'content' && value === 'custom') {
       if (config.content !== 'custom')
@@ -76,14 +75,14 @@
 
   function saved() {
     QP.setText('screenApplyStatus', '');
-    try { localStorage.setItem('qp_screen_config', JSON.stringify(roomState.screenShareConfig)); }
-    catch (error) { QP.toast('No se pudo guardar el ajuste: ' + error.message, 'error'); }
+    const share = currentShare();
+    QuicNetMedia.callChoices.write(share.remote ? 'qp_remote_screen_config' : 'qp_screen_config', share.config);
     onChange();
   }
 
   function restoreEncoder() {
-    if (roomState.nativeSharing) baseline ??= { ...roomState.screenShareConfig };
-    Object.assign(roomState.screenShareConfig, defaults);
+    if (roomState.nativeSharing && !roomState.settingsReturnToPicker) baseline ??= { ...roomState.screenShareConfig };
+    Object.assign(currentShare().config, defaults);
     saved();
   }
 
@@ -102,7 +101,8 @@
     return ['codec', 'width', 'height', 'fps', 'bitrate', 'rateControl', 'keyFrameIntervalMs', 'bufferMs']
       .some(key => read(key) !== undefined && read(key) !== plan.profile[key]) ||
       (!androidCapture && ((read('encoder') || '') !== plan.profile.encoder || (read('encoderPreset') || '') !== plan.profile.encoderPreset ||
-        (read('preset') || 'balanced') !== plan.profile.preset || !!read('shareAudio') !== !!roomState.screenShareConfig.shareAudio)) ||
+        (read('preset') || 'balanced') !== plan.profile.preset || !!read('shareAudio') !== !!roomState.screenShareConfig.shareAudio ||
+        (read('allowControl') ?? true) !== roomState.screenShareConfig.allowControl)) ||
       (plan.profile.rateControl === 'crf' && read('quality') !== plan.profile.quality);
   }
 
@@ -111,9 +111,6 @@
     if (options.length !== select.options.length || options.some(([key, label], index) => select.options[index].value !== key || select.options[index].text !== label))
       select.replaceChildren(...options.map(([key, label]) => new Option(label, key)));
     if (select.value !== value) select.value = value;
-  }
-  function nearestStep(steps, value) {
-    return steps.reduce((best, step, i) => Math.abs(step - value) < Math.abs(steps[best] - value) ? i : best, 0);
   }
   function setSteps(input, steps, value, text) {
     setRange(input, 0, steps.length - 1, nearestStep(steps, value), text);
@@ -134,23 +131,27 @@
   const setNote = (id, text) => { if (element(id)) QP.setText(id, text); };
 
   function renderQuality(surface) {
-    const { bounds, plan } = surfacePlan(surface), config = roomState.screenShareConfig;
+    const { bounds, plan } = surfacePlan(surface), share = currentShare(), { config, heights, rates } = share;
     const scope = element(surface === 'picker' ? 'screenCaptureQuality' : 'mediaVideoPanel');
     if (!scope) return plan;
+    scope.toggleAttribute('data-simple', !!share.simple);
+    for (const node of scope.querySelectorAll('[data-share]')) node.hidden = (node.dataset.share === 'remote') !== !!share.remote || node.dataset.share === 'remote' && !!share.live;
     const field = key => scope.querySelector(`[data-media="${key}"]`);
-    const refresh = Math.max(60, bounds?.fps || 0, ...(roomState.nativeCapabilities?.displays || []).map(display => display.RefreshRate || 0));
+    const refresh = Math.max(60, bounds?.fps || 0, ...(share.remote ? [] : roomState.nativeCapabilities?.displays || []).map(display => display.RefreshRate || 0));
     // A size that would not shrink the source is the original.
     const shrinks = value => !bounds || value < bounds.height || value * 16 / 9 < bounds.width;
     const original = bounds?.exact ? `Original · ${bounds.width}×${bounds.height}` : 'Original';
     const resolution = bounds?.exact && !shrinks(Number(plan.resolution)) ? 'native' : plan.resolution;
     setOptions(field('resolution'), [['native', original], ...heights.filter(value => String(value) === resolution || shrinks(value))
       .map(value => [String(value), value + 'p'])], resolution);
-    setOptions(field('fps'), rates.filter(value => value === plan.profile.fps || value <= (androidCapture ? 60 : refresh))
+    setOptions(field('fps'), rates.filter(value => value === plan.profile.fps || value <= (share.android ? 60 : refresh + 1))
       .map(value => [String(value), value + ' FPS']), String(plan.profile.fps));
     for (const input of scope.querySelectorAll('[data-media=content]')) input.checked = input.value === config.content;
     const summary = scope.querySelector('[data-plan]');
-    if (summary && summary.textContent !== planText(plan)) summary.textContent = planText(plan);
-    const reason = config.content === 'auto' && plan.limitedBy.length ? `Ajustado a lo que puede recibir ${plan.limitedBy.map(peer => peer.name).join(', ')}.` : '';
+    if (summary && summary.textContent !== planText(plan, bounds)) summary.textContent = planText(plan, bounds);
+    const names = peers => peers.map(peer => peer.name).join(', ');
+    const reason = plan.lossy.length ? `Reducido porque la conexión con ${names(plan.lossy)} pierde paquetes.` :
+      plan.limitedBy.length ? `Ajustado a lo que puede recibir ${names(plan.limitedBy)}.` : '';
     const warnings = planWarnings(plan), note = scope.querySelector('[data-plan-note]');
     const text = [...warnings, warnings.length ? '' : reason].filter(Boolean).join(' ');
     note.classList.toggle('is-warning', warnings.length > 0);
@@ -159,22 +160,24 @@
   }
 
   function renderCodecs(plan) {
-    const host = element('screenCodecOptions'), config = roomState.screenShareConfig;
+    const host = element('screenCodecOptions'), share = currentShare(), { config } = share;
     const target = roomState.settingsReturnToPicker ? roomState.codecPreviewTarget : null;
     const rows = screenCodecDefinitions.map(({ name, label, note }) => {
       const encoder = encodersFor(name)[0];
-      return { name, label, note, own: encoder ? encoderHardware(encoder) ? 'GPU' : 'CPU' : '', peers: codecReceiverState(name, target) };
+      return { name, label, note, own: encoder ? encoderHardware(encoder) ? 'GPU' : 'CPU' : '',
+        peers: share.remote ? share.reception(name) : codecReceiverState(name, target) };
     });
     const value = config.codecExplicit ? config.codec : 'auto', people = rows.some(row => row.peers.length);
-    const chosen = plan.encoder ? `Ahora elige ${rows.find(row => row.name === plan.codec)?.label} con tu ${encoderHardware(plan.encoder) ? 'GPU' : 'CPU'}` : 'Elige el más adecuado para la llamada';
-    const signature = JSON.stringify([rows, value, chosen]);
+    const chosen = plan.encoder ? `Ahora elige ${rows.find(row => row.name === plan.codec)?.label} con ${share.remote ? 'su' : 'tu'} ${encoderHardware(plan.encoder) ? 'GPU' : 'CPU'}` : 'Elige el más adecuado para la llamada';
+    const signature = JSON.stringify([rows, value, chosen, share.name]);
     if (signature === codecSignature) return;
     codecSignature = signature;
     const focused = host.contains(document.activeElement) ? document.activeElement.dataset.focus : '';
     for (const chip of host.querySelectorAll('.codec-chip[aria-expanded]')) openDetails[chip.getAttribute('aria-expanded') === 'true' ? 'add' : 'delete'](chip.dataset.focus);
     const head = QP.el('div', 'codec-head');
     head.setAttribute('aria-hidden', 'true');
-    head.append(QP.el('span', '', 'Códec'), QP.el('span', '', 'Tú envías'), QP.el('span', '', people ? 'Ellos reciben' : ''));
+    const receivers = !people ? '' : !share.remote ? 'Ellos reciben' : rows[0].peers.length > 1 ? 'Reciben' : 'Tú recibes';
+    head.append(QP.el('span', '', 'Códec'), QP.el('span', '', share.remote ? 'Envía' : 'Tú envías'), QP.el('span', '', receivers));
     host.replaceChildren(head, codecRow({ name: 'auto', label: 'Automático', note: chosen, own: null }));
     for (const row of rows) host.append(codecRow(row));
     if (focused) host.querySelector(`[data-focus="${focused}"]`)?.focus({ preventScroll: true });
@@ -184,12 +187,12 @@
       Object.assign(radio, { type: 'radio', name: 'screenCodec', value: name, checked: value === name, disabled: own === '' });
       radio.dataset.media = 'codec'; radio.dataset.focus = name;
       const copy = QP.el('span', 'set-copy');
-      copy.append(QP.el('strong', '', label), QP.el('small', '', own === '' ? 'Tu equipo no puede codificarlo' : note));
+      copy.append(QP.el('strong', '', label), QP.el('small', '', own === '' ? share.remote ? 'No está disponible entre los dos equipos' : 'Tu equipo no puede codificarlo' : note));
       option.append(radio, copy); row.append(option);
       if (own === null) return row;
       const mine = QP.el('span', 'codec-chip', own || '—');
       mine.dataset.support = own === 'GPU' ? 'all' : 'none';
-      mine.title = own === 'GPU' ? 'Tu tarjeta gráfica lo codifica' : own === 'CPU' ? 'Lo codifica tu procesador' : 'No disponible en este equipo';
+      mine.title = own === 'GPU' ? 'Lo codifica la tarjeta gráfica' : own === 'CPU' ? 'Lo codifica el procesador' : 'No disponible en ese equipo';
       mine.setAttribute('aria-label', mine.title); mine.setAttribute('role', 'img');
       row.append(mine);
       if (people) {
@@ -199,49 +202,6 @@
       }
       return row;
     }
-  }
-
-  // Guidance for interactive sharing, never applied to the transmission. Use the same
-  // size/FPS reference as the bitrate control, with modest compression allowances.
-  function encoderHints(plan, bitrate) {
-    const { width, height, fps, codec, rateControl } = plan.profile;
-    const allowance = screenCodecDefinitions.find(item => item.name === codec)?.bitrateFactor ?? 1;
-    const target = plan.recommendedBitrate * allowance;
-    // Keep the green band independent of the thumb. Its endpoints are the
-    // selectable rates that meet the same budget limits as the encoder hints.
-    const minimum = target * 0.8, maximum = target * 1.5;
-    const bitrateRange = [bitrates.findIndex(rate => rate >= minimum), bitrates.findLastIndex(rate => rate <= maximum)];
-    if (!plan.encoder) return { bitrate: bitrateRange };
-    const budget = bitrate / target;
-    const tight = bitrate < minimum, ample = bitrate > maximum;
-    const clamp = (n, low, high) => Math.max(low, Math.min(n, high));
-    const baseQuality = { hevc: 26, av1: 28 }[codec] || defaults.quality;
-    const quality = clamp(Math.round(baseQuality - 4 * Math.log2(budget)), 16, 36);
-
-    // Start from the engine's balanced preset. Prefer speed under high pixel load,
-    // and spend spare processing time on compression when bandwidth is scarce.
-    const effort = effortValues(plan);
-    const balanced = automaticPreset(plan.encoder?.Id, 'balanced', effort);
-    const center = balanced ? effort.indexOf(balanced) : Math.floor(effort.length / 2);
-    const load = width * height * fps / (1920 * 1080 * (encoderHardware(plan.encoder) ? 60 : 30));
-    const first = clamp(center + (load > 1 ? -1 : load <= 0.5 && tight ? 1 : 0), 0, effort.length - 1);
-    const last = clamp(first + (load > 2 || ample || effort.length <= 3 ? 0 : 1), first, effort.length - 1);
-
-    // Space full frames further apart on a tight budget. Size the buffer in
-    // frame periods, respecting FFmpeg's one-frame minimum and the UI steps.
-    const interval = tight ? 1500 : ample ? 500 : 1000;
-    const frames = (tight ? 2 : ample ? 1 : 1.5) + (rateControl === 'cbr' ? 0.5 : 0);
-    const frameMs = 1000 / fps;
-    const buffer = nearestStep(bufferSteps, frames * frameMs);
-    return {
-      bitrate: bitrateRange,
-      quality: [quality - 2, quality + 2],
-      effort: androidCapture ? null : [first, last],
-      gop: [nearestStep(gopSteps, interval), nearestStep(gopSteps, interval + 500)],
-      // FfmpegScreenEncoder omits -bufsize for SVT-AV1 in variable mode.
-      buffer: plan.encoder.Id === 'libsvtav1' && rateControl !== 'cbr' ? null :
-        [buffer, nearestStep(bufferSteps, (frames + 0.75) * frameMs)]
-    };
   }
 
   function showHint(id, bounds, format, unit = '') {
@@ -261,7 +221,7 @@
 
   function renderHints(plan) {
     const bitrate = element('screenBitrateInput');
-    const hints = encoderHints(plan, bitrate.dataset.dragging ? bitrates[bitrate.value] : plan.profile.bitrate);
+    const hints = encoderAdvice(plan, bitrate.dataset.dragging ? bitrates[bitrate.value] : plan.profile.bitrate);
     const effort = effortValues(plan);
     showHint('screenBitrateInput', hints.bitrate, index => number(bitrates[index] / 1e6), ' Mb/s');
     showHint('screenQualityInput', hints.quality, String);
@@ -271,7 +231,7 @@
   }
 
   function renderEncoder(plan) {
-    const config = roomState.screenShareConfig, available = encodersFor(plan.codec);
+    const { config } = currentShare(), { profile } = plan, available = encodersFor(plan.codec);
     const select = element('screenEncoderSelect');
     setOptions(select, available.length ? available.map(encoder => [encoder.Id, `${encoderLabel(encoder.Id)} · ${encoderHardware(encoder) ? 'GPU' : 'CPU'}`])
       : [['', 'No disponible']], plan.encoder?.Id || '');
@@ -279,25 +239,53 @@
     setSegments('rateControl', plan.profile.rateControl, value => plan.modes.includes(value) ? '' : `${encoderLabel(plan.encoder?.Id)} no ofrece este modo`);
     setNote('screenRateControlNote', rateNotes[plan.profile.rateControl]);
     element('screenQualityRow').hidden = plan.profile.rateControl !== 'crf';
-    setRange(element('screenQualityInput'), 1, 51, config.quality, String(config.quality));
-    const effort = effortValues(plan), current = plan.preset || config.preset, index = Math.max(0, effort.indexOf(current));
+    setRange(element('screenQualityInput'), 1, 51, profile.quality, String(profile.quality));
+    const effort = effortValues(plan), current = plan.preset || profile.preset, index = Math.max(0, effort.indexOf(current));
     setRange(element('screenEffortInput'), 0, effort.length - 1, index, effortText(current));
-    setSteps(element('screenGopInput'), gopSteps, config.keyFrameIntervalMs, `${number(config.keyFrameIntervalMs / 1000, 2)} s`);
-    setSteps(element('screenBufferInput'), bufferSteps, config.bufferMs, `${config.bufferMs} ms`);
+    setSteps(element('screenGopInput'), gopSteps, profile.keyFrameIntervalMs, `${number(profile.keyFrameIntervalMs / 1000, 2)} s`);
+    setSteps(element('screenBufferInput'), bufferSteps, profile.bufferMs, `${profile.bufferMs} ms`);
     renderHints(plan);
     element('screenEncoderReset').disabled = Object.entries(defaults).every(([key, value]) => key === 'encoder' || config[key] === value);
   }
 
-  function renderSound() {
-    const supported = !!roomState.nativeCapabilities?.systemAudioExcludesCall;
-    for (const input of controls('shareAudio')) { input.checked = supported && !!roomState.screenShareConfig.shareAudio; input.disabled = !supported; }
-    const deaf = (roomState.voiceState.activeCalls || []).filter(call => call.screenAudioSupported === false).map(call => call.peerName);
-    const text = !supported ? 'Este sistema todavía no permite compartir el sonido sin incluir la llamada.' :
-      deaf.length ? `${deaf.join(', ')} no podrá oírlo hasta que actualice QuicNet.` : 'Tus contactos oyen lo que suena en tu equipo, sin eco de la llamada.';
-    for (const note of document.querySelectorAll('[data-sound-note]')) {
+  // A hint explains a choice that works. Small screens leave it out of the picker.
+  function setNotes(name, text, warning = false, hint = false) {
+    for (const note of document.querySelectorAll(`[data-${name}-note]`)) {
       if (note.textContent !== text) note.textContent = text;
-      note.classList.toggle('is-warning', supported && deaf.length > 0 && !!roomState.screenShareConfig.shareAudio);
+      note.classList.toggle('is-warning', warning); note.toggleAttribute('data-hint', hint);
     }
+  }
+  function renderSound() {
+    const supported = !!roomState.nativeCapabilities?.systemAudioExcludesCall, shared = !!roomState.screenShareConfig.shareAudio;
+    for (const input of controls('shareAudio')) { input.checked = supported && shared; input.disabled = !supported; }
+    const deaf = (roomState.voiceState.activeCalls || []).filter(call => call.screenAudioSupported === false).map(call => call.peerName);
+    setNotes('sound', !supported ? 'Este sistema todavía no permite compartir el sonido sin incluir la llamada.' :
+      deaf.length ? `${deaf.join(', ')} no podrá oírlo hasta que actualice QuicNet.` : 'Tus contactos oyen lo que suena en tu equipo, sin eco de la llamada.',
+      supported && deaf.length > 0 && shared);
+  }
+
+  // Only a whole display can be controlled. The choice is kept while a window is selected.
+  function renderControl(surface) {
+    const share = currentShare();
+    if (share.remote) {
+      for (const input of controls('control')) {
+        input.checked = !share.controlIssue && !!share.config.control; input.disabled = !!share.controlIssue;
+        input.closest('label').title = share.controlIssue;
+      }
+      setNotes('control', share.live ? '' : share.controlIssue);
+      return;
+    }
+    const source = surface === 'picker' || roomState.settingsReturnToPicker ? roomState.capturePickerSource?.Id
+      : roomState.nativeSharing ? roomState.voiceState.nativeSettings?.Source : '';
+    const portal = roomState.nativeCapabilities?.ffmpeg?.captureBackend === 'wayland';
+    const reason = portal ? 'En Wayland solo se puede ver la pantalla, no controlarla.' :
+      source && source !== 'desktop' && !source.startsWith('display:') ? 'Una ventana no se puede controlar. Comparte una pantalla entera.' : '';
+    for (const input of controls('allowControl')) {
+      input.checked = !reason && roomState.screenShareConfig.allowControl; input.disabled = !!reason;
+      input.closest('label')?.setAttribute('title', reason);
+    }
+    setNotes('control', reason || (roomState.screenShareConfig.allowControl
+      ? 'Pueden pedirte el ratón y el teclado. Tú aceptas cada petición, salvo las de tus administradores.' : 'Nadie podrá pedirte el ratón ni el teclado.'), false, !reason);
   }
 
   function renderApplyBar(pending) {
@@ -319,15 +307,23 @@
     if (!host) return;
     const calls = roomState.voiceState.activeCalls || [];
     host.hidden = !calls.length; element('callConnectionEmpty').hidden = calls.length > 0;
-    const rows = calls.map(call => [call.peerName || 'Contacto', connectionState(call.network), connectionDetail(call.network)]);
+    const rows = calls.map(call => [call.peerName || 'Contacto', connectionState(call.network), connectionDetail(call.network), protection(call.network)]);
     const signature = JSON.stringify(rows);
     if (host.dataset.rows === signature) return;
     host.dataset.rows = signature;
-    host.replaceChildren(...rows.map(([name, state, detail]) => {
-      const row = QP.el('div', 'set-row'), copy = QP.el('span', 'set-copy');
+    host.replaceChildren(...rows.map(([name, state, detail, applied]) => {
+      const row = QP.el('div', 'set-row connection-person'), copy = QP.el('span', 'set-copy');
       copy.append(QP.el('strong', '', name), QP.el('small', '', detail));
       const badge = QP.el('span', 'connection-status', state[1]); badge.dataset.state = state[0];
       row.append(copy, badge);
+      if (applied.length) {
+        const list = QP.el('dl', 'connection-applied');
+        for (const [media, text, active] of applied) {
+          const value = QP.el('dd', '', text); value.toggleAttribute('data-active', active);
+          list.append(QP.el('dt', '', media), value);
+        }
+        row.append(list);
+      }
       return row;
     }));
   }
@@ -337,25 +333,43 @@
     if (network.lossPercent >= 0.5 || network.rttMs >= 150) return ['pending', 'Regular'];
     return ['active', 'Buena'];
   }
+  function lossText(network) {
+    return network.lossPercent == null ? 'pérdidas sin medir' : network.lossPercent >= 0.05 ? `${number(network.lossPercent)} % de pérdidas` : '0 % de pérdidas';
+  }
   function connectionSummary(network) {
-    if (!network) return '';
-    return [`${Math.round(network.rttMs)} ms`, network.lossPercent >= 0.1 ? `${number(network.lossPercent)} % de pérdidas` : 'sin pérdidas'].join(' · ');
+    return network ? [network.rttMs != null && `${Math.round(network.rttMs)} ms`, lossText(network)].filter(Boolean).join(' · ') : '';
   }
   function connectionDetail(network) {
     if (!network) return 'Todavía no hay medidas de esta conexión.';
-    const active = [network.voiceCopies && 'voz', network.screenAudioCopies && 'sonido', network.videoParity && 'vídeo'].filter(Boolean);
-    return [connectionSummary(network), !network.redundancySupported ? 'su versión no admite protección' :
-      active.length ? 'protegiendo ' + active.join(', ').replace(/, ([^,]*)$/, ' y $1') : ''].filter(Boolean).join(' · ');
+    return [network.rttMs != null && `${Math.round(network.rttMs)} ms de ida y vuelta`, lossText(network),
+      network.rebuiltVideo > 0 && `${number(network.rebuiltVideo, 0)} imágenes recuperadas de su vídeo`].filter(Boolean).join(' · ');
+  }
+
+  // Bits that one more copy of the audio costs, and the share that protects the video.
+  const copyCost = media => (media === 'voice' ? roomState.voiceState.opusBitrate || 96000 : screenAudio?.bitrate || 128000) / 1000;
+  const extraText = (media, level) => media === 'video' ? `+${level === 1 ? 13 : 25} % de datos`
+    : `${level === 1 ? '1 copia' : level + ' copias'} · +${Math.round(copyCost(media) * level)} kb/s`;
+
+  // What is being added right now to what we send to one person.
+  function protection(network) {
+    if (!network) return [];
+    if (!network.redundancySupported) return [['Protección', 'Su versión no la admite', false]];
+    const sharing = roomState.nativeSharing || roomState.voiceState.isScreenSharing;
+    const pause = { queue: 'En pausa: la conexión va llena', retransmission: 'No hace falta: da tiempo a repetir lo perdido' }[network.videoPause];
+    const line = (label, media, level, note) => [label, level ? extraText(media, level) : note || 'Sin datos extra', level > 0];
+    return [line('Voz', 'voice', network.voiceCopies),
+      ...(sharing ? [line('Vídeo', 'video', network.videoParity, pause)] : []),
+      ...(sharing && roomState.voiceState.nativeSettings?.ShareAudio ? [line('Sonido', 'screenAudio', network.screenAudioCopies)] : [])];
   }
 
   function renderRedundancy() {
     if (!redundancy?.voice) return;
-    const voice = roomState.voiceState.opusBitrate || 96000, sound = screenAudio?.bitrate || 96000;
-    const costs = { voice: level => `${Math.round(voice * level / 1000)} kb/s`, screenAudio: level => `${Math.round(sound * level / 1000)} kb/s`,
-      video: level => level === 1 ? 'un 13 %' : 'un 25 %' };
-    for (const media of Object.keys(costs)) {
-      for (const input of document.querySelectorAll(`[data-redundancy="${media}"]`)) input.checked = input.value === redundancy[media];
-      setNote(`redundancy-${media}`, redundancyNotes[redundancy[media]](costs[media]));
+    for (const media of ['voice', 'screenAudio', 'video']) {
+      const mode = redundancy[media], video = media === 'video';
+      for (const input of document.querySelectorAll(`[data-redundancy="${media}"]`)) input.checked = input.value === mode;
+      setNote(`redundancy-${media}`, mode === 'off' ? 'Lo que se pierda no se recupera.' :
+        mode === 'auto' ? `Sin pérdidas no añade nada. Si las hay, hasta ${extraText(media, 2)}.` :
+        `Siempre añade ${extraText(media, mode === 'high' ? 2 : 1)}${video ? '' : mode === 'high' ? ' y aguanta dos cortes seguidos' : ' y aguanta un corte suelto'}.`);
     }
   }
 
@@ -377,18 +391,19 @@
 
   function render(pending = false) {
     const modal = element('screenShareSettingsModal'), picker = element('screenNativeCaptureModal');
-    if (picker && !picker.classList.contains('hidden')) { renderQuality('picker'); renderSound(); }
+    if (picker && !picker.classList.contains('hidden')) { renderQuality('picker'); renderSound(); renderControl('picker'); }
     if (!modal || modal.classList.contains('hidden')) return;
-    const plan = renderQuality('settings');
-    setNote('screenContentNote', contentNotes[roomState.screenShareConfig.content]);
+    const plan = renderQuality('settings'), share = currentShare();
+    setNote('screenContentNote', contentNotes[share.config.content]);
+    // Android picks its only encoder per codec, has no presets or CRF, and asks for the sound when sharing.
+    for (const node of [element('screenEncoderRow'), element('screenEffortRow'), document.querySelector('input[name=screenRateControl][value=crf]')?.parentElement])
+      if (node) node.hidden = share.android;
     setSteps(element('screenBitrateInput'), bitrates, plan.profile.bitrate, megabits(plan.profile.bitrate));
-    renderCodecs(plan); renderEncoder(plan); renderSound(); renderApplyBar(pending); renderConnection(); renderRedundancy();
+    renderCodecs(plan); renderEncoder(plan); renderSound(); renderControl('settings'); renderApplyBar(pending); renderConnection(); renderRedundancy();
   }
 
   function init(apply) {
-    // Android picks its only encoder per codec, has no presets or CRF, and asks for the sound when sharing.
-    if (androidCapture) for (const node of [...['screenEncoderRow', 'screenEffortRow', 'screenShareAudioRow'].map(element),
-      document.querySelector('input[name=screenRateControl][value=crf]')?.parentElement]) if (node) node.hidden = true;
+    if (androidCapture) for (const id of ['screenShareAudioRow', 'screenAllowControlRow']) if (element(id)) element(id).hidden = true;
     document.addEventListener('change', event => {
       const input = event.target.closest?.('[data-media]');
       if (input) {

@@ -1,0 +1,4 @@
+es.json: nombres, etiquetas y orden de los emojis hasta Emoji 15.0.
+Obtenido de emojibase-data 18.0.0 (https://github.com/milesj/emojibase), licencia MIT (LICENSE).
+Los nombres proceden de Unicode CLDR (https://www.unicode.org/license.txt).
+Cada entrada es [emoji, nombre, palabras de búsqueda en español e inglés, 1 si admite tono de piel].

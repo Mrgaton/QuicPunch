@@ -10,8 +10,12 @@ namespace QuicNet.Protocols;
 /// <summary>Serialized by name in preferences and in the local API.</summary>
 internal enum RedundancyMode { off, auto, medium, high }
 
+/// <summary>
+/// What the call measures and applies to one peer. videoPause says why the automatic video protection is off despite the
+/// losses: "queue" (the connection is full) or "retransmission" (a lost packet arrives again in time).
+/// </summary>
 internal sealed record CallNetworkStatus(double? rttMs, double? lossPercent, bool redundancySupported,
-    int voiceCopies, int screenAudioCopies, int videoParity);
+    int voiceCopies, int screenAudioCopies, int videoParity, string? videoPause = null, long rebuiltVideo = 0);
 
 internal sealed partial class VoiceCallHandler
 {
@@ -77,16 +81,20 @@ internal sealed partial class VoiceCallHandler
             {
                 if (!Understands(VideoShardsFlag) || !UsesMediaStreams) return 0;
                 if (VideoRedundancy != RedundancyMode.auto) return Level(VideoRedundancy);
-                // A full queue needs less data, not more; and with enough buffer a retransmission arrives in time for free.
-                bool retransmissionArrives = _rttMs is double rtt && rtt * 1.25 + 10 < Volatile.Read(ref RemoteVideoBufferMs);
-                return _congested || retransmissionArrives ? 0 : Level(RedundancyMode.auto);
+                return VideoProtectionPause != null ? 0 : Level(RedundancyMode.auto);
             }
         }
+
+        // A full queue needs less data, not more; and with enough buffer a retransmission arrives in time for free.
+        private string? VideoProtectionPause => _congested ? "queue" :
+            _rttMs is double rtt && rtt * 1.25 + 10 < Volatile.Read(ref RemoteVideoBufferMs) ? "retransmission" : null;
 
         private bool UsesMediaStreams => RemoteScreenControlVersion >= 2;
 
         internal CallNetworkStatus Network => new(_rttMs, _lossRatio * 100, Volatile.Read(ref _redundancyFlags) != 0,
-            VoiceCopies, ScreenAudioCopies, VideoParity);
+            VoiceCopies, ScreenAudioCopies, VideoParity,
+            VideoRedundancy == RedundancyMode.auto && Understands(VideoShardsFlag) && UsesMediaStreams && Level(RedundancyMode.auto) > 0
+                ? VideoProtectionPause : null, Interlocked.Read(ref _rebuiltUnits));
 
         internal void ObserveNetwork(double lossRatio, double rttMs, ulong sentPackets)
         {

@@ -1,39 +1,30 @@
-/* Contacts are the daily workspace; invitations and network controls have their own places. */
-.home-workspace .page-head h1{font-size:30px}
-.home-network-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-10px 0 22px;font-size:14px;color:var(--muted)}
-.home-network-summary a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-.contact-order{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--muted)}
-.contact-order .select{width:auto;min-width:180px;font-size:14px;min-height:40px}
-.home-workspace .filter-chip{font-size:14px;min-height:40px}
-.home-workspace .filter-count{font-size:12px;min-width:22px;height:22px}
-.home-workspace .search-field{max-width:320px}
-.home-workspace .search-field input{font-size:15px}
-.home-workspace .contact-card{display:flex;flex-direction:column;padding:20px;gap:14px}
-.home-workspace .contact-card-name strong{font-size:16px;line-height:1.4}
-.home-workspace .contact-card-name span{font-size:13px}
-.home-workspace .contact-card-signals{display:flex;flex-direction:column;gap:5px;margin:0;font-size:14px}
-.home-workspace .contact-card-meta{margin:0;font-size:13px}
-.home-workspace .contact-card-actions{margin-top:auto;padding-top:6px;gap:10px}
-.home-workspace .contact-card .btn{font-size:14px;min-height:40px}
-.home-workspace .contact-error{font-size:14px;overflow-wrap:anywhere;margin:0;color:var(--danger)}
-.home-workspace .contact-last-connected{font-size:13px}
-.add-contact-dialog{--dialog-width:520px}
-.add-contact-dialog[open]{display:flex;flex-direction:column}
-.add-contact-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex:none}
-.add-contact-heading h2{margin:0}
-.invitation-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px}
-.add-contact-dialog .section{margin:0;min-width:0}
-.add-contact-dialog #invitationShare{margin-top:12px}
-#invitationShare h3{margin:0;font-size:16px}
-.own-invitation{margin-top:12px}
-.own-invitation input{font-family:monospace;user-select:text}
-#ownCodeFeedback:not(:empty){display:block;margin-top:8px}
-.add-contact-dialog .section-body{padding:20px}
-.add-contact-dialog .connect-card p,.add-contact-dialog .inline-help,.add-contact-dialog .input,.add-contact-dialog .btn{font-size:14px}
-.invitation-label{display:block;font-size:14px;font-weight:600;margin-bottom:8px}
-.add-contact-dialog .manual-connect{display:flex;gap:8px}
-.add-contact-dialog .manual-connect input{min-width:0;flex:1}
-.add-contact-dialog .connect-footer{flex-wrap:wrap}
-.add-contact-dialog .connect-footer .inline-help{flex-basis:100%;margin:0}
-.add-contact-dialog .input,.contact-order .select,.home-workspace .search-field{border-color:var(--line-strong)}
-@media(max-width:680px){.home-network-summary{align-items:flex-start;flex-direction:column;gap:6px}.contact-order{flex-wrap:wrap}.add-contact-dialog .section-body{padding:12px}}
+/* Dialog to add a contact by code: find someone above, share your own code below. */
+.add-contact-dialog { --dialog-width: 580px; }
+.add-contact-dialog[open] { display: flex; flex-direction: column; }
+.add-contact-dialog > .dialog-head { flex: none; }
+.invitation-content { display: grid; gap: 24px; min-height: 0; overflow: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 3px; }
+.invitation-content > section { min-width: 0; }
+.invitation-label { display: block; margin: 0 0 8px; color: var(--text-strong); font-size: 15px; font-weight: 600; }
+.invitation-content .inline-help { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.invitation-search { display: flex; gap: 8px; }
+.invitation-field { position: relative; flex: 1; min-width: 0; }
+.invitation-field .input { width: 100%; min-height: 48px; padding-inline-end: 76px; font: inherit; font-size: 14px; }
+.invitation-field .btn { position: absolute; inset: 4px 4px 4px auto; min-height: 0; padding: 0 12px; }
+.invitation-search > .btn { flex: none; min-height: 48px; }
+.invitation-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.invitation-result:not(:has(#connectFeedback:not(:empty), .btn:not([hidden]))) { display: none; }
+#connectFeedback { flex: 1 1 100%; color: var(--text); font-size: 14px; line-height: 1.5; }
+#tokenInput[aria-invalid=true] { border-color: var(--danger); }
+#invitationShare { padding-top: 20px; border-top: 1px solid var(--line); }
+.own-invitation { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.own-invitation + .own-invitation { margin-top: 8px; }
+.own-invitation label { flex: none; width: 60px; }
+.own-invitation strong, .own-invitation small { display: block; }
+.own-invitation strong { color: var(--text-strong); font-size: 14px; }
+.own-invitation small { color: var(--muted); font-size: 12px; }
+.own-invitation input { flex: 1; min-width: 0; padding: 6px 0; border: 0; background: none; color: var(--muted); font: 13px var(--mono); text-overflow: ellipsis; user-select: text; }
+.own-invitation .btn { flex: none; }
+#ownCodeFeedback:not(:empty) { display: block; }
+@media (max-width: 480px) {
+  .invitation-search { flex-direction: column; }
+}

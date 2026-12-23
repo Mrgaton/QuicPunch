@@ -1,7 +1,7 @@
 @import url('/theme.css');
 @import url('/components.css');
 @import url('/design.css');
-@import url('/chat-social.css');
+@import url('/context-menu.css');
 @import url('/settings-navigation.css');
 @import url('/network-diagnostics.css');
 @import url('/voice-room.css');
@@ -12,6 +12,8 @@
 @import url('/contact-workspace.css');
 @import url('/identity.css');
 @import url('/chat-layout.css');
+@import url('/chat-messages.css');
+@import url('/chat-composer.css');
 .tor-discovery-warning{--dialog-width:560px;line-height:1.6;overflow-wrap:anywhere}
 .tor-discovery-warning h2{font-size:20px;line-height:1.35;color:var(--warn)}
 .tor-discovery-warning p{font-size:14px}
@@ -25,7 +27,6 @@
 html:has(dialog.privacy-overlay[open], dialog.tor-discovery-warning[open]) { overflow: hidden; }
 
 /* Private network: aviso de permisos y controles legibles. */
-#view-vpn .workspace { max-width: 1600px; }
 #view-vpn .badge.ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-border); }
 #view-vpn .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-border); }
 #view-vpn .badge.danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
@@ -138,13 +139,9 @@ body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex:
   .nav-link[data-page=settings] { margin-top: 0; }
 }
 
-/* Give touch controls real hit areas, including the message overflow menu. */
+/* Give touch controls real hit areas. */
 @media (max-width: 680px), (any-pointer: coarse) {
   .check-line { min-height: 44px; cursor: pointer; }
-  .message-menu > summary { width: 44px; height: 44px; }
-  .message-menu-actions .btn { min-height: 44px; font-size: 12px; }
-  .message-reaction-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .message-menu-actions .message-reaction-picker .btn { min-height: 44px; }
   .reaction-chip.btn { min-width: 44px; min-height: 40px; }
   .direct-composer .btn { min-width: 40px; min-height: 44px; }
 }
@@ -180,7 +177,7 @@ body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex:
 .net-chart { position: relative; min-width: 0; }
 .net-chart svg { display: block; width: 100%; height: 132px; overflow: visible; border-radius: 4px; }
 .net-chart-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; }
-.net-chart-axis, .net-chart-empty { fill: var(--muted); font-size: 10px; }
+.net-chart-axis, .net-chart-empty { fill: var(--muted); font-size: 12px; }
 .net-chart-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .net-chart-point { fill: var(--accent); }
 .net-chart-line.net-chart-series-1 { stroke: var(--warn); stroke-dasharray: 5 3; }

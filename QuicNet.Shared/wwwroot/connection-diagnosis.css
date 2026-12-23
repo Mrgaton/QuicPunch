@@ -41,9 +41,6 @@ dialog.connection-diagnosis { --dialog-width: 600px; }
 .diagnosis-causes p { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .diagnosis-causes .diagnosis-action { color: var(--text); }
 
-.diagnosis-technical summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.diagnosis-technical summary::before { content: "▸"; }
-.diagnosis-technical[open] summary::before { content: "▾"; }
 .diagnosis-facts { margin: 6px 0 12px; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
 .diagnosis-log { font-size: 12px; display: grid; gap: 4px; max-height: 220px; overflow: auto; }
 .diagnosis-log li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; overflow-wrap: anywhere; }

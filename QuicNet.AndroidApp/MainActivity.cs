@@ -218,11 +218,19 @@ public partial class MainActivity : Activity
         base.OnCreate(savedInstanceState);
         try
         {
-            // Keep the WebView's viewport inside system bars, cutouts and the keyboard.
-            // Android 15+ draws edge-to-edge even without a fullscreen window flag.
+            // Share the camera edge with the app. Keep navigation and the IME
+            // available outside the video viewer.
             if (OperatingSystem.IsAndroidVersionAtLeast(30) && !OperatingSystem.IsAndroidVersionAtLeast(35))
                 Window!.SetDecorFitsSystemWindows(false);
-            Window!.SetSoftInputMode(Android.Views.SoftInput.AdjustResize);
+            var window = Window!;
+            if (window.Attributes is { } attributes)
+            {
+                attributes.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
+                    ? Android.Views.LayoutInDisplayCutoutMode.Always
+                    : Android.Views.LayoutInDisplayCutoutMode.ShortEdges;
+                window.Attributes = attributes;
+            }
+            window.SetSoftInputMode(Android.Views.SoftInput.AdjustResize);
 #if DEBUG
             WebView.SetWebContentsDebuggingEnabled(true);
 #endif
@@ -233,6 +241,21 @@ public partial class MainActivity : Activity
             CreateWebView(content);
             CreateWebStartupView(content);
             SetContentView(content);
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                if (window.InsetsController is { } controller)
+                {
+                    controller.SystemBarsBehavior = 2; // Reveal transient status icons by swiping.
+                    controller.Hide(Android.Views.WindowInsets.Type.StatusBars());
+                }
+            }
+            else
+            {
+#pragma warning disable CA1422
+                window.DecorView.SystemUiFlags |= Android.Views.SystemUiFlags.Fullscreen |
+                    Android.Views.SystemUiFlags.ImmersiveSticky | Android.Views.SystemUiFlags.LayoutFullscreen;
+#pragma warning restore CA1422
+            }
             if (OperatingSystem.IsAndroidVersionAtLeast(33) && OnBackInvokedDispatcher is { } dispatcher)
             {
                 _backCallback = new ActivityBackCallback(this);
@@ -542,6 +565,7 @@ public partial class MainActivity : Activity
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (_chromeClient?.CompletePhotoPermission(requestCode, grantResults) == true) return;
         if (requestCode == LocalNetworkPermissionRequest)
         {
             if (grantResults.Length > 0)
@@ -629,7 +653,6 @@ public partial class MainActivity : Activity
         private FullscreenBackCallback? _fullscreenBack;
         private int _barsToRestore;
         private int _previousBarsBehavior;
-        private Android.Views.LayoutInDisplayCutoutMode? _previousCutoutMode;
         private Android.Views.SystemUiFlags _previousUiFlags;
 
         public override void OnShowCustomView(Android.Views.View? view, ICustomViewCallback? callback)
@@ -646,15 +669,6 @@ public partial class MainActivity : Activity
             _fullscreenCallback = callback;
             try
             {
-                content.Fullscreen = true;
-                if (window.Attributes is { } attributes)
-                {
-                    _previousCutoutMode = attributes.LayoutInDisplayCutoutMode;
-                    attributes.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
-                        ? Android.Views.LayoutInDisplayCutoutMode.Always
-                        : Android.Views.LayoutInDisplayCutoutMode.ShortEdges;
-                    window.Attributes = attributes;
-                }
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 {
                     if (window.InsetsController is { } controller)
@@ -662,8 +676,7 @@ public partial class MainActivity : Activity
                         var insets = content.RootWindowInsets;
                         int status = Android.Views.WindowInsets.Type.StatusBars();
                         int navigation = Android.Views.WindowInsets.Type.NavigationBars();
-                        _barsToRestore = (insets?.IsVisible(status) != false ? status : 0) |
-                            (insets?.IsVisible(navigation) != false ? navigation : 0);
+                        _barsToRestore = insets?.IsVisible(navigation) != false ? navigation : 0;
                         _previousBarsBehavior = controller.SystemBarsBehavior;
                         controller.SystemBarsBehavior = 2; // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                         controller.Hide(status | navigation);
@@ -705,15 +718,8 @@ public partial class MainActivity : Activity
                 back.Dispose();
             }
             content.RemoveView(view);
-            content.Fullscreen = false;
             if (activity.Window is { } window)
             {
-                if (_previousCutoutMode is { } previous && window.Attributes is { } attributes)
-                {
-                    attributes.LayoutInDisplayCutoutMode = previous;
-                    window.Attributes = attributes;
-                }
-                _previousCutoutMode = null;
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 {
                     if (window.InsetsController is { } controller)
@@ -740,26 +746,81 @@ public partial class MainActivity : Activity
         }
 
         private IValueCallback? _fileCallback;
-        private const int PhotoSelectionRequest = 73;
+        private const int PhotoSelectionRequest = 73, PhotoCapturePermissionRequest = 80;
+        private Android.Net.Uri? _capturedPhoto;
         public override bool OnShowFileChooser(WebView? webView, IValueCallback? filePathCallback, FileChooserParams? fileChooserParams)
         {
             CancelFileSelection();
             if (filePathCallback == null) return false;
             if (webView != activity._webView || !activity.IsWebUiUrl(webView?.Url)) return false;
             _fileCallback = filePathCallback;
+            var types = fileChooserParams?.GetAcceptTypes()?.Where(t => t.Contains('/') && !t.StartsWith('.')).ToArray() ?? [];
+            bool multiple = fileChooserParams?.Mode == ChromeFileChooserMode.OpenMultiple;
             try
             {
-                var intent = new Android.Content.Intent(Android.Content.Intent.ActionOpenDocument);
-                intent.SetType("*/*");
-                var types = fileChooserParams?.GetAcceptTypes()?.Where(t => t.Contains('/') && !t.StartsWith('.')).ToArray() ?? [];
-                if (types.Length > 0) intent.PutExtra(Android.Content.Intent.ExtraMimeTypes, types);
-                intent.PutExtra(Android.Content.Intent.ExtraAllowMultiple, fileChooserParams?.Mode == ChromeFileChooserMode.OpenMultiple);
-                intent.AddFlags(Android.Content.ActivityFlags.GrantReadUriPermission);
-                intent.AddCategory(Android.Content.Intent.CategoryOpenable);
-                activity.StartActivityForResult(intent, PhotoSelectionRequest);
+                if (fileChooserParams?.IsCaptureEnabled == true && types is ["image/*"])
+                {
+                    // Android exige este permiso para abrir la cámara a las aplicaciones que lo declaran.
+                    if (activity.CheckSelfPermission(Android.Manifest.Permission.Camera) == Permission.Granted) CapturePhoto();
+                    else activity.RequestPermissions([Android.Manifest.Permission.Camera], PhotoCapturePermissionRequest);
+                }
+                else if (types.Length == 0 || !types.All(type => type is "image/*" or "video/*") || !PickMedia(types, multiple))
+                    PickDocument(types, multiple);
             }
             catch { CancelFileSelection(); }
             return true;
+        }
+        private void PickDocument(string[] types, bool multiple)
+        {
+            var intent = new Android.Content.Intent(Android.Content.Intent.ActionOpenDocument);
+            intent.SetType("*/*");
+            if (types.Length > 0) intent.PutExtra(Android.Content.Intent.ExtraMimeTypes, types);
+            intent.PutExtra(Android.Content.Intent.ExtraAllowMultiple, multiple);
+            intent.AddFlags(Android.Content.ActivityFlags.GrantReadUriPermission);
+            intent.AddCategory(Android.Content.Intent.CategoryOpenable);
+            activity.StartActivityForResult(intent, PhotoSelectionRequest);
+        }
+        /// <summary>La galería del sistema: muestra solo fotos y vídeos y no necesita permiso para leerlos.</summary>
+        private bool PickMedia(string[] types, bool multiple)
+        {
+            if (!OperatingSystem.IsAndroidVersionAtLeast(33)) return false;
+            var intent = new Android.Content.Intent(Android.Provider.MediaStore.ActionPickImages);
+            if (types.Length == 1) intent.SetType(types[0]);
+            if (multiple) intent.PutExtra(Android.Provider.MediaStore.ExtraPickImagesMax, Math.Min(50, Android.Provider.MediaStore.PickImagesMaxLimit));
+            try { activity.StartActivityForResult(intent, PhotoSelectionRequest); return true; }
+            catch (Android.Content.ActivityNotFoundException) { return false; }
+        }
+        private void CapturePhoto()
+        {
+            using var values = new Android.Content.ContentValues();
+            values.Put(Android.Provider.MediaStore.IMediaColumns.DisplayName, $"QuicNet {DateTime.Now:yyyy-MM-dd HH.mm.ss}.jpg");
+            values.Put(Android.Provider.MediaStore.IMediaColumns.MimeType, "image/jpeg");
+            values.Put(Android.Provider.MediaStore.IMediaColumns.RelativePath, "Pictures/QuicNet");
+            _capturedPhoto = activity.ContentResolver?.Insert(Android.Provider.MediaStore.Images.Media.ExternalContentUri!, values)
+                ?? throw new System.IO.IOException("Android no pudo preparar la foto.");
+            var intent = new Android.Content.Intent(Android.Provider.MediaStore.ActionImageCapture);
+            intent.PutExtra(Android.Provider.MediaStore.ExtraOutput, _capturedPhoto);
+            intent.AddFlags(Android.Content.ActivityFlags.GrantWriteUriPermission | Android.Content.ActivityFlags.GrantReadUriPermission);
+            activity.StartActivityForResult(intent, PhotoSelectionRequest);
+        }
+        /// <summary>Continúa la foto que esperaba el permiso de la cámara. Devuelve si la respuesta era suya.</summary>
+        public bool CompletePhotoPermission(int code, Permission[] results)
+        {
+            if (code != PhotoCapturePermissionRequest) return false;
+            if (_fileCallback == null) return true;
+            try
+            {
+                if (results is [Permission.Granted, ..]) CapturePhoto();
+                else CancelFileSelection();
+            }
+            catch { CancelFileSelection(); }
+            return true;
+        }
+        private void DiscardCapture()
+        {
+            if (_capturedPhoto is not { } photo) return;
+            _capturedPhoto = null;
+            try { activity.ContentResolver?.Delete(photo, null, null); } catch { }
         }
         public void CompleteFileSelection(int code, Result result, Android.Content.Intent? data)
         {
@@ -771,10 +832,12 @@ public partial class MainActivity : Activity
                 if (data?.ClipData is { } clips)
                     for (int i = 0; i < clips.ItemCount; i++) { if (clips.GetItemAt(i)?.Uri is { } uri) uris.Add(uri); }
                 else if (data?.Data is { } uri) uris.Add(uri);
+                else if (_capturedPhoto is { } photo) { uris.Add(photo); _capturedPhoto = null; }
             }
+            DiscardCapture();
             callback.OnReceiveValue(uris.Count > 0 ? Java.Lang.Object.FromArray(uris.ToArray()) : null);
         }
-        public void CancelFileSelection() { _fileCallback?.OnReceiveValue(null); _fileCallback = null; }
+        public void CancelFileSelection() { DiscardCapture(); _fileCallback?.OnReceiveValue(null); _fileCallback = null; }
         public void CancelPendingOperations()
         {
             _closing = true;

@@ -31,11 +31,13 @@
   min-width: 0;
   border-radius: var(--ci-radius);
   vertical-align: middle;
-  font: 600 var(--ci-text-size)/1.25 "Segoe UI", system-ui, sans-serif;
+  font: 600 var(--ci-text-size)/1.25 var(--font);
   color: var(--ci-ink);
   text-decoration: none;
 }
-.ci::before {
+/* The certificate drawing belongs to the identity dialog, next to the fingerprint it helps compare.
+   Everywhere else a contact is only a photo and a name. */
+.identity-preview .ci::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -61,13 +63,16 @@
   overflow: visible;
   white-space: normal;
   text-overflow: clip;
+  padding: 0;
+}
+.identity-preview .ci > .ci-body {
   padding: calc(var(--ci-pad) - 1px) 23px calc(var(--ci-pad) - 1px) calc(var(--ci-pad) - 1px);
   background: linear-gradient(115deg,
     color-mix(in srgb, var(--ci-accent) var(--ci-tint), var(--ci-surface)),
     color-mix(in srgb, var(--ci-secondary) var(--ci-tint), var(--ci-surface)));
   clip-path: var(--ci-inner-clip);
 }
-.ci-body::before {
+.identity-preview .ci-body::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -87,11 +92,11 @@
   width: var(--ci-avatar-size);
   height: var(--ci-avatar-size);
   overflow: hidden;
-  border-radius: 7px;
+  border-radius: 50%;
   background: light-dark(#e4eeea, #354642);
   background: color-mix(in srgb, var(--ci-accent) 24%, var(--ci-surface));
   color: var(--ci-ink);
-  font: 600 11px/1 "Segoe UI", system-ui, sans-serif;
+  font: 600 11px/1 var(--font);
   letter-spacing: -.2px;
 }
 .ci-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -184,8 +189,7 @@
   --ci-pad: 4px;
   --ci-radius: 9px;
 }
-.ci[data-size="compact"] .ci-avatar { border-radius: 5px; font-size: 9px; }
-.ci[data-size="compact"] .ci-body { padding-right: 18px; }
+.ci[data-size="compact"] .ci-avatar { font-size: 9px; }
 .ci[data-size="large"] {
   --ci-height: 54px;
   --ci-avatar-size: 36px;
@@ -193,12 +197,12 @@
   --ci-gap: 11px;
   --ci-pad: 8px;
 }
-.ci[data-size="large"] .ci-avatar { border-radius: 9px; font-size: 12px; }
+.ci[data-size="large"] .ci-avatar { font-size: 12px; }
 @media (forced-colors: active) {
   .ci[data-tor-identity] .ci-avatar { outline-color: Highlight; }
-  .ci { border: 1px solid CanvasText; }
-  .ci::before, .ci-body::before { display: none; }
-  .ci > .ci-body { background: Canvas; color: CanvasText; clip-path: none; }
+  .identity-preview .ci { border: 1px solid CanvasText; }
+  .identity-preview .ci::before, .identity-preview .ci-body::before { display: none; }
+  .identity-preview .ci > .ci-body { background: Canvas; color: CanvasText; clip-path: none; }
 }
 
 /* A capsule is a button only when it opens identity details; list selection
@@ -207,11 +211,10 @@
 .ci.identity-mark:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .ci.identity-mark:hover { filter:brightness(1.08); }
 .ci.identity-mark:disabled { cursor:default; opacity:1; }
-@media (forced-colors:active) { .ci.identity-mark { border:1px solid CanvasText; } }
 .ci[data-identity-state=pending] { --ci-accent:var(--muted); --ci-secondary:var(--muted); --ci-tint:0%; }
-.ci[data-identity-state=pending] .ci-body::before { display:none; }
-.ci .ci-name,.home-workspace .contact-list .contact-card-name .ci .ci-name { display:block; font:600 var(--ci-text-size)/1.25 'Segoe UI',system-ui,sans-serif; color:var(--ci-ink); white-space:normal; overflow-wrap:anywhere; text-align:left; }
-.ci .ci-avatar { display:grid; margin:0; color:var(--ci-ink); font:600 11px/1 'Segoe UI',system-ui,sans-serif; }
+.identity-preview .ci[data-identity-state=pending] .ci-body::before { display:none; }
+.ci .ci-name,.home-workspace .contact-list .contact-card-name .ci .ci-name { display:block; font:600 var(--ci-text-size)/1.25 var(--font); color:var(--ci-ink); white-space:normal; overflow-wrap:anywhere; text-align:left; }
+.ci .ci-avatar { display:grid; margin:0; color:var(--ci-ink); font:600 11px/1 var(--font); }
 .ci[data-size=compact] .ci-avatar { font-size:9px; }
 .ci[data-size=large] .ci-avatar { font-size:12px; }
 .conversation-identity .ci .ci-body { font-size:var(--ci-text-size); }
@@ -219,19 +222,19 @@
 .dm-peer-meta { display:flex; align-items:center; gap:5px; }
 .dm-peer-title-line { flex-wrap:wrap; }
 .dm-peer-name:has(.ci) { overflow:visible; white-space:normal; min-width:0; }
-.message-grouped .ci.message-author { display:none; }
+
 .incoming-call-banner .incoming-call-info { min-width:0; flex:1 1 240px; }
 .incoming-call-actions { flex-wrap:wrap; max-width:100%; }
 .incoming-call-info .incoming-call-sub { display:block; margin-top:6px; }
 .incoming-call-banner:has(.ci) { flex-wrap:wrap; }
 #incomingCallIdentity { max-width:100%; }
 #view-voice .voice-contact-copy .ci { align-self:flex-start; }
-#view-voice .voice-contact-copy .ci .ci-name { font:600 var(--ci-text-size)/1.25 'Segoe UI',system-ui,sans-serif; white-space:normal; color:var(--ci-ink); }
+#view-voice .voice-contact-copy .ci .ci-name { font:600 var(--ci-text-size)/1.25 var(--font); white-space:normal; color:var(--ci-ink); }
 @media (pointer:coarse) { .ci.identity-mark[data-size=compact] { min-height:44px; } }
 .identity-dialog{overflow-wrap:anywhere}
 .identity-dialog-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:8px}
 .identity-dialog-header h2{font-size:20px;line-height:1.35;margin:0}
-.identity-dialog-header .btn{flex:none;white-space:nowrap}
+
 .identity-preview{display:flex;align-items:center;margin:16px 0}
 .identity-preview .ci[data-size=large],
 .identity-preview .ci[data-size=large] .ci-avatar,

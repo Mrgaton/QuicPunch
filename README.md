@@ -37,7 +37,7 @@ using QuicPunch;
 
 await using var node = await QuicPunch.QuicPunch.CreateBuilder()
     .WithPeerName("Alice")
-    .UsePool("my-p2p-room")     // contacts in the same pool discover each other
+    .UsePool("my-p2p-room")     // room: only its members discover each other
     .WithPort(0)                // any free UDP port
     .WithAutoDiscovery()        // STUN and Nostr signalling
     .BuildAndStartAsync();
@@ -67,7 +67,7 @@ class EchoProtocol : QuicPunch.QuicPunch.IProtocolHandler
 }
 ```
 
-A new contact has no permissions: the other side approves each protocol unless it already trusts you. See the [core facade](doc/core/quicpunch-facade.md).
+`UsePool` picks a [room](doc/discovery/nostr-signaling.md#rooms): what a node in it publishes is encrypted for its members. A new contact has no permissions: the other side approves each protocol unless it already trusts you. See the [core facade](doc/core/quicpunch-facade.md).
 
 ## Repository
 

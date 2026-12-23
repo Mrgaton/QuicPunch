@@ -270,13 +270,13 @@ try {
   await page.waitForSelector('#virtualDeviceBar',{state:'hidden'});
   assert.deepEqual(sent.at(-1),{action:'stop',id:'admin'});
   await page.goto(url+'settings.html?section=media');
-  await page.click('[data-open-media="virtual"]');
+  await page.click('#mediaVirtualTab');
   await page.waitForSelector('#virtualDevicePicker[open]');
   assert.equal(await page.inputValue('#virtualDevicePeer'),'');
   await page.click('#virtualDevicePeerChoose');
   await page.locator('.peer-picker input').press('Enter');
   assert.ok(await page.inputValue('#virtualDevicePeer'));
-  await page.click('#virtualDeviceCancel');
-  assert.ok(await page.isHidden('#screenShareSettingsModal'));
+  assert.ok(await page.isHidden('#virtualDeviceCancel'), 'Inside Settings there is no dialog to cancel');
+  assert.equal(await page.locator('.modal-backdrop:visible').count(), 0, 'Settings shows the devices in the page');
   assert.deepEqual(errors,[]);
 } finally { await closeBrowserFixture(browser,server); }

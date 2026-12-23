@@ -81,6 +81,12 @@ internal static class WebUiStatusTests
 
         using (JsonDocument firewall = await GetAsync(client, "api/local-network/firewall", deadline.Token))
             Check(firewall.RootElement[0].GetProperty("defaultInboundAction").GetString() == "Block", "The firewall profile lost its effective inbound policy.");
+        QuicNet.Networking.HostFirewallProfile Profile(string enabled, string inbound, string allowRules, string rule) =>
+            new("Private", enabled, inbound, allowRules, rule);
+        Check(Profile("True", "Block", "True", "None").blocksApp && Profile("True", "Allow", "True", "Block").blocksApp &&
+            Profile("True", "Block", "False", "Allow").blocksApp, "A firewall that turns contacts away is not reported.");
+        Check(!Profile("True", "Block", "True", "Allow").blocksApp && !Profile("False", "Block", "True", "None").blocksApp &&
+            !Profile("True", "Block", "True", "").blocksApp, "A firewall that lets QuicNet in, is off or is unknown is reported as blocking.");
 
         fixture.SetContacts(3);
         var timestamp = DateTime.UtcNow;

@@ -86,7 +86,10 @@ try {
     QP.emit('status_updated', QP.state.status);
   }, peerId);
   await page.locator(`#activeCalls [data-call-peer-id="${peerId}"] summary`).click();
-  await page.getByRole('button', { name: 'Solicitar control remoto', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Solicitar control remoto', exact: true }).count(), 0, 'There is nothing to control before seeing the screen');
+  await page.getByRole('button', { name: 'Pedir que comparta pantalla', exact: true }).click();
+  await page.locator('#screenCaptureControl input').check();
+  await page.locator('#screenNativeCaptureStart').click();
   await page.waitForFunction(() => document.querySelector('#remoteInputStatus').textContent.includes('Esperando'));
   assert.deepEqual(posts.at(-1), { action: 'request-with-capture', peerId });
   await stop.click();
@@ -104,9 +107,9 @@ try {
   ] });
   const action = name => tile.getByRole('button', { name, exact: true });
   const bar = tile.locator('.remote-bar');
-  const settings = action('Ajustes de control');
+  const settings = action('Opciones de la pantalla');
   assert.equal(await page.getByRole('button', { name: 'Detener control', exact: true }).count(), 1);
-  await action('Controlar').click();
+  // Granting it starts the control.
   await bar.waitFor();
   assert.equal(await tile.locator('.screen-tile-header').isVisible(), false);
   assert.equal(await page.getByRole('button', { name: 'Detener control', exact: true }).count(), 1);
@@ -136,7 +139,7 @@ try {
   await page.waitForTimeout(80);
   assert.deepEqual(inputs(), [], 'A pinch must not send a remote press');
   await settings.tap();
-  await action('Ajustar a pantalla').tap();
+  await tile.getByRole('button', { name: /^Ajustar imagen/ }).tap();
   const downAt = inputs().length;
   await touch('touchStart', [215,430]);
   await touch('touchCancel');

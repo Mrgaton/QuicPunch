@@ -134,17 +134,13 @@ try {
     const more = await page.locator('#chatOptionsMenu > summary').boundingBox();
     const head = await page.locator('.conversation-head').boundingBox();
     const retention = await page.locator('#chatHistoryHelp > summary').boundingBox();
-    assert.ok(status.x > identity.x + identity.width && status.x + status.width < search.x,
-      `Presence must sit between the identity and actions at ${width}px`);
+    const name = await page.locator('#chatIdentity .ci-name').boundingBox();
+    assert.ok(Math.abs(status.x - name.x) <= 4 && status.y >= name.y + name.height - 4 && status.y + status.height <= head.y + head.height,
+      `Presence must sit right under the name at ${width}px: ${JSON.stringify({name, status, head})}`);
     const centerY = box => box.y + box.height / 2;
-    for (const box of [status,search,more]) assert.ok(Math.abs(centerY(box) - centerY(identity)) <= 1);
-    if (width > 680) {
-      assert.ok(head.height <= 64, 'Desktop header should fit on one row');
-      assert.ok(Math.abs(centerY(retention) - centerY(identity)) <= 1);
-    } else {
-      assert.ok(head.height <= 106 && retention.y >= identity.y + identity.height,
-        'Mobile history setting should sit on a compact second row');
-    }
+    for (const box of [more, retention, search].filter(Boolean)) assert.ok(Math.abs(centerY(box) - centerY(identity)) <= 1);
+    assert.equal(!!search, width > 680, 'On a phone the search lives in the options menu');
+    assert.ok(head.height <= 64, 'The header fits on one row');
   }
   assert.equal(await page.locator('.direct-composer').isVisible(), true);
   assert.equal(await page.locator('.chat-idle').count(), 0);

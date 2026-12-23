@@ -67,11 +67,13 @@ internal static class QuicMigrationTests
         var clientOffer = serverOffer with { Port = 40001, Lease = false, Candidate = Guid.NewGuid() };
         PeerAuthentication Agreed(RouteOffer mine, RouteOffer theirs, byte[] me, byte[] them) =>
             new(attempt, null, [], null, Agreement: RouteAgreement.Resolve(attempt, mine, theirs, me, them));
+        // The socket opened for the new address must keep masking with the same key.
+        byte[] mask = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         await using var serverTransport = MsQuicBridgeTransport.Create(serverIdentity, clientIdentity.Pin,
-            authentication: Agreed(serverOffer, clientOffer, serverId, clientId));
+            authentication: Agreed(serverOffer, clientOffer, serverId, clientId), mask: mask);
         var remote = new IPEndPoint(serverAddress, port);
         await using var clientTransport = MsQuicBridgeTransport.Create(clientIdentity, serverIdentity.Pin, remote,
-            authentication: Agreed(clientOffer, serverOffer, clientId, serverId));
+            authentication: Agreed(clientOffer, serverOffer, clientId, serverId), mask: mask);
         serverTransport.Listen(port);
         clientTransport.Connect(remote, 0);
         await Task.WhenAll(serverTransport.WaitConnectedAsync(token), clientTransport.WaitConnectedAsync(token));

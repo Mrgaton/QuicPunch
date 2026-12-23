@@ -32,6 +32,9 @@ public sealed class UpnpPortMapper : IPortMapper
 
     private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3) };
     private int _disposed;
+    private bool _adoptedGateway;
+    // The router understood the last request and refused it: looking for it again would not help.
+    private bool _soapFault;
 
     public Uri? ControlUrl { get; private set; }
     public string? ServiceType { get; private set; }
@@ -73,6 +76,17 @@ public sealed class UpnpPortMapper : IPortMapper
     {
         string protoStr = protocol == ProtocolType.Tcp ? "TCP" : "UDP";
         return DeletePortMappingAsync(externalPort, protoStr, ct);
+    }
+
+    // Every tunnel has its own lease, but the router is the same one that already granted the control port.
+    internal void AdoptGateway(UpnpPortMapper known)
+    {
+        if (IsAvailable || !known.IsAvailable) return;
+        ServiceType = known.ServiceType;
+        LocalAddress = known.LocalAddress;
+        GatewayAddress = known.GatewayAddress;
+        ControlUrl = known.ControlUrl;
+        _adoptedGateway = true;
     }
 
     /// <summary>
@@ -210,31 +224,45 @@ public sealed class UpnpPortMapper : IPortMapper
         if (!IsAvailable && !await DiscoverAsync(ct).ConfigureAwait(false))
             return false;
 
-        IPAddress targetIp = localIp ?? LocalAddress ?? IPAddress.Loopback;
-
-        string soapBody =
-            $"<u:AddPortMapping xmlns:u=\"{ServiceType}\">" +
-            "<NewRemoteHost></NewRemoteHost>" +
-            $"<NewExternalPort>{externalPort}</NewExternalPort>" +
-            $"<NewProtocol>{protocol}</NewProtocol>" +
-            $"<NewInternalPort>{internalPort}</NewInternalPort>" +
-            $"<NewInternalClient>{targetIp}</NewInternalClient>" +
-            "<NewEnabled>1</NewEnabled>" +
-            $"<NewPortMappingDescription>{description}</NewPortMappingDescription>" +
-            $"<NewLeaseDuration>{leaseSeconds}</NewLeaseDuration>" +
-            "</u:AddPortMapping>";
-
-        bool success = await SendSoapRequestAsync("AddPortMapping", soapBody, ct).ConfigureAwait(false);
-        if (success)
+        bool success = await SendAddPortMappingAsync().ConfigureAwait(false);
+        if (!success && _adoptedGateway && !_soapFault && !ct.IsCancellationRequested)
         {
-            QuicPunchLog.Info($"[UPnP] Successfully mapped external {protocol} port {externalPort} -> {targetIp}:{internalPort}");
+            // The router may have restarted with another control address since it was discovered.
+            _adoptedGateway = false;
+            ControlUrl = null;
+            if (await DiscoverAsync(ct).ConfigureAwait(false))
+                success = await SendAddPortMappingAsync().ConfigureAwait(false);
         }
-        else
-        {
-            QuicPunchLog.Info($"[UPnP] Failed to map external {protocol} port {externalPort} on {ControlUrl}");
-        }
-
         return success;
+
+        async Task<bool> SendAddPortMappingAsync()
+        {
+            IPAddress targetIp = localIp ?? LocalAddress ?? IPAddress.Loopback;
+
+            string soapBody =
+                $"<u:AddPortMapping xmlns:u=\"{ServiceType}\">" +
+                "<NewRemoteHost></NewRemoteHost>" +
+                $"<NewExternalPort>{externalPort}</NewExternalPort>" +
+                $"<NewProtocol>{protocol}</NewProtocol>" +
+                $"<NewInternalPort>{internalPort}</NewInternalPort>" +
+                $"<NewInternalClient>{targetIp}</NewInternalClient>" +
+                "<NewEnabled>1</NewEnabled>" +
+                $"<NewPortMappingDescription>{description}</NewPortMappingDescription>" +
+                $"<NewLeaseDuration>{leaseSeconds}</NewLeaseDuration>" +
+                "</u:AddPortMapping>";
+
+            bool added = await SendSoapRequestAsync("AddPortMapping", soapBody, ct).ConfigureAwait(false);
+            if (added)
+            {
+                QuicPunchLog.Info($"[UPnP] Successfully mapped external {protocol} port {externalPort} -> {targetIp}:{internalPort}");
+            }
+            else
+            {
+                QuicPunchLog.Info($"[UPnP] Failed to map external {protocol} port {externalPort} on {ControlUrl}");
+            }
+
+            return added;
+        }
     }
 
     /// <summary>
@@ -318,6 +346,7 @@ public sealed class UpnpPortMapper : IPortMapper
         request.Headers.Add("SOAPAction", $"\"{ServiceType}#{action}\"");
         request.Content = new StringContent(soapEnvelope, Encoding.UTF8, "text/xml");
 
+        _soapFault = false;
         try
         {
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
@@ -328,6 +357,7 @@ public sealed class UpnpPortMapper : IPortMapper
             }
             string fault = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             string detail = ReadSoapFault(fault);
+            _soapFault = detail.Length > 0;
             LastError = $"{action}: HTTP {(int)response.StatusCode}" + (detail.Length > 0 ? $"; {detail}" : ".");
             QuicPunchLog.Info($"[UPnP] {LastError}");
         }

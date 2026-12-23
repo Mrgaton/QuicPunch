@@ -88,44 +88,57 @@
     Obfs4:'Usa un puente que disimula el tráfico de Tor en redes restrictivas.'
   };
 
+  function torTransportChoices() {
+    const group = document.getElementById('torTransportMode');
+    if (!group || group.childElementCount) return;
+    for (const [value, hint] of Object.entries(torDescriptions)) {
+      const input = Object.assign(document.createElement('input'), {type: 'radio', name: 'torTransport', value});
+      const copy = QP.el('span', 'set-copy'), use = QP.el('small', 'set-choice-use', 'En uso');
+      use.hidden = true;
+      copy.append(QP.el('strong', '', torTransportLabels[value]), QP.el('small', '', hint));
+      const choice = QP.el('label', 'set-choice');
+      choice.append(input, copy, use);
+      group.append(choice);
+    }
+  }
+
   function renderTorTransport(state) {
-    const select = document.getElementById('torTransportMode');
-    if (!select) return;
+    const group = document.getElementById('torTransportMode');
+    if (!group) return;
     const button = document.getElementById('torTransportSave');
     const saved = Object.hasOwn(torTransportLabels, state?.transportMode) ? state.transportMode : 'AutoCascade';
     const current = document.getElementById('torTransportCurrent');
     const currentLabel = state ? torTransportLabels[saved] : 'Consultando…';
     if (current.textContent !== currentLabel) current.textContent = currentLabel;
-    select.value = torTransportDraft ?? saved;
+    const chosen = torTransportDraft ?? saved;
     const bridges = state?.bridgesAvailable !== false;
-    for (const option of select.options) option.disabled = !bridges && ['Snowflake', 'Obfs4'].includes(option.value);
-    select.disabled = !state || savingTorTransport;
+    const unavailable = value => !bridges && ['Snowflake', 'Obfs4'].includes(value);
+    for (const choice of group.children) {
+      const input = choice.querySelector('input');
+      input.checked = input.value === chosen;
+      input.disabled = !state || savingTorTransport || unavailable(input.value);
+      choice.querySelector('.set-choice-use').hidden = !started(state) || state.activeTransport !== input.value;
+    }
     const enabledTor = enabled(state, started(state));
-    button.disabled = select.disabled || select.selectedOptions[0]?.disabled || (select.value === saved && !state?.lastError);
+    button.disabled = !state || savingTorTransport || unavailable(chosen) || (chosen === saved && !state?.lastError);
+    button.hidden = button.disabled && !savingTorTransport;
     button.textContent = enabledTor ? 'Aplicar y reconectar Tor' : 'Guardar conexión Tor';
     const detail = document.getElementById('torTransportStatus');
     detail.dataset.error = String(!!torTransportError);
-    const active = torTransportLabels[state?.activeTransport] ?? '';
-    const pending = state && select.value !== saved;
+    const pending = state && chosen !== saved;
     const cancel = document.getElementById('torTransportCancel');
     cancel.hidden = !pending && !torTransportError;
     cancel.disabled = savingTorTransport;
-    const text = [
-      state && 'Guardado · ' + torTransportLabels[saved],
-      started(state) && active && 'En uso · ' + active,
-      pending && 'Pendiente · ' + torTransportLabels[select.value],
-      torTransportError || (savingTorTransport && 'Aplicando…')
-    ].filter(Boolean).join(' — ');
+    const text = torTransportError || (savingTorTransport ? 'Aplicando…' :
+      pending ? `Se usará ${torTransportLabels[chosen]} en lugar de ${torTransportLabels[saved]}.` : '');
     if (detail.textContent !== text) detail.textContent = text;
-    const help = document.getElementById('torTransportHelp');
-    const hint = bridges ? torDescriptions[select.value] : 'Este paquete de QuicNet solo incluye la conexión directa a Tor.';
-    if (help.textContent !== hint) help.textContent = hint;
+    document.getElementById('torTransportHelp').hidden = bridges;
   }
 
   async function saveTorTransport(event) {
     event.preventDefault();
     if (savingTorTransport || document.getElementById('torTransportSave').disabled) return;
-    const selected = document.getElementById('torTransportMode').value;
+    const selected = document.querySelector('#torTransportMode input:checked').value;
     if (started(snapshot?.tor) && snapshot.peers?.some(peer => peer.isQuicConnected &&
       (peer.activeTransport?.toLowerCase() === 'tor' || peer.isTor))) {
       if (!await QP.confirmAction({title: '¿Reconectar Tor?',
@@ -156,12 +169,95 @@
   }
 
   function renderDirectNetwork(state) {
-    const panel = document.getElementById('directNetworkDiagnostics');
-    if (!panel) return;
-    panel.hidden = !state;
+    const row = document.getElementById('lanSocketRow');
+    if (!row) return;
+    row.hidden = !state;
     if (!state) return;
-    document.getElementById('lanSocketStatus').textContent = state.lanListening ? `UDP ${state.lanPort}` : 'Inactiva';
-    document.getElementById('checkHostFirewall').hidden = !state.canCheckFirewall;
+    document.getElementById('lanSocketStatus').textContent = state.lanListening ? `Activo · UDP ${state.lanPort}` : 'Inactivo';
+    document.getElementById('hostFirewallRow').hidden = !state.canCheckFirewall;
+  }
+
+  // QuicNet looks at the firewall by itself and only speaks up when Windows would turn contacts away.
+  const firewallNames = {Domain: 'de dominio', Private: 'privada', Public: 'pública'};
+  let firewall = null, firewallCheckedAt = 0, checkingFirewall = null;
+  const firewallBlocks = profile => profile.blocksApp;
+
+  function renderFirewall() {
+    const usable = started(snapshot?.wan) && !!snapshot.directNetwork?.canCheckFirewall;
+    const blocked = usable && firewall ? firewall.filter(firewallBlocks) : [];
+    const closed = blocked.some(profile => profile.allowInboundRules === 'False');
+    const networks = blocked.map(profile => firewallNames[profile.name] || profile.name).join(' y ');
+    const notice = document.getElementById('hostFirewallNotice');
+    if (notice) {
+      notice.hidden = !blocked.length;
+      QP.setText('hostFirewallTitle', closed ? 'Windows bloquea todas las conexiones entrantes' : 'El firewall de Windows no permite QuicNet');
+      QP.setText('hostFirewallMessage', closed
+        ? 'Tus contactos pueden no llegar a ti. Abre Seguridad de Windows → Firewall y protección de red, entra en tu red y desactiva el bloqueo de todas las conexiones entrantes.'
+        : `Estás en una red ${networks}. Tus contactos pueden no encontrarte en la red local ni conectar contigo.`);
+      document.getElementById('allowInFirewall').hidden = closed;
+      if (firewall) QP.setText('hostFirewallStatus', blocked.length ? 'Bloquea a QuicNet' :
+        !firewall.length ? 'Sin redes activas' : firewall.every(profile => profile.enabled === 'False') ? 'Desactivado, no bloquea a QuicNet' :
+        firewall.some(profile => profile.enabled !== 'False' && !profile.appRule) ? 'Sin determinar' : 'Permite QuicNet');
+    }
+    let dismissed = false;
+    try { dismissed = localStorage.getItem('qp_firewall_notice') === networks; } catch { }
+    const alert = document.getElementById('firewallAlert');
+    alert?.classList.toggle('hidden', !blocked.length || dismissed);
+    if (alert) alert.dataset.networks = networks;
+    document.getElementById('firewallAlertAllow')?.toggleAttribute('data-guide', closed);
+    QP.setText('firewallAlertAllow', closed ? 'Ver cómo' : 'Permitir QuicNet');
+  }
+
+  function checkFirewall(maxAge = Infinity) {
+    if (!started(snapshot?.wan) || !snapshot.directNetwork?.canCheckFirewall) return renderFirewall();
+    if (checkingFirewall || (firewallCheckedAt && Date.now() - firewallCheckedAt < maxAge)) return renderFirewall();
+    firewallCheckedAt = Date.now();
+    checkingFirewall = QP.api('/api/local-network/firewall').then(profiles => { firewall = profiles; },
+      () => { firewall = null; QP.setText('hostFirewallStatus', 'No se pudo comprobar'); })
+      .finally(() => { checkingFirewall = null; renderFirewall(); });
+  }
+
+  async function allowInFirewall(event) {
+    const button = event.currentTarget;
+    if (button.hasAttribute('data-guide')) return QP.navigate('settings', '/settings.html?section=connection');
+    const networks = document.getElementById('firewallAlert')?.dataset.networks;
+    if (!await QP.confirmAction({title: '¿Permitir QuicNet en el firewall?',
+      message: `Windows te pedirá autorización. Se añadirá una regla que deja entrar conexiones UDP solo a QuicNet y solo en redes de tipo ${networks}, y se desactivará cualquier regla que lo bloquee. El firewall seguirá activo.`,
+      confirmLabel: 'Permitir QuicNet'})) return;
+    button.disabled = true;
+    try {
+      firewall = await QP.api('/api/local-network/firewall', {method: 'POST'});
+      firewallCheckedAt = Date.now();
+      QP.toast('El firewall de Windows ya permite QuicNet.', 'success');
+    } catch (error) { QP.toast(error.message, 'error'); }
+    finally { button.disabled = false; renderFirewall(); }
+  }
+
+  // One line per network of this device. The code itself is only useful once copied.
+  async function loadLocalInvitations() {
+    const list = document.getElementById('localInvitationList');
+    const feedback = document.getElementById('localInvitationFeedback');
+    try {
+      const codes = await QP.api('/api/local-network/invitations');
+      feedback.textContent = codes.length ? 'Para un dispositivo conectado a tu misma red, aunque no haya Internet. Copia el de la red que compartís.' :
+        'QuicNet no tiene ahora ninguna dirección en la red local.';
+      const version = item => item.address.includes(':') ? 1 : 0;
+      list.replaceChildren(...codes.sort((a, b) => version(a) - version(b)).map(({address, code, network}) => {
+        const kind = address.includes(':') ? 'IPv6' : 'IPv4';
+        const copy = QP.el('span', 'set-copy');
+        const value = QP.el('small', 'mono', address);
+        copy.append(QP.el('strong', '', network || 'Red local'), value);
+        const button = QP.button('Copiar código', 'btn', async () => {
+          if (await QP.copy(code)) return;
+          value.textContent = code;
+          getSelection().selectAllChildren(value);
+        });
+        button.setAttribute('aria-label', 'Copiar código para ' + address);
+        const row = QP.el('li');
+        row.append(copy, QP.el('span', 'set-tag', kind), button);
+        return row;
+      }));
+    } catch (error) { feedback.textContent = error.message; }
   }
 
   function renderDirectNetworkSummary(status, wan) {
@@ -273,25 +369,17 @@
 
   QP.connectionModes = {request};
   document.addEventListener('DOMContentLoaded', () => {
+    torTransportChoices();
     document.getElementById('torTransportMode')?.addEventListener('change', event => {
-      torTransportDraft = event.currentTarget.value;
+      torTransportDraft = event.target.value;
       torTransportError = '';
       renderTorTransport(snapshot?.tor);
     });
-    const descriptions = document.getElementById('torTransportDescriptions');
-    if (descriptions && !descriptions.childElementCount) {
-      for (const [mode, hint] of Object.entries(torDescriptions)) {
-        const row = document.createElement('p'), label = document.createElement('strong');
-        label.textContent = torTransportLabels[mode];
-        row.append(label, ' · ' + hint);
-        descriptions.append(row);
-      }
-    }
     document.getElementById('torTransportCancel')?.addEventListener('click', () => {
       torTransportDraft = null;
       torTransportError = '';
       renderTorTransport(snapshot?.tor);
-      document.getElementById('torTransportMode').focus();
+      document.querySelector('#torTransportMode input:checked').focus();
     });
     document.getElementById('torTransportForm')?.addEventListener('submit', saveTorTransport);
     document.querySelectorAll('button[data-connection-mode]').forEach(button => button.addEventListener('click', () => select(button)));
@@ -312,61 +400,23 @@
       try { await QP.api('/api/local-network/system-settings', {method: 'POST'}); }
       catch (error) { QP.toast(error.message, 'error'); }
     });
-    document.getElementById('checkHostFirewall')?.addEventListener('click', async event => {
-      const button = event.currentTarget;
-      const status = document.getElementById('hostFirewallStatus');
-      button.disabled = true;
-      status.textContent = 'Consultando la política efectiva de Windows…';
-      try {
-        const profiles = await QP.api('/api/local-network/firewall');
-        const names = {Domain:'Dominio', Private:'Privado', Public:'Público'};
-        const defaults = {Block:'bloquea', Allow:'permite'};
-        status.textContent = profiles.length ? profiles.map(profile => {
-          const policy = profile.enabled === 'False' ? 'firewall desactivado' :
-            profile.allowInboundRules === 'False' ? 'bloquea la entrada incluso con reglas de permiso' :
-            defaults[profile.defaultInboundAction] ? `${defaults[profile.defaultInboundAction]} la entrada por defecto` : 'política de entrada sin determinar';
-          return `${names[profile.name] || profile.name} · ${policy}`;
-        }).join(' · ') : 'Windows no ha informado de ningún perfil activo.';
-      } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+    document.getElementById('allowInFirewall')?.addEventListener('click', allowInFirewall);
+    document.getElementById('firewallAlertAllow')?.addEventListener('click', allowInFirewall);
+    document.getElementById('firewallAlertDismiss')?.addEventListener('click', () => {
+      try { localStorage.setItem('qp_firewall_notice', document.getElementById('firewallAlert').dataset.networks); } catch { }
+      document.getElementById('firewallAlert').classList.add('hidden');
     });
-    document.getElementById('localInvitationCodes')?.addEventListener('click', async () => {
-      const list = document.getElementById('localInvitationList');
-      const feedback = document.getElementById('localInvitationFeedback');
-      list.replaceChildren();
-      feedback.textContent = 'Buscando direcciones de la red local…';
-      try {
-        const codes = await QP.api('/api/local-network/invitations');
-        feedback.textContent = codes.length ? 'Comparte el código del enlace que usáis los dos dispositivos.' :
-          'QuicNet no tiene una dirección local disponible.';
-        for (const {address, code} of codes) {
-          const row = document.createElement('div');
-          const label = document.createElement('p');
-          label.textContent = address;
-          const value = document.createElement('input');
-          value.className = 'input mono';
-          value.readOnly = true;
-          value.value = code;
-          value.setAttribute('aria-label', 'Código para ' + address);
-          const copy = document.createElement('button');
-          copy.className = 'btn sm';
-          copy.type = 'button';
-          copy.textContent = 'Copiar código';
-          copy.setAttribute('aria-label', 'Copiar código para ' + address);
-          copy.addEventListener('click', async () => {
-            if (!await QP.copy(code)) { value.focus(); value.select(); }
-          });
-          row.append(label, value, copy);
-          list.append(row);
-        }
-      } catch (error) { feedback.textContent = error.message; }
+    document.getElementById('wanConnectionDetails')?.addEventListener('toggle', event => {
+      if (event.target.open) void loadLocalInvitations();
     });
+    QP.on('settings_section_changed', ({section}) => { if (section === 'connection') checkFirewall(60000); });
     const workspaceTop = document.querySelector('.workspace-top');
     document.getElementById('watchFrame')?.addEventListener('load', applyWatchPalette);
     new ResizeObserver(() => {
       document.documentElement.style.setProperty('--workspace-top-height', `${workspaceTop.offsetHeight}px`);
     }).observe(workspaceTop);
-    QP.on('status_updated', render);
+    QP.on('status_updated', status => { render(status); checkFirewall(); });
     render(QP.state.status);
+    checkFirewall();
   });
 })();

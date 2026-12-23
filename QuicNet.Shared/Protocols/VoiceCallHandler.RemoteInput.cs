@@ -85,7 +85,7 @@ internal sealed partial class VoiceCallHandler
         if (!IsLocalScreenSharing || LocalVideoKind != "screen" || !CanReceiveLocalScreen(call)) return null;
         if (_platformRemoteInput is { } platform && platform.Device.RemoteInputArea is { } platformArea)
             return (PlatformScreenProfile?.Generation ?? platform.Generation, platformArea, "platform", platform.Device.CreateRemoteInputDevice);
-        if (ScreenEncoder.Profile is not { } profile || NativeScreenSettings is not { } options) return null;
+        if (ScreenEncoder.Profile is not { } profile || NativeScreenSettings is not { AllowControl: true } options) return null;
         if (WindowsRemoteInput.CaptureArea(options.Source) is { } area)
             return (profile.Generation, area, options.Source, () => new WindowsRemoteInput());
         if (X11RemoteInput.CaptureArea(options.Source) is { } x11Area)

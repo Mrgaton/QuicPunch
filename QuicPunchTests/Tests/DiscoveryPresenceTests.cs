@@ -13,7 +13,7 @@ namespace QuicPunchTests.Tests;
 internal static class DiscoveryPresenceTests
 {
     // A real loopback WebSocket relay: tests the signed wire exchange without any public relay.
-    private sealed class Relay : IAsyncDisposable
+    internal sealed class Relay : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
@@ -21,6 +21,7 @@ internal static class DiscoveryPresenceTests
         private readonly ConcurrentBag<Task> _workers = new();
         private readonly Task _accept;
         internal int Events;
+        internal readonly ConcurrentDictionary<string, string> Contents = new();
         internal readonly ConcurrentDictionary<string, DateTime> AnnouncementTimes = new();
         internal string Url { get; }
         internal Relay()
@@ -74,6 +75,7 @@ internal static class DiscoveryPresenceTests
                         if (data[0].GetString() != "EVENT") continue;
                         AnnouncementTimes[data[1].GetProperty("pubkey").GetString()!] =
                             DateTimeOffset.FromUnixTimeSeconds(data[1].GetProperty("created_at").GetInt64()).UtcDateTime;
+                        Contents[data[1].GetProperty("pubkey").GetString()!] = data[1].GetProperty("content").GetString()!;
                         Interlocked.Increment(ref Events);
                         var senderGate = _clients[socket];
                         await senderGate.WaitAsync(_stop.Token);

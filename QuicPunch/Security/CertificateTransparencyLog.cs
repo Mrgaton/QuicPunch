@@ -291,14 +291,15 @@ internal static class CertificateTransparencyLog
         }
     }
 
-    private static bool IsAcceptedLogState(State? state, ulong sctTimestamp)
+    internal static bool IsAcceptedLogState(State? state, ulong sctTimestamp)
     {
         if (state is null) return false;
 
         if (state.Usable is not null)
             return IsOnOrAfterStateTimestamp(state.Usable, sctTimestamp);
+        // A frozen log signs nothing new; what it signed until that moment is still valid.
         if (state.Readonly is not null)
-            return IsOnOrAfterStateTimestamp(state.Readonly, sctTimestamp);
+            return !TryGetStateTimestampMilliseconds(state.Readonly, out ulong readonlyTimestamp) || sctTimestamp <= readonlyTimestamp;
         if (state.Qualified is not null)
             return IsOnOrAfterStateTimestamp(state.Qualified, sctTimestamp);
         if (state.Retired is not null && TryGetStateTimestampMilliseconds(state.Retired, out ulong retiredTimestamp))

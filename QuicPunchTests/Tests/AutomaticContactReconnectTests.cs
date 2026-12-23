@@ -80,6 +80,13 @@ internal static class AutomaticContactReconnectTests
             "a long-lived authenticated connection remains recent");
         Check(QP.HasRecentAuthenticatedActivity(peer with { LastConnectedUtc = boot, LastAuthenticatedActivityUtc = boot.AddDays(-3) }, boot),
             "a newer authenticated connection takes precedence over older activity metadata");
+
+        DateTime later = boot.AddHours(1);
+        Check(QP.IsRecentSighting(boot.AddMinutes(1), boot, null, null), "startup leaves time to find recent contacts");
+        Check(!QP.IsRecentSighting(later, boot, later.AddMinutes(-10), null), "a silent contact is not searched for without end");
+        Check(QP.IsRecentSighting(later, boot, later.AddMinutes(-1), null), "a contact that has just dropped is searched for again");
+        Check(QP.IsRecentSighting(later, boot, null, later.AddSeconds(-10)), "a fresh announcement allows searching");
+        Check(!QP.IsRecentSighting(later, boot, null, later.AddDays(-1)), "an expired announcement does not");
     }
 
     private static async Task TestPersistentDatagramsAndAnnouncements(string root)
@@ -204,6 +211,15 @@ internal static class AutomaticContactReconnectTests
         store.RecordConnection(unansweredHash, IPAddress.Loopback, DateTime.UtcNow.AddDays(-3));
         node.Discovery.OnWanNostrEventDiscovered(optOutSigner.CertManager.NostrPublicKeyHex, optOutSigner.Discovery.GetWanNostrDiscoveryPayload()!);
         await Wait(() => !disabled.Received.IsEmpty, deadline.Token);
+
+        Guid recentId = store.SavedPeers.Single(x => x.CertHash.AsSpan().SequenceEqual(recentHash)).PeerId;
+        Check(node.StopSearch(backgroundProbe.Id) && node.IsConnectionPaused(recentId), "cancelling an automatic search pauses the contact");
+        await Wait(() => !node.ActiveInterrogations.Values.Any(x => x.Peer.CertHash.AsSpan().SequenceEqual(recentHash)), deadline.Token);
+        int cancelled = recent.Received.Count;
+        await Task.Delay(900, deadline.Token);
+        Check(recent.Received.Count == cancelled, "a cancelled automatic search does not restart by itself");
+        node.ResumePeerConnection(recentId);
+        await Wait(() => recent.Received.Count > cancelled, deadline.Token);
 
         store.ToggleAutoConnect(recentHash, false);
         await Wait(() => !node.ActiveInterrogations.Values.Any(x => x.Peer.CertHash.AsSpan().SequenceEqual(recentHash)), deadline.Token);

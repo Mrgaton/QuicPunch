@@ -127,7 +127,7 @@ try {
   const combinedSamples = await sampleCssColors(page, [combinedGradient.color,
     ...Object.values(wanPalette), ...Object.values(torPalette), ...mixedColors]);
   for (const [selector, token] of [['body','bg'],
-    ['.dm-pane','surface'], ['.conversation-pane','bg'], ['#view-voice .voice-stage','surface']]) {
+    ['.dm-pane','surface'], ['.conversation-pane','bg'], ['#view-voice .voice-stage','bg']]) {
     const image = await page.locator(selector).evaluate(node => getComputedStyle(node).backgroundImage);
     assert.match(image, /^linear-gradient\([^,]+ in oklch,/);
     for (const palette of [wanPalette, torPalette]) {
@@ -205,7 +205,7 @@ try {
       peer('Offline antiguo',{lastUsedUtc:'2026-10-15T12:00:00Z'})]};
     QP.state.status=groupSnapshot;QP.emit('status_updated',groupSnapshot);
   });
-  await page.getByText('Filtros y conexión', {exact:true}).click();
+  await page.locator('.contact-options > summary').click();
   await page.locator('#contactSort').selectOption('activity');
   assert.deepEqual(await page.locator('.contact-state-group').evaluateAll(g=>g.map(n=>n.dataset.contactState)),['connected','connecting','disconnected']);
   assert.deepEqual(await page.locator('#homeContacts .contact-card').evaluateAll(g=>g.map(n=>n.dataset.contactKey)),['Conectado reciente','Conectado antiguo','Conectando','Offline reciente','Offline antiguo']);
@@ -239,22 +239,35 @@ try {
   await publishPermission({granted:false, canRequest:false, canOpenSettings:true});
   await permission.getByRole('button', {name:'Ajustes de Android'}).waitFor();
   assert.equal(await requestPermission.isVisible(), false);
+  let firewallAllowed = false;
+  await page.route('**/api/local-network/firewall', route => {
+    if (route.request().method() === 'POST') firewallAllowed = true;
+    return route.fulfill({json:[{name:'Private', enabled:'True', defaultInboundAction:'Block', allowInboundRules:'True',
+      appRule:firewallAllowed ? 'Allow' : 'None', blocksApp:!firewallAllowed}]});
+  });
   await page.evaluate(() => QP.emit('status_updated', {...QP.state.status,
     directNetwork: {...QP.state.status.directNetwork, lanListening:true, lanPort:7227, canCheckFirewall:true}}));
   await page.locator('#wanConnectionDetails summary').click();
   await publishPermission({granted:true, canRequest:false, canOpenSettings:true});
   const localCode = 'qlan1.fixture';
-  await page.route('**/api/local-network/invitations', route => route.fulfill({json:[{address:'fe80::1234%42', code:localCode}]}));
-  await page.getByRole('button', {name:'Ver invitaciones para la red local'}).click();
-  assert.equal(await page.getByRole('textbox', {name:'Código para fe80::1234%42'}).inputValue(), localCode);
+  await page.route('**/api/local-network/invitations', route => route.fulfill({json:[{address:'fe80::1234%42', code:localCode, network:'Ethernet'}]}));
+  await page.locator('#wanConnectionDetails > summary').click();
+  await page.locator('#wanConnectionDetails > summary').click();
+  await page.evaluate(() => { window.copied = []; QP.copy = async text => { window.copied.push(text); return true; }; });
+  await page.getByRole('button', {name:'Copiar código para fe80::1234%42'}).click();
+  assert.deepEqual(await page.evaluate(() => window.copied), [localCode]);
   await page.evaluate(() => QP.emit('status_updated', {...QP.state.status,
     directNetwork: {...QP.state.status.directNetwork, lanListening:true, lanPort:7227, canCheckFirewall:true}}));
-  assert.equal(await page.locator('#lanSocketStatus').textContent(), 'UDP 7227');
-  await page.route('**/api/local-network/firewall', route => route.fulfill({json:[{
-    name:'Private', enabled:'True', defaultInboundAction:'Block', allowInboundRules:'True'
-  }]}));
-  await page.getByRole('button', {name:'Consultar firewall de Windows'}).click();
-  await page.getByText('Privado · bloquea la entrada por defecto', {exact:true}).waitFor();
+  assert.equal(await page.locator('#lanSocketStatus').textContent(), 'Activo · UDP 7227');
+  // QuicNet reports a firewall problem by itself and changes nothing until the person confirms.
+  await page.evaluate(() => QP.emit('settings_section_changed', {section:'connection'}));
+  await page.locator('#hostFirewallNotice').waitFor();
+  assert.equal(await page.locator('#hostFirewallStatus').textContent(), 'Bloquea a QuicNet');
+  await page.locator('#allowInFirewall').click();
+  assert.equal(firewallAllowed, false);
+  await page.locator('dialog[open]').getByRole('button', {name:'Permitir QuicNet'}).click();
+  await page.locator('#hostFirewallNotice').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#hostFirewallStatus').textContent(), 'Permite QuicNet');
   assert.deepEqual(errors,[]);
 
   const phone = await browser.newPage({viewport:{width:320,height:568},isMobile:true,hasTouch:true});

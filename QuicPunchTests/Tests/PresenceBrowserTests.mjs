@@ -72,7 +72,7 @@ try{
   const compact=await page.locator('#userPresenceDialog').boundingBox();
   assert.ok(compact.y>=0&&compact.y+compact.height<=480,'Status panel escapes a short viewport');
   await page.setViewportSize({width,height:900});
-  assert.equal(await page.locator('.user-presence-legend > div:visible').count(),4);
+  assert.equal(await page.locator('.user-presence-legend > div:visible').count(),8);
   await page.screenshot({path:fileURLToPath(new URL('../../.artifacts/presence/guide-'+width+'.png',import.meta.url))});
   await page.locator('.presence-state-guide summary').click();
   presence={...presence,isAfk:false};

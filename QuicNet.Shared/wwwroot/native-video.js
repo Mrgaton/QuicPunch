@@ -72,7 +72,7 @@ globalThis.QuicNetNativeVideo = (() => {
       if (visible) {
         if (remoteTools) entry.remoteInput.refreshCursor();
         const controls = entry.cardEl.querySelectorAll(remoteTools
-          ? '.remote-bar,.remote-panel,.remote-caption,.remote-keys,.remote-cursor'
+          ? '.remote-bar,.remote-shade > .remote-panel,.remote-caption,.remote-keys,.remote-cursor'
           : '.screen-tile-user,.screen-tile-actions > *');
         for (const el of [...controls, ...popovers]) {
           if (getComputedStyle(el).visibility !== 'visible') continue;
@@ -94,7 +94,7 @@ globalThis.QuicNetNativeVideo = (() => {
     if(data.width>0&&data.height>0&&(entry.width!==data.width||entry.height!==data.height)){entry.width=data.width;entry.height=data.height;schedule();}
     const film = !entry.isLocal && entry.kind !== 'camera' && !data.bufferLimited && QP.isFilmPlayback?.(data.peerId);
     if (film && data.presented > 0) entry.audioPlayer?.sync?.(data.playoutDelayMs);
-    entry.loadingEl.textContent = data.error || (film ? 'Preparando película · 5 s de margen…' : 'Conectando vídeo…');
+    entry.loadingEl.textContent = data.error || (film ? 'Preparando 5 s de margen…' : 'Conectando vídeo…');
     entry.loadingEl.classList.toggle('hidden',!data.error&&data.presented>0);
     if (!data.error && data.presented > 0) entry.remoteInput?.videoReady();
     clearTimeout(entry.trafficTimer);
@@ -138,15 +138,15 @@ globalThis.QuicNetNativeVideo = (() => {
     const description = document.getElementById('nativePlaybackDescription');
     const feedback = document.getElementById('nativePlaybackStatus');
     const presets = {
-      '5000': [96, 'El vídeo y su sonido van cinco segundos por detrás. La conversación sigue en directo.'],
-      '0': [4, 'Lo ves casi al momento. Mejor para hablar o controlar otra pantalla.'],
-      '80': [16, 'Recomendado para llamadas y presentaciones.'],
-      '350': [64, 'Tapa los cortes breves de una conexión irregular.']
+      '0': [4, 'Lo ves casi al momento, pero se nota cualquier corte. Para controlar su equipo.'],
+      '80': [16, 'Tapa los cortes pequeños sin que se note el retardo. Recomendado.'],
+      '350': [64, 'Tapa cortes más largos. Lo ves un poco por detrás de la voz.'],
+      '5000': [96, 'Casi nunca se corta, pero va cinco segundos por detrás. Para ver algo juntos; la conversación sigue en directo.']
     };
     const render = () => {
       document.getElementById('playbackLive').hidden = preset.value !== '5000';
       manual.hidden = preset.value !== 'custom';
-      description.textContent = presets[preset.value]?.[1] || 'Un margen mayor suaviza los cortes a cambio de más retardo.';
+      description.textContent = presets[preset.value]?.[1] || 'Más margen tapa más cortes, a cambio de más retardo.';
     };
     const inherit = document.getElementById('playbackInherit');
     const decoder = document.getElementById('playbackDecoder');
@@ -191,11 +191,11 @@ globalThis.QuicNetNativeVideo = (() => {
       controlling = data.session && !data.session.incoming ? String(data.session.peerId).toLowerCase() : '';
       if (controlling && streams.has(controlling)) void QP.returnToLive(controlling);
     });
-    function apply(id, current, reset = false) {
+    function apply(id, current, reset = false, kept = false) {
       if (controlling && current.bufferMs === 5000 && (id === controlling || (!id && !overrides.has(controlling)))) {
         display();
         feedback.toggleAttribute('data-error',true);
-        feedback.textContent = 'Termina el control remoto para activar Película.';
+        feedback.textContent = 'Termina el control remoto para usar el margen máximo.';
         return Promise.resolve(false);
       }
       if (target === id) {
@@ -213,7 +213,7 @@ globalThis.QuicNetNativeVideo = (() => {
           if (id && stream !== streams.get(id)) return false;
           if (!id) {
             defaults = current;
-            try { localStorage.setItem('qp_native_playback', JSON.stringify({...current, diagnostic:current.decoder !== 'auto'})); } catch {}
+            if (!kept) QuicNetMedia.callChoices.write('qp_native_playback', {...current, diagnostic:current.decoder !== 'auto'});
           } else if (reset) overrides.delete(id);
           else overrides.set(id, current);
           QP.emit('native_playback_changed', {...effective(id), peerId:id, inherit:reset});
@@ -237,23 +237,26 @@ globalThis.QuicNetNativeVideo = (() => {
     function save() {
       if ((!buffer.checkValidity() && preset.value !== '5000') || !frames.checkValidity()) {
         feedback.toggleAttribute('data-error', true);
-        feedback.textContent = 'Introduce un búfer entre 0 y 500 ms y entre 2 y 96 fotogramas.';
+        feedback.textContent = 'Escribe un margen entre 0 y 500 ms y entre 2 y 96 fotogramas.';
         return;
       }
       return apply(target, {bufferMs:buffer.valueAsNumber, maxQueueFrames:frames.valueAsNumber, decoder:decoder.value});
     }
     inherit.onclick = () => apply(target, defaults, true);
-    let saved;
-    try { saved = JSON.parse(localStorage.getItem('qp_native_playback')); } catch {}
-    if (saved && Number.isInteger(saved.bufferMs) && saved.bufferMs >= 0 && (saved.bufferMs <= 500 || saved.bufferMs === 5000) &&
-        Number.isInteger(saved.maxQueueFrames) && saved.maxQueueFrames >= 2 && saved.maxQueueFrames <= 96) {
+    // Only written again when an old choice had to change.
+    function restore(saved, startup = false) {
+      if (!saved || !Number.isInteger(saved.bufferMs) || saved.bufferMs < 0 || saved.bufferMs > 500 && saved.bufferMs !== 5000 ||
+          !Number.isInteger(saved.maxQueueFrames) || saved.maxQueueFrames < 2 || saved.maxQueueFrames > 96) return;
       defaults = {bufferMs:saved.bufferMs, maxQueueFrames:saved.maxQueueFrames,
         decoder:saved.diagnostic && ['software','hardware'].includes(saved.decoder) ? saved.decoder : 'auto'};
       if (saved.decoder && saved.decoder !== 'auto' && !saved.diagnostic) {
         try { localStorage.setItem('qp_previous_decoder',saved.decoder); } catch {}
       }
-      void apply('', defaults);
+      void apply('', defaults, false, (saved.decoder ?? 'auto') === defaults.decoder);
+      if (!startup) display();
     }
+    restore(QuicNetMedia.callChoices.read('qp_native_playback'), true);
+    QuicNetMedia.callChoices.onRestored('qp_native_playback', restore);
     display();
     for (const field of [buffer, frames, decoder]) field.addEventListener('change', save);
     QP.returnToLive = async (id = target) => {

@@ -34,6 +34,10 @@ const APP_DEFS = [
 const NETWORK_TYPES = ['Wan', 'Tor'];
 
 document.addEventListener('DOMContentLoaded', () => {
+  byId('savedPeersBody').addEventListener('click', event => {
+    const copy = event.target.closest('[data-copy]');
+    if (copy) void QP.copy(copy.dataset.copy);
+  });
   byId('copyWanInline').addEventListener('click', () => copyConnectionCode('wan'));
   byId('copyTorInline').addEventListener('click', () => copyConnectionCode('tor'));
   for (const button of document.querySelectorAll('[data-connection-code]')) {
@@ -725,15 +729,7 @@ function createSavedContactRow(item, identity) {
     input => toggleSavedAutoConnect(item.certHash, input.checked));
   header.append(QP.el('div', 'saved-contact-identity'), controls);
 
-  const facts = QP.el('dl', 'saved-contact-facts');
-  const address = item.onionAddress || (item.addresses || []).join(', ') || '—';
-  const ports = item.portMode === 'Multiple' && item.ports?.length ? item.ports.join(', ') : formatPeerPorts(item);
-  const entries = [[item.onionAddress ? 'Dirección Tor' : 'Dirección', address], ['Puertos', ports]];
-  for (const [label, value] of entries) {
-    const fact = QP.el('div', '');
-    fact.append(QP.el('dt', '', label), QP.el('dd', 'mono', value));
-    facts.append(fact);
-  }
+  const facts = savedConnectionFacts(item);
   const actions = QP.el('div', 'saved-contact-actions');
   actions.append(
     QP.button('Reconectar', '', () => reconnectSavedPeer(item.certHash)),
@@ -743,7 +739,6 @@ function createSavedContactRow(item, identity) {
   const footer = QP.el('div', 'saved-contact-footer');
   const connection = QP.el('details', 'saved-connection');
   connection.append(QP.el('summary','','Datos de conexión'),facts);
-  footer.append(connection, actions);
 
   const permissions = QP.el('details', 'peer-permissions');
   permissions.hidden = untrusted;
@@ -769,8 +764,42 @@ function createSavedContactRow(item, identity) {
     : 'Las acciones marcadas se aceptan sin preguntar. Para la cámara y el micrófono se pedirá permiso.'), choices);
   const trustNote = QP.el('p', 'saved-access-note', 'Guardado sin confianza. Revisa su identidad en Inicio para conceder permisos.');
   trustNote.hidden = !untrusted;
-  row.append(header, footer, permissions, trustNote);
+  footer.append(actions, permissions, connection);
+  row.append(header, footer, trustNote);
   return row;
+}
+
+// One line per address. A long list shows the first ones and keeps the rest one click away.
+function savedConnectionFacts(item) {
+  const facts = QP.el('div', 'saved-contact-facts');
+  const addresses = item.onionAddress ? [item.onionAddress] : item.addresses || [];
+  const kind = address => address.endsWith('.onion') ? 'Tor' : address.includes(':') ? 'IPv6' : 'IPv4';
+  const line = address => {
+    const entry = QP.el('li'), copy = QP.button('Copiar', 'ghost');
+    copy.type = 'button';
+    copy.dataset.copy = address;
+    copy.setAttribute('aria-label', 'Copiar ' + address);
+    entry.append(QP.el('span', 'set-tag', kind(address)), QP.el('span', 'mono', address), copy);
+    return entry;
+  };
+  const list = QP.el('ul', 'saved-addresses');
+  list.setAttribute('aria-label', 'Direcciones');
+  list.append(...addresses.slice(0, 4).map(line));
+  facts.append(QP.el('h4', '', addresses.length === 1 ? 'Dirección' : 'Direcciones'));
+  facts.append(addresses.length ? list : QP.el('p', 'saved-access-note', 'QuicNet todavía no conoce ninguna dirección de este contacto.'));
+  if (addresses.length > 4) {
+    const more = QP.el('details', 'disclosure'), rest = QP.el('ul', 'saved-addresses');
+    rest.append(...addresses.slice(4).map(line));
+    more.append(QP.el('summary', '', 'Ver ' + (addresses.length - 4) + ' más'), rest);
+    facts.append(more);
+  }
+  if (!item.onionAddress) {
+    const ports = item.portMode === 'Multiple' && item.ports?.length ? item.ports.map(String) : [formatPeerPorts(item)];
+    const chips = QP.el('p', 'saved-ports');
+    chips.append(...ports.map(port => QP.el('span', 'set-tag mono', port)));
+    facts.append(QP.el('h4', '', ports.length === 1 ? 'Puerto UDP' : 'Puertos UDP'), chips);
+  }
+  return facts;
 }
 
 // Preserve the actual focused controls and open disclosures across status snapshots.

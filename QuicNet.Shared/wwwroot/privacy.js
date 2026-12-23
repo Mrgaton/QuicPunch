@@ -6,12 +6,7 @@
     const back = document.getElementById('privacy-back');
     if (window.parent !== window) document.body.classList.add('privacy-notice-embedded');
     if (new URLSearchParams(location.search).get('from') === 'onboarding') back.href = '/onboarding.html?privacy=embedded';
-    else if (window.parent !== window) {
-      back.addEventListener('click', event => {
-        event.preventDefault();
-        window.parent.postMessage({type: 'quicnet-privacy-close'}, location.origin);
-      });
-    }
+    else if (window.parent !== window) back.remove();
     return;
   }
 
@@ -21,6 +16,7 @@
     const review = document.getElementById('privacyReview');
     const dialog = document.getElementById('privacyOverlay');
     const frame = document.getElementById('privacyOverlayContent');
+    const heading = document.getElementById('privacyOverlayTitle');
     const firstUrl = new URL(location.href);
     const firstHome = firstUrl.pathname === '/' && !firstUrl.searchParams.has('privacy-later');
     let autoOpened = false;
@@ -53,7 +49,7 @@
     function open(url, title) {
       if (dialog.open) return;
       opener = document.activeElement;
-      frame.title = title;
+      frame.title = heading.textContent = title;
       frame.height = '300';
       frame.src = url;
       dialog.showModal();
@@ -109,6 +105,7 @@
       frameSize?.disconnect();
       const content = frame.contentDocument?.querySelector('main');
       if (!dialog.open || !content) return;
+      heading.textContent = content.classList.contains('privacy-notice') ? 'Aviso de privacidad' : 'Novedades de privacidad';
       frameSize = new ResizeObserver(() => {
         frame.height = Math.ceil(content.getBoundingClientRect().height);
       });

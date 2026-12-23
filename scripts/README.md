@@ -9,8 +9,10 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `test.ps1` | Compila una vez y ejecuta las suites C# indicadas. [Guía de pruebas](../doc/testing/test-suite.md) |
 | `restore-native-stamp.ps1` | Evita recompilar MsQuic/OpenSSL (20 min o más) si los binarios coinciden con su registro. Lo llama `QuicPunch.csproj` |
 | `test-web.mjs` | Suites JavaScript y de Chromium |
-| `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono. `--call[=personas]`, `--sharing` y `--receiving` abren una llamada |
+| `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono. `--call[=personas]`, `--sharing` y `--receiving` abren una llamada; `--chat`, una conversación con contenido de todo tipo; `--firewall` simula un firewall que bloquea la aplicación; `--speech=<carpeta>` sirve el modelo de voz real en lugar de simular su descarga |
 | `preview-call.mjs` | Datos de la llamada de ejemplo. Lo usa `preview-webui.mjs` |
+| `preview-chat.mjs` | Conversación de ejemplo. La usa `preview-webui.mjs --chat` |
+| `preview-speech.mjs` | Descarga simulada de Voz a texto. La usa `preview-webui.mjs` |
 | `check-development-guide.mjs` | Enlaces, mapa de desarrollo, AGENTS.md, raíz e índice de scripts |
 | `clean-project.ps1` | Borra compilaciones y temporales. Admite `-WhatIf` |
 | `use-local-artifacts.ps1` | Hace que `.artifacts` sea un enlace a `%TEMP%`, para no sincronizarlo. Lo llaman las pruebas y las compilaciones |
@@ -61,5 +63,6 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | Script | Requisito |
 | --- | --- |
 | `test-lan-link.sh`, `test-nat64-lab.sh`, `test-quic-migration.sh` | Linux o WSL con root, en espacios de red aislados |
+| `test-nat-lab.sh` | Linux o WSL sin root. Conecta dos nodos a través de NAT reales, con un filtro opcional que bloquea QUIC |
 | `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |
 | `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs` | Prueban los propios scripts con carpetas temporales |

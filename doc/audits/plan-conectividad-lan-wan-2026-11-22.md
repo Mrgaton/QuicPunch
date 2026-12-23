@@ -100,7 +100,7 @@ Medir con la ruta directa activada frente a un respaldo ya preparado. Si la ruta
 
 El receptor de una baliza con desfase puede pedir una respuesta firmada por unicast. La respuesta se acepta una vez y debe coincidir con el certificado, la dirección, el puerto, el socket de control y la generación de red esperados. La muestra del reloj remoto se extrapola con el reloj monotónico local durante un máximo de dos minutos. QuicNet la usa para fechar los mensajes de negociación y las sondas destinados a esa ruta. El receptor mantiene sus ventanas de frescura y el reto propio de cada intento de conexión.
 
-En **Ajustes → Conexión y Tor → Puerto y detalles de red**, pulsa **Ver invitaciones para la red local** y copia el código de la dirección que comparten ambos dispositivos. En el otro equipo, pégalo en **Conectar por código**. QuicNet obtiene el índice IPv6 del equipo receptor y verifica el certificado antes de mostrar el contacto pendiente de revisión.
+En **Ajustes → Conexión y Tor → Opciones de conexión directa**, busca **Invitación para la red local** y copia el código de la dirección que comparten ambos dispositivos. En el otro equipo, pégalo en **Conectar por código**. QuicNet obtiene el índice IPv6 del equipo receptor y verifica el certificado antes de mostrar el contacto pendiente de revisión.
 
 ### Laboratorio LAN en Linux
 

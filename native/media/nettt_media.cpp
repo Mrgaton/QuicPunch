@@ -95,6 +95,8 @@ struct Video {
     AVBufferRef* device=nullptr;
     AVFrame* frame=av_frame_alloc();
     AVFrame* newest=av_frame_alloc();
+    AVFrame* shown=av_frame_alloc(); // Last picture on the surface, to draw it again when the surface or its crop change.
+    bool repeating=false;            // newest is the shown picture, not one that just arrived.
     AVFrame* converted=av_frame_alloc();
     AVPacket* packet=av_packet_alloc();
     SwsContext* scaler=nullptr;
@@ -428,7 +430,7 @@ static int present(Video* v,AVFrame* frame) {
 #endif
 
 Video::~Video(){
-    av_packet_free(&packet);av_frame_free(&newest);av_frame_free(&frame);av_frame_free(&converted);
+    av_packet_free(&packet);av_frame_free(&newest);av_frame_free(&shown);av_frame_free(&frame);av_frame_free(&converted);
     avcodec_free_context(&codec);av_buffer_unref(&device);sws_freeContext(scaler);
 #ifdef _WIN32
     release(upload);release(processor);release(enumerator);release(swap);if(latency)CloseHandle(latency);
@@ -481,6 +483,7 @@ API void* qpv_open(int id,int hardware,int width,int height,const uint8_t* extra
 #ifdef _WIN32
         v->device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
         if(v->device){auto hw=(AVD3D11VADeviceContext*)((AVHWDeviceContext*)v->device->data)->hwctx;hw->device=v->d3d;v->d3d->AddRef();}
+        ctx->extra_hw_frames=1; // The shown picture stays out of the decoder's pool.
 #elif defined(__ANDROID__)
         v->device=av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_MEDIACODEC);
         if(v->device){auto hw=(AVMediaCodecDeviceContext*)((AVHWDeviceContext*)v->device->data)->hwctx;hw->native_window=v->window;}
@@ -495,16 +498,34 @@ API void* qpv_open(int id,int hardware,int width,int height,const uint8_t* extra
     if(ret<0){failure(ret,"open decoder");delete v;return nullptr;}return v;
 }
 API void qpv_close(void* handle){delete (Video*)handle;}
+static void keep_shown(Video* v){
+#ifdef __ANDROID__
+    // The view scales the picture, and a held MediaCodec buffer would stall the decoder.
+    av_frame_unref(v->newest);
+#else
+    av_frame_unref(v->shown);av_frame_move_ref(v->shown,v->newest);
+#endif
+    v->repeating=false;
+}
 static int present_pending(Video* v,bool render){
     if(!v->newest->buf[0])return 0;
-    if(!render){av_frame_unref(v->newest);return 0;}
+    if(!render){keep_shown(v);return 0;}
+    const int64_t before=v->presented;
     auto start=std::chrono::steady_clock::now();
     int result=present(v,v->newest);
     v->last_present_us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
-    if(result!=1)av_frame_unref(v->newest);
+    if(v->repeating)v->presented=before;
+    if(result<0){av_frame_unref(v->newest);v->repeating=false;}
+    else if(result!=1)keep_shown(v);
     return result<0?failure(result,"present frame"):result;
 }
 API int qpv_present_pending(void* handle,int render){auto v=(Video*)handle;return v?present_pending(v,render!=0):0;}
+// A still screen sends no frames, so after a resize or zoom the last one has to be drawn again to fit.
+API int qpv_present_again(void* handle){
+    auto v=(Video*)handle;if(!v)return 0;
+    if(!v->newest->buf[0]&&v->shown->buf[0]){av_frame_move_ref(v->newest,v->shown);v->repeating=true;}
+    return present_pending(v,true);
+}
 static int receive(Video* v){
     int ret,count=0;
     while((ret=avcodec_receive_frame(v->codec,v->frame))>=0){
@@ -515,7 +536,8 @@ static int receive(Video* v){
 #elif defined(__ANDROID__)
         if(v->hardware&&v->frame->format==AV_PIX_FMT_MEDIACODEC)++v->hardware_frames;
 #endif
-        if(v->newest->buf[0])++v->discarded;
+        if(v->newest->buf[0]&&!v->repeating)++v->discarded;
+        v->repeating=false;
         av_frame_unref(v->newest);av_frame_move_ref(v->newest,v->frame);
     }
     if(ret!=AVERROR(EAGAIN)&&ret!=AVERROR_EOF)return failure(ret,"receive frame");

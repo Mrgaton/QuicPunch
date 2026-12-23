@@ -5,7 +5,7 @@
   roomState, stopOwnedMicTest, revealMediaLabels, roomCallsList, participantCards, activeScreenStreams,
   normalizePeerId, talkingPeers, callOperations, resolvePeerName, voiceIcon, openScreenSettingsModal,
   stopScreenShare, resetScreenAudioPlayback, updateScreenAudioGain, updateDecoderWarningForStream,
-  closeScreenSettingsModal
+  closeScreenSettingsModal, closeRemoteScreen
 }) {
   const { getCodecNameFromId } = QuicNetMedia.callCodecs;
 
@@ -519,7 +519,7 @@
     if (roomState.localSettingsAnchor) closeScreenSettingsModal();
     roomState.fullscreenTile = null; roomState.tileFullscreenMode = '';
     if (!tile) return;
-    tile.querySelector('#remoteScreenSettingsModal')?.remove();
+    closeRemoteScreen();
     const toastHost = tile.querySelector('.toast-host');
     if (toastHost) document.body.append(toastHost);
     tile.classList.remove('is-tile-fullscreen', 'has-hidden-stream-header');

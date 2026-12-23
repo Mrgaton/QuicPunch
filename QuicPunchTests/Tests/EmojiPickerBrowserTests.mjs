@@ -19,25 +19,45 @@ try {
   await button.click();
   assert.equal(await search.evaluate(node => node === document.activeElement), true);
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
-  assert.equal(await picker.locator('.emoji-item').count(), 43);
+  await picker.locator('.emoji-section').nth(9).waitFor({state:'attached'});
+  assert.ok(await picker.locator('.emoji-item').count() > 1800, 'The picker must offer the whole set');
+  const first = picker.locator('.emoji-item').first();
   await search.fill('corazon rojo');
-  assert.deepEqual(await picker.locator('.emoji-item').allTextContents(), ['❤️']);
-  await search.fill('café');
-  assert.deepEqual(await picker.locator('.emoji-item').allTextContents(), ['☕']);
-  await search.fill('coffee');
-  assert.deepEqual(await picker.locator('.emoji-item').allTextContents(), ['☕']);
+  assert.equal(await first.textContent(), '❤️');
+  for (const word of ['café', 'coffee']) {
+    await search.fill(word);
+    assert.ok((await picker.locator('.emoji-item').allTextContents()).slice(0, 4).includes('☕'), word);
+  }
   await search.fill('inexistente');
   assert.equal(await picker.locator('.emoji-item').count(), 0);
-  assert.equal(await page.locator('#emojiEmpty').isVisible(), true);
+  assert.equal(await page.locator('.emoji-empty').isVisible(), true);
   await search.fill('🔥');
   assert.equal(await picker.isVisible(), true, 'Searching must keep the picker open');
-  await picker.getByRole('button', {name:'Fuego', exact:true}).click();
+  await picker.getByRole('button', {name:'fuego', exact:true}).click();
   assert.equal(await input.inputValue(), 'Hola 🔥');
   assert.equal(await input.evaluate(node => node === document.activeElement), true);
   assert.equal(await picker.isVisible(), false);
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
   assert.equal(await search.inputValue(), '');
+  assert.equal(await picker.locator('.emoji-section').first().locator('.emoji-item').first().textContent(), '🔥', 'The last emoji used comes first');
+  // Categories jump to their section, and the skin tone applies to every emoji that accepts it.
+  await picker.getByRole('button', {name:'Banderas', exact:true}).click();
+  await page.waitForFunction(() => {
+    const grid = document.getElementById('emojiGrid').getBoundingClientRect(), flags = document.querySelector('.emoji-section[data-group=Banderas]').getBoundingClientRect();
+    return flags.top < grid.bottom && flags.bottom > grid.top;
+  });
+  await page.locator('#emojiTone').click();
+  await page.getByRole('menuitemcheckbox', {name:'Tono oscuro', exact:true}).click();
+  await search.fill('pulgar arriba');
+  assert.equal(await first.textContent(), '👍🏿');
+  await search.press('ArrowDown');
+  assert.equal(await first.evaluate(node => node === document.activeElement), true, 'The keyboard reaches the results');
+  await page.evaluate(() => localStorage.removeItem('qp_emoji_tone'));
+  // Every emoji is drawn by the bundled font, not by the system.
+  await page.evaluate(() => document.fonts.load('20px Twemoji', '😀'));
+  assert.equal(await page.evaluate(() => document.fonts.check('20px Twemoji', '😀🔥👍🏿🇪🇸')), true);
+  await search.fill('');
   await page.locator('#messages').click({position:{x:100,y:80}});
   assert.equal(await picker.isVisible(), false, 'A click on a non-focusable surface must dismiss');
   await button.click(); await input.focus();
@@ -62,5 +82,5 @@ try {
     await button.click();
   }
   assert.deepEqual(errors, []);
-  console.log('PASS emoji picker: Spanish/English/accent/symbol search, empty results, caret insertion, outside pointer/focus, Escape, trigger, blur, navigation and viewport placement');
+  console.log('PASS emoji picker: full set, categories, recent, skin tone, bundled font, Spanish/English/accent/symbol search, empty results, caret insertion, outside pointer/focus, Escape, trigger, blur, navigation and viewport placement');
 } finally { await closeBrowserFixture(browser, server); }

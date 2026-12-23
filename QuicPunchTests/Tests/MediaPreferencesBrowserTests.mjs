@@ -25,7 +25,6 @@ try {
     return route.fulfill({json:{success:true,deviceId:change.deviceId}});
   });
   await page.goto(url+'settings.html?section=media');
-  await page.click('[data-open-media="audio"]');
   await page.selectOption('#speakerSelect','1');
   assert.equal(await page.isDisabled('#speakerSelect'),true);
   assert.equal(await page.isEnabled('#micSelect'),true);

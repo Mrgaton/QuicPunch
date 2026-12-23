@@ -70,6 +70,12 @@ try {
    if(mode==='native') await page.mouse.move(20, page.viewportSize().height / 2);
    else await media.tap();
   };
+  // Touch screens keep the zoom in the participant menu, where there is room for it.
+  const resetZoom=async()=>{
+   if(mode==='native')return reset.click();
+   await tile.getByLabel('Opciones de Ana').click();
+   await tile.getByRole('button',{name:/^Ajustar imagen/}).click();
+  };
   await waitForLayout(remote,l=>l?.visible);
   assert.equal(await page.locator('#screenShareGlobalLiveBadge').isVisible(),false);
   assert.equal(await page.locator('.screen-tile-live-badge:visible').count(),0,'Mobile removes remote and local badges');
@@ -89,7 +95,7 @@ try {
    await cdp.detach();
   }
   await waitForLayout(remote,l=>l?.visible&&l.zoom>1.5);
-  await reset.click();
+  await resetZoom();
   await waitForLayout(remote,l=>l?.zoom===1);
   await tile.evaluate(el=>{window.originalMedia=el.querySelector('.screen-tile-body');});
   await page.evaluate(id=>testVideo.vad({peerId:id,speaking:true}),remote);
@@ -118,6 +124,7 @@ try {
   assert.equal(await header.isVisible(),false,'The focused viewer can hide the controls with Space');
   await media.press('Space');
   assert.equal(await header.isVisible(),true,'Space can also show the controls again');
+  if(mode==='native'){
   const audio=tile.getByLabel('Audio de la transmisión');
   const volume=tile.getByRole('slider',{name:'Volumen del vídeo',includeHidden:true});
   assert.equal(await volume.isVisible(),false,'Volume starts collapsed');
@@ -132,6 +139,15 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await volume.isVisible(),false);
   assert.equal(await button.getAttribute('aria-pressed'),'true','Escape closes volume before fullscreen');
+  }else{
+   const menu=tile.getByLabel('Opciones de Ana'),volume=tile.getByRole('slider',{name:'Volumen del vídeo'});
+   assert.equal(await tile.getByLabel('Audio de la transmisión').isVisible(),false);
+   await menu.click();
+   assert.equal(await tile.locator('.voice-person-volume input:visible').count(),2,'One level for the voice and one for the screen');
+   await volume.fill('55');
+   assert.equal(await tile.locator('.voice-person-volume output').last().textContent(),'55 %');
+   await menu.click();
+  }
   await page.screenshot({path:`.artifacts/voice-fullscreen/${mode}-portrait.png`});
   const portrait=await waitForLayout(remote,l=>l?.visible&&l.width===390&&l.y>250&&l.clipWidth===390);
   assert.equal(portrait.clipHeight,portrait.height,'Maximized video must escape the inline scroll container');
@@ -185,7 +201,7 @@ try {
   await wakeControls();
   const restoredLayout=await waitForLayout(remote,l=>l?.clipHeight===activeLayout.clipHeight&&l.overlays?.length>0);
   for(const key of ['x','y','width','height','zoom']) assert.equal(restoredLayout[key],idleLayout[key],'Revealing controls must only change the clip');
-  await reset.click();
+  await resetZoom();
   await waitForLayout(remote,l=>l?.zoom===1&&l.width===fitted.width);
   assert.equal(await reset.isVisible(),false);
   if(mode==='native'){
@@ -203,14 +219,18 @@ try {
   await waitForLayout(remote,l=>l?.visible===true);
   await options.click();
   await tile.getByRole('button',{name:'Cambiar lo que me envía'}).click();
-  const settings=tile.locator('#remoteScreenSettingsModal');
-  await settings.waitFor({state:'visible'});
+  const picker=tile.locator('#screenNativeCaptureModal'),settings=tile.locator('#screenShareSettingsModal');
+  await picker.waitFor({state:'visible'});
   await waitForLayout(remote,l=>l?.visible===false);
-  assert.equal(await settings.getByRole('radio',{name:/H.264/}).isChecked(),true);
-  assert.equal(await settings.locator('.codec-chip').getAttribute('data-support'),'some');
-  await settings.getByLabel('Fotogramas por segundo').selectOption('30');
-  await settings.getByRole('button',{name:'Aplicar'}).click();
-  await settings.waitFor({state:'detached'});
+  await picker.getByRole('button',{name:'Más ajustes'}).click();
+  await settings.waitFor({state:'visible'});
+  assert.equal(await settings.locator('[data-media=codec][value=h264]').isChecked(),true);
+  await page.keyboard.press('Escape');
+  await picker.waitFor({state:'visible'});
+  await picker.locator('#screenCaptureFpsSelect').selectOption('30');
+  await picker.getByRole('button',{name:'Aplicar'}).click();
+  await picker.waitFor({state:'detached'});
+  assert.equal(await page.locator('#screenNativeCaptureModal').count(),1,'The dialog returns to its place');
   assert.equal(requests.find(request=>request.action==='configure')?.settings.Fps,30);
   assert.equal(await tile.evaluate(el=>el.classList.contains('is-tile-fullscreen')),true);
   await waitForLayout(remote,l=>l?.visible===true);

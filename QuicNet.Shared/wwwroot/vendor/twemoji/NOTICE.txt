@@ -1,0 +1,3 @@
+twemoji.woff2: twemoji-colr-font 15.0.3 (https://github.com/mrdrogdrog/twemoji-color-font, fuente bajo licencia OFL 1.1), con los dibujos de
+Twemoji (https://github.com/jdecked/twemoji), gráficos bajo licencia CC-BY 4.0.
+Condiciones completas en LICENSE.

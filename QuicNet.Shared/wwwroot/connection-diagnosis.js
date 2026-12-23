@@ -59,7 +59,7 @@
       causes.append(item);
     }
 
-    const technical = QP.el('details', 'diagnosis-technical');
+    const technical = QP.el('details', 'disclosure diagnosis-technical');
     technical.open = expanded;
     const facts = QP.el('ul', 'diagnosis-facts');
     report.facts.forEach(fact => facts.append(QP.el('li', '', fact)));

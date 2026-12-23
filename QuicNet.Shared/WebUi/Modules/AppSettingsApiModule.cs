@@ -70,11 +70,13 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
         {
             await WebUiContext.WriteJsonAsync(response, await notifications.TestNotificationAsync().ConfigureAwait(false)); return true;
         }
-        if (path == "/api/local-network/firewall" && request.HttpMethod == "GET")
+        if (path == "/api/local-network/firewall" && request.HttpMethod is "GET" or "POST")
         {
             if (notifications.Platform is not { SupportsFirewallDiagnostics: true } platform)
                 throw new InvalidOperationException("El diagnóstico de firewall no está disponible en este sistema.");
-            await WebUiContext.WriteJsonAsync(response, await platform.ReadFirewallStatusAsync(CancellationToken.None));
+            await WebUiContext.WriteJsonAsync(response, request.HttpMethod == "POST"
+                ? await platform.AllowInFirewallAsync(CancellationToken.None)
+                : await platform.ReadFirewallStatusAsync(CancellationToken.None));
             return true;
         }
         if (path == "/api/local-network/request-permission" && request.HttpMethod == "POST")

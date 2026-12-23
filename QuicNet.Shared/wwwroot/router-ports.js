@@ -1,18 +1,21 @@
 (() => {
   const states = {
-    mapped: ['Puerto de escucha mapeado', 'active'],
-    unavailable: ['Puerto de escucha sin mapeo', 'error'],
-    checking: ['Buscando un método de apertura…', 'pending'],
+    mapped: ['Puerto abierto', 'active'],
+    unavailable: ['El router no abre el puerto', 'error'],
+    checking: ['Pidiendo el puerto al router…', 'pending'],
     disabled: ['Apertura desactivada', 'inactive'],
     'wan-off': ['WAN desactivada', 'inactive'],
     'permission-required': ['Falta permiso de red local', 'inactive']
   };
-  const outcomes = { mapped: 'Mapeo concedido', failed: 'Sin mapeo', timeout: 'Tiempo de espera agotado' };
+  const outcomes = { mapped: ['Concedido', 'active'], failed: ['Rechazado o no disponible', 'inactive'], timeout: ['Sin respuesta', 'inactive'] };
   const protocols = { pcp: 'PCP', natpmp: 'NAT-PMP', upnp: 'UPnP' };
   const dates = new Intl.DateTimeFormat('es', { dateStyle: 'short', timeStyle: 'medium' });
+  const hours = new Intl.DateTimeFormat('es', { timeStyle: 'short' });
 
   function time(value) {
-    return Object.assign(QP.el('time', '', dates.format(new Date(value))), { dateTime: value });
+    const date = new Date(value);
+    const today = date.toDateString() === new Date().toDateString();
+    return Object.assign(QP.el('time', '', today ? hours.format(date) : dates.format(date)), { dateTime: value, title: dates.format(date) });
   }
 
   function init() {
@@ -60,34 +63,38 @@
       if (state.textContent !== label) state.textContent = label;
       state.dataset.state = tone;
       listener.hidden = !current.listenerPort;
-      listener.textContent = current.listenerPort ? 'Escucha local UDP · ' + current.listenerPort : '';
+      listener.textContent = current.listenerPort ? 'QuicNet escucha en el puerto UDP ' + current.listenerPort + ' de este dispositivo.' : '';
       leases.replaceChildren();
       for (const lease of current.leases) {
-        const purpose = lease.purpose === 'listener' ? 'Escucha' : 'Túnel';
         const protocol = Object.values(protocols).find(name => lease.protocol.startsWith(name)) ?? lease.protocol;
-        const title = QP.el('p', 'router-ports-lease-title', purpose + ' · ' + protocol);
-        const ports = QP.el('p', 'router-ports-note router-ports-lease-data',
-          'UDP local ' + lease.internalPort + ' → externo ' + lease.externalPort);
-        const expiry = QP.el('p', 'router-ports-note router-ports-lease-data',
-          lease.expiresAt ? 'Vencimiento estimado · ' : 'Sin caducidad informada');
+        const copy = QP.el('span', 'set-copy');
+        const expiry = QP.el('small', '', lease.expiresAt ? protocol + ' · se renueva antes de las ' : protocol + ' · sin caducidad');
         if (lease.expiresAt) expiry.append(time(lease.expiresAt));
+        copy.append(QP.el('strong', '', lease.purpose === 'listener' ? 'Entrada de contactos' : 'Conexión con un contacto'), expiry);
+        const route = QP.el('dl', 'port-route');
+        for (const [label, value] of [['Desde Internet', (lease.externalAddress ? lease.externalAddress + ':' : 'Puerto ') + lease.externalPort], ['En este dispositivo', 'UDP ' + lease.internalPort]]) {
+          const end = QP.el('div');
+          end.append(QP.el('dt', '', label), QP.el('dd', '', value));
+          route.append(end);
+        }
         const row = QP.el('li');
-        row.append(title, ports);
-        if (lease.externalAddress) row.append(QP.el('p', 'router-ports-note router-ports-lease-data',
-          'Dirección externa · ' + lease.externalAddress));
-        row.append(expiry);
+        row.append(copy, route);
         leases.append(row);
       }
       leases.hidden = current.leases.length === 0;
       empty.hidden = !leases.hidden;
-      empty.textContent = 'QuicNet no tiene mapeos UDP activos.';
+      empty.textContent = current.state === 'unavailable'
+        ? 'Ningún puerto abierto. QuicNet puede conectar por otras rutas, aunque algunos contactos tardarán más o necesitarán Tor.'
+        : 'Ningún puerto abierto.';
       for (const [key, target] of Object.entries(attempts)) {
         const attempt = current.attempts.find(item => item.protocol.startsWith(protocols[key]));
         if (attempt) {
-          target.textContent = (outcomes[attempt.outcome] ?? 'Resultado desconocido') + ' · ';
-          target.append(time(attempt.timestamp));
+          const [text, tone] = outcomes[attempt.outcome] ?? ['Resultado desconocido', 'inactive'];
+          const result = QP.el('span', 'connection-status', text);
+          result.dataset.state = tone;
+          target.replaceChildren(result, time(attempt.timestamp));
         } else {
-          target.textContent = current.mode === 'automatic' || current.mode === key ? 'Sin intentos registrados' : 'Fuera del método seleccionado';
+          target.textContent = current.mode === 'automatic' || current.mode === key ? 'Sin probar todavía' : 'No se usa';
         }
       }
       renderControls();

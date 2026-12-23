@@ -17,7 +17,7 @@ internal sealed record ScreenControlCapabilities(int Version, long Revision, str
     int MinBitrate, int MaxBitrate, ScreenTransmissionSettings Current, string[] Presets, string[] RateControls,
     int MinQuality, int MaxQuality, int MinKeyFrameIntervalMs, int MaxKeyFrameIntervalMs, int MinBufferMs, int MaxBufferMs,
     ScreenControlReceiver[]? Receivers = null, bool AdministersScreen = false,
-    ScreenCaptureSource[]? Displays = null, int? HeightLimit = null);
+    ScreenCaptureSource[]? Displays = null, int? HeightLimit = null, string? ControlIssue = null);
 internal sealed record ScreenControlReply(Guid RequestId, bool Success, string Code, string? Error = null,
     ScreenControlCapabilities? Capabilities = null);
 
@@ -192,6 +192,8 @@ internal sealed partial class VoiceCallHandler
                 if (!IsAdministrator(session) || !HasScreenPermission(peer, "screen-share-request") ||
                     !HasScreenPermission(peer, "screen-settings") || !session.IsScreenShareAllowed)
                     return Denied("Denied", "Ya no tienes permiso para solicitar esta pantalla.");
+                if (forControl && WindowsRemoteInput.CaptureArea(initial.Source) == null && X11RemoteInput.CaptureArea(initial.Source) == null)
+                    return Denied("Unsupported", "La pantalla seleccionada no admite control remoto.");
                 await StartNativeScreenCoreAsync(WithProfile(new() { TargetPeerId = peer.Id }, initial), peer, ct).ConfigureAwait(false);
             }
             else if (start && IsLocalScreenSharing)
@@ -288,7 +290,7 @@ internal sealed partial class VoiceCallHandler
             (receiverMask == 0 || (receiverMask & (1u << ScreenEncoderOptions.CodecIdFor(e.Codec))) != 0)).ToArray() : [];
         lock (_screenSettingsLock)
         {
-            var options = _nativeScreenOptions ?? new ScreenEncoderOptions();
+            var options = IsLocalScreenSharing && _nativeScreenOptions != null ? _nativeScreenOptions : new ScreenEncoderOptions();
             var current = native ? new ScreenTransmissionSettings(options.Codec, options.Width, options.Height, options.Fps,
                 options.Bitrate, options.Encoder, options.Preset, options.RateControl, options.Quality, options.KeyFrameIntervalMs, options.BufferMs) : _browserScreenSettings;
             if (native && ScreenEncoder.Profile is { } profile) current = current with { Width = profile.Width, Height = profile.Height, Fps = profile.Fps, Encoder = profile.Encoder };
@@ -313,9 +315,11 @@ internal sealed partial class VoiceCallHandler
             if (chooseDisplay)
             {
                 var monitors = ScreenCaptureInventory.Displays();
-                displays = [new("desktop", "Todas las pantallas"),
+                displays = [new("desktop", "Todas las pantallas",
+                        monitors.Count == 0 ? null : monitors.Max(d => d.X + d.Width) - monitors.Min(d => d.X),
+                        monitors.Count == 0 ? null : monitors.Max(d => d.Y + d.Height) - monitors.Min(d => d.Y)),
                     .. monitors.Take(16).Select((d, i) => new ScreenCaptureSource("display:" + d.Id,
-                        $"Pantalla {i + 1}" + (d.Primary ? " · principal" : ""), d.Width, d.Height))];
+                        $"Pantalla {i + 1}" + (d.Primary ? " · principal" : ""), d.Width, d.Height, d.RefreshRate > 0 ? d.RefreshRate : null))];
                 current = current with { Source = IsLocalScreenSharing ? options.Source : "desktop" };
             }
             // This view belongs to the active transmission. Private or unrelated
@@ -340,8 +344,27 @@ internal sealed partial class VoiceCallHandler
                 native ? ["speed", "balanced", "quality"] : [], native ? ScreenEncoderOptions.RateControls : [],
                 0, 51, 250, 5000, 16, 250, receivers,
                 AdministersScreen: canConfigure && IsLocalScreenSharing && LocalVideoKind == "screen" &&
-                    session != null && IsAdministrator(session), Displays: displays, HeightLimit: native ? options.Height : null);
+                    session != null && IsAdministrator(session), Displays: displays, HeightLimit: native ? options.Height : null,
+                ControlIssue: session == null ? null : RemoteControlIssue(session, platform));
         }
+    }
+
+    /// <summary>
+    /// Why this peer could not control the screen now, or null when a request can be made: "disabled" (turned off by the
+    /// person who shares), "accessibility" (Android service off), "source" (a window, a camera or one app) or "platform".
+    /// It only explains: the request itself is always checked again.
+    /// </summary>
+    private string? RemoteControlIssue(VoiceCallSession session, IPlatformScreenCapture? platform)
+    {
+        if (platform != null)
+        {
+            if (platform is not IPlatformRemoteInput input) return "platform";
+            if (!input.RemoteInputEnabled) return "accessibility";
+            return IsLocalScreenSharing && GetRemoteInputCapture(session) == null ? "source" : null;
+        }
+        if (WindowsRemoteInput.CaptureArea("desktop") == null && X11RemoteInput.CaptureArea("desktop") == null) return "platform";
+        if (!IsLocalScreenSharing || GetRemoteInputCapture(session) != null) return null;
+        return NativeScreenSettings?.AllowControl == false ? "disabled" : "source";
     }
 
     public async Task<NativeScreenProfile> StartNativeScreenAsync(ScreenEncoderOptions options, PeerInfo? remoteOwner = null,

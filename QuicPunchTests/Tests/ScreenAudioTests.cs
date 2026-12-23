@@ -46,7 +46,7 @@ public static class ScreenAudioTests
             packets.AddRange(encoder.Encode(Tone(Math.Min(1024, 48_000 - offset), offset)));
         if (packets.Count != 50) throw new Exception($"Expected 50 packets per second, got {packets.Count}.");
         int bytes = packets.Sum(p => p.Length);
-        if (bytes > 96_000 / 8 * 1.3) throw new Exception($"96 kbps audio used {bytes * 8} bits in one second.");
+        if (bytes > 128_000 / 8 * 1.3) throw new Exception($"128 kbps audio used {bytes * 8} bits in one second.");
 
         var decoded = packets.SelectMany(p => decoder.Decode(p)).ToArray();
         if (decoded.Length != 48_000 * 2) throw new Exception("Decoded duration differs from the captured one.");
@@ -72,7 +72,7 @@ public static class ScreenAudioTests
 
         if (decoder.Decode([]).Length != 0 || decoder.Decode([2, 0, 0, 0, 0]).Length != 0 || decoder.Decode(Tone(960)).Length != 0)
             throw new Exception("An invalid packet produced sound.");
-        Console.WriteLine($"PASS screen audio Opus: 50 packets/s, {bytes * 8 / 1000} kbps at the 96 kbps default, {small * 8 / 1000} kbps at 32, concealment and invalid input.");
+        Console.WriteLine($"PASS screen audio Opus: 50 packets/s, {bytes * 8 / 1000} kbps at the 128 kbps default, {small * 8 / 1000} kbps at 32, concealment and invalid input.");
     }
 
     private static async Task VerifyAudioSessionGuardsAsync()

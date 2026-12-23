@@ -75,7 +75,7 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     menu?.removeEventListener('toggle', onMenuToggle);
     menu = next;
     menu.addEventListener('toggle', onMenuToggle);
-    menu.querySelector('.voice-person-connection').after(panel);
+    menu.querySelector('.video-info').after(panel);
   }
   function settings(open) {
     if (open) {
@@ -160,9 +160,10 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     'Mantén un dedo para clic derecho. Arrastra en directo o toca dos veces y desliza en el segundo toque con trackpad. Desliza dos dedos arriba o abajo para usar la rueda. Pellizca para ampliar y, sin levantar los dedos, mueve la imagen. Arrastra la flecha para mover la barra.'));
   const scroll = QP.el('div', 'remote-volume');
   scroll.append(button('Rueda ↑', () => gestures.scroll(-120)), button('Rueda ↓', () => gestures.scroll(120)));
-  monitors.setAttribute('aria-label', 'Ampliar una pantalla del vídeo recibido');
+  const crop = QP.el('label', 'remote-crop', 'Recorte local del vídeo');
+  crop.append(monitors);
   panel.append(button('Solo ver', () => viewer.pause()), button('Volver a la llamada', () => card.querySelector('.screen-fullscreen-btn').click()),
-    monitors,
+    crop,
     speedLabel, scroll, fullKeyboard, clipToggle, clipSend, clipReceive, pin, opaque, help);
   fullKeyboard.addEventListener('click', () => settings(false));
 
@@ -205,6 +206,7 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
   for (const control of [row, special, mode, handle]) control.addEventListener('mousedown', e => e.preventDefault());
   let extendedKeys;
   function render(extended) {
+    crop.hidden = monitors.hidden;
     if (layer.hidden === viewer.driving) {
       layer.hidden = !viewer.driving;
       panel.hidden = !viewer.driving;
