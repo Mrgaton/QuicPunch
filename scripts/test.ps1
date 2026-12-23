@@ -13,6 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
 $showLog = $VerbosePreference -eq 'Continue'
 $failed = $false
 

@@ -21,6 +21,7 @@ $version = '1.4.0'
 $sha256 = 'F78F091C3EDA1D17D2BF4F7E0DDC593FBEA1DAAC6A53CA69DE2F1854E8070D23'
 $uri = "https://api.nuget.org/v3-flatcontainer/microsoft.xdp-for-windows.runtime.x64/$version/microsoft.xdp-for-windows.runtime.x64.$version.nupkg"
 $repo = Split-Path $PSScriptRoot -Parent
+& (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
 $staging = Join-Path $repo ".artifacts/xdp-runtime/$version-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 $package = Join-Path $staging 'runtime.nupkg'

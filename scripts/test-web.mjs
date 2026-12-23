@@ -1,12 +1,14 @@
 // Shared Node entry point for fast VM tests and isolated real-browser suites.
 import {readdir, mkdir, writeFile} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {availableParallelism} from 'node:os';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+// .artifacts es un enlace a %TEMP% para no sincronizar resultados (ver use-local-artifacts.ps1).
+if (process.platform === 'win32') spawnSync('pwsh', ['-NoProfile', '-File', resolve(root, 'scripts/use-local-artifacts.ps1')], {stdio:'inherit'});
 const args = process.argv.slice(2);
 const web = args.includes('--web'), browser = args.includes('--browser');
 const verbose = args.includes('--verbose'), list = args.includes('--list');

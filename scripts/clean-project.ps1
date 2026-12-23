@@ -9,6 +9,7 @@ Elimina archivos regenerables del proyecto y muestra el espacio recuperado.
 .NOTES
 Cierra Visual Studio y las aplicaciones del proyecto antes de limpiar.
 Elimina .artifacts y carpetas .codex-* que solo contienen bin/obj.
+Si .artifacts es un enlace a %TEMP%\QuicPunch, vacia su destino y conserva el enlace.
 Estas carpetas solo deben contener archivos temporales o regenerables.
 Conserva artifacts, backups, precached,
 bibliotecas nativas, datos de la aplicacion y caches globales de NuGet/SDK.
@@ -103,15 +104,33 @@ while ($pending.Count -gt 0) {
     }
 }
 
+# .artifacts puede ser un enlace a %TEMP% (use-local-artifacts.ps1): se vacia el destino y queda el enlace.
+# Solo se acepta un destino dentro de %TEMP%\QuicPunch; cualquier otro enlace se conserva.
+$linked = $null
+$link = Get-Item -LiteralPath (Join-Path $root '.artifacts') -Force -ErrorAction SilentlyContinue
+if ($link -and ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $destination = [string]($link.Target | Select-Object -First 1)
+    $allowed = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'QuicPunch')) + [IO.Path]::DirectorySeparatorChar
+    if ($destination -and (Test-Path -LiteralPath $destination) -and
+        [IO.Path]::GetFullPath($destination).StartsWith($allowed, [StringComparison]::OrdinalIgnoreCase)) {
+        $linked = [IO.Path]::GetFullPath($destination)
+        $targets.Add($linked)
+    }
+}
+
 [long] $selectedBytes = 0
 [long] $removedBytes = 0
 $failures = 0
 foreach ($target in ($targets | Sort-Object)) {
     try {
-        Assert-LocalPath $target
-        $relative = $target.Substring($rootPrefix.Length)
+        $isLinked = $target -eq $linked
+        if ($isLinked) { $relative = '.artifacts' }
+        else {
+            Assert-LocalPath $target
+            $relative = $target.Substring($rootPrefix.Length)
+        }
         # Una copia antigua recuperada no debe perder su unica clave por accidente.
-        if ((Split-Path -Leaf $target) -eq '.artifacts' -and
+        if ((Split-Path -Leaf $relative) -eq '.artifacts' -and
             (Test-Path -LiteralPath (Join-Path $target 'update-signing/private.pem'))) {
             throw 'Hay una clave antigua recuperada en update-signing/private.pem. Trasladala a la ubicacion permanente indicada en doc/deployment/auto-updates.md antes de limpiar.'
         }
@@ -126,10 +145,11 @@ foreach ($target in ($targets | Sort-Object)) {
         Write-Host ('{0,10:N2} MB  {1}' -f ($bytes / 1MB), $relative)
         if ($PSCmdlet.ShouldProcess($target, 'Eliminar carpeta regenerable')) {
             # Volver a validar justo antes de la eliminacion recursiva.
-            Assert-LocalPath $target
+            if (-not $isLinked) { Assert-LocalPath $target }
             # Continuar con los archivos libres aunque otro este bloqueado.
             $removalErrors = @()
-            Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable removalErrors
+            $doomed = @(if ($isLinked) { (Get-ChildItem -LiteralPath $target -Force).FullName } else { $target })
+            $doomed | Where-Object { $_ } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable removalErrors
             $remainingBytes = if (Test-Path -LiteralPath $target) { Get-LocalSize $target } else { 0 }
             $removedBytes += [Math]::Max([long]0, [long]($bytes - $remainingBytes))
             if ($removalErrors.Count -gt 0) {

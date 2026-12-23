@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Este adaptador es para Windows/WSL. En Linux usa build-desktop-release.ps1 directamente.'}
 $repo=Split-Path $PSScriptRoot -Parent
+& (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
 if(!$OutputDirectory){$OutputDirectory=Join-Path $repo ".artifacts/releases/$Version-$Build$(if($Channel -eq 'beta'){'-beta'})/linux"}
 New-Item -ItemType Directory -Force $OutputDirectory|Out-Null
 $linuxRepo=(& wsl.exe -d $Distribution --exec wslpath -a $repo).Trim()

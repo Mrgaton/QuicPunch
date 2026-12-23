@@ -26,6 +26,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Channel = $Channel.ToLowerInvariant()
 $repo = Split-Path $PSScriptRoot -Parent
+& (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
 Set-Location -LiteralPath $repo
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseSecrets.psm1') -Force

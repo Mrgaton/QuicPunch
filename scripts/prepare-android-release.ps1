@@ -8,7 +8,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$tools = Join-Path $repo '.artifacts/release-dependencies'
+# Fuera del repositorio: son varios GB que se pueden volver a descargar y no deben sincronizarse.
+$tools = Join-Path ([IO.Path]::GetTempPath()) 'QuicPunch/release-dependencies'
 $sdk = Join-Path $tools 'android-sdk'
 $jdk = Join-Path $tools 'android-jdk'
 $project = Join-Path $repo 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj'

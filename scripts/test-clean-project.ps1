@@ -1,7 +1,8 @@
 #requires -Version 5.1
 # Exercise deletion only inside an isolated, regenerable fixture repository.
 $ErrorActionPreference = 'Stop'
-$fixture = Join-Path (Split-Path -Parent $PSScriptRoot) ('.artifacts/cleanup-tests/' + [Guid]::NewGuid().ToString('N'))
+# Outside .artifacts: that may be a link, and the cleaner refuses to delete through links.
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('QuicPunch/cleanup-tests/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts') -Force | Out-Null
 $cleaner = Join-Path $fixture 'scripts/clean-project.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'clean-project.ps1') -Destination $cleaner
@@ -52,6 +53,24 @@ $rejected = $false
 try { & $cleaner | Out-Null } catch { $rejected = $true }
 if (-not $rejected) { throw 'Cleaner did not report a recovered signing key.' }
 Assert-Exists '.artifacts/update-signing/private.pem' $true
-# Remove only our dummy sentinel, so the outer workspace cleaner can reclaim the fixture.
 Remove-Item -LiteralPath (Join-Path $fixture '.artifacts/update-signing/private.pem')
-Write-Host 'PASS cleanup: preview, build/Python caches, archives, nested repositories, tracked files and recovered-key protection.'
+
+# use-local-artifacts.ps1 turns .artifacts into a link outside the repository; cleaning empties it and keeps it.
+$linkTarget = $null
+if ($env:OS -eq 'Windows_NT') {
+    Add-FixtureFile '.artifacts/run.log'
+    $previousCi = $env:CI
+    $env:CI = $null
+    try { & (Join-Path $PSScriptRoot 'use-local-artifacts.ps1') -Repository $fixture } finally { $env:CI = $previousCi }
+    $link = Get-Item -LiteralPath (Join-Path $fixture '.artifacts') -Force
+    if (-not ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '.artifacts was not linked outside the repository.' }
+    $linkTarget = [string]($link.Target | Select-Object -First 1)
+    Assert-Exists '.artifacts/run.log' $true
+    try { & $cleaner | Out-Null } catch { } # 'tracked/bin' is still protected and reported
+    Assert-Exists '.artifacts/run.log' $false
+    Assert-Exists '.artifacts' $true
+    [IO.Directory]::Delete($link.FullName) # removes the link only
+    Remove-Item -LiteralPath $linkTarget -Recurse -Force
+}
+Remove-Item -LiteralPath $fixture -Recurse -Force
+Write-Host 'PASS cleanup: preview, build/Python caches, archives, nested repositories, tracked files, recovered-key protection and linked artifacts.'

@@ -1,6 +1,6 @@
 # Archivos temporales y claves
 
-- `.artifacts/` es desechable: el script `scripts/clean-project.ps1` elimina su contenido completo. Solo guardar archivos temporales, cachés y resultados que puedan regenerarse.
+- `.artifacts/` es desechable: el script `scripts/clean-project.ps1` elimina su contenido completo. Solo guardar archivos temporales, cachés y resultados que puedan regenerarse. En Windows es un enlace a `%TEMP%\QuicPunch` (`scripts/use-local-artifacts.ps1`) para no sincronizarlo: no lo sustituyas por una carpeta.
 - Nunca guardar claves privadas, keystores, credenciales, datos únicos ni la única copia de un archivo importante en `.artifacts/`, ni en otras carpetas de compilación o caché.
 - Guardar la clave privada de publicación fuera del repositorio y del CDN. La ubicación predeterminada se obtiene con `Get-DefaultReleaseSigningKeyPath` en `scripts/ReleaseSecrets.psm1`: `%LOCALAPPDATA%/QuicNet/signing/release-private.pem` en Windows y la carpeta de datos local del usuario en Linux.
 - Una clave de publicación perdida no se reemplaza generando otra: recuperar la identidad original y mantener una copia de seguridad privada. No mostrar el contenido de claves en registros ni respuestas.

@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$OutputDirectory) {
     $repo = Split-Path $PSScriptRoot -Parent
+    & (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
     $OutputDirectory = Join-Path $repo ('.artifacts/quic-performance/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)

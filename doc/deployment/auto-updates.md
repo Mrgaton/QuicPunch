@@ -23,7 +23,7 @@ Para una beta, ejecuta `./scripts/release.ps1 -Channel beta`. Si hay varios CDN,
 
 Para publicar rápidamente una beta de las tres plataformas sin ejecutar pruebas, haz doble clic en `Publicar-Beta-QuicNet.cmd` o ejecuta `./scripts/release-beta.ps1`. Detecta el CDN y las claves existentes, calcula la siguiente versión y conserva las comprobaciones de firma e integridad de los archivos. Admite las mismas opciones de CDN, claves, SDK y WSL que `release.ps1`. La copia al CDN puede tardar varios minutos; espera a que el comando termine antes de iniciarlo de nuevo.
 
-El publicador prepara el SDK y el JDK de Android en `.artifacts/release-dependencies/`, el runtime Tor de Android y el archivo de fuentes multimedia. El workload Android de .NET y las herramientas de compilación de Windows y Ubuntu son requisitos del equipo. Tras limpiar el proyecto, puedes volver a descargar las herramientas de Android y aceptar la licencia del SDK con este comando:
+El publicador prepara el SDK y el JDK de Android en `%TEMP%\QuicPunch\release-dependencies\` (fuera del repositorio), el runtime Tor de Android y el archivo de fuentes multimedia. El workload Android de .NET y las herramientas de compilación de Windows y Ubuntu son requisitos del equipo. Si el equipo vacía la carpeta temporal, puedes volver a descargar las herramientas de Android y aceptar la licencia del SDK con este comando:
 
 ```powershell
 ./scripts/release.ps1 -Channel beta -AcceptAndroidSdkLicenses

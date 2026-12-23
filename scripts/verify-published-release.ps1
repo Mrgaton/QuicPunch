@@ -3,6 +3,7 @@
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'SecureDownload.psm1')
 $repo=Split-Path $PSScriptRoot -Parent
+& (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
 $release="$Version-$Build$(if($Channel -eq 'beta'){'-beta'})"
 $directory=Join-Path $repo ".artifacts/releases/$release/http-verification"
 New-Item -ItemType Directory -Force $directory|Out-Null
