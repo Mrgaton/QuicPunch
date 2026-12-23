@@ -9,7 +9,7 @@ using System.Text;
 namespace QuicNet.AndroidApp;
 
 [Activity(Label = "@string/app_name", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.KeyboardHidden, Theme = "@android:style/Theme.Material.NoActionBar", Name = InstalledComponents.Prefix + "MainActivity")]
-public class MainActivity : Activity
+public partial class MainActivity : Activity
 {
     private WebView? _webView;
     private SystemInsetLayout? _content;
@@ -526,8 +526,10 @@ public class MainActivity : Activity
         QuicNet.WebUi.WebUiServer.Instance?.Updates?.ResetInstallAttempt();
         AndroidAutoUpdate.Resume(this);
         AndroidConnectionService.WebUiChanged += OnWebUiChanged;
+        var call = AndroidCallNotification.TakeCall(Intent);
         if (_webView == null || !IsWebUiUrl(_webView.Url)) OpenWebUi();
-        else StartNodeService();
+        else if (call == null) StartNodeService();
+        if (call != null) _ = AnswerIncomingCallAsync(call);
     }
 
     public override void OnWindowFocusChanged(bool hasFocus)
@@ -627,6 +629,7 @@ public class MainActivity : Activity
         private FullscreenBackCallback? _fullscreenBack;
         private int _barsToRestore;
         private int _previousBarsBehavior;
+        private Android.Views.LayoutInDisplayCutoutMode? _previousCutoutMode;
         private Android.Views.SystemUiFlags _previousUiFlags;
 
         public override void OnShowCustomView(Android.Views.View? view, ICustomViewCallback? callback)
@@ -643,6 +646,15 @@ public class MainActivity : Activity
             _fullscreenCallback = callback;
             try
             {
+                content.Fullscreen = true;
+                if (window.Attributes is { } attributes)
+                {
+                    _previousCutoutMode = attributes.LayoutInDisplayCutoutMode;
+                    attributes.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
+                        ? Android.Views.LayoutInDisplayCutoutMode.Always
+                        : Android.Views.LayoutInDisplayCutoutMode.ShortEdges;
+                    window.Attributes = attributes;
+                }
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 {
                     if (window.InsetsController is { } controller)
@@ -693,8 +705,15 @@ public class MainActivity : Activity
                 back.Dispose();
             }
             content.RemoveView(view);
+            content.Fullscreen = false;
             if (activity.Window is { } window)
             {
+                if (_previousCutoutMode is { } previous && window.Attributes is { } attributes)
+                {
+                    attributes.LayoutInDisplayCutoutMode = previous;
+                    window.Attributes = attributes;
+                }
+                _previousCutoutMode = null;
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
                 {
                     if (window.InsetsController is { } controller)

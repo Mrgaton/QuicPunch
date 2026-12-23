@@ -208,11 +208,14 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
             intent.SetData(Android.Net.Uri.Parse("quicnet://notice/" + Uri.EscapeDataString(tag)));
             var open = PendingIntent.GetActivity(context, 0, intent, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
             string selectedChannel = (notice.Sound ? channel.Id : EnsureChannel(notice.Category, quiet: true).Id)!;
-            var notification = new Notification.Builder(context, selectedChannel).SetContentTitle(notice.Title).SetContentText(notice.Message)
-                .SetStyle(new Notification.BigTextStyle().BigText(notice.Message)).SetVisibility(NotificationVisibility.Private)
+            var builder = new Notification.Builder(context, selectedChannel).SetContentTitle(notice.Title).SetContentText(notice.Message)
+                .SetVisibility(NotificationVisibility.Private)
                 .SetSmallIcon(Resource.Drawable.ic_stat_quicnet).SetAutoCancel(true).SetContentIntent(open)
                 .SetOnlyAlertOnce(notice.ChatPeerId == null || !notice.Sound).SetTimeoutAfter(notice.Category == "calls" ? 120000 : 0)
-                .SetCategory(notice.Category == "calls" ? Notification.CategoryCall : notice.Category == "messages" ? Notification.CategoryMessage : Notification.CategoryEvent).Build();
+                .SetCategory(notice.Category == "calls" ? Notification.CategoryCall : notice.Category == "messages" ? Notification.CategoryMessage : Notification.CategoryEvent);
+            if (notice.Category != "calls" || !AndroidCallNotification.TryConfigure(context, builder, notice))
+                builder.SetStyle(new Notification.BigTextStyle().BigText(notice.Message));
+            var notification = builder.Build();
             lock (_noticeGate)
             {
                 PruneDismissed();

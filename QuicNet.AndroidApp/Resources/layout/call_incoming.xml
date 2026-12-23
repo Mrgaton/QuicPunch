@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:minHeight="64dp" android:paddingHorizontal="16dp">
+    <include layout="@layout/call_caller"
+        android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:layout_marginEnd="12dp" />
+    <ImageView
+        android:id="@+id/call_decline" style="@style/CallButton"
+        android:backgroundTint="@color/call_decline"
+        android:src="@drawable/ic_call_decline"
+        android:contentDescription="@string/call_decline" />
+    <ImageView
+        android:id="@+id/call_answer" style="@style/CallButton"
+        android:layout_marginStart="12dp" android:backgroundTint="@color/call_answer"
+        android:src="@drawable/ic_call_answer"
+        android:contentDescription="@string/call_answer" />
+</LinearLayout>

@@ -31,6 +31,8 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
     internal TaskCompletionSource Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal CancellationTokenSource Lifetime = new();
     internal ScreenCaptureMetrics? EncodingMetrics;
+    internal volatile bool EndedByLock;
+    public bool StoppedByLock => EndedByLock;
     private readonly SemaphoreSlim _start = new(1);
     public ScreenCaptureStatistics? Statistics => AndroidScreenCaptureService.IsCapturing ? EncodingMetrics?.Snapshot() : null;
     public bool RemoteInputEnabled => AndroidRemoteInputService.Connected != null;
@@ -98,6 +100,7 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
             Lifetime = new CancellationTokenSource();
             Options = options; Output = output; Stopped = stopped; ProfileChanged = profileChanged; Audio = audio;
             AudioPermissionGranted = audioPermissionGranted;
+            EndedByLock = false;
             Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
             ResumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -116,6 +119,18 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
         catch { if (replacing) await StopAsync(); throw; }
         finally { _start.Release(); }
     }
+
+    public async Task<bool> WaitForReturnAsync(Func<bool> wanted)
+    {
+        while (wanted())
+        {
+            if (MainActivity.Foreground != null && !IsLocked(context)) return true;
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+        return false;
+    }
+    internal static bool IsLocked(Context context) =>
+        context.GetSystemService(Context.KeyguardService) is KeyguardManager { IsKeyguardLocked: true };
 
     public void Resume() => ResumeSignal.TrySetResult();
     public void RequestKeyFrame() => AndroidScreenCaptureService.RequestActiveKeyFrame();
@@ -156,12 +171,18 @@ public sealed class AndroidScreenCaptureService : Service
     private Task? _audioPump;
     private NativeScreenProfile? _profile;
     private int _keyFrameRequested;
+    private PowerManager.WakeLock? _awake, _screenOn;
     private const string Channel = "quicnet-screen-capture";
     public override IBinder? OnBind(Intent? intent) => null;
 
     private sealed class ProjectionCallback(AndroidScreenCaptureService owner) : MediaProjection.Callback
     {
-        public override void OnStop() => owner.StopSelf();
+        // Since Android 15 QPR1 the system ends every capture when the device locks. No app can keep it.
+        public override void OnStop()
+        {
+            if (owner._capture is { } capture) capture.EndedByLock = AndroidScreenCapture.IsLocked(owner);
+            owner.StopSelf();
+        }
         public override void OnCapturedContentResize(int width, int height)
         {
             if (width <= 0 || height <= 0) return;
@@ -225,6 +246,7 @@ public sealed class AndroidScreenCaptureService : Service
                 .SetContentIntent(open).SetOngoing(true)
                 .AddAction(new Notification.Action.Builder(null, "Dejar de compartir", stop).Build()).Build();
             StartForeground(5072, notice, camera ? (OperatingSystem.IsAndroidVersionAtLeast(30) ? ForegroundService.TypeCamera : (ForegroundService)0) : ForegroundService.TypeMediaProjection);
+            KeepAwake(camera);
             var metrics = Resources!.DisplayMetrics!;
             var options = _capture.Options;
             CaptureBounds? bounds = null;
@@ -285,6 +307,27 @@ public sealed class AndroidScreenCaptureService : Service
         return StartCommandResult.NotSticky;
     }
 
+    // The screen dims but does not time out while it is shared: turning off would lock the device and end the capture.
+    // The power button still turns it off, and then only the processor stays awake.
+    private void KeepAwake(bool camera)
+    {
+        var power = (PowerManager)GetSystemService(PowerService)!;
+        _awake = power.NewWakeLock(WakeLockFlags.Partial, "QuicNet:capture");
+        _awake?.Acquire();
+        if (camera) return;
+#pragma warning disable CA1422, CS0618 // A window flag only works while QuicNet itself is on the screen.
+        _screenOn = power.NewWakeLock(WakeLockFlags.ScreenDim, "QuicNet:shared-screen");
+#pragma warning restore CA1422, CS0618
+        _screenOn?.Acquire();
+    }
+
+    private void LetSleep()
+    {
+        foreach (var held in new[] { _screenOn, _awake })
+            try { if (held?.IsHeld == true) held.Release(); held?.Dispose(); } catch (Java.Lang.RuntimeException) { }
+        _screenOn = _awake = null;
+    }
+
     private async Task PumpAudioAsync(MediaProjection projection, PlatformScreenAudio audio, bool permissionGranted, Task resume, CancellationToken ct)
     {
         try
@@ -320,7 +363,7 @@ public sealed class AndroidScreenCaptureService : Service
         var options = _capture!.Options;
         _surface = MediaCodec.CreatePersistentInputSurface();
         _encoder = NativeMedia.qpv_encoder_open(options.CodecId, format.Width, format.Height, format.Fps, format.Bitrate, options.KeyFrameIntervalMs,
-            _surface!.Handle, format.Component, options.RateControl == "vbr" ? 1 : 0, options.BufferMs);
+            _surface!.Handle, format.Component, options.RateControl == "cbr" ? 0 : 1, options.BufferMs);
         if (_encoder == 0) throw new InvalidOperationException(NativeMedia.Error);
         var packetizer = new NativeCapturePacketizer(options.CodecId, format.Width, format.Height, generation);
         _profile = new("FFmpeg · " + format.Component, options.CodecId, format.Width, format.Height, format.Fps,
@@ -462,6 +505,7 @@ public sealed class AndroidScreenCaptureService : Service
     public override void OnDestroy()
     {
         Interlocked.CompareExchange(ref _current, null, this);
+        LetSleep();
         _lifetime?.Cancel();
         var pump = _pump;
         // Release only once dequeue has stopped; never race codec teardown with its worker.
