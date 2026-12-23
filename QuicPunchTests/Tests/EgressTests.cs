@@ -62,7 +62,50 @@ internal static class EgressTests
         finally { SecureNetwork.SetEgress(owner, null); }
         Check(SecureNetwork.DirectDatagramsAllowed, "Removing the restriction restores direct traffic");
 
+        await TestRefusalAsync(deadline.Token);
         await TestNodeAsync();
+    }
+
+    private static async Task TestRefusalAsync(CancellationToken token)
+    {
+        const string refused = "192.0.2.1";
+        const string available = "192.0.2.2";
+        await using var socks = new FakeSocks(refused);
+        var result = await TorManager.TryConnectSocksAsync(socks.Port, refused, 443, null, token);
+        Check(result is { Connection: null, ReplyCode: 0x05 }, "A refused SOCKS CONNECT returns its reply code");
+
+        socks.Targets.Clear();
+        using (var stream = await SecureNetwork.ConnectTorAsync(socks.Port, [refused, available, refused], 443, token))
+        {
+            Check(stream is TorTcpConnection && socks.Targets.Count == 2 &&
+                socks.Targets.Contains(refused + ":443") && socks.Targets.Contains(available + ":443"),
+                "A refusal tries the next address through Tor even when the last address repeats the first");
+        }
+
+        socks.Targets.Clear();
+        using (var stream = await SecureNetwork.ConnectTorAsync(socks.Port, [refused, "2001:db8::1"], 8443, token))
+        {
+            Check(stream is TorTcpConnection && socks.Targets.Contains("[2001:db8::1]:8443"),
+                "After an IPv4 refusal Tor receives a binary IPv6 address and the original port");
+        }
+
+        socks.Targets.Clear();
+        using (var stream = await SecureNetwork.ConnectTorAsync(socks.Port, ["abcd:1234::5"], 443, token))
+            Check(socks.Targets.Single() == "[abcd:1234::5]:443", "IPv6 starting with a letter is not a URI scheme");
+
+        socks.Targets.Clear();
+        var proxy = new WebProxy($"socks5://127.0.0.1:{socks.Port}");
+        using var client = new HttpClient(SecureNetwork.CreateRelayHandler(proxy));
+        try
+        {
+            using var response = await client.GetAsync($"https://{refused}/", token);
+            throw new Exception("A refused relay must fail closed");
+        }
+        catch (HttpRequestException ex)
+        {
+            Check(ex.GetBaseException() is TorSocksException { ReplyCode: 0x05 } &&
+                socks.Targets.Single() == refused + ":443", "HTTP preserves the final Tor refusal without a direct retry");
+        }
     }
 
     private static async Task TestNodeAsync()
@@ -92,8 +135,11 @@ internal static class EgressTests
         public ConcurrentBag<string> Targets { get; } = [];
         public int Port { get; }
 
-        public FakeSocks()
+        private readonly string? _refusedHost;
+
+        public FakeSocks(string? refusedHost = null)
         {
+            _refusedHost = refusedHost;
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _loop = Task.Run(AcceptAsync);
@@ -119,12 +165,31 @@ internal static class EgressTests
                     var greeting = new byte[3];
                     await stream.ReadExactlyAsync(greeting, _stop.Token);
                     await stream.WriteAsync(new byte[] { 5, 0 }, _stop.Token);
-                    var head = new byte[5];
+                    var head = new byte[4];
                     await stream.ReadExactlyAsync(head, _stop.Token);
-                    var rest = new byte[head[4] + 2];
-                    await stream.ReadExactlyAsync(rest, _stop.Token);
-                    Targets.Add(Encoding.ASCII.GetString(rest, 0, head[4]) + ":" + BinaryPrimitives.ReadUInt16BigEndian(rest.AsSpan(head[4])));
-                    await stream.WriteAsync(new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, 0, 0 }, _stop.Token);
+                    string host;
+                    byte reply = 0;
+                    if (head[3] == 4)
+                    {
+                        var address = new byte[16];
+                        await stream.ReadExactlyAsync(address, _stop.Token);
+                        host = $"[{new IPAddress(address)}]";
+                    }
+                    else if (head[3] == 3)
+                    {
+                        var length = new byte[1];
+                        await stream.ReadExactlyAsync(length, _stop.Token);
+                        var domain = new byte[length[0]];
+                        await stream.ReadExactlyAsync(domain, _stop.Token);
+                        host = Encoding.ASCII.GetString(domain);
+                        if (host.Contains(':')) reply = 1;
+                        if (host == _refusedHost) reply = 5;
+                    }
+                    else return;
+                    var port = new byte[2];
+                    await stream.ReadExactlyAsync(port, _stop.Token);
+                    Targets.Add(host + ":" + BinaryPrimitives.ReadUInt16BigEndian(port));
+                    await stream.WriteAsync(new byte[] { 5, reply, 0, 1, 127, 0, 0, 1, 0, 0 }, _stop.Token);
                 }
                 catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
             }

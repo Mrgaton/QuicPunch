@@ -29,12 +29,12 @@ public static partial class SecureNetwork
             if (egressOwners.Count == 0) return null;
             owners = [.. egressOwners.Values];
         }
-        return async (host, port, token) =>
+        return (hosts, port, token) =>
         {
             int socks = owners.Select(owner => owner()).FirstOrDefault(value => value > 0);
             if (socks <= 0)
                 throw new HttpRequestException("Las conexiones directas están desactivadas y Tor todavía no está listo.");
-            return await TorManager.ConnectSocksAsync(socks, host, port, null, token).ConfigureAwait(false);
+            return ConnectTorAsync(socks, hosts, port, token);
         };
     }
 }

@@ -35,7 +35,7 @@ public static partial class SecureNetwork
     private static readonly ConcurrentDictionary<(string, ushort), (IPAddress[] Addresses, long Until)> Cache = new();
     private static int preferred;
 
-    private delegate ValueTask<Stream> Tunnel(string host, int port, CancellationToken token);
+    private delegate ValueTask<Stream> Tunnel(string[] hosts, int port, CancellationToken token);
 
     // Fijado por SecureNetwork.Egress cuando algún nodo tiene las conexiones directas desactivadas.
     // QuicNet.ReleaseTools enlaza este archivo sin él y siempre sale directamente.
@@ -56,7 +56,7 @@ public static partial class SecureNetwork
                 throw new HttpRequestException("Public connections require TLS.");
             var tunnel = route?.Invoke(uri) ?? (direct || uri.IsLoopback ? null : egress?.Invoke());
             if (tunnel != null && endpoint.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
-                return await tunnel(endpoint.Host, endpoint.Port, token).ConfigureAwait(false);
+                return await tunnel([endpoint.Host], endpoint.Port, token).ConfigureAwait(false);
             var addresses = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
             return await ConnectAsync(addresses, endpoint.Port, tunnel, token).ConfigureAwait(false);
         };
@@ -90,21 +90,8 @@ public static partial class SecureNetwork
     private static async ValueTask<Stream> ConnectAsync(IPAddress[] addresses, int port, Tunnel? tunnel, CancellationToken token)
     {
         if (tunnel != null)
-        {
-            foreach (var address in addresses)
-            {
-                try
-                {
-                    return await tunnel(address.ToString(), port, token).ConfigureAwait(false);
-                }
-                catch (IOException ex) when (!address.Equals(addresses[^1]))
-                {
-                    // QuicNet.ReleaseTools links this file without QuicPunchLog.
-                    System.Diagnostics.Trace.TraceWarning($"[TOR] Tunnel to a resolved address failed ({ex.GetType().Name}).");
-                }
-            }
-            throw new IOException("Tor connection failed.");
-        }
+            return await tunnel(Array.ConvertAll(addresses, address => address.ToString()), port, token).ConfigureAwait(false);
+
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {

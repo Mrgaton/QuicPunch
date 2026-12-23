@@ -48,16 +48,20 @@ public sealed class TorManager : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return await ConnectSocksAsync(SocksPort, host, port, isolationKey, cancellationToken).ConfigureAwait(false);
+        var (connection, replyCode) = await TryConnectSocksAsync(SocksPort, host, port, isolationKey, cancellationToken)
+            .ConfigureAwait(false);
+        return connection ?? throw CreateSocksException(replyCode);
     }
 
-    internal static async ValueTask<TorTcpConnection> ConnectSocksAsync(
+    internal static async ValueTask<(TorTcpConnection? Connection, byte ReplyCode)> TryConnectSocksAsync(
         int socksPort, string host, int port, string? isolationKey, CancellationToken cancellationToken)
     {
         host = NormalizeHost(host);
         ValidatePort(port, nameof(port));
 
-        byte[] hostBytes = Encoding.ASCII.GetBytes(host);
+        // Tor can reject an IPv6 literal encoded as a domain with REP 0x01.
+        bool ipv6 = IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6;
+        byte[] hostBytes = ipv6 ? address!.GetAddressBytes() : Encoding.ASCII.GetBytes(host);
         if (hostBytes.Length is < 1 or > 255)
             throw new ArgumentException("SOCKS5 hostname must be 1..255 ASCII bytes.", nameof(host));
 
@@ -111,13 +115,13 @@ public sealed class TorManager : IAsyncDisposable
                     throw new IOException("Tor SOCKS5 stream-isolation authentication failed.");
             }
 
-            byte[] request = new byte[7 + hostBytes.Length];
+            byte[] request = new byte[(ipv6 ? 6 : 7) + hostBytes.Length];
             int o = 0;
             request[o++] = 0x05; // VER
             request[o++] = 0x01; // CONNECT
             request[o++] = 0x00; // RSV
-            request[o++] = 0x03; // DOMAINNAME
-            request[o++] = checked((byte)hostBytes.Length);
+            request[o++] = ipv6 ? (byte)0x04 : (byte)0x03;
+            if (!ipv6) request[o++] = checked((byte)hostBytes.Length);
             hostBytes.CopyTo(request, o);
             o += hostBytes.Length;
             BinaryPrimitives.WriteUInt16BigEndian(request.AsSpan(o, 2), checked((ushort)port));
@@ -128,18 +132,22 @@ public sealed class TorManager : IAsyncDisposable
             await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
             if (header[0] != 0x05)
                 throw new IOException("Invalid SOCKS5 response version from Tor.");
-            if (header[1] != 0x00)
-                throw new TorSocksException(header[1], DescribeSocksError(header[1]));
             if (header[2] != 0x00)
                 throw new IOException("Invalid SOCKS5 reserved byte from Tor.");
+            if (header[1] != 0x00)
+            {
+                // A negative CONNECT reply can be recovered by trying another resolved address.
+                client.Dispose();
+                return (null, header[1]);
+            }
 
             await ConsumeSocksBoundAddressAsync(stream, header[3], cancellationToken).ConfigureAwait(false);
 
-            return new TorTcpConnection(
+            return (new TorTcpConnection(
                 client,
                 remoteOnion: host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase) ? host : null,
                 remoteVirtualPort: port,
-                inbound: false);
+                inbound: false), 0);
         }
         catch
         {
@@ -332,7 +340,8 @@ public sealed class TorManager : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(host);
         host = host.Trim().ToLowerInvariant();
 
-        if (Uri.TryCreate(host, UriKind.Absolute, out Uri? uri))
+        // An unbracketed IPv6 address starting with a letter can look like a URI scheme.
+        if (!IPAddress.TryParse(host, out _) && Uri.TryCreate(host, UriKind.Absolute, out Uri? uri))
             host = uri.Host.ToLowerInvariant();
 
         if (host.EndsWith('.', StringComparison.Ordinal))
@@ -348,7 +357,7 @@ public sealed class TorManager : IAsyncDisposable
         return host;
     }
 
-    private static string DescribeSocksError(byte code) => code switch
+    internal static TorSocksException CreateSocksException(byte code) => new(code, code switch
     {
         0x01 => "General SOCKS server failure.",
         0x02 => "Connection not allowed by ruleset.",
@@ -366,7 +375,7 @@ public sealed class TorManager : IAsyncDisposable
         0xF5 => "Tor onion service authorization type unsupported.",
         0xF6 => "Tor onion service descriptor retrieval timed out.",
         _ => $"SOCKS/Tor failure 0x{code:X2}."
-    };
+    });
 
     private static void ValidatePort(int port, string name)
     {
