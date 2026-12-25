@@ -37,7 +37,7 @@ public static class WebUiContext
 
     public static async Task<byte[]> ReadRequestBytesAsync(HttpListenerRequest req, int maxBytes)
     {
-        if (req.ContentLength64 > maxBytes) throw new InvalidDataException("Request body is too large.");
+        if (req.ContentLength64 > maxBytes) throw new InvalidDataException("La solicitud es demasiado grande.");
         using var stream = new MemoryStream();
         byte[] buffer = new byte[8192];
         int total = 0;
@@ -46,7 +46,7 @@ public static class WebUiContext
             int read = await req.InputStream.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
             if (read == 0) break;
             total += read;
-            if (total > maxBytes) throw new InvalidDataException("Request body is too large.");
+            if (total > maxBytes) throw new InvalidDataException("La solicitud es demasiado grande.");
             await stream.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
         }
         return stream.ToArray();

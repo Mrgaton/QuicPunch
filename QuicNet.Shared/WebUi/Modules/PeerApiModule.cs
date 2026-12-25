@@ -426,7 +426,7 @@ internal sealed partial class PeerApiModule
             Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
             if (!_qcc.AvailablePeers.TryGetValue(peerId, out var peer))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto."), 404).ConfigureAwait(false);
                 return true;
             }
 
@@ -451,7 +451,7 @@ internal sealed partial class PeerApiModule
             byte[] certHash = WebUiContext.ParseCertHash(certHashStr);
             if (_qcc.PeerStore == null || !_qcc.PeerStore.TryGet(certHash, out var sp) || sp == null)
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Saved peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto guardado."), 404).ConfigureAwait(false);
                 return true;
             }
 
@@ -630,12 +630,12 @@ internal sealed partial class PeerApiModule
                 (doc.RootElement.TryGetProperty("protocolId", out var idEl) ? idEl.GetString() ?? "chat" : "chat");
             if (!_qcc.AvailablePeers.TryGetValue(peerId, out var peer))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto."), 404).ConfigureAwait(false);
                 return true;
             }
             if (!_qcc.IsTrustedPeer(peer))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Trust this peer before opening application protocols."), 403).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Marca el contacto como de confianza antes de abrir una conexión con él."), 403).ConfigureAwait(false);
                 return true;
             }
             Guid protocolId = ResolveProtocolId(protocol);
@@ -655,12 +655,12 @@ internal sealed partial class PeerApiModule
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             Guid peerId = WebUiContext.ParseGuid(doc.RootElement, "peerId");
             string text = doc.RootElement.GetProperty("text").GetString() ?? "";
-            if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("Clipboard text cannot be empty.");
+            if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("El texto está vacío.");
             if (text.Length > WebUiContext.MaxClipboardChars) text = text[..WebUiContext.MaxClipboardChars];
 
             if (!_qcc.AvailablePeers.TryGetValue(peerId, out var peer))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto."), 404).ConfigureAwait(false);
                 return true;
             }
 
@@ -681,7 +681,7 @@ internal sealed partial class PeerApiModule
             bool accept = doc.RootElement.TryGetProperty("accept", out var acceptEl) && acceptEl.GetBoolean();
             if (!PendingPetitions.TryGetValue(requestId, out var petition) || !TryRespondToPetition(petition, accept))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Petition not found or expired."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "La solicitud ya no existe o ha caducado."), 404).ConfigureAwait(false);
                 return true;
             }
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(true)).ConfigureAwait(false);

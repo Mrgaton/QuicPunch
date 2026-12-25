@@ -256,7 +256,7 @@ internal sealed class StatusApiModule
             if (!Guid.TryParse(peerIdStr, out var peerId))
             {
                 resp.StatusCode = 400;
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.StatusApiModuleMessage29(false, "Invalid peer identifier.")).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.StatusApiModuleMessage29(false, "El identificador del contacto no es válido.")).ConfigureAwait(false);
                 return true;
             }
 

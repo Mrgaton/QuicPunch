@@ -20,7 +20,7 @@ internal sealed partial class PeerApiModule
                 _ => throw new InvalidDataException("Unknown peer profile.") };
             if (_qcc.PeerStore?.SetProfile(hash, profile) != true)
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Save this peer first."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Guarda antes este contacto."), 404).ConfigureAwait(false);
                 return true;
             }
             _voiceHandler.VirtualDevices.RefreshAuthorization(hash);
@@ -38,7 +38,7 @@ internal sealed partial class PeerApiModule
             if (!PeerStore.SupportedAutomaticPermissions.Contains(permission)) throw new InvalidDataException("Unknown permission.");
             if (_qcc.PeerStore == null || !_qcc.PeerStore.TryGet(certHash, out _))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Save this peer before granting automatic permissions."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Guarda este contacto antes de darle permisos automáticos."), 404).ConfigureAwait(false);
                 return true;
             }
             _qcc.PeerStore.SetAutomaticPermission(certHash, permission, allowed);
@@ -58,7 +58,7 @@ internal sealed partial class PeerApiModule
             if (certHash == null || !doc.RootElement.TryGetProperty("certHash", out var pin) ||
                 !string.Equals(pin.GetString(), Convert.ToBase64String(certHash), StringComparison.Ordinal))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Authenticated peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto verificado."), 404).ConfigureAwait(false);
                 return true;
             }
 
@@ -90,14 +90,14 @@ internal sealed partial class PeerApiModule
             bool autoConnect = !doc.RootElement.TryGetProperty("autoConnect", out var autoEl) || autoEl.GetBoolean();
             if (!_qcc.AvailablePeers.TryGetValue(peerId, out var peer) || !peer.TryGetCertificateHash(out var hash))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Peer not found."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "No se encuentra el contacto."), 404).ConfigureAwait(false);
                 return true;
             }
             if (save)
             {
                 if (!_qcc.IsTrustedPeer(peer))
                 {
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Trust this peer before saving it."), 403).ConfigureAwait(false);
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Marca el contacto como de confianza antes de guardarlo."), 403).ConfigureAwait(false);
                     return true;
                 }
                 bool saved = _qcc.SavePeer(peer, autoConnect);

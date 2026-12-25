@@ -654,7 +654,7 @@ internal sealed partial class ChatApiModule : IDisposable
                 }
                 if (_qcc.Mailbox == null)
                 {
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "Nostr mailbox is not initialized."), 503).ConfigureAwait(false);
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "El buzón de Nostr todavía no está listo."), 503).ConfigureAwait(false);
                     return true;
                 }
 

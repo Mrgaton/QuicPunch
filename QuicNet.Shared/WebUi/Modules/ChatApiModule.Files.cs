@@ -18,7 +18,7 @@ internal sealed partial class ChatApiModule
             string? peerIdStr = req.Headers["X-Peer-Id"] ?? req.QueryString["peerId"];
             if (string.IsNullOrWhiteSpace(peerIdStr) || !Guid.TryParse(peerIdStr, out var peerId))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "Missing or invalid X-Peer-Id."), 400).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "Falta el contacto o no es válido."), 400).ConfigureAwait(false);
                 return true;
             }
 
@@ -41,7 +41,7 @@ internal sealed partial class ChatApiModule
 
             if (!_qcc.IsTrustedPeer(peerId) || !ChatHandler.ActiveChats.ContainsKey(peerId))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "The recipient must be trusted and connected."), 409).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "El contacto debe estar conectado y ser de confianza."), 409).ConfigureAwait(false);
                 return true;
             }
             long totalBytes = 0;
@@ -71,7 +71,7 @@ internal sealed partial class ChatApiModule
             catch (Exception ex)
             {
                 if (created) try { File.Delete(outboxFilePath); } catch { }
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, $"Failed to save file: {ex.Message}"), 500).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, $"No se pudo guardar el archivo: {ex.Message}"), 500).ConfigureAwait(false);
                 return true;
             }
 
@@ -114,7 +114,7 @@ internal sealed partial class ChatApiModule
             if (stored != null) PublishStoredMessage(stored);
             sent |= stored?.IsConfirmed == true;
 
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage23(sent, sent ? null : "The recipient disconnected before the offer was delivered.", msgId, fileId.ToString(), fileName, totalBytes)).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage23(sent, sent ? null : "El contacto se desconectó antes de recibir el archivo.", msgId, fileId.ToString(), fileName, totalBytes)).ConfigureAwait(false);
             return true;
         }
 
@@ -207,7 +207,7 @@ internal sealed partial class ChatApiModule
 
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "File not found on disk."), 404).ConfigureAwait(false);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ChatApiModuleMessage18(false, "El archivo ya no está en el disco."), 404).ConfigureAwait(false);
                 return true;
             }
 

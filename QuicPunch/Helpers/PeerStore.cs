@@ -857,7 +857,7 @@ public sealed partial class PeerStore : IDisposable
         var db = JsonSerializer.Deserialize(fs, PeerStoreJsonContext.Default.Db) ?? new Db();
 
         if (_name == "peers.v2.db" ? db.Version != 5 : db.Version is < 1 or > 4)
-            throw new InvalidDataException($"VersiÃ³n no soportada: {db.Version}");
+            throw new InvalidDataException($"Versión no soportada: {db.Version}");
 
         var result = new Dictionary<string, SavedPeer>(StringComparer.Ordinal);
 
@@ -1002,7 +1002,7 @@ public sealed partial class PeerStore : IDisposable
             }
         }
 
-        throw new TimeoutException($"No se pudo bloquear el almacÃ©n de peers: {_path}", last);
+        throw new TimeoutException($"No se pudo bloquear el almacén de contactos: {_path}", last);
     }
 
     private void StartWatcher()

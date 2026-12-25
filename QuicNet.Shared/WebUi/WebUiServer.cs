@@ -537,7 +537,7 @@ public sealed partial class WebUiServer
                 }
                 if (req.ContentLength64 > WebUiContext.GetRequestBodyLimit(path))
                 {
-                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Request body is too large."), 413).ConfigureAwait(false);
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "La solicitud es demasiado grande."), 413).ConfigureAwait(false);
                     return;
                 }
             }
