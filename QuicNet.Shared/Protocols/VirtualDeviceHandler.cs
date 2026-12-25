@@ -32,6 +32,11 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
     internal event Action<VirtualDeviceStatus>? Changed;
 
     private const byte Camera = 1, Microphone = 2, Ready = 3, Denied = 4, Unavailable = 5, Busy = 6;
+    // The microphone travels in datagrams, where neither a camera frame nor a retransmission can hold it back. It starts
+    // on the stream, which every version understands, and moves when the receiver's greeting shows that datagrams arrive.
+    // From then on the stream carries an empty frame now and then, so the receiver knows that the session is alive.
+    private const byte Alive = 4;
+    private static readonly byte[] DatagramGreeting = [1];
     private readonly object _gate = new();
     private Session? _current;
     private long _revision;
@@ -52,6 +57,8 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         internal volatile WindowsAudioDefaults? Defaults;
         internal readonly long Started = Environment.TickCount64;
         internal WindowsVirtualDevices? Output;
+        /// <summary>Set once the receiver has shown that it takes the microphone in datagrams.</summary>
+        internal volatile IQuicDatagramChannel? Datagrams;
         internal void ApplyDefault()
         {
             lock (this)
@@ -190,7 +197,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         if (!node.IsTrustedPeer(peer)) return;
         if (connection.IsIncomingSession)
         {
-            await ServeAsync(stream, peer, ct).ConfigureAwait(false);
+            await ServeAsync(stream, peer, ct, connection.DatagramChannel).ConfigureAwait(false);
             return;
         }
         Session? s;
@@ -203,7 +210,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         {
             SetPhase(s, "waiting");
             await stream.WriteAsync(new byte[] { 1, s.Mask }, lifetime.Token);
-            var heartbeat = HeartbeatAsync(stream, s, lifetime);
+            var heartbeat = HeartbeatAsync(stream, s, lifetime, connection.DatagramChannel);
             try
             {
                 byte[] reply = new byte[1];
@@ -222,7 +229,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
                 await using var output = new WindowsVirtualDevices();
                 output.Open(s.Video, s.Audio, lifetime);
                 s.Output = output;
-                try { await ReceiveAsync(stream, s, output, lifetime.Token); }
+                try { await ReceiveAsync(stream, s, output, connection.DatagramChannel, lifetime.Token); }
                 finally { s.RestoreDefault(); }
             }
             finally
@@ -236,12 +243,13 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         finally { Finish(s, s.Defaults?.Restored == false ? "Revisa tu micrófono en Sonido de Windows." : message); }
     }
 
-    private async Task HeartbeatAsync(Stream stream, Session s, CancellationTokenSource lifetime)
+    private async Task HeartbeatAsync(Stream stream, Session s, CancellationTokenSource lifetime, IQuicDatagramChannel? datagrams)
     {
         try
         {
             while (Authorized(s))
             {
+                if (s.Audio && datagrams?.IsSendEnabled == true) datagrams.Send(DatagramGreeting);
                 await Task.Delay(1000, lifetime.Token);
                 if (s.Defaults?.Observe() == true)
                 {
@@ -254,7 +262,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         finally { lifetime.Cancel(); }
     }
 
-    internal async Task ServeAsync(Stream stream, PeerInfo peer, CancellationToken ct)
+    internal async Task ServeAsync(Stream stream, PeerInfo peer, CancellationToken ct, IQuicDatagramChannel? datagrams = null)
     {
         byte[] request = new byte[2];
         using (var opening = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -268,6 +276,8 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Stop.Token);
         var monitor = MonitorAsync(stream, s, lifetime);
         string? message = null;
+        void Greeted(byte[] data) { if (data.AsSpan().SequenceEqual(DatagramGreeting)) s.Datagrams = datagrams; }
+        if (s.Audio && datagrams?.IsSendEnabled == true) datagrams.OnDatagramReceived += Greeted;
         try
         {
             if (!s.Admin)
@@ -291,6 +301,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         finally
         {
             lifetime.Cancel();
+            if (datagrams != null) datagrams.OnDatagramReceived -= Greeted;
             await monitor;
             Finish(s, message);
         }
@@ -365,34 +376,58 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
             SetPhase(s, "active");
             s.Stop.CancelAfter(Timeout.Infinite);
             await stream.WriteAsync(new byte[] { Ready }, ct);
+            using var sending = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var writing = new SemaphoreSlim(1, 1);
             var header = new byte[5];
             async Task Write(byte kind, byte[] payload)
             {
-                header[0] = kind;
-                BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), payload.Length);
-                await stream.WriteAsync(header, ct);
-                await stream.WriteAsync(payload, ct);
-            }
-            Task<bool>? sound = null, picture = null;
-            while (!ct.IsCancellationRequested)
-            {
-                if (s.Audio) sound ??= audio.Reader.WaitToReadAsync(ct).AsTask();
-                if (s.Video) picture ??= video.Reader.WaitToReadAsync(ct).AsTask();
-                if (sound != null && picture != null) await Task.WhenAny(sound, picture);
-                else await (sound ?? picture!);
-                ct.ThrowIfCancellationRequested();
-                if (!Authorized(s)) return;
-                if (sound?.IsCompleted == true && audio.Reader.TryRead(out var samples))
+                await writing.WaitAsync(sending.Token);
+                try
                 {
-                    sound = null;
-                    if (samples.Length != OpusVoiceCodec.DefaultFrameSize) throw new InvalidDataException();
-                    await Write(Microphone, codec!.Encode(samples));
+                    header[0] = kind;
+                    BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), payload.Length);
+                    await stream.WriteAsync(header, sending.Token);
+                    await stream.WriteAsync(payload, sending.Token);
                 }
-                if (picture?.IsCompleted == true && video.Reader.TryRead(out var frame))
+                finally { writing.Release(); }
+            }
+            // Separate senders: a large camera frame must not delay the microphone.
+            async Task SendAudio()
+            {
+                ushort sequence = 0, timestamp = 0;
+                long alive = 0;
+                await foreach (var samples in audio.Reader.ReadAllAsync(sending.Token))
                 {
-                    picture = null;
+                    if (!Authorized(s)) return;
+                    if (samples.Length != OpusVoiceCodec.DefaultFrameSize) throw new InvalidDataException();
+                    if (s.Datagrams is not { } channel) { await Write(Microphone, codec!.Encode(samples)); continue; }
+                    codec!.Summaries = true;
+                    byte[] packet = codec.EncodeFramed(samples, sequence, timestamp);
+                    // A summary in alternate packets rebuilds the same losses for half the data.
+                    channel.Send((sequence & 1) == 0 ? packet : OpusVoiceCodec.WithoutSummary(packet));
+                    sequence++; timestamp += OpusVoiceCodec.DefaultFrameDurationMs;
+                    long now = Environment.TickCount64;
+                    if (alive != 0 && now - alive < 1000) continue;
+                    alive = now;
+                    await Write(Alive, []);
+                }
+            }
+            async Task SendVideo()
+            {
+                await foreach (var frame in video.Reader.ReadAllAsync(sending.Token))
+                {
+                    if (!Authorized(s)) return;
                     await Write(Camera, frame);
                 }
+            }
+            var senders = new List<Task>(2);
+            if (s.Audio) senders.Add(SendAudio());
+            if (s.Video) senders.Add(SendVideo());
+            try { await await Task.WhenAny(senders); }
+            finally
+            {
+                sending.Cancel();
+                try { await Task.WhenAll(senders); } catch { }
             }
         }
         finally
@@ -405,6 +440,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
     internal static int FrameLength(byte mask, ReadOnlySpan<byte> header)
     {
         int length = BinaryPrimitives.ReadInt32BigEndian(header[1..]);
+        if (header[0] == Alive && length == 0) return 0;
         if ((mask & header[0]) == 0 || header[0] switch
             {
                 Camera => length is < 4 or > 2 * 1024 * 1024,
@@ -414,31 +450,46 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         return length;
     }
 
-    private async Task ReceiveAsync(Stream stream, Session s, WindowsVirtualDevices output, CancellationToken ct)
+    private async Task ReceiveAsync(Stream stream, Session s, WindowsVirtualDevices output, IQuicDatagramChannel? datagrams, CancellationToken ct)
     {
         byte[] header = new byte[5];
         long camera = Environment.TickCount64, microphone = camera;
         bool active = false, heard = false;
-        while (!ct.IsCancellationRequested)
+        void Play(byte[] packet)
         {
-            s.Stop.CancelAfter(TimeSpan.FromSeconds(12));
-            await stream.ReadExactlyAsync(header, ct);
-            byte[] payload = new byte[FrameLength(s.Mask, header)];
-            await stream.ReadExactlyAsync(payload, ct);
-            if (!Authorized(s)) return;
-            if (header[0] == Camera) await output.VideoAsync(payload, ct);
-            else { output.Audio(payload); heard = true; microphone = Environment.TickCount64; }
-            if (output.LastPicture != 0) camera = output.LastPicture;
-            if (s.Video && Environment.TickCount64 - camera > 10000 || s.Audio && Environment.TickCount64 - microphone > 10000)
-                throw new IOException();
-            if (!active && (!s.Video || output.LastPicture != 0) && (!s.Audio || heard))
+            output.Audio(packet);
+            Volatile.Write(ref heard, true); Interlocked.Exchange(ref microphone, Environment.TickCount64);
+        }
+        void Datagram(byte[] packet)
+        {
+            if (ct.IsCancellationRequested || packet.Length > 1500 || !Authorized(s)) return;
+            try { Play(packet); } catch (InvalidDataException) { }
+        }
+        if (s.Audio && datagrams != null) datagrams.OnDatagramReceived += Datagram;
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                ct.ThrowIfCancellationRequested();
-                if (s.UseDefault && Authorized(s)) s.ApplyDefault();
-                SetPhase(s, "active");
-                active = true;
+                s.Stop.CancelAfter(TimeSpan.FromSeconds(12));
+                await stream.ReadExactlyAsync(header, ct);
+                byte[] payload = new byte[FrameLength(s.Mask, header)];
+                await stream.ReadExactlyAsync(payload, ct);
+                if (!Authorized(s)) return;
+                if (header[0] == Camera) await output.VideoAsync(payload, ct);
+                else if (header[0] == Microphone) Play(payload);
+                if (output.LastPicture != 0) camera = output.LastPicture;
+                if (s.Video && Environment.TickCount64 - camera > 10000 || s.Audio && Environment.TickCount64 - Interlocked.Read(ref microphone) > 10000)
+                    throw new IOException();
+                if (!active && (!s.Video || output.LastPicture != 0) && (!s.Audio || Volatile.Read(ref heard)))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (s.UseDefault && Authorized(s)) s.ApplyDefault();
+                    SetPhase(s, "active");
+                    active = true;
+                }
             }
         }
+        finally { if (datagrams != null) datagrams.OnDatagramReceived -= Datagram; }
     }
 
     public void Dispose()

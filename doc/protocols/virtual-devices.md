@@ -28,7 +28,11 @@ QuicNet no cambia los dispositivos predeterminados. Si otra aplicación envía s
 
 ## Transporte y comprobación
 
-El protocolo QUIC `53a27f28-d25a-4633-8e6e-cb9f63610501` tiene un flujo bidireccional propio, sin buzón ni recuperación automática. La apertura permite enviar una solicitud de versión 1 con una máscara de cámara (1), micrófono (2) o ambos (3). El origen valida al solicitante y devuelve un byte de estado. Solo el estado 3 habilita la transmisión. Cada trama contiene un byte de tipo, cuatro de longitud en orden de red y la carga H.264 u Opus. El receptor confirma su presencia cada dos segundos. El emisor interrumpe la captura si pasan nueve segundos sin confirmación o pierde la autorización.
+El protocolo QUIC `53a27f28-d25a-4633-8e6e-cb9f63610501` tiene un flujo bidireccional propio, sin buzón ni recuperación automática. La apertura permite enviar una solicitud de versión 1 con una máscara de cámara (1), micrófono (2) o ambos (3). El origen valida al solicitante y devuelve un byte de estado. Solo el estado 3 habilita la transmisión. Cada trama contiene un byte de tipo, cuatro de longitud en orden de red y la carga H.264 u Opus. El receptor confirma su presencia cada segundo.
+
+El micrófono empieza en el flujo, que entienden todas las versiones, y pasa a datagramas cuando llega el saludo del receptor (un datagrama con el byte 1, repetido cada segundo). Así un fotograma grande o una retransmisión no lo retrasan. Va con el mismo formato que la voz de las llamadas y con un resumen de voz (DRED) en paquetes alternos, sin pausas, y el receptor lo reproduce con el mismo búfer adaptativo. Mientras tanto el flujo lleva cada segundo una trama vacía de tipo 4 para mantener la sesión. Por Tor, o con una versión anterior, sigue en el flujo.
+
+ El emisor interrumpe la captura si pasan nueve segundos sin confirmación o pierde la autorización.
 
 La API local usa `GET /api/voice/virtual-devices/support` para los requisitos y `GET /api/voice/virtual-devices` para el estado. Los comandos POST de esta última ruta requieren CSRF. La solicitud usa `action=request`, `peerId`, `camera` y `microphone`. Para aceptar, rechazar o detener usa `accept`, `deny` o `stop` con el `id` de la sesión. El evento WebSocket `virtual_devices` incluye una revisión para descartar respuestas antiguas.
 

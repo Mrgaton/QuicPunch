@@ -287,12 +287,121 @@ internal static class VirtualDeviceTests
                 Check(devices.Status.session == null && !camera.Running && !audio.Capturing, "Capture leaked.");
                 if (mask == 2 || admin) store.SetProfile(peer.CertHash, PeerProfile.Administrator);
             }
+            await CheckDatagramMicrophoneAsync(node, store, peer);
         }
         finally { Directory.Delete(directory, true); }
         if (OperatingSystem.IsWindows() && File.Exists(FfmpegScreenEncoder.Executable))
             await TestCameraAsync(frames);
         else if (Environment.GetEnvironmentVariable("QUICNET_TEST_OBS") == "1")
             throw new Exception("Testing DirectShow requires Windows and FFmpeg.");
+    }
+
+    // Two ends of a datagram path that loses what it is told to.
+    private sealed class Datagrams(Func<int, bool> lost) : IQuicDatagramChannel
+    {
+        private int _sent;
+        public Datagrams? Other;
+        public bool IsSendEnabled => true;
+        public bool IsReceiveEnabled => true;
+        public ushort MaxSendDatagramLength => 1200;
+        public System.Threading.Channels.Channel<byte[]> IncomingDatagrams => throw new NotSupportedException();
+        public event Action<byte[]>? OnDatagramReceived;
+        public event Action<IPEndPoint>? OnPeerAddressChanged { add { } remove { } }
+        public bool Listening => OnDatagramReceived != null;
+        public bool Send(ReadOnlySpan<byte> datagram)
+        {
+            if (!lost(_sent++)) Other!.OnDatagramReceived?.Invoke(datagram.ToArray());
+            return true;
+        }
+        public void Dispose() { }
+    }
+
+    private sealed class SpeakingMicrophone : INativeAudioBackend
+    {
+        public Action<short[]>? Captured;
+        public readonly List<short[]> Played = [];
+        public string Name => "Test";
+        public bool IsSupported => true;
+        public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => [];
+        public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => [];
+        public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null) { Captured = onPcmSamples; return true; }
+        public void StopCapture() => Captured = null;
+        public bool StartPlayback(string? deviceId = null) => true;
+        public void StopPlayback() { }
+        public void PlaySamples(short[] pcmSamples) { lock (Played) Played.Add(pcmSamples); }
+        public void Dispose() { }
+    }
+
+    // The microphone starts on the stream, moves to datagrams once greeted and survives bursts of losses.
+    private static async Task CheckDatagramMicrophoneAsync(QuicPunch.QuicPunch node, PeerStore store, PeerInfo peer)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = deadline.Token;
+        store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+        using var microphone = new SpeakingMicrophone();
+        using var devices = new VirtualDeviceHandler(node, () => null, () => null) { CreateMicrophone = () => microphone };
+        var sending = new Datagrams(n => n > 20 && n % 25 is 3 or 4 or 5);
+        var receiving = new Datagrams(_ => false) { Other = sending };
+        sending.Other = receiving;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+        using var server = await listener.AcceptTcpClientAsync(ct);
+        var stream = client.GetStream();
+        var framed = new List<byte[]>();
+        using var lifetime = new CancellationTokenSource();
+        using var cable = new SpeakingMicrophone();
+        await using var output = new WindowsVirtualDevices();
+        output.StartAudio(cable, lifetime);
+        receiving.OnDatagramReceived += data => { lock (framed) framed.Add(data); output.Audio(data); };
+        await stream.WriteAsync(new byte[] { 1, 2 }, ct);
+        var task = devices.ServeAsync(server.GetStream(), peer, ct, sending);
+        byte[] result = new byte[1], header = new byte[5];
+        await stream.ReadExactlyAsync(result, ct);
+        Check(result[0] == 3 && sending.Listening, "The microphone did not start.");
+        async Task<(byte Kind, byte[] Data)> ReadAsync()
+        {
+            await stream.ReadExactlyAsync(header, ct);
+            var payload = new byte[VirtualDeviceHandler.FrameLength(2, header)];
+            await stream.ReadExactlyAsync(payload, ct);
+            return (header[0], payload);
+        }
+        for (int i = 0; i < 5; i++)
+        {
+            microphone.Captured!(OpusCodecTests.Voice(i));
+            var (kind, data) = await ReadAsync();
+            Check(kind == 2 && data[0] == OpusVoiceCodec.CodecOpus && framed.Count == 0, "An older receiver would not hear the microphone.");
+            output.Audio(data);
+        }
+        receiving.Send([9]);
+        microphone.Captured!(OpusCodecTests.Voice(5));
+        Check((await ReadAsync()).Kind == 2, "Something other than the greeting moved the microphone.");
+        receiving.Send([1]);
+        var clock = Stopwatch.StartNew();
+        for (int i = 0; i < 300; i++)
+        {
+            microphone.Captured!(OpusCodecTests.Voice(6 + i));
+            if (i == 0) Check((await ReadAsync()) is (4, { Length: 0 }), "The session was not kept alive.");
+            int wait = (i + 1) * 10 - (int)clock.ElapsedMilliseconds;
+            if (wait > 0) await Task.Delay(wait, ct);
+        }
+        for (int i = 0; i < 2; i++) Check((await ReadAsync()).Kind == 4, "The session was not kept alive.");
+        await Task.Delay(100, ct);
+        output.Audio(new OpusVoiceCodec().Encode(new short[480]));
+        int summaries, packets;
+        lock (framed) { packets = framed.Count; summaries = framed.Count(p => OpusVoiceCodec.HasSummary(p)); }
+        Check(packets is > 230 and < 280 && summaries > packets * 0.4 && summaries < packets * 0.6, $"Unexpected datagrams: {packets}, {summaries} with a summary.");
+        var statistics = output.AudioStatistics;
+        // Playback runs in real time here; the redundancy suite measures recovery with a simulated clock.
+        Check(statistics.RecoveredPackets >= 10 && statistics.InvalidPackets == 0,
+            $"Lost speech was not rebuilt: {statistics}");
+        Check(statistics.BufferedMs < 170 && !lifetime.IsCancellationRequested, "The delay is not bounded.");
+        lock (cable.Played) Check(cable.Played.Count > 250 && cable.Played.Skip(100).Take(150).Count(f => f.All(v => v == 0)) < 30, "The cable did not receive the voice.");
+        devices.Respond(devices.Status.session!.id, "stop");
+        await task.WaitAsync(ct);
+        Check(!sending.Listening && devices.Status.session == null, "The datagram listener leaked.");
+        Console.WriteLine($"PASS microphone datagrams: {packets} packets, {statistics.RecoveredPackets} lost frames rebuilt, {statistics.ConcealedPackets} concealed; older receivers stay on the stream.");
     }
 
     private static void CheckInstallers(string directory)

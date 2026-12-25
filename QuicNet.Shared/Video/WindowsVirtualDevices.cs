@@ -11,7 +11,13 @@ namespace QuicNet.Video;
 internal sealed class WindowsVirtualDevices : IAsyncDisposable
 {
     private INativeAudioBackend? _cable;
-    private OpusVoiceCodec? _opus;
+    // The microphone goes through the same playback buffer as a call: it absorbs late packets, rebuilds lost ones and
+    // never lets the delay grow behind the camera.
+    private readonly object _audioGate = new();
+    private PeerAudioContext? _incoming;
+    private bool _framedAudio;
+    private Task? _player;
+    private readonly CancellationTokenSource _stopPlayer = new();
     private ObsCamera? _camera;
     private Process? _decoder;
     private Task? _pump;
@@ -132,7 +138,7 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
             var id = CableId(_cable);
             var mic = CableId(_cable, input: true);
             if (id == null || mic == null || !_cable.StartPlayback(id) || CableId(_cable) != id || CableId(_cable, input: true) != mic) throw new IOException("VB-CABLE no disponible.");
-            _opus = new OpusVoiceCodec();
+            StartAudio(_cable, lifetime);
         }
         if (!video) return;
         _camera = new ObsCamera(cameraName);
@@ -147,6 +153,14 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
             info.ArgumentList.Add(arg);
         _decoder = Process.Start(info) ?? throw new IOException("No se pudo abrir FFmpeg.");
         _pump = PumpAsync(_decoder.StandardOutput.BaseStream, _camera, lifetime);
+    }
+
+    /// <summary>Plays into an open cable, which this instance then owns.</summary>
+    internal void StartAudio(INativeAudioBackend cable, CancellationTokenSource lifetime)
+    {
+        _cable = cable;
+        _incoming = new PeerAudioContext();
+        _player = Task.Factory.StartNew(() => PlayAudio(cable, lifetime), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private async Task PumpAsync(Stream frames, ObsCamera camera, CancellationTokenSource lifetime)
@@ -166,18 +180,49 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
         catch (Exception) { lifetime.Cancel(); }
     }
 
+    internal AudioBufferStatistics AudioStatistics { get { lock (_audioGate) return _incoming!.Statistics; } }
+
     internal void Audio(byte[] packet)
     {
-        if (_opus == null || _cable == null || packet.Length < 2 || packet[0] != OpusVoiceCodec.CodecOpus)
-            throw new InvalidDataException();
-        var samples = _opus.Decode(packet);
-        if (samples.Length != OpusVoiceCodec.DefaultFrameSize) throw new InvalidDataException();
-        int peak = 0;
-        foreach (short sample in samples) peak = Math.Max(peak, Math.Abs((int)sample));
-        int level = peak * 100 / 32768;
-        if (level > Volatile.Read(ref _peak)) Interlocked.Exchange(ref _peak, level);
-        _cable.PlaySamples(samples);
-        if (_cable.PlaybackError != null) throw new IOException(_cable.PlaybackError);
+        bool framed = OpusVoiceCodec.IsFramedOpusPacket(packet);
+        if (packet.Length < 2 || !framed && packet[0] != OpusVoiceCodec.CodecOpus) throw new InvalidDataException();
+        lock (_audioGate)
+        {
+            if (_incoming == null) throw new InvalidDataException();
+            if (framed != _framedAudio)
+            {
+                // The sender moved from the stream to datagrams. What is still in the stream is older.
+                if (!framed) return;
+                _framedAudio = true;
+                _incoming.Dispose();
+                _incoming = new PeerAudioContext();
+            }
+            _incoming.Enqueue(packet);
+        }
+    }
+
+    private void PlayAudio(INativeAudioBackend cable, CancellationTokenSource lifetime)
+    {
+        try
+        {
+            using var clock = WindowsAudioClock.TryCreate(_stopPlayer.Token);
+            while (clock?.WaitForNextTick() ?? !_stopPlayer.Token.WaitHandle.WaitOne(OpusVoiceCodec.DefaultFrameDurationMs))
+            {
+                short[] samples;
+                lock (_audioGate) samples = _incoming!.ReadFrame();
+                int peak = 0;
+                foreach (short sample in samples) peak = Math.Max(peak, Math.Abs((int)sample));
+                int level = peak * 100 / 32768;
+                if (level > Volatile.Read(ref _peak)) Interlocked.Exchange(ref _peak, level);
+                cable.PlaySamples(samples);
+                if (cable.PlaybackError != null) throw new IOException(cable.PlaybackError);
+            }
+        }
+        catch (Exception error)
+        {
+            QuicPunch.QuicPunchLog.Recovered("Virtual microphone playback stopped", error);
+            try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+        }
     }
 
     internal async Task VideoAsync(byte[] packet, CancellationToken ct)
@@ -231,8 +276,11 @@ internal sealed class WindowsVirtualDevices : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _stopPlayer.Cancel();
+        if (_player != null) await _player;
         _cable?.Dispose();
-        _opus?.Dispose();
+        _incoming?.Dispose();
+        _stopPlayer.Dispose();
         if (_decoder != null)
         {
             try { if (!_decoder.HasExited) _decoder.Kill(); } catch (InvalidOperationException) { }
