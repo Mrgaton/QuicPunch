@@ -79,7 +79,6 @@ namespace QuicPunchTests.Tests;
             await TestDummyQuicConnectionTransportLeaveOpen();
             await TestTorTokenInterrogationDoesNotDisposeActiveChannel();
             await TestRandomIdentityNamesAndCertificateSanitization();
-            await TestAckSharePeersTransportIsolation();
 
             Console.WriteLine("==================================================");
             Console.WriteLine("   ALL SECURITY & DISCOVERY TESTS PASSED!         ");

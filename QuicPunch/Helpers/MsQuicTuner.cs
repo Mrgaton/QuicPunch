@@ -199,16 +199,6 @@ public static class MsQuicTuner
         return connection.SendDatagram(new byte[] { 0xff });
     }
 
-    public static bool TryGetResumptionTicket(global::QuicPunch.QuicConnection connection, out byte[] ticket)
-    {
-        ticket = default!; return false;
-    }
-
-    public static bool TrySetResumptionTicket(global::QuicPunch.QuicConnection connection, ReadOnlySpan<byte> ticket)
-    {
-        return false;
-    }
-
 }
 
 public enum QuicCongestionAlgorithm : ushort

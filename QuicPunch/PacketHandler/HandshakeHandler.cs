@@ -176,7 +176,6 @@ namespace QuicPunch.PacketHandler
 
                         QuicPunchLog.Info($"[HANDSHAKE SESSION] Starting new incoming handshake session for Guid: {guid} from {remoteEndPoint} (Candidates: {remoteCandidates.Count})");
 
-                        bool wasYielded = false;
                         if (qc.TryGetActiveOutboundNegotiation(peerId, connectionType, out var outboundNegotiation) && outboundNegotiation != null)
                         {
                             var currentPeer = qc.GetCurrentPeer(transport);
@@ -194,7 +193,6 @@ namespace QuicPunch.PacketHandler
                             {
                                 QuicPunchLog.Info($"[Handshake Glare] Simultaneous connection detected. Remote peer wins ({peerId} > {currentPeer?.Id}). Yielding local request to process incoming.");
                                 outboundNegotiation.IsYielded = true;
-                                wasYielded = true;
                                 try { outboundNegotiation.Cts.Cancel(); } catch { }
                             }
                         }
@@ -216,7 +214,6 @@ namespace QuicPunch.PacketHandler
                         worker.Task = Task.Run(async () =>
                         {
                             UdpClient? nudp = null;
-                            CancellationTokenSource? decisionLinkedCts = null;
                             bool sessionHandedOff = false;
                             Multiplexer.QuicPeerMultiplexer? predecessor=null;
                             try
@@ -259,59 +256,14 @@ namespace QuicPunch.PacketHandler
                                     QuicPunchLog.Info($"[Handshake] Previous tunnel with {peerId} did not answer; accepting its replacement without a decline/backoff cycle.");
                                 }
 
-                                HandShakeType decidedResponse = HandShakeType.Unsupported;
+                                // Only the tunnel is negotiated here: each application session asks for its own permission inside it.
+                                const HandShakeType decidedResponse = HandShakeType.Accept;
                                 ushort decidedPort = 0;
-
-                                IProtocolHandler? handler = null;
-                                bool isMultiplexerTunnel = connectionType == Guid.Empty;
-                                if (isMultiplexerTunnel || qc.ProtocolHandlers.TryGetValue(connectionType, out handler))
-                                {
-                                    HandshakeDecision decision;
-
-                                    bool isTrusted = qc.IsTrustedPeer(handshakePeer);
-                                    bool policyDenied = handler?.IncomingSessionPolicy(handshakePeer) == false;
-                                    bool acceptAutomatically = !policyDenied && (isMultiplexerTunnel ||
-                                        (isTrusted && (wasYielded || qc.HasAutomaticProtocolPermission(handshakePeer, connectionType))));
-
-                                    if (acceptAutomatically)
-                                    {
-                                        decision = new HandshakeDecision(true, (ushort)0, CancellationToken.None);
-                                    }
-                                    else if (!isTrusted || policyDenied)
-                                    {
-                                        // A UI/callback is not allowed to turn discovery into trust.
-                                        // Untrusted identities are rejected by the core before any
-                                        // application-level decision handler is invoked.
-                                        qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.IncomingDeclined, isTrusted ? "policy" : "untrusted");
-                                        decision = new HandshakeDecision(false, null, CancellationToken.None);
-                                    }
-                                    else
-                                    {
-                                        var epForHandshake = remoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.Loopback, 0);
-                                        decision = await qc._manager.WaitForDecisionAsync(new HandshakeRequest(guid, connectionType, epForHandshake, peerId, handshakePeer.CertHash, transport), TimeSpan.FromSeconds(30), true, token).ConfigureAwait(false);
-                                    }
-
-                                    if (decision.Accepted)
-                                    {
-                                        decidedResponse = HandShakeType.Accept;
-                                        decidedPort = (ushort)(decision.Port ?? 0);
-                                        if (decision.Ct.HasValue && decision.Ct.Value.CanBeCanceled)
-                                        {
-                                            decisionLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(token, decision.Ct.Value);
-                                            token = decisionLinkedCts.Token;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        decidedResponse = HandShakeType.Decline;
-                                        decidedPort = 0;
-                                    }
-                                }
 
                                 token.ThrowIfCancellationRequested();
 
                                 List<CandidateEndpoint>? localCandidates = null;
-                                if (decidedResponse == HandShakeType.Accept && transport == TransportType.Wan)
+                                if (transport == TransportType.Wan)
                                 {
                                     (nudp, decidedPort, localCandidates) = await qc.CreateBoundSocketAndGatherCandidatesAsync(
                                         decidedPort, $"[HANDSHAKE ACCEPT] remote: {remoteEndPoint}", token, remoteEndPoint as IPEndPoint).ConfigureAwait(false);
@@ -319,19 +271,12 @@ namespace QuicPunch.PacketHandler
 
                                 token.ThrowIfCancellationRequested();
 
-                                RouteOffer? offer = decidedResponse==HandShakeType.Accept && remoteOffer!=null
+                                RouteOffer? offer = remoteOffer!=null
                                     ? qc.OfferRoute(decidedPort,localCandidates,remoteOffer.Parent,remoteOffer.Revision,remoteOffer.Reverse) : null;
                                 var agreement = offer==null ? null : qc.AgreeRoute(guid,offer,remoteOffer!,handshakePeer);
                                 byte[] payload = qc.GenerateHandshakePayload(decidedResponse, decidedPort, connectionType, guid, localCandidates, transport,
                                     qc.GetControlTimestamp(transport, handshakePeer, remoteEndPoint as IPEndPoint),offer:offer);
-                                if (decidedResponse == HandShakeType.Accept)
-                                {
-                                    session.MarkCompleted();
-                                }
-                                else
-                                {
-                                    session.MarkRejected();
-                                }
+                                session.MarkCompleted();
                                 session.ResponsePayloadTcs.TrySetResult(payload);
                                 try { await qc.SendResponseAsync(payload, remoteEndPoint, transport, torChannel).ConfigureAwait(false); }
                                 catch (SocketException ex) when (transport == TransportType.Wan && !token.IsCancellationRequested)
@@ -361,7 +306,6 @@ namespace QuicPunch.PacketHandler
 
                                 token.ThrowIfCancellationRequested();
 
-                                if (decidedResponse == HandShakeType.Accept && (handler != null || isMultiplexerTunnel))
                                 {
                                     if (!qc.AvailablePeers.TryGetValue(peerId, out var targetPeer))
                                     {
@@ -482,7 +426,6 @@ namespace QuicPunch.PacketHandler
                                 if (transportReserved) qc.ReleasePeerTransport(peerId, transportGeneration);
                                 if (!sessionHandedOff)
                                 {
-                                    try { decisionLinkedCts?.Dispose(); } catch { }
                                     try { handshakeCts.Dispose(); } catch { }
                                 }
                             }

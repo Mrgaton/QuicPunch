@@ -218,11 +218,6 @@ namespace QuicPunch
         public bool IsCertVerified { get; set; }
         public byte[]? CertPublicKey { get; set; }
 
-        /// <summary>
-        /// Cached TLS 1.3 0-RTT session resumption ticket for fast connection resumption.
-        /// </summary>
-        public byte[]? ResumptionTicket { get; set; }
-
         public byte[]? LocalSessionNonce { get; set; }
         public byte[]? ActiveLocalSessionNonce { get; private set; }
         public byte[]? ActiveRemoteSessionNonce { get; private set; }

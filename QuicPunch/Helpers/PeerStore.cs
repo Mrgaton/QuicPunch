@@ -40,7 +40,6 @@ public sealed partial class PeerStore : IDisposable
         public QuicPunch.NetworkType NetworkType { get; init; } = QuicPunch.NetworkType.Static;
         public ConnectionFlags ConnectionFlags { get; init; } = new();
         public string? NostrPubKey { get; init; }
-        public byte[]? ResumptionTicket { get; init; }
         public DateTime? LastConnectedUtc { get; init; }
         public DateTime? LastAuthenticatedActivityUtc { get; init; }
         public string? LastKnownIp { get; init; }
@@ -50,7 +49,7 @@ public sealed partial class PeerStore : IDisposable
         // Certificate hash is the stable peer identity. Addresses and ports can change with NAT.
         internal string Key => PeerStore.Key(CertHash);
 
-        public SavedPeer(IPAddress[] addresses, ushort[] portArray, byte[] certHash, string? name = null, string? onionAddress = null, bool autoConnect = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, byte[]? resumptionTicket = null, ConnectionFlags? connectionFlags = null)
+        public SavedPeer(IPAddress[] addresses, ushort[] portArray, byte[] certHash, string? name = null, string? onionAddress = null, bool autoConnect = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, ConnectionFlags? connectionFlags = null)
         {
             Addresses = NormalizeAddresses(addresses);
             PortArray = PortAdvertisementCodec.Normalize(portArray);
@@ -73,11 +72,10 @@ public sealed partial class PeerStore : IDisposable
             ConnectionFlags.PortMode = PortAdvertisementCodec.ResolveMode(PortArray, ConnectionFlags.PortMode);
             PortArray = PortAdvertisementCodec.NormalizeForMode(PortArray, ConnectionFlags.PortMode);
             NostrPubKey = nostrPubKey;
-            ResumptionTicket = resumptionTicket?.ToArray();
         }
 
-        public SavedPeer(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certHash, string? name = null, string? onionAddress = null, bool autoConnect = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, byte[]? resumptionTicket = null, ConnectionFlags? connectionFlags = null)
-            : this(NormalizeAddresses(addresses), portArray, certHash, name, onionAddress, autoConnect, networkType, nostrPubKey, resumptionTicket, connectionFlags)
+        public SavedPeer(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certHash, string? name = null, string? onionAddress = null, bool autoConnect = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, ConnectionFlags? connectionFlags = null)
+            : this(NormalizeAddresses(addresses), portArray, certHash, name, onionAddress, autoConnect, networkType, nostrPubKey, connectionFlags)
         {
         }
 
@@ -86,7 +84,6 @@ public sealed partial class PeerStore : IDisposable
             Addresses = Addresses.Select(CloneAddress).ToArray(),
             PortArray = (ushort[])PortArray.Clone(),
             CertHash = CertHash.ToArray(),
-            ResumptionTicket = ResumptionTicket?.ToArray(),
             ConnectionFlags = new ConnectionFlags(ConnectionFlags.RawValue),
             WanCandidates = WanCandidates?.Select(EndpointAddressCodec.Normalize).ToArray(),
             AutomaticPermissions = (string[])AutomaticPermissions.Clone()
@@ -112,7 +109,6 @@ public sealed partial class PeerStore : IDisposable
             NetworkType == other.NetworkType &&
             ConnectionFlags.RawValue == other.ConnectionFlags.RawValue &&
             string.Equals(NostrPubKey, other.NostrPubKey, StringComparison.OrdinalIgnoreCase) &&
-            ((ResumptionTicket == null && other.ResumptionTicket == null) || (ResumptionTicket != null && other.ResumptionTicket != null && ResumptionTicket.AsSpan().SequenceEqual(other.ResumptionTicket))) &&
             Addresses.Select(a => a.ToString()).SequenceEqual(other.Addresses.Select(a => a.ToString()), StringComparer.Ordinal);
     }
 
@@ -171,8 +167,6 @@ public sealed partial class PeerStore : IDisposable
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? NostrPubKey { get; set; }
 
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? ResumptionTicket { get; set; }
         public DateTime? LastConnectedUtc { get; set; }
         public DateTime? LastAuthenticatedActivityUtc { get; set; }
         public string? LastKnownIp { get; set; }
@@ -232,7 +226,7 @@ public sealed partial class PeerStore : IDisposable
                 staged._peers.Add(contact.Key, contact with {
                     NeedsNewInvitation = true, Trusted = false, ConnectionPaused = true,
                     AutoConnect = false, ContinuousWanSearch = false, AutomaticPermissions = [],
-                    Profile = PeerProfile.Friend, ResumptionTicket = null,
+                    Profile = PeerProfile.Friend,
                     WanCandidates = null, WanRouteRevision = 0, NostrPubKey = null
                 });
             }
@@ -412,34 +406,6 @@ public sealed partial class PeerStore : IDisposable
         }
     }
 
-    public bool TryGetResumptionTicket(byte[] certificate, out byte[]? ticket)
-    {
-        if (TryGet(certificate, out var peer) && peer?.ResumptionTicket != null)
-        {
-            ticket = peer.ResumptionTicket;
-            return true;
-        }
-        ticket = null;
-        return false;
-    }
-
-    public bool SetResumptionTicket(byte[] certificate, byte[] ticket, bool save = false)
-    {
-        ThrowIfDisposed();
-        if (certificate == null || certificate.Length == 0 || ticket == null) return false;
-        lock (_sync)
-        {
-            if (!_peers.TryGetValue(Key(certificate), out var old)) return false;
-            var updated = old with { ResumptionTicket = ticket.ToArray() };
-            _peers[old.Key] = updated;
-            UpdateCacheLocked();
-        }
-        if (save) Save();
-        return true;
-    }
-
-
-
     public bool TryGetByNostrPubKey(string? nostrPubKey, out SavedPeer? peer)
     {
         peer = null;
@@ -507,7 +473,7 @@ public sealed partial class PeerStore : IDisposable
         peer.ConnectionFlags.MultipleIps = addrsList.Count > 1;
         peer.ConnectionFlags.PortMode = portMode;
 
-        return AddOrUpdate(addrsList, portArray, peer.CertHash, peer.Name, peer.OnionAddress, autoConnect, save, peer.NetworkType, peer.NostrPubKey ?? nostrPubKey, peer.ResumptionTicket, peer.ConnectionFlags, peer.PreferredPort, peer.WanCandidates, peer.WanRouteRevision);
+        return AddOrUpdate(addrsList, portArray, peer.CertHash, peer.Name, peer.OnionAddress, autoConnect, save, peer.NetworkType, peer.NostrPubKey ?? nostrPubKey, peer.ConnectionFlags, peer.PreferredPort, peer.WanCandidates, peer.WanRouteRevision);
     }
 
     public bool AddOrUpdate(IPAddress[] addresses, ushort[] portArray, byte[] certificate, bool save = true) =>
@@ -516,19 +482,19 @@ public sealed partial class PeerStore : IDisposable
     public bool AddOrUpdate(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certificate, bool save = true) =>
         AddOrUpdate(addresses, portArray, certificate, null, null, true, save);
 
-    public bool AddOrUpdate(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certificate, string? name, string? onionAddress = null, bool autoConnect = true, bool save = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, byte[]? resumptionTicket = null, ConnectionFlags? connectionFlags = null, ushort preferredPort = 0) =>
+    public bool AddOrUpdate(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certificate, string? name, string? onionAddress = null, bool autoConnect = true, bool save = true, QuicPunch.NetworkType networkType = QuicPunch.NetworkType.Static, string? nostrPubKey = null, ConnectionFlags? connectionFlags = null, ushort preferredPort = 0) =>
         AddOrUpdate(addresses, portArray, certificate, name, onionAddress, autoConnect, save,
-            networkType, nostrPubKey, resumptionTicket, connectionFlags, preferredPort, null, 0);
+            networkType, nostrPubKey, connectionFlags, preferredPort, null, 0);
 
     internal bool AddOrUpdate(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certificate,
         string? name, string? onionAddress, bool autoConnect, QuicPunch.NetworkType networkType,
         bool? continuousWanSearch, PortMode? portMode, bool? lockEndpoints) =>
         AddOrUpdate(addresses, portArray, certificate, name, onionAddress, autoConnect, true,
-            networkType, null, null, null, 0, null, 0, continuousWanSearch, portMode, lockEndpoints, manualEdit: true);
+            networkType, null, null, 0, null, 0, continuousWanSearch, portMode, lockEndpoints, manualEdit: true);
 
     private bool AddOrUpdate(IEnumerable<IPAddress> addresses, ushort[] portArray, byte[] certificate,
         string? name, string? onionAddress, bool autoConnect, bool save,
-        QuicPunch.NetworkType networkType, string? nostrPubKey, byte[]? resumptionTicket,
+        QuicPunch.NetworkType networkType, string? nostrPubKey,
         ConnectionFlags? connectionFlags, ushort preferredPort, IPEndPoint[]? wanCandidates, long wanRouteRevision,
         bool? continuousWanSearch = null, PortMode? portMode = null, bool? lockEndpoints = null, bool manualEdit = false)
     {
@@ -553,7 +519,7 @@ public sealed partial class PeerStore : IDisposable
                         PortMode = selectedMode
                     };
                 }
-                var peer = new SavedPeer(normalizedAddresses, portArray, certificate, name, onionAddress, autoConnect, networkType, nostrPubKey, resumptionTicket, connectionFlags)
+                var peer = new SavedPeer(normalizedAddresses, portArray, certificate, name, onionAddress, autoConnect, networkType, nostrPubKey, connectionFlags)
                 {
                     Trusted = ExplicitTrust?.Contains(certificate) == true,
                     ContinuousWanSearch = continuousWanSearch == true,
@@ -575,7 +541,6 @@ public sealed partial class PeerStore : IDisposable
                 string? mergedNostrPubKey = !string.IsNullOrWhiteSpace(nostrPubKey) ? nostrPubKey : old.NostrPubKey;
                 string? mergedName = !string.IsNullOrWhiteSpace(name) ? name : old.Name;
                 string? mergedOnion = !string.IsNullOrWhiteSpace(onionAddress) ? onionAddress : old.OnionAddress;
-                byte[]? mergedTicket = resumptionTicket is { Length: > 0 } ? resumptionTicket.ToArray() : old.ResumptionTicket;
                 var mergedFlags = connectionFlags ?? old.ConnectionFlags;
 
                 // A full port advertisement can also withdraw the previous preferred port.
@@ -583,7 +548,6 @@ public sealed partial class PeerStore : IDisposable
                 {
                     Name = mergedName,
                     NostrPubKey = mergedNostrPubKey,
-                    ResumptionTicket = mergedTicket,
                     AutoConnect = manualEdit || !old.LockEndpoints ? autoConnect : old.AutoConnect,
                     ContinuousWanSearch = continuousWanSearch ?? old.ContinuousWanSearch,
                     LockEndpoints = lockEndpoints ?? old.LockEndpoints,
@@ -908,7 +872,6 @@ public sealed partial class PeerStore : IDisposable
             int minP = (r.Port is not null && r.Ips is not { Length: > 0 } ? r.Port.Value : r.MinPort).GetValueOrDefault();
             int maxP = (r.Port is not null && r.Ips is not { Length: > 0 } ? r.Port.Value : r.MaxPort).GetValueOrDefault(minP);
             var certHash = Convert.FromBase64String(r.CertHash);
-            var resumptionTicket = !string.IsNullOrWhiteSpace(r.ResumptionTicket) ? Convert.FromBase64String(r.ResumptionTicket) : null;
             var addresses = ParseAddresses(ips);
 
             ushort[] portArray = r.Ports is { Length: > 0 }
@@ -933,7 +896,7 @@ public sealed partial class PeerStore : IDisposable
                 };
             var netType = flags.IsTor ? QuicPunch.NetworkType.Tor : QuicPunch.NetworkType.Static;
 
-            var p = new SavedPeer(addresses, portArray, certHash, r.Name, r.OnionAddress, r.AutoConnect, netType, r.NostrPubKey, resumptionTicket, flags)
+            var p = new SavedPeer(addresses, portArray, certHash, r.Name, r.OnionAddress, r.AutoConnect, netType, r.NostrPubKey, flags)
             {
                 PreferredPort = r.PreferredPort,
                 ContinuousWanSearch = r.ContinuousWanSearch,
@@ -996,8 +959,7 @@ public sealed partial class PeerStore : IDisposable
                     Profile = p.Profile,
                     NetworkType = (int)p.NetworkType,
                     ConnectionFlags = p.ConnectionFlags.RawValue,
-                    NostrPubKey = p.NostrPubKey,
-                    ResumptionTicket = p.ResumptionTicket != null ? Convert.ToBase64String(p.ResumptionTicket) : null
+                    NostrPubKey = p.NostrPubKey
                 })
                 .ToList()
         };

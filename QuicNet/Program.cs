@@ -161,7 +161,6 @@ internal static class Program
             : null;
         var qcc = new QuicPunch.QuicPunch(cts.Token, requireIdentityConsent: !temporary)
         {
-            SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled
         };
         qcc.PortMappingMode = preferences.RouterPortMappingMode;

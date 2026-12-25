@@ -67,7 +67,7 @@ namespace QuicPunch
                         break;
 
                     case (byte)MessageType.Ack:
-                        AckHandler.HandleAck(this, r, udp, remoteEndPoint, buffer, transport, torChannel);
+                        // Versions up to 1.2.23 sign one after every greeting. It never carried anything we use.
                         break;
 
                     case (byte)MessageType.Handshake:

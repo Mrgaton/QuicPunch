@@ -255,7 +255,6 @@ public sealed class AndroidConnectionService : Service
         _chatHandler = new ChatHandler();
         _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, requireIdentityConsent: true)
         {
-            SharePeers = true,
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled,
             RunNostrMailbox = _chatHandler.NostrMessagingEnabled,
             LanDiscoveryInterval = () => TimeSpan.FromSeconds(MainActivity.IsVisible ? 2 : 30),

@@ -366,9 +366,6 @@ namespace QuicPunch
         internal byte[]? PasswordHash { get; set; }
         public PeerAccessController AccessController { get; }
 
-        public bool SharePeers { get; set; }
-        public bool AcceptSharedPeers { get; set; }
-
         public PeerDiscoveryManager Discovery { get; }
 
         /// <summary>History of connection attempts, to explain why a contact does not connect.</summary>
@@ -567,8 +564,6 @@ namespace QuicPunch
             OnPeerAvailable?.Invoke(peerInfo);
         }
 
-        internal byte[] GenerateAck(bool sharePeers, TransportType transport = TransportType.Wan) =>
-            PacketBuilder.GenerateAck(this, sharePeers, transport);
 
         internal byte[] GenerateHelloPayload(MessageType type, bool passwordProof, byte[]? challengeNonce = null, TransportType transport = TransportType.Wan, PeerInfo? targetPeer = null) =>
             PacketBuilder.GenerateHelloPayload(this, type, passwordProof, challengeNonce, transport, targetPeer);

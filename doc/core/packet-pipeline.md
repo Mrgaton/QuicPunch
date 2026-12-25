@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `Interrogation` | `'I'` | `0x49` | [`HelloHandler`](../../QuicPunch/PacketHandler/HelloHandler.cs) | Discovery probe seeking rendezvous endpoint and cert. |
 | `Hello` | `'H'` | `0x48` | [`HelloHandler`](../../QuicPunch/PacketHandler/HelloHandler.cs) | Signed mutual authentication, probe public key, nonce exchange. |
-| `Ack` | `'K'` | `0x4B` | [`AckHandler`](../../QuicPunch/PacketHandler/AckHandler.cs) | Acknowledgment of Hello, clock drift check, peer exchange. |
+| `Ack` | `'K'` | `0x4B` | None | Retired. It is no longer sent, and one that arrives from an older version is ignored. |
 | `Handshake` | `'S'` | `0x53` | [`HandshakeHandler`](../../QuicPunch/PacketHandler/HandshakeHandler.cs) | Application protocol request, accept, decline, or candidate exchange. |
 | `FinalHandshake` | `'F'` | `0x46` | [`QuicPunchConnection`](../../QuicPunch/QuicPunchConnection.cs) | Hole punching burst packet to punch firewall pinholes. |
 | `QuicReady` | `'Q'` | `0x51` | [`QuicPunch.QuicReady`](../../QuicPunch/QuicPunch.QuicReady.cs) | Server signals that `QuicListener` is bound and ready to accept TLS connection. Compact form (55 bytes, HMAC with the key of the UDP checks) plus a signed copy for older versions. |

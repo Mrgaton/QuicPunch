@@ -187,11 +187,6 @@ public sealed class QuicConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cached 0-RTT session resumption ticket for fast reconnects.
-    /// </summary>
-    public byte[]? ResumptionTicket { get; set; }
-
-    /// <summary>
     /// Dynamically tunes the flow control window sizes on this connection.
     /// </summary>
     public bool TrySetFlowControlWindows(uint connWindow = 16 * 1024 * 1024, uint streamWindow = 4 * 1024 * 1024) =>
@@ -208,29 +203,6 @@ public sealed class QuicConnection : IAsyncDisposable
     /// </summary>
     public bool TrySendTransportPing() =>
         _transport.TrySendTransportPing() || Helpers.MsQuicTuner.TrySendTransportPing(this);
-
-    /// <summary>
-    /// Attempts to retrieve the TLS 1.3 0-RTT session resumption ticket from this connection.
-    /// </summary>
-    public bool TryGetResumptionTicket(out byte[] ticket)
-    {
-        if (Helpers.MsQuicTuner.TryGetResumptionTicket(this, out ticket))
-        {
-            ResumptionTicket = ticket;
-            return true;
-        }
-        ticket = ResumptionTicket ?? Array.Empty<byte>();
-        return ResumptionTicket != null;
-    }
-
-    /// <summary>
-    /// Sets a TLS 1.3 0-RTT session resumption ticket on this connection prior to connecting.
-    /// </summary>
-    public bool TrySetResumptionTicket(ReadOnlySpan<byte> ticket)
-    {
-        ResumptionTicket = ticket.ToArray();
-        return Helpers.MsQuicTuner.TrySetResumptionTicket(this, ticket);
-    }
 
     /// <summary>
     /// Applies runtime-safe native tuning and 19s keepalive to this connection; immutable BBR/ECN settings belong to the initial configuration.

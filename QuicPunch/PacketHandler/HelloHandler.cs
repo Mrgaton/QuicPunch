@@ -18,7 +18,7 @@ namespace QuicPunch.PacketHandler
             TransportType transport, TorQuicConnectionManager? channel)
         {
             try { await qc.SendResponseAsync(payload, endpoint, transport, channel).ConfigureAwait(false); }
-            // A simultaneous Tor dial may retire this exact lane before its Hello or ACK is written.
+            // A simultaneous Tor dial may retire this exact lane before its Hello is written.
             catch (Exception ex) when (channel is { IsClosed: true } && ex is IOException or ObjectDisposedException or OperationCanceledException) { QuicPunchLog.Recovered("Hello response not sent", ex); }
             catch (Exception ex) { QuicPunchLog.Error("[HELLO HANDLER] Could not send response", ex); }
         }
@@ -164,9 +164,6 @@ namespace QuicPunch.PacketHandler
                     {
                         peerName = "tor-" + Convert.ToHexString(certHash.AsSpan(0,8)).ToLowerInvariant();
                     }
-                    // A Tor ACK can advertise third-party certificate hashes. Share
-                    // them only after trust and a fresh reply to our own challenge.
-                    bool sharePeers = false; // No contact list before channel authorization.
                     if (!isKnownPeer)
                     {
                         var peerInfo = new PeerInfo()
@@ -210,7 +207,6 @@ namespace QuicPunch.PacketHandler
                                 {
                                     var responseHello = qc.GenerateHelloPayload(MessageType.Hello, true, challengeNonce, transport, targetPeer: peerInfo);
                                     _ = ReplyAsync(qc, responseHello, targetControlEndPoint, transport, torChannel);
-                                    _ = ReplyAsync(qc, qc.GenerateAck(sharePeers, transport), targetControlEndPoint, transport, torChannel);
                                 }
 
 
@@ -314,9 +310,6 @@ namespace QuicPunch.PacketHandler
 
 
                     }
-
-                    if (!lanReply)
-                        _ = ReplyAsync(qc, qc.GenerateAck(sharePeers, transport), remoteEndPoint, transport, torChannel);
                 }
             }
             catch (ObjectDisposedException)
