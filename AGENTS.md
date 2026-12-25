@@ -17,7 +17,7 @@
 
 ## Limpieza
 
-- Solo hay dos ramas: `master`, donde se trabaja, y `legacy`, el código anterior que se conserva tal cual. No crees ramas de archivo: lo que se retira se borra y queda en la historia de git. Los commits van firmados y con la identidad del usuario. No recuperes la geolocalización por pings: solo se mantiene el catálogo local de `QuicNet.Geolocation`.
+- Solo hay dos ramas: `master`, donde se trabaja, y `legacy`, el código anterior que se conserva tal cual. No crees ramas de archivo: lo que se retira se borra y queda en la historia de git. Los commits van firmados y con la identidad del usuario. Para repartir muchos cambios en commits por tema usa `node scripts/commit-topics.mjs` (`digest`, `apply <plan> --verify`, `baseline`): no leas el diff entero ni escribas otra herramienta. No recuperes la geolocalización por pings: solo se mantiene el catálogo local de `QuicNet.Geolocation`.
 - Al retirar o mover un archivo, actualiza la documentación que lo cita y ejecuta `node scripts/check-development-guide.mjs`.
 - `precached/` guarda mediciones privadas de la red local. No las publiques ni las borres sin permiso del usuario.
 

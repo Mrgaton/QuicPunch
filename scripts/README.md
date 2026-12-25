@@ -9,6 +9,7 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `test.ps1` | Compila una vez y ejecuta las suites C# indicadas. [Guía de pruebas](../doc/testing/test-suite.md) |
 | `restore-native-stamp.ps1` | Evita recompilar MsQuic/OpenSSL (20 min o más) si los binarios coinciden con su registro. Lo llama `QuicPunch.csproj` |
 | `test-web.mjs` | Suites JavaScript y de Chromium |
+| `commit-topics.mjs` | Repartir muchos cambios en commits por tema sin leer el diff entero: `digest` los resume, `apply plan --verify` compila cada commit antes de mover la rama y `baseline <ref> -- <orden>` dice si un fallo ya estaba. La cabecera explica el formato del plan |
 | `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono. `--call[=personas]`, `--sharing` y `--receiving` abren una llamada; `--chat`, una conversación con contenido de todo tipo; `--firewall` simula un firewall que bloquea la aplicación; `--network-problems`, una red que no deja conectar; `--admins`, administradores con y sin verificación en dos pasos; `--speech=<carpeta>` sirve el modelo de voz real en lugar de simular su descarga |
 | `preview-call.mjs` | Datos de la llamada de ejemplo. Lo usa `preview-webui.mjs` |
 | `preview-chat.mjs` | Conversación de ejemplo. La usa `preview-webui.mjs --chat` |
@@ -71,4 +72,4 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `test-relay-hosting.sh` | Docker, en Linux o Git Bash. Prueba en contenedores desechables el certificado, el puerto, la instalación, la actualización y Compose del relé |
 | `test-tor-only-net.sh` | Linux o WSL sin root. Cuenta los paquetes que QuicNet envía fuera del equipo en modo solo Tor |
 | `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |
-| `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs` | Prueban los propios scripts con carpetas temporales |
+| `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs`, `commit-topics.test.mjs` | Prueban los propios scripts con carpetas temporales |
