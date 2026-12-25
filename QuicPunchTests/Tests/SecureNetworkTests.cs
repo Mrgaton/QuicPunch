@@ -90,5 +90,96 @@ internal static class SecureNetworkTests
         try { await connecting; }
         catch (OperationCanceledException) { }
         catch (System.Net.WebSockets.WebSocketException) { }
+
+        await BackupAsync();
+    }
+
+    // Sin DoH: solo los servidores de la lista tienen respaldo, nunca por Tor, y una IP mala no impide llegar a la buena.
+    private static async Task BackupAsync()
+    {
+        static void Check(bool success, string message)
+        {
+            if (!success) throw new InvalidOperationException(message);
+        }
+
+        Check(NostrDiscovery.DefaultRelays.All(relay => relay.StartsWith("ws://127.", StringComparison.Ordinal) ||
+            SecureNetwork.BackupAddresses(new Uri(relay).Host) != null), "A default relay has no built-in address");
+        Check(SecureNetwork.BackupAddresses("cdn.gato.ovh")!.All(address =>
+                address.ToString() is "104.21.6.242" or "172.67.135.125" || address.AddressFamily == AddressFamily.InterNetworkV6),
+            "Our own domain must only use the addresses assigned to it");
+        Check(SecureNetwork.BackupAddresses("example.com") == null, "Unlisted name has built-in addresses");
+
+        using (SecureNetwork.HoldEgress())
+        {
+            try
+            {
+                await SecureNetwork.ResolveAsync("nostr.oxtr.dev");
+                throw new InvalidOperationException("Tor-only mode used a built-in address");
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.HostNotFound) { }
+        }
+
+        using var good = ServerCertificate("relay.test");
+        using var foreign = ServerCertificate("other.test");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        IPAddress silentIp = IPAddress.Loopback, foreignIp = IPAddress.Parse("127.0.0.2"), goodIp = IPAddress.Parse("127.0.0.3");
+        using var silent = new TcpListener(silentIp, 0); // Accepts TCP and never speaks TLS.
+        silent.Start();
+        int port = ((IPEndPoint)silent.LocalEndpoint).Port;
+        using var wrong = new TcpListener(foreignIp, port);
+        using var right = new TcpListener(goodIp, port);
+        wrong.Start();
+        right.Start();
+        Task[] servers = [ServeAsync(wrong, foreign, stop.Token), ServeAsync(right, good, stop.Token)];
+
+        using var handler = new SocketsHttpHandler();
+        string expected = good.GetCertHashString();
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.GetCertHashString() == expected;
+        handler.ConnectCallback = (_, token) =>
+            SecureNetwork.ConnectBackupAsync(handler.SslOptions, "relay.test", port, [silentIp, foreignIp, goodIp], token);
+        using (var client = new HttpClient(handler, disposeHandler: false))
+        {
+            // Cada conexión empieza por una candidata distinta; las tres deben acabar en la buena.
+            for (int i = 0; i < 3; i++)
+                Check(await client.GetStringAsync($"https://relay.test:{port}/", stop.Token) == "ok", "Backup connection failed");
+        }
+
+        try
+        {
+            await SecureNetwork.ConnectBackupAsync(handler.SslOptions, "relay.test", port, [foreignIp], stop.Token);
+            throw new InvalidOperationException("Accepted a foreign certificate");
+        }
+        catch (HttpRequestException) { }
+
+        await stop.CancelAsync();
+        try { await Task.WhenAll(servers); }
+        catch (OperationCanceledException) { }
+    }
+
+    private static X509Certificate2 ServerCertificate(string name)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var certificate = new CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        // Windows no usa en TLS una clave efímera: hay que cargarla desde un PFX.
+        return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+    }
+
+    private static async Task ServeAsync(TcpListener listener, X509Certificate2 certificate, CancellationToken token)
+    {
+        while (true)
+        {
+            using var client = await listener.AcceptTcpClientAsync(token);
+            try
+            {
+                await using var secure = new SslStream(client.GetStream());
+                await secure.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, token);
+                byte[] request = new byte[4096];
+                if (await secure.ReadAsync(request, token) == 0) continue;
+                await secure.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), token);
+                await secure.ShutdownAsync();
+            }
+            catch (Exception ex) when (ex is IOException or System.Security.Authentication.AuthenticationException) { }
+        }
     }
 }

@@ -17,6 +17,7 @@
 - **Pantalla compartida en Linux.** El ejecutable incluye FFmpeg y el asistente de Wayland, también en modo temporal: ya no hace falta instalar FFmpeg ni GStreamer. En Wayland también puedes ver las pantallas de tus contactos. QuicNet arranca en sistemas sin `libnuma` y las sesiones temporales funcionan aunque `/tmp` no permita ejecutar programas.
 - **Redes que bloquean.** Si no puedes conectar, Contactos dice por qué: portal de acceso, proxy, inspección TLS, DNS cifrado bloqueado, hora incorrecta, sin internet o UDP bloqueado. También explica qué puedes hacer y permite comprobarlo otra vez.
 - **Arranque.** Si Windows tiene reservados los puertos cercanos al habitual, la interfaz se abre en otro puerto libre.
+- **Sin DNS cifrado.** Si la red no deja llegar a ningún servidor de DNS cifrado, QuicNet prueba las direcciones que lleva incluidas para el descubrimiento, el buzón y las actualizaciones hasta que una responde. No sirve si la red bloquea los servidores por su nombre.
 
 ## 1.2.5 (Build 36)
 

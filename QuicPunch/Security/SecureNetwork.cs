@@ -35,6 +35,7 @@ public static partial class SecureNetwork
     private static readonly HttpClient[] Clients = Providers.Select(p => CreateClient(p, null)).ToArray();
     private static readonly ConcurrentDictionary<(string, ushort), (IPAddress[] Addresses, long Until)> Cache = new();
     private static int preferred;
+    private static long unansweredUntil;
 
     private delegate ValueTask<Stream> Tunnel(string[] hosts, int port, CancellationToken token);
 
@@ -59,7 +60,9 @@ public static partial class SecureNetwork
             var tunnel = route?.Invoke(uri) ?? (uri.IsLoopback ? null : egress?.Invoke());
             if (tunnel != null && endpoint.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
                 return await tunnel([endpoint.Host], endpoint.Port, token).ConfigureAwait(false);
-            var addresses = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
+            var (addresses, backup) = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
+            if (backup && uri.Scheme is "https" or "wss")
+                return await ConnectBackupAsync(handler.SslOptions, endpoint.Host.ToLowerInvariant(), endpoint.Port, addresses, token).ConfigureAwait(false);
             return await ConnectAsync(addresses, endpoint.Port, tunnel, token).ConfigureAwait(false);
         };
         return handler;
@@ -131,35 +134,45 @@ public static partial class SecureNetwork
         return new HttpClient(handler) { MaxResponseContentBufferSize = 65535 };
     }
 
-    public static Task<IPAddress[]> ResolveAsync(string host, CancellationToken token = default) =>
-        ResolveCoreAsync(host, egress?.Invoke(), token);
+    public static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken token = default) =>
+        (await ResolveCoreAsync(host, egress?.Invoke(), token).ConfigureAwait(false)).Addresses;
 
-    private static async Task<IPAddress[]> ResolveCoreAsync(string host, Tunnel? tunnel, CancellationToken token)
+    // Backup indica que ningún resolutor contestó y las direcciones son las incluidas (SecureNetwork.Backup.cs).
+    private static async Task<(IPAddress[] Addresses, bool Backup)> ResolveCoreAsync(string host, Tunnel? tunnel, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (IPAddress.TryParse(host, out var address)) return [address];
+        if (IPAddress.TryParse(host, out var address)) return ([address], false);
         host = new IdnMapping().GetAscii(host.TrimEnd('.')).ToLowerInvariant();
-        if (host == "localhost") return [IPAddress.Loopback];
+        if (host == "localhost") return ([IPAddress.Loopback], false);
         if (host.Length > 253 || !host.Contains('.') || host.EndsWith(".onion", StringComparison.Ordinal) ||
             host.EndsWith(".local", StringComparison.Ordinal) || Uri.CheckHostName(host) != UriHostNameType.Dns)
             throw new SocketException((int)SocketError.HostNotFound);
 
+        var backup = tunnel == null ? BackupAddresses(host) : null;
+        // Recién comprobado que el DoH no contesta: no se vuelve a esperar por cada reconexión.
+        if (backup != null && Environment.TickCount64 < Volatile.Read(ref unansweredUntil)) return (backup, true);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(tunnel != null ? 18 : 8));
+        // Con respaldo se espera menos: los relés solo dan 10 s para resolver y conectar.
+        deadline.CancelAfter(TimeSpan.FromSeconds(tunnel != null ? 18 : backup != null ? 4 : 8));
         var ipv4 = LookupAsync(host, 1, tunnel, deadline.Token);
         var ipv6 = LookupAsync(host, 28, tunnel, deadline.Token);
         await Task.WhenAll(ipv4, ipv6).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        IPAddress[] result = [.. await ipv4.ConfigureAwait(false), .. await ipv6.ConfigureAwait(false)];
-        if (result.Length == 0) throw new SocketException((int)SocketError.HostNotFound);
-        return result;
+        var (v4, v6) = (await ipv4.ConfigureAwait(false), await ipv6.ConfigureAwait(false));
+        IPAddress[] result = [.. v4.Addresses, .. v6.Addresses];
+        if (result.Length != 0) return (result, false);
+        // Solo si nadie contestó: un «no existe» de un resolutor se respeta.
+        if (backup == null || v4.Answered || v6.Answered) throw new SocketException((int)SocketError.HostNotFound);
+        System.Diagnostics.Trace.TraceWarning($"[DoH] No resolver answered. Using the built-in addresses of {host}.");
+        Volatile.Write(ref unansweredUntil, Environment.TickCount64 + 60_000);
+        return (backup, true);
     }
 
-    private static async Task<IPAddress[]> LookupAsync(string host, ushort type, Tunnel? tunnel, CancellationToken token)
+    private static async Task<(IPAddress[] Addresses, bool Answered)> LookupAsync(string host, ushort type, Tunnel? tunnel, CancellationToken token)
     {
         var key = (host, type);
         if (tunnel == null && Cache.TryGetValue(key, out var entry) && entry.Until > Environment.TickCount64)
-            return entry.Addresses;
+            return (entry.Addresses, true);
 
         var answer = await QueryWithFallbackAsync(
             (index, ct) => QueryAsync(index, host, type, tunnel, ct),
@@ -169,6 +182,7 @@ public static partial class SecureNetwork
         if (tunnel == null && answer.Index >= 0)
         {
             Volatile.Write(ref preferred, answer.Index);
+            Volatile.Write(ref unansweredUntil, 0);
             CertificateTransparencyLog.ScheduleRefresh();
             if (answer.Ttl > 0 && answer.Addresses.Length != 0)
             {
@@ -176,7 +190,7 @@ public static partial class SecureNetwork
                 Cache[key] = (answer.Addresses, Environment.TickCount64 + answer.Ttl * 1000L);
             }
         }
-        return answer.Addresses;
+        return (answer.Addresses, answer.Index >= 0);
     }
 
     internal static async Task<(int Index, IPAddress[] Addresses, uint Ttl)> QueryWithFallbackAsync(
