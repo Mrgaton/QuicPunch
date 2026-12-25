@@ -482,7 +482,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
                     }
                     else if (buffer[0] == 0x03 && messageLength > 1)
                     {
-                        // Tag 0x03: Screen Share Audio PCM Int16 samples
+                        // Tag 0x03: Screen Share Audio, interleaved stereo PCM Int16 samples
                         int pcmBytes = messageLength - 1;
                         byte[] audioPayload = new byte[pcmBytes];
                         Buffer.BlockCopy(buffer, 1, audioPayload, 0, pcmBytes);
@@ -542,7 +542,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
     public void BroadcastBinaryScreenAudio(Guid peerId, byte[] audioData)
     {
         if (_clients.IsEmpty || audioData == null || audioData.Length == 0) return;
-        // Format: [Tag 0x04 (1B)][PeerId (16B)][Audio PCM Data]
+        // Format: [Tag 0x04 (1B)][PeerId (16B)][Interleaved stereo PCM16]
         byte[] packet = new byte[17 + audioData.Length];
         packet[0] = 0x04;
         peerId.TryWriteBytes(packet.AsSpan(1, 16));

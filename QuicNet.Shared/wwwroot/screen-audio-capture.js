@@ -48,17 +48,17 @@
       screenAudioSource = screenAudioContext.createMediaStreamSource(screenAudioStream);
 
       // Buffer size 1024 (approx 21ms at 48kHz)
-      screenAudioProcessor = screenAudioContext.createScriptProcessor(1024, 1, 1);
+      screenAudioProcessor = screenAudioContext.createScriptProcessor(1024, 2, 1);
       screenAudioProcessor.onaudioprocess = (e) => {
         if (!screenAudioProcessor) return;
-        const inputFloat = e.inputBuffer.getChannelData(0);
-        const pcmInt16 = new Int16Array(inputFloat.length);
-        for (let i = 0; i < inputFloat.length; i++) {
-          const s = Math.max(-1, Math.min(1, inputFloat[i]));
+        const channels = [e.inputBuffer.getChannelData(0), e.inputBuffer.getChannelData(1)];
+        const pcmInt16 = new Int16Array(channels[0].length * 2);
+        for (let i = 0; i < pcmInt16.length; i++) {
+          const s = Math.max(-1, Math.min(1, channels[i & 1][i >> 1]));
           pcmInt16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
         }
 
-        // Tag 0x03: Screen Share Audio PCM Int16 samples
+        // Tag 0x03: Screen Share Audio, interleaved stereo PCM Int16 samples
         const packet = new Uint8Array(1 + pcmInt16.byteLength);
         packet[0] = 0x03;
         packet.set(new Uint8Array(pcmInt16.buffer), 1);

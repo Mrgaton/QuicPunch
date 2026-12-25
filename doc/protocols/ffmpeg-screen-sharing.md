@@ -111,8 +111,9 @@ its own clock. Microphone playout remains independent.
 
 Audio shared with a screen always crosses the network as Opus, whichever capture
 produced it (Windows process loopback, Android playback capture or the WebView).
-It is mono, 48 kHz, 20 ms per packet, encoded once for every viewer with the
-Opus "audio" application (music and effects, not only speech).
+It is stereo, 48 kHz, 20 ms per packet, encoded once for every viewer with the
+Opus "audio" application (music and effects, not only speech). Nothing is negotiated:
+an earlier version mixes it down to mono by itself.
 
 The bitrate is its own setting, independent from the microphone: 24–256 kbps,
 128 kbps by default, saved in the preferences and applied while sharing.
@@ -126,7 +127,7 @@ The bitrate is its own setting, independent from the microphone: 24–256 kbps,
 Wire format: each peer announces support with control frame `0x2F` (a version byte,
 then the [loss protection](#loss-protection) flags). Audio uses frame type `0x30` with
 `[0x02][sequence 2B][milliseconds 2B][Opus]`, little endian. The receiver
-decodes it, conceals up to five missing packets and hands PCM to the interface.
+decodes it to interleaved stereo, conceals up to five missing packets and hands PCM to the interface.
 A peer that does not announce support receives video but **no audio**: raw PCM
 is never sent. Frame `0x23` (raw PCM) is still played when an older version
 shares with this one.

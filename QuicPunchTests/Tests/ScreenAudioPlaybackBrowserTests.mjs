@@ -14,14 +14,14 @@ try {
   const bridge=`window.playbackTest={
     entry(){return activeScreenStreams.get('00000000-0000-0000-0000-000000000001');},
     setup(){createOrUpdateScreenTile('00000000-0000-0000-0000-000000000001','Audio sintético',320,180,1,30,false);},
-    send(start=0,count=960){const packet=new Uint8Array(17+count*2);packet[0]=4;packet[16]=1;const view=new DataView(packet.buffer);for(let i=0;i<count;i++)view.setInt16(17+i*2,Math.sin(2*Math.PI*440*(start+i)/48000)*16384,true);onWsBinaryReceived(packet.buffer);},
+    send(start=0,count=960){const packet=new Uint8Array(17+count*4);packet[0]=4;packet[16]=1;const view=new DataView(packet.buffer);for(let i=0;i<count;i++){const value=Math.sin(2*Math.PI*440*(start+i)/48000)*16384;view.setInt16(17+i*4,value,true);view.setInt16(19+i*4,-value/2,true);}onWsBinaryReceived(packet.buffer);},
     remove(){removeScreenTile('00000000-0000-0000-0000-000000000001');}
   };})();`;
   await page.route('**/voice.js',route=>route.fulfill({contentType:'text/javascript',body:readVoiceSource().replace(/\}\)\(\);\s*$/,bridge)}));
   await page.addInitScript(()=>{
     window.playbackContexts=[];
     window.AudioContext=class extends OfflineAudioContext {
-      constructor(){super(1,24000,48000);this.testClosed=false;playbackContexts.push(this);}
+      constructor(){super(2,24000,48000);this.testClosed=false;playbackContexts.push(this);}
       // Queue packets before starting the offline renderer, as a running realtime
       // context would. Native state/rendering behavior remains inside Web Audio.
       get state(){return this.testClosed?'closed':'running';}
@@ -52,11 +52,15 @@ try {
     // at an audio-clock suspension rather than racing its constructor.
     const started=context.suspend(.02),suspended=context.suspend(.12),rendering=context.startRendering();
     await started;
+    // Offline rendering would overtake packets still on their way to the audio thread.
+    const delivered=()=>new Promise(resolve=>setTimeout(resolve,100));
     for(let i=0;i<10;i++)playbackTest.send(i*960);
-    await context.resume();await suspended;
+    await delivered();await context.resume();await suspended;
     for(let i=10;i<15;i++)playbackTest.send(i*960);
-    await context.resume();const audio=await rendering;
-    const samples=audio.getChannelData(0);let power=0,jump=0,zeros=0,longest=0;
+    await delivered();await context.resume();const audio=await rendering;
+    const samples=audio.getChannelData(0),right=audio.getChannelData(1);
+    if(samples.some((value,i)=>Math.abs(right[i]+value/2)>.001))throw Error("The right channel lost its own sound");
+    let power=0,jump=0,zeros=0,longest=0;
     for(let i=2000;i<14000;i++){power+=samples[i]**2;jump=Math.max(jump,Math.abs(samples[i]-samples[i-1]));zeros=Math.abs(samples[i])<.000001?zeros+1:0;longest=Math.max(longest,zeros);}
     return {worklet:entry.audioPlayer.node instanceof AudioWorkletNode,rms:Math.sqrt(power/12000),jump,longest,tail:[...samples.slice(23000)].every(value=>value===0),pending:entry.audioPendingFrames};
   });

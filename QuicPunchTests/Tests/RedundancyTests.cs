@@ -232,9 +232,9 @@ public static class RedundancyTests
         var recovered = packets.Take(6).Append(With(8, 2)).SelectMany(p => decoder.Decode(p)).ToArray();
         Assert(recovered.SequenceEqual(expected), "Two lost packets were not rebuilt exactly");
         Assert(decoder.RecoveredFrames == 2 && decoder.ConcealedFrames == 0, "Rebuilt frames were miscounted");
-        Assert(decoder.Decode(With(12, 1)).Length == 4 * 1920 && decoder.RecoveredFrames == 3 && decoder.ConcealedFrames == 2,
+        Assert(decoder.Decode(With(12, 1)).Length == 4 * ScreenAudioFormat.FrameBytes && decoder.RecoveredFrames == 3 && decoder.ConcealedFrames == 2,
             "Losses beyond the copies must still be concealed");
-        Assert(decoder.Decode(With(13, 2)).Length == 1920, "Copies of received audio must not be played twice");
+        Assert(decoder.Decode(With(13, 2)).Length == ScreenAudioFormat.FrameBytes, "Copies of received audio must not be played twice");
         Assert(decoder.Decode([3, 0, 0, 0, 0, 1, 9, 0, 1]).Length == 0, "An invalid packet produced sound");
         Console.WriteLine("PASS screen audio copies: exact recovery, concealment beyond them and no repeats.");
     }

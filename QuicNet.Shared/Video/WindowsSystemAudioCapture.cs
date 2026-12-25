@@ -74,9 +74,9 @@ internal sealed partial class WindowsSystemAudioCapture : IAsyncDisposable
             finally { Release(activated); }
             _stop.Token.ThrowIfCancellationRequested();
 
-            // The wire format is 48 kHz, mono, signed 16-bit PCM. Windows performs
-            // channel mixing/resampling, so microphone and screen formats agree.
-            var format = new WaveFormat { Tag = 1, Channels = 1, SampleRate = 48000, AverageBytes = 96000, BlockAlign = 2, Bits = 16 };
+            // The screen encoder takes 48 kHz, stereo, signed 16-bit PCM. Windows performs
+            // channel mixing/resampling.
+            var format = new WaveFormat { Tag = 1, Channels = ScreenAudioFormat.Channels, SampleRate = 48000, AverageBytes = 192000, BlockAlign = 4, Bits = 16 };
             const uint flags = 0x00020000 | 0x00040000 | 0x80000000; // LOOPBACK | EVENTCALLBACK | AUTOCONVERTPCM
             Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, int, uint, long, long, WaveFormat*, nint, int>)Vtable(client)[3])(client, 0, flags, 0, 0, &format, 0));
             Guid captureId = new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
@@ -88,7 +88,7 @@ internal sealed partial class WindowsSystemAudioCapture : IAsyncDisposable
             running = true;
             _started.TrySetResult();
             WaitHandle[] waits = [samplesReady, _stop.Token.WaitHandle];
-            byte[] packet = new byte[1920]; // 20 ms, bounded by the transport's existing packet format.
+            byte[] packet = new byte[ScreenAudioFormat.FrameBytes]; // 20 ms, bounded by the transport's existing packet format.
             int used = 0;
             while (!_stop.IsCancellationRequested && WaitHandle.WaitAny(waits, 100) != 1)
             {
@@ -100,14 +100,14 @@ internal sealed partial class WindowsSystemAudioCapture : IAsyncDisposable
                     Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, nint*, uint*, uint*, nint, nint, int>)Vtable(reader)[3])(reader, &data, &frames, &bufferFlags, 0, 0));
                     try
                     {
-                        int bytes = checked((int)frames * 2), offset = 0;
+                        int bytes = checked((int)frames * 4), offset = 0;
                         while (offset < bytes)
                         {
                             int count = Math.Min(packet.Length - used, bytes - offset);
                             if ((bufferFlags & 2) != 0) packet.AsSpan(used, count).Clear(); // AUDCLNT_BUFFERFLAGS_SILENT
                             else new ReadOnlySpan<byte>((byte*)data + offset, count).CopyTo(packet.AsSpan(used));
                             used += count; offset += count;
-                            if (used == packet.Length) { _packets.Writer.TryWrite(packet); packet = new byte[1920]; used = 0; }
+                            if (used == packet.Length) { _packets.Writer.TryWrite(packet); packet = new byte[ScreenAudioFormat.FrameBytes]; used = 0; }
                         }
                     }
                     finally { Marshal.ThrowExceptionForHR(((delegate* unmanaged[Stdcall]<nint, uint, int>)Vtable(reader)[4])(reader, frames)); }

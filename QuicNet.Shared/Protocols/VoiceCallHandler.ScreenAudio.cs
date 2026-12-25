@@ -18,7 +18,7 @@ internal sealed partial class VoiceCallHandler
         set => ScreenAudioOutput.Bitrate = value;
     }
 
-    /// <summary>Takes mono PCM16 48 kHz from any capture and sends it compressed.</summary>
+    /// <summary>Takes interleaved stereo PCM16 48 kHz from any capture and sends it compressed.</summary>
     public static async Task SendScreenAudioAsync(byte[] pcm)
     {
         if (pcm == null || pcm.Length == 0 || !IsLocalScreenSharing) return;
@@ -41,6 +41,7 @@ internal sealed partial class VoiceCallHandler
     private void DeliverScreenAudio(VoiceCallSession session, byte frameType, byte[] payload)
     {
         if (frameType == FrameTypeScreenShareOpusAudio) payload = session.DecodeScreenAudio(payload);
+        else payload = ScreenAudioFormat.FromMono(payload);
         if (payload.Length > 0) OnScreenAudioReceived?.Invoke(session.Peer, payload);
     }
 

@@ -16,7 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Concentus" Version="2.2.3" />
     <PackageReference Include="NBitcoin.Secp256k1" Version="4.0.5" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="SQLite" Version="3.55.0" />

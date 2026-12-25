@@ -51,6 +51,16 @@ assert.equal(queue.playing,true,'Screen audio did not start at the selected targ
 queue.configure(0);
 assert.equal(queue.targetFrames,1920,'The interactive option must still smooth short PCM bursts');
 assert.equal(queue.bufferedFrames,0,'Changing profiles kept stale audio');
+// Two interleaved channels keep their own sound, also after wrapping, trimming and an underrun.
+const stereo=new ScreenAudioBuffer(48000,80,2),left=new Float32Array(480),right=new Float32Array(480);
+for(let i=0;i<400;i++){
+  stereo.push(Float32Array.from({length:960},(_,n)=>n%2?-.25:.5));stereo.render(left,right);
+  if(i>20)assert.ok(left.every(v=>Math.abs(v-.5)<1e-6)&&right.every(v=>Math.abs(v+.25)<1e-6),'The channels were mixed');
+}
+stereo.push(new Float32Array(200000).fill(.1));
+assert.equal(stereo.bufferedFrames,stereo.targetFrames,'An oversized stereo burst was not trimmed');
+for(let i=0;i<20;i++)stereo.render(left,right);
+assert.ok(left.every(v=>v===0)&&right.every(v=>v===0),'A stereo underrun did not fade out');
 console.log('PASS screen audio playout: mixed packet sizes, 45ms jitter, 300ms outage/rebuffer, bounded bursts, smooth transitions, stable pitch/volume, 44.1/48/96kHz and reset');
 
 // Thirty minutes of synthetic PCM per profile, with a burst every minute.

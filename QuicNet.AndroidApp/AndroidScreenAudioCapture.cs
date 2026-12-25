@@ -8,16 +8,16 @@ internal static class AndroidScreenAudioCapture
 {
     private static readonly System.Diagnostics.Metrics.Meter AudioMeter = new("QuicPunch.ScreenAudio");
     private static readonly System.Diagnostics.Metrics.Counter<long> QueueDrops = AudioMeter.CreateCounter<long>("quicpunch.screen_audio.queue_drops");
-    // Screen audio on the wire is mono PCM16, 48 kHz, in 20 ms packets.
+    // The screen encoder takes interleaved stereo PCM16, 48 kHz, in 20 ms packets.
     private const int SampleRate = 48_000;
-    private const int FrameSamples = SampleRate / 50;
+    private const int FrameSamples = SampleRate / 50 * 2;
     private const int FrameBytes = FrameSamples * sizeof(short);
     private const int ReadNonBlocking = 1; // AudioRecord.READ_NON_BLOCKING
 
     internal static async Task RunAsync(MediaProjection projection, int ownUid, Func<byte[], Task> send, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        int minimum = AudioRecord.GetMinBufferSize(SampleRate, ChannelIn.Mono, Encoding.Pcm16bit);
+        int minimum = AudioRecord.GetMinBufferSize(SampleRate, ChannelIn.Stereo, Encoding.Pcm16bit);
         if (minimum <= 0) throw new InvalidOperationException("Android no admite el formato de audio de la pantalla.");
 
         using var captureBuilder = new AudioPlaybackCaptureConfiguration.Builder(projection);
@@ -26,7 +26,7 @@ internal static class AndroidScreenAudioCapture
             .AddMatchingUsage(AudioUsageKind.Unknown)!.ExcludeUid(ownUid)!.Build()!;
         using var formatBuilder = new AudioFormat.Builder();
         // The binding takes ChannelOut, while AudioRecord needs the input channel mask.
-        using var format = formatBuilder.SetSampleRate(SampleRate)!.SetChannelMask((ChannelOut)ChannelIn.Mono)!.SetEncoding(Encoding.Pcm16bit)!.Build()!;
+        using var format = formatBuilder.SetSampleRate(SampleRate)!.SetChannelMask((ChannelOut)ChannelIn.Stereo)!.SetEncoding(Encoding.Pcm16bit)!.Build()!;
         using var recordBuilder = new AudioRecord.Builder();
         using var recorder = recordBuilder.SetAudioPlaybackCaptureConfig(capture)!.SetAudioFormat(format)!
             .SetBufferSizeInBytes(Math.Max(minimum, FrameBytes * 4))!.Build()

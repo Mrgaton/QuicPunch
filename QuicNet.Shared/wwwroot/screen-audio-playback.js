@@ -39,7 +39,7 @@
       try {
         await context.audioWorklet.addModule('/screen-audio-worklet.js');
         if (entry.audioContext !== context || context.state === 'closed') return;
-        const node = new AudioWorkletNode(context, 'quicnet-screen-audio', {numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[1], processorOptions:{bufferMs:entry.audioBufferMs ?? bufferMs}});
+        const node = new AudioWorkletNode(context, 'quicnet-screen-audio', {numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[2], processorOptions:{bufferMs:entry.audioBufferMs ?? bufferMs}});
         player = {node, push:samples=>node.port.postMessage(samples, [samples.buffer]), reset:()=>node.port.postMessage('reset'),
           configure:ms=>node.port.postMessage(ms), sync:playoutDelayMs=>node.port.postMessage({playoutDelayMs}),
           destroy:()=>{node.disconnect();node.port.close();}};
@@ -48,9 +48,9 @@
     if (!player) {
       const {ScreenAudioBuffer} = await import('/screen-audio-buffer.js');
       if (entry.audioContext !== context || context.state === 'closed') return;
-      const queue = new ScreenAudioBuffer(context.sampleRate, entry.audioBufferMs ?? bufferMs);
-      const node = context.createScriptProcessor(1024, 0, 1);
-      node.onaudioprocess = event => queue.render(event.outputBuffer.getChannelData(0));
+      const queue = new ScreenAudioBuffer(context.sampleRate, entry.audioBufferMs ?? bufferMs, 2);
+      const node = context.createScriptProcessor(1024, 0, 2);
+      node.onaudioprocess = event => queue.render(event.outputBuffer.getChannelData(0), event.outputBuffer.getChannelData(1));
       player = {node, push:samples=>queue.push(samples), reset:()=>queue.reset(), configure:ms=>queue.configure(ms), sync:ms=>queue.sync(ms), destroy:()=>{node.onaudioprocess=null;node.disconnect();}};
     }
     if (entry.audioContext !== context || context.state === 'closed') { player.destroy(); return; }
@@ -60,7 +60,7 @@
   }
 
   function playScreenAudioChunk(peerId, pcmBytes) {
-    if (!pcmBytes || pcmBytes.byteLength < 2) return;
+    if (!pcmBytes || pcmBytes.byteLength < 4) return;
     const normId = normalizePeerId(peerId);
     const entry = getStreams().get(normId);
     if (!entry || entry.isLocal || entry.audioFailed) return;
@@ -90,23 +90,23 @@
       entry.audioContext.resume().catch(() => {});
     }
 
-    const availableSamples = Math.floor(pcmBytes.byteLength / 2);
-    const sampleCount = Math.min(11520, availableSamples);
-    if (sampleCount === 0) return;
+    // Interleaved stereo; at most 240 ms per packet.
+    const availableSamples = Math.floor(pcmBytes.byteLength / 4) * 2;
+    const sampleCount = Math.min(23040, availableSamples);
 
-    const channel = new Float32Array(sampleCount);
+    const samples = new Float32Array(sampleCount);
     const dv = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
 
     for (let i = 0; i < sampleCount; i++) {
       const s = dv.getInt16((availableSamples - sampleCount + i) * 2, true);
-      channel[i] = s / 32768.0;
+      samples[i] = s / 32768.0;
     }
 
-    if (entry.audioPlayer && entry.audioContext.state === 'running') entry.audioPlayer.push(channel);
+    if (entry.audioPlayer && entry.audioContext.state === 'running') entry.audioPlayer.push(samples);
     else {
-      entry.audioPending.push(channel); entry.audioPendingFrames += channel.length;
+      entry.audioPending.push(samples); entry.audioPendingFrames += samples.length / 2;
       while (entry.audioPendingFrames > Math.max(11520, (entry.audioBufferMs ?? bufferMs) * 48 + 7680) && entry.audioPending.length > 1)
-        entry.audioPendingFrames -= entry.audioPending.shift().length;
+        entry.audioPendingFrames -= entry.audioPending.shift().length / 2;
     }
   }
 
