@@ -31,6 +31,7 @@ internal sealed record VoiceApiModuleMessage13(string peerId, string peerName, d
 internal sealed record VoiceApiModuleMessage14(bool isMuted, bool isDeafened, float masterVolume, bool isTestLoopback, string currentInputDevice, string currentOutputDevice, string backendName, bool captureRunning, bool playbackRunning, string? captureError, string? playbackError, int opusBitrate, int requestedOpusBitrate, bool isScreenSharing, bool isNativeScreenSharing, global::System.Nullable<global::System.Guid> screenShareTargetPeerId, global::QuicNet.Video.NativeScreenProfile? nativeEncoder, global::QuicNet.Video.ScreenEncoderOptions? nativeSettings, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage13> activeCalls)
 {
     public LogicalVoiceCall[] logicalCalls { get; init; } = [];
+    public bool echoCancellation { get; init; }
 }
 internal sealed record VoiceApiModuleMessage15(string id, string name, bool isDefault);
 internal sealed record VoiceApiModuleMessage16(global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage15> inputs, global::System.Collections.Generic.List<global::QuicNet.Serialization.VoiceApiModuleMessage15> outputs, string currentInput, string currentOutput);
@@ -49,7 +50,7 @@ internal sealed record VoiceApiModuleMessage28(bool success, float masterVolume)
 internal sealed record VoiceApiModuleMessage29(bool success, bool isTestLoopback, string? error);
 internal sealed record VoiceApiModuleMessage30(bool success, bool hungUp);
 internal sealed record VoiceApiModuleMessage31(bool success, string error);
-internal sealed record VoiceApiModuleMessage32(bool success, int bitrate, int requestedBitrate);
+internal sealed record VoiceApiModuleMessage32(bool success, int bitrate, int requestedBitrate, bool echoCancellation);
 internal sealed record VoiceApiModuleMessage33(bool success, bool isSharing);
 internal sealed record RedundancySettingsReply(bool success, string voice, string screenAudio, string video);
 internal sealed record ScreenAudioSettingsReply(bool success, string codec, int bitrate, int minimumBitrate, int maximumBitrate,

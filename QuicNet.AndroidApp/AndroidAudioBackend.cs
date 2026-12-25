@@ -14,6 +14,8 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
     private AudioTrack? _player;
     private CancellationTokenSource? _captureStop;
     private Task? _captureTask;
+    private readonly AndroidCallRoute _route = new();
+    public bool EchoCancellation { get; set; } = true;
 
     public string Name => "Android AudioRecord/AudioTrack";
     public bool IsSupported => true;
@@ -24,7 +26,7 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
         [new("android-default-input", "Micrófono Android", true, true)];
 
     public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() =>
-        [new("android-default-output", "Salida Android", true, false)];
+        AndroidCallRoute.Choices();
 
     public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null)
     {
@@ -40,7 +42,7 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
         {
             int minimum = AudioRecord.GetMinBufferSize(SampleRate, ChannelIn.Mono, Encoding.Pcm16bit);
             if (minimum <= 0) throw new InvalidOperationException($"Android rechazó el formato de audio ({minimum}).");
-            recorder = new AudioRecord(AudioSource.VoiceCommunication, SampleRate, ChannelIn.Mono,
+            recorder = new AudioRecord(EchoCancellation ? AudioSource.VoiceCommunication : AudioSource.Mic, SampleRate, ChannelIn.Mono,
                 Encoding.Pcm16bit, Math.Max(minimum, FrameSamples * sizeof(short) * 2));
             if (recorder.State != State.Initialized) throw new InvalidOperationException("Android no pudo inicializar el micrófono.");
             recorder.StartRecording();
@@ -77,7 +79,7 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
         }
     }
 
-    private static void CaptureLoop(AudioRecord recorder, Action<short[]> onPcmSamples, CancellationToken stop)
+    private void CaptureLoop(AudioRecord recorder, Action<short[]> onPcmSamples, CancellationToken stop)
     {
         var frame = new short[FrameSamples];
         while (!stop.IsCancellationRequested)
@@ -89,7 +91,7 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
                 if (count <= 0) { if (stop.IsCancellationRequested) return; throw new IOException($"AudioRecord.Read devolvió {count}."); }
                 filled += count;
             }
-            if (filled == frame.Length) onPcmSamples((short[])frame.Clone());
+            if (filled == frame.Length && !_route.Held) onPcmSamples((short[])frame.Clone());
         }
     }
 
@@ -118,13 +120,14 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
 
     public bool StartPlayback(string? deviceId = null)
     {
-        StopPlayback();
+        CloseTrack();
         PlaybackError = null;
         AudioTrack? player = null;
         try
         {
+            _route.Begin(deviceId);
             int minimum = AudioTrack.GetMinBufferSize(SampleRate, ChannelOut.Mono, Encoding.Pcm16bit);
-            if (minimum <= 0) return false;
+            if (minimum <= 0) { _route.End(); return false; }
             using var attributes = new AudioAttributes.Builder()
                 .SetUsage(AudioUsageKind.VoiceCommunication)!.SetContentType(AudioContentType.Speech)!.Build()!;
             using var format = new AudioFormat.Builder().SetEncoding(Encoding.Pcm16bit)!
@@ -133,7 +136,7 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
             player = builder.SetAudioAttributes(attributes)!.SetAudioFormat(format)!
                 .SetBufferSizeInBytes(Math.Max(minimum, FrameSamples * sizeof(short) * 4))!
                 .SetTransferMode(AudioTrackMode.Stream)!.SetPerformanceMode(AudioTrackPerformanceMode.LowLatency)!.Build();
-            if (player.State != AudioTrackState.Initialized) { player.Release(); player.Dispose(); return false; }
+            if (player.State != AudioTrackState.Initialized) { player.Release(); player.Dispose(); _route.End(); return false; }
             // GetMinBufferSize describes allocation capacity; the active playback
             // buffer can be smaller. Keep capacity for the driver but request 20ms.
             player.SetBufferSizeInFrames(FrameSamples * 2);
@@ -157,13 +160,20 @@ internal sealed class AndroidAudioBackend : INativeAudioBackend
     {
         lock (_sync)
         {
-            if (_player == null || pcmSamples.Length == 0) return;
+            if (_player == null || pcmSamples.Length == 0 || _route.Held) return;
             try { _player.Write(pcmSamples, 0, pcmSamples.Length); }
             catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"Audio playback failed: {ex.Message}"); }
         }
     }
 
     public void StopPlayback()
+    {
+        CloseTrack();
+        try { _route.End(); }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[ANDROID AUDIO] Route not released: {ex.Message}"); }
+    }
+
+    private void CloseTrack()
     {
         lock (_sync)
         {

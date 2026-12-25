@@ -647,6 +647,7 @@
     });
 
     document.getElementById('opusBitrateSelect')?.addEventListener('change', saveVoiceBitrate);
+    document.getElementById('echoCancellation')?.addEventListener('change', saveEchoCancellation);
     document.getElementById('retryVoiceAudioBtn')?.addEventListener('click', async () => {
       try {
         if (!activeCallsList().length) await toggleTestMic();
@@ -1776,7 +1777,20 @@
       });
   }
 
+  async function saveEchoCancellation(event) {
+    const echoCancellation = event.target.checked;
+    try {
+      const result = await QP.api('/api/voice/codec-settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ echoCancellation })
+      });
+      voiceState.echoCancellation = result.echoCancellation;
+    } catch (error) { QP.toast('No se pudo cambiar el eco y el ruido: ' + error.message, 'error'); }
+    syncOpusPreference();
+  }
+
   function syncOpusPreference() {
+    const echo = document.getElementById('echoCancellation');
+    if (echo) echo.checked = voiceState.echoCancellation !== false;
     const select = document.getElementById('opusBitrateSelect');
     const requestedBitrate = voiceState.requestedOpusBitrate ?? voiceState.opusBitrate;
     if (select && requestedBitrate) {

@@ -132,7 +132,8 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     private static extern int WaveOutClose(IntPtr hwo);
 
     public string? PlaybackError { get; private set; }
-    public string? CaptureError { get; private set; }
+    private string? _captureError;
+    public string? CaptureError { get => _callCapture?.Error ?? _captureError; private set => _captureError = value; }
     private long _submittedPlaybackFrames, _completedPlaybackFrames;
     private long _playbackRefills, _droppedPlaybackFrames;
     private int _peakPlaybackBuffers, _failedPlaybackWrites;
@@ -147,6 +148,8 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     internal double LongestPlaybackIntervalMs => TimeSpan.FromSeconds((double)_longestPlaybackInterval / Stopwatch.Frequency).TotalMilliseconds;
 
     public string Name => "Windows Multimedia (waveIn/waveOut)";
+    public bool EchoCancellation { get; set; }
+    private WindowsCallCapture? _callCapture;
     public bool IsSupported => OperatingSystem.IsWindows();
 
     private IntPtr _waveInHandle = IntPtr.Zero;
@@ -266,6 +269,10 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
                 return false;
             }
         }
+        // Without an endpoint ID for the chosen device, never open a different one: keep WinMM.
+        string? endpoint = devIndex == WAVE_MAPPER ? null : WindowsCallCapture.EndpointId(1, devIndex);
+        if (EchoCancellation && (devIndex == WAVE_MAPPER || endpoint != null) &&
+            (_callCapture = WindowsCallCapture.TryStart(endpoint, onPcmSamples)) != null) return true;
 
         var wfx = new WaveFormatEx
         {
@@ -351,6 +358,7 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
 
     public void StopCapture()
     {
+        Interlocked.Exchange(ref _callCapture, null)?.Dispose();
         lock (_captureBuffers) Interlocked.Exchange(ref _captureChannel, null)?.Writer.TryComplete();
         try { _captureCts?.Cancel(); } catch { }
         try { _captureWorkerTask?.Wait(250); } catch { }
@@ -403,6 +411,8 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
             _lastPlaybackDelivery = 0;
             _longestPlaybackInterval = 0;
             _waveOutProc = OnWaveOutMessage;
+            if (EchoCancellation)
+                WindowsCallCapture.KeepOwnVolume(devIndex == WAVE_MAPPER ? null : WindowsCallCapture.EndpointId(0, devIndex));
             int res;
             // Some drivers expose several endpoints of one device and briefly
             // report it as allocated immediately after a successful close.

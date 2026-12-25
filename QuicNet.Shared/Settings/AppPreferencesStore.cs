@@ -155,6 +155,7 @@ internal sealed class AppPreferencesStore
         WanEnabled = value.WanEnabled,
         RouterPortMappingMode = value.RouterPortMappingMode,
         VoiceBitrate = value.VoiceBitrate,
+        EchoCancellation = value.EchoCancellation,
         ScreenAudioBitrate = value.ScreenAudioBitrate,
         MediaDefaultsVersion = value.MediaDefaultsVersion,
         CallChoices = value.CallChoices,
@@ -234,6 +235,7 @@ internal sealed class AppPreferences
         set => WanNostrDiscoveryEnabled = value;
     }
     public bool WanEnabled { get; set; } = true;
+    public bool EchoCancellation { get; set; } = true;
     public int VoiceBitrate { get; set; } = QuicPunch.Helpers.OpusVoiceCodec.DefaultBitrate;
     public int ScreenAudioBitrate { get; set; } = QuicNet.Video.ScreenAudioFormat.DefaultBitrate;
     /// <summary>Absent in files from before the screen sound went from 96 to 128 kb/s by default.</summary>

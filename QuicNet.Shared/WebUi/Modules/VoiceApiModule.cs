@@ -48,6 +48,7 @@ internal sealed partial class VoiceApiModule : IDisposable
         {
             var saved = preferences.Snapshot();
             voiceHandler.RequestedBitrate = saved.VoiceBitrate;
+            voiceHandler.AudioService.SetEchoCancellation(saved.EchoCancellation);
             VoiceCallHandler.ScreenAudioBitrate = saved.ScreenAudioBitrate;
             VoiceCallHandler.VoiceRedundancy = saved.VoiceRedundancy;
             VoiceCallHandler.ScreenAudioRedundancy = saved.ScreenAudioRedundancy;

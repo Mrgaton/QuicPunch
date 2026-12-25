@@ -120,6 +120,21 @@ public sealed class NativeAudioService : IDisposable
     // short update of the background noise that Opus produces every 400 ms.
     private const int PausePackets = 2;
 
+    private volatile bool _echoCancellation = true;
+    public bool EchoCancellation => _echoCancellation;
+
+    /// <summary>Removes echo and noise in the system. An open microphone is reopened with the new choice.</summary>
+    public void SetEchoCancellation(bool enabled)
+    {
+        lock (_stateLock)
+        {
+            if (_echoCancellation == enabled) return;
+            _echoCancellation = _backend.EchoCancellation = enabled;
+            if (_disposed == 0 && IsCaptureRunning) StartInput(_currentInputDeviceId);
+        }
+        OnDeviceStateChanged?.Invoke();
+    }
+
     public event Action<byte[]>? OnAudioPacketReady;
     public event Action<Guid, float>? OnPeerAudioLevel;
     public event Action<float>? OnLocalAudioLevel;
@@ -131,6 +146,7 @@ public sealed class NativeAudioService : IDisposable
         if (backend != null)
         {
             _backend = backend;
+            _backend.EchoCancellation = true;
             return;
         }
 
@@ -146,6 +162,7 @@ public sealed class NativeAudioService : IDisposable
         {
             _backend = new NullAudioBackend();
         }
+        _backend.EchoCancellation = true;
     }
 
     public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => _backend.GetInputDevices();
@@ -497,6 +514,8 @@ public interface INativeAudioBackend : IDisposable
     bool IsSupported { get; }
     string? CaptureError => null;
     string? PlaybackError => null;
+    /// <summary>Asks the system to remove echo and noise from the microphone. It applies from the next capture.</summary>
+    bool EchoCancellation { get => false; set { } }
 
     IReadOnlyList<AudioDeviceInfo> GetInputDevices();
     IReadOnlyList<AudioDeviceInfo> GetOutputDevices();

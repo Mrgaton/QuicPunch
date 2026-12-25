@@ -44,6 +44,7 @@ public static class NativeAudioServiceTests
         TestCapturePacketization();
         await TestDuplexAudioAsync();
         await TestWindowsPlaybackRingAsync();
+        TestWindowsCallMode();
         await TestPlaybackRecoversFromStallAsync();
         await TestMicrophoneBitrateConfigurationAsync();
 
@@ -307,6 +308,32 @@ public static class NativeAudioServiceTests
         while (!firstBackend.Played.Any(p => p.Any(v => v != 0)) || !secondBackend.Played.Any(p => p.Any(v => v != 0)))
             await Task.Delay(10, timeout.Token);
         Console.WriteLine("PASSED bidirectional microphone -> framed Opus -> decode -> mixer -> output");
+    }
+
+    // Opens each microphone in communications mode without starting it: nothing is recorded and no indicator lights up.
+    public static void TestWindowsCallMode()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var backend = new WindowsWaveAudioBackend();
+        int opened = 0;
+        foreach (var microphone in backend.GetInputDevices())
+        {
+            string? endpoint = microphone.IsDefault ? null : WindowsCallCapture.EndpointId(1, int.Parse(microphone.Id));
+            if (!microphone.IsDefault && endpoint == null) throw new Exception("A WinMM microphone has no Core Audio endpoint.");
+            try
+            {
+                var effects = WindowsCallCapture.Probe(endpoint);
+                opened++;
+                Console.WriteLine($"Communications mode [{(microphone.IsDefault ? "default" : microphone.Id)}]: " +
+                    (effects is { } e ? $"echo={e.Echo}, noise={e.Noise}" : "Windows does not report its effects"));
+            }
+            catch (Exception ex) when (ex.HResult is unchecked((int)0x80070490) or unchecked((int)0x88890004) or unchecked((int)0x8889000A))
+            {
+                Console.WriteLine($"SKIP communications mode: 0x{ex.HResult:X8}"); // No microphone, unplugged or in exclusive use.
+            }
+        }
+        if (backend.GetOutputDevices().Any(d => !d.IsDefault)) WindowsCallCapture.KeepOwnVolume(null);
+        Console.WriteLine($"PASSED communications mode opens {opened} microphones without recording");
     }
 
     public static async Task TestWindowsPlaybackRingAsync()

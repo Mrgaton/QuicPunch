@@ -21,7 +21,7 @@ internal sealed partial class VoiceApiModule
             var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage13(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", _voiceHandler.AudioService.GetPeerBufferedAudioMs(c.Peer.Id), audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsRemoteScreenSharing, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, network = c.Network }).ToList();
 
             var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage14(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray() }).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage14(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray(), echoCancellation = audio.EchoCancellation }).ConfigureAwait(false);
             return true;
         }
         if (path == "/api/voice/devices" && req.HttpMethod == "GET")
@@ -230,6 +230,23 @@ internal sealed partial class VoiceApiModule
         if (path == "/api/voice/codec-settings" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            if (doc.RootElement.TryGetProperty("echoCancellation", out var echo))
+            {
+                if (echo.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new ArgumentException("Elige si quitar el eco y el ruido.");
+                bool enabled = echo.GetBoolean();
+                if (!await _deviceSwitch.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+                    throw new InvalidOperationException("Otro cambio de audio sigue en curso. Vuelve a intentarlo en unos segundos.");
+                _preferences?.Update(p => p.EchoCancellation = enabled);
+                // During a call this reopens the microphone, and a driver can take its time.
+                _ = Task.Run(() =>
+                {
+                    try { audio.SetEchoCancellation(enabled); }
+                    finally { _deviceSwitch.Release(); }
+                    BroadcastVoiceState();
+                });
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage32(true, audio.Bitrate, _voiceHandler.RequestedBitrate, enabled)).ConfigureAwait(false);
+                return true;
+            }
             if (doc.RootElement.TryGetProperty("bitrate", out var brEl))
             {
                 if (brEl.ValueKind != JsonValueKind.Number || !brEl.TryGetInt32(out int newBitrate) ||
@@ -245,7 +262,7 @@ internal sealed partial class VoiceApiModule
             }
 
             BroadcastVoiceState();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage32(true, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate)).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage32(true, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, audio.EchoCancellation)).ConfigureAwait(false);
             return true;
         }
         return false;

@@ -186,8 +186,6 @@ internal sealed class WindowsAudioDefaults : IDisposable
         [DllImport("ole32.dll")] private static extern int CoCreateInstance(in Guid cls, nint outer, uint context, in Guid iid, out nint instance);
         [DllImport("ole32.dll")] private static extern int CoInitializeEx(nint reserved, uint flags);
         [DllImport("ole32.dll")] private static extern void CoUninitialize();
-        [DllImport("winmm.dll")] private static extern int waveInMessage(nint device, uint msg, nint data, nint size);
-        [DllImport("winmm.dll")] private static extern int waveOutMessage(nint device, uint msg, nint data, nint size);
         private static nint* Slots(nint instance) => *(nint**)instance;
         private static void Release(nint obj)
         {
@@ -226,14 +224,7 @@ internal sealed class WindowsAudioDefaults : IDisposable
             finally { Release(policy); if (initialized) CoUninitialize(); }
         }
 
-        internal static string? Endpoint(int flow, int index)
-        {
-            // DRV_QUERYFUNCTIONINSTANCEID returns a null-terminated UTF-16 MMDevice ID.
-            char* value = stackalloc char[1024];
-            value[1023] = '\0';
-            int result = flow == 1 ? waveInMessage(index, 0x811, (nint)value, 2046) : waveOutMessage(index, 0x811, (nint)value, 2046);
-            return result == 0 ? new string(value) : null;
-        }
+        internal static string? Endpoint(int flow, int index) => WindowsCallCapture.EndpointId(flow, index);
 
         public string? Cable(int flow)
         {

@@ -66,6 +66,10 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
     private CancellationTokenSource? _captureCts;
     private Task? _captureTask;
     private int _disposed;
+    public bool EchoCancellation { get; set; }
+    private PulseEchoCancel? _echo;
+    private string? _inputDevice, _outputDevice;
+    private Action<short[]>? _captureOutput;
 
     public IReadOnlyList<AudioDeviceInfo> GetInputDevices()
     {
@@ -97,7 +101,7 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
                     if (parts.Length >= 2)
                     {
                         string id = parts[1];
-                        if (id.EndsWith(".monitor")) continue; // Skip monitor devices (output loops)
+                        if (id.EndsWith(".monitor") || id.StartsWith(PulseEchoCancel.Prefix, StringComparison.Ordinal)) continue; // Skip output loops and our own echo canceller
                         list.Add(new AudioDeviceInfo(id, id, false, true));
                     }
                 }
@@ -138,6 +142,7 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
                     if (parts.Length >= 2)
                     {
                         string id = parts[1];
+                        if (id.StartsWith(PulseEchoCancel.Prefix, StringComparison.Ordinal)) continue;
                         list.Add(new AudioDeviceInfo(id, id, false, false));
                     }
                 }
@@ -169,12 +174,20 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
             FragSize = FrameBytes // 10 ms frames
         };
 
-        string? dev = string.IsNullOrWhiteSpace(deviceId) || deviceId.Equals("default", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : deviceId;
+        string? dev = DeviceName(deviceId);
+        (_inputDevice, _captureOutput) = (dev, onPcmSamples);
+        if (EchoCancellation) _echo = PulseEchoCancel.TryLoad(dev, _outputDevice);
 
         int error;
-        _recordHandle = PaSimpleNew(null, "QuicPunch", PA_STREAM_RECORD, dev, "MicrophoneCapture", ref spec, IntPtr.Zero, ref attr, out error);
+        _recordHandle = PaSimpleNew(null, "QuicPunch", PA_STREAM_RECORD, _echo?.Source ?? dev, "MicrophoneCapture", ref spec, IntPtr.Zero, ref attr, out error);
+        if (_recordHandle == IntPtr.Zero && _echo != null)
+        {
+            StopEchoCancellation();
+            _recordHandle = PaSimpleNew(null, "QuicPunch", PA_STREAM_RECORD, dev, "MicrophoneCapture", ref spec, IntPtr.Zero, ref attr, out error);
+        }
+        // The canceller only knows the echo of what is played through its own output.
+        lock (_playbackLock)
+            if (_echo != null && _playbackHandle != IntPtr.Zero && !OpenPlayback(_echo.Sink)) OpenPlayback(_outputDevice);
         if (_recordHandle == IntPtr.Zero)
         {
             QuicPunchLog.Info($"[AUDIO-PULSE] Could not open capture stream (error code {error})");
@@ -232,9 +245,32 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
         // pa_simple_read is blocking: only its worker may free the native handle.
         // If the audio server stalls, retain that worker and reject another capture.
         _captureCts = null;
+        _captureOutput = null;
+        StopEchoCancellation();
     }
 
+    private void StopEchoCancellation()
+    {
+        if (Interlocked.Exchange(ref _echo, null) is not { } echo) return;
+        lock (_playbackLock)
+            if (_playbackHandle != IntPtr.Zero) OpenPlayback(_outputDevice);
+        echo.Dispose();
+    }
+
+    private static string? DeviceName(string? deviceId) =>
+        string.IsNullOrWhiteSpace(deviceId) || deviceId.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : deviceId;
+
     public bool StartPlayback(string? deviceId = null)
+    {
+        string? dev = DeviceName(deviceId);
+        bool moved = dev != _outputDevice;
+        _outputDevice = dev;
+        // The canceller is tied to one output, so another one needs a new canceller.
+        if (moved && _echo != null && _captureOutput is { } output) StartCapture(output, _inputDevice);
+        lock (_playbackLock) return OpenPlayback(_echo?.Sink ?? dev);
+    }
+
+    private bool OpenPlayback(string? dev)
     {
         lock (_playbackLock)
         {
@@ -256,10 +292,6 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
                 FragSize = uint.MaxValue
             };
 
-            string? dev = string.IsNullOrWhiteSpace(deviceId) || deviceId.Equals("default", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : deviceId;
-
             int error;
             _playbackHandle = PaSimpleNew(null, "QuicPunch", PA_STREAM_PLAYBACK, dev, "VoicePlayback", ref spec, IntPtr.Zero, ref attr, out error);
             if (_playbackHandle == IntPtr.Zero)
@@ -280,7 +312,7 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
         {
             if (_playbackHandle == IntPtr.Zero)
             {
-                if (!StartPlayback()) return;
+                if (!OpenPlayback(_echo?.Sink ?? _outputDevice)) return;
             }
 
             byte[] raw = new byte[pcmSamples.Length * sizeof(short)];
