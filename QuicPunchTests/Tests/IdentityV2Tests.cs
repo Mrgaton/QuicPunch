@@ -192,6 +192,17 @@ internal static class IdentityV2Tests
             "Mismatched attempt or password must fail closed on both endpoints.");
     }
 
+    // RFC 7693, appendix A, and RFC 9106, section 5.3.
+    private static void CheckArgon2id()
+    {
+        var blake = new Argon2id.Blake2b(64); blake.Append("abc"u8);
+        byte[] digest = new byte[64]; blake.Finish(digest);
+        Require(Convert.ToHexString(digest).StartsWith("BA80A53F981C4D0D6A2797B69F12F6E94C212F14685AC4B74B12BB6FDBFFA2D1", StringComparison.Ordinal), "BLAKE2b vector");
+        byte[] Bytes(int count, byte value) { var data = new byte[count]; data.AsSpan().Fill(value); return data; }
+        byte[] tag = Argon2id.Derive(Bytes(32, 1), Bytes(16, 2), 32, 32, 3, 4, Bytes(8, 3), Bytes(12, 4));
+        Require(Convert.ToHexString(tag) == "0D640DF58D78766C08C037A34A8B53C9D01EF0452D75B65EB52520E96B01E659", "Argon2id vector");
+    }
+
     private static async Task CheckMigration(PeerInfo replacement)
     {
         var dir = Directory.CreateTempSubdirectory("quicnet-v2-fixture-");
@@ -201,7 +212,9 @@ internal static class IdentityV2Tests
             byte[] nostr = RandomNumberGenerator.GetBytes(32);
             using var local = PqIdentity.LoadOrCreate(path,1,nostr);
             using var verifier = PqIdentity.LoadOrCreate(path+".remote",1,RandomNumberGenerator.GetBytes(32));
+            CheckArgon2id();
             byte[] backup = local.Backup("test only passphrase"u8);
+            Require(backup[5] == 2, "New backups must use Argon2id.");
             string restored = path+".restored";
             Reject(() => PqIdentity.RestoreNew(restored,1,backup,"wrong passphrase"u8,nostr));
             Reject(() => PqIdentity.RestoreNew(restored,2,backup,"test only passphrase"u8,nostr));

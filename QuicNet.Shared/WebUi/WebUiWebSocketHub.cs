@@ -431,6 +431,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
         // 2MB buffer for high-bitrate, ultra-high refresh rate chunks (supporting up to 144fps and 30+ Mbps I-frames)
         byte[] buffer = new byte[2 * 1024 * 1024];
         int accumulated = 0;
+        bool oversized = false;
 
         try
         {
@@ -456,11 +457,13 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
                 {
                     if (accumulated >= buffer.Length)
                     {
-                        // Exceeded maximum frame size, drop
+                        // Too large: ignore the rest too, or its tail would be read as another message.
+                        oversized = true;
                         accumulated = 0;
                     }
                     continue;
                 }
+                if (oversized) { oversized = false; accumulated = 0; continue; }
 
                 int messageLength = accumulated;
                 accumulated = 0;

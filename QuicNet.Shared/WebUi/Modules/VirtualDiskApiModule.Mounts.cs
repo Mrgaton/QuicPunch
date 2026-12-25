@@ -45,7 +45,11 @@ internal sealed partial class VirtualDiskApiModule
         string temp = _preferencesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(entries, DiskJsonContext.Default.DiskMountPreferenceArray));
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(JsonSerializer.SerializeToUtf8Bytes(entries, DiskJsonContext.Default.DiskMountPreferenceArray));
+                file.Flush(flushToDisk: true); // A power cut must leave the old file or the new one, never an empty one.
+            }
             File.Move(temp, _preferencesPath, true);
             _preferences = entries;
         }

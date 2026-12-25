@@ -111,7 +111,11 @@ internal sealed class VpnZoneStore
         string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(temporary, content);
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(content);
+                file.Flush(flushToDisk: true); // A power cut must leave the old file or the new one, never an empty one.
+            }
             File.Move(temporary, _path, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }

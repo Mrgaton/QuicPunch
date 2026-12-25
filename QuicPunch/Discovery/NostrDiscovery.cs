@@ -203,7 +203,6 @@ namespace QuicPunch
                     pendingSocket = new ClientWebSocket();
                     pendingSocket.Options.KeepAliveInterval = RelayKeepAliveInterval;
                     pendingSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
-                    try { pendingSocket.Options.SetRequestHeader("User-Agent", "QuicPunch-Discovery/1.0"); } catch { }
 
                     var proxy = Proxy ?? _proxyProvider?.Invoke();
                     using var transport = CreateRelayTransport(_scope, proxy, new Uri(relay));
@@ -308,8 +307,7 @@ namespace QuicPunch
             long createdAt = new DateTimeOffset(PreciseTime.GetCorrectTime()).ToUnixTimeSeconds();
             string[][] tags =
             {
-                new[] { "x", _channelTag },
-                new[] { "t", "quicpunch" }
+                new[] { "x", _channelTag }
             };
 
             // The author is bound to the sealed box: nobody can republish it as their own.

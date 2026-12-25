@@ -69,7 +69,11 @@ namespace QuicPunch.Vpn.Windows
             byte* sendBuffer = WintunApi.WintunAllocateSendPacket(_handle, (uint)packet.Length);
             if (sendBuffer == null)
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to allocate send packet buffer.");
+                int error = Marshal.GetLastWin32Error();
+                // A full ring drops this packet, like any congested network. It is not a reason to end the VPN.
+                const int ERROR_BUFFER_OVERFLOW = 111;
+                if (error == ERROR_BUFFER_OVERFLOW) return;
+                throw new Win32Exception(error, "Failed to allocate send packet buffer.");
             }
 
             packet.CopyTo(new Span<byte>(sendBuffer, packet.Length));

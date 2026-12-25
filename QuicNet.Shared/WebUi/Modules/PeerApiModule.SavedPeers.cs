@@ -294,15 +294,22 @@ internal sealed partial class PeerApiModule
         {
             if (_qcc.PeerStore == null) throw new InvalidOperationException("PeerStore is not initialized.");
             int removedCount = 0;
-            var savedPeers = _qcc.PeerStore.SavedPeers.ToList();
-            foreach (var sp in savedPeers)
+            // Without a list it only answers who would be removed. With it, nobody outside the list the user saw is touched.
+            HashSet<string>? confirmed = null;
+            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            if (doc.RootElement.TryGetProperty("certHashes", out var hashes) && hashes.ValueKind == JsonValueKind.Array)
+                confirmed = hashes.EnumerateArray().Select(hash => hash.GetString() ?? "").ToHashSet(StringComparer.Ordinal);
+            var offline = new List<global::QuicNet.Serialization.OfflineSavedPeer>();
+            foreach (var sp in _qcc.PeerStore.SavedPeers.ToList())
             {
                 bool isOnline = _qcc.AvailablePeers.Values.Any(p =>
                     p.TryGetCertificateHash(out var hash) &&
                     CryptographicOperations.FixedTimeEquals(hash, sp.CertHash) &&
                     p.IsAvailableAndResponsive(TimeSpan.FromMinutes(1)));
 
-                if (!isOnline)
+                if (!isOnline && confirmed == null)
+                    offline.Add(new(Convert.ToBase64String(sp.CertHash), string.IsNullOrWhiteSpace(sp.Name) ? "Contacto sin nombre" : sp.Name));
+                else if (!isOnline && confirmed!.Contains(Convert.ToBase64String(sp.CertHash)))
                 {
                     if (_qcc.RemoveSavedPeer(sp.CertHash))
                     {
@@ -310,6 +317,11 @@ internal sealed partial class PeerApiModule
                         removedCount++;
                     }
                 }
+            }
+            if (confirmed == null)
+            {
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.OfflineSavedPeers(true, [.. offline])).ConfigureAwait(false);
+                return true;
             }
             WebUiServer.LogEvent($"[PEER STORE] Cleared {removedCount} offline saved peer(s).");
             WebUiServer.BroadcastStatusUpdate();

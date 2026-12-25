@@ -13,6 +13,7 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
 
     public string Name { get; }
     private readonly bool _isolated;
+    private const int CommandTimeout = 15_000;
     private bool _zoneFirewallConfigured;
     public bool IsActive => _adapter != null && !_disposed;
     public IPAddress? LocalIp { get; private set; }
@@ -52,8 +53,9 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
                 });
                 if (process != null)
                 {
-                    lastError = process.StandardError.ReadToEnd();
-                    process.WaitForExit();
+                    var errorOutput = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(CommandTimeout)) { process.Kill(true); throw new TimeoutException("netsh did not answer."); }
+                    lastError = errorOutput.GetAwaiter().GetResult();
                     exitCode = process.ExitCode;
                     if (exitCode == 0)
                         break;
@@ -84,11 +86,9 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
         // 1. Interface Metric: Set low metric (10) so Windows prioritizes this adapter for game broadcast discovery.
         OptimizeInterfaceMetric(10);
 
-        // 2. Network Category: Set to 'Private' so Windows Firewall allows ICMP (ping) and incoming game discovery.
-        ConfigurePrivateNetworkProfile();
-
-        // 3. Firewall rule: Ensure inbound ICMP & game traffic is allowed on this virtual adapter.
-        ConfigureFirewallRule();
+        // 2. Firewall rule: inbound traffic from the virtual network only. Marking the network as private would also apply
+        //    every "private network" rule of other applications, so its category is left as Windows decided.
+        ConfigureFirewallRule(ip, subnetMask);
     }
 
     private string ZoneFirewallName => "QuicNet.VPN." + Name;
@@ -122,31 +122,15 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
         catch { }
     }
 
-    private void ConfigurePrivateNetworkProfile()
+    private void ConfigureFirewallRule(IPAddress ip, string subnetMask)
     {
+        RemoveFirewallRule(); // One may be left from a session that did not close properly.
         try
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"try {{ Set-NetConnectionProfile -InterfaceAlias '{Name}' -NetworkCategory Private -ErrorAction SilentlyContinue }} catch {{ }}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-            process?.WaitForExit(3000);
-        }
-        catch { }
-    }
-
-    private void ConfigureFirewallRule()
-    {
-        try
-        {
-            // Add rule allowing all inbound traffic on the virtual interface
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = "netsh",
-                Arguments = $"advfirewall firewall add rule name=\"QuicPunch LAN Adapter\" dir=in action=allow interface=\"{Name}\" enable=yes",
+                Arguments = $"advfirewall firewall add rule name=\"QuicPunch LAN Adapter\" dir=in action=allow localip={ip} remoteip={ip}/{subnetMask} enable=yes",
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
@@ -195,7 +179,7 @@ public sealed class WindowsVpnAdapter : IVpnAdapter
             UseShellExecute = false,
             CreateNoWindow = true
         });
-        process?.WaitForExit();
+        if (process?.WaitForExit(CommandTimeout) == false) { process.Kill(true); throw new TimeoutException("netsh did not answer."); }
         if (process is { ExitCode: not 0 })
             throw new InvalidOperationException($"netsh failed while setting MTU {mtu} on {Name} (exit code {process.ExitCode}).");
 

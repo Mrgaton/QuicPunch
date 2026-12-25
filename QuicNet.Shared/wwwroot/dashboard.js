@@ -1092,14 +1092,18 @@ async function deleteSavedPeer(item) {
 }
 
 async function clearOfflineSavedPeers() {
-  if (!await QP.confirmAction({
-    title: '¿Eliminar los contactos desconectados?',
-    message: 'Se eliminarán de la libreta todos los contactos guardados que estén desconectados.',
-    confirmLabel: 'Eliminar contactos',
-    danger: true
-  })) return;
+  const clear = body => QP.api('/api/saved-peers-clear-offline', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   try {
-    const result = await QP.api('/api/saved-peers-clear-offline', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const {offline = []} = await clear({});
+    if (!offline.length) { QP.toast('No hay contactos desconectados'); return; }
+    const names = offline.slice(0, 8).map(contact => contact.name).join(', ') + (offline.length > 8 ? ` y ${offline.length - 8} más` : '');
+    if (!await QP.confirmAction({
+      title: offline.length === 1 ? '¿Eliminar 1 contacto desconectado?' : `¿Eliminar ${offline.length} contactos desconectados?`,
+      message: `Se eliminarán de la libreta: ${names}. Perderán la confianza y los permisos; para recuperarlos tendrás que volver a invitarlos.`,
+      confirmLabel: 'Eliminar contactos',
+      danger: true
+    })) return;
+    const result = await clear({certHashes: offline.map(contact => contact.certHash)});
     QP.toast(`Se han eliminado ${result.removedCount || 0} contactos desconectados`);
   } catch (error) { QP.toast(error.message, 'error'); }
   refreshDashboard();

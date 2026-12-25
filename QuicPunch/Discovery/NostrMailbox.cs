@@ -536,8 +536,8 @@ namespace QuicPunch
                     // Subscribe to incoming direct messages addressed to our public key
                     await SubscribeToDirectMessagesAsync(ws, token).ConfigureAwait(false);
 
-                    // Subscribe to public global chat channel
-                    await SubscribeToGlobalChannelAsync(ws, token).ConfigureAwait(false);
+                    // The public channel has no device authentication, so a node with an identity neither writes to it nor reads it.
+                    if (_device == null) await SubscribeToGlobalChannelAsync(ws, token).ConfigureAwait(false);
                     _connections[relay] = ws;
 
                     // Receive loop

@@ -97,12 +97,14 @@ namespace QuicPunch
                 {
                     string keyBase64 = await File.ReadAllTextAsync(identityPath, torToken).ConfigureAwait(false);
                     TorIdentity = TorIdentity.FromPrivateKeyBase64(keyBase64);
+                    // Earlier versions left it readable by other users of the computer.
+                    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(identityPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 }
                 catch (Exception ex) when (!torToken.IsCancellationRequested)
                 {
-                    QuicPunchLog.Info($"[TOR SERVER] Warning: Failed to load saved identity: {ex.Message}. Generating new one.");
-                    TorIdentity = TorIdentity.CreateRandom();
-                    await SaveTorIdentityAsync(identityPath, TorIdentity, torToken).ConfigureAwait(false);
+                    // A new identity is a new .onion address: every contact would lose this device. Keep the file for recovery.
+                    throw new InvalidDataException($"No se pudo leer la identidad de Tor en {identityPath}. Restaura ese archivo desde una copia, " +
+                        "o apártalo si prefieres una dirección nueva y volver a invitar a tus contactos.", ex);
                 }
             }
             else
@@ -216,7 +218,14 @@ namespace QuicPunch
             string temporary = path + ".tmp";
             try
             {
-                await File.WriteAllTextAsync(temporary, identity.PrivateKeyBase64, token).ConfigureAwait(false);
+                var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Options = FileOptions.WriteThrough | FileOptions.Asynchronous };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                File.Delete(temporary);
+                await using (var file = new FileStream(temporary, options))
+                {
+                    await file.WriteAsync(Encoding.ASCII.GetBytes(identity.PrivateKeyBase64), token).ConfigureAwait(false);
+                    file.Flush(flushToDisk: true);
+                }
                 token.ThrowIfCancellationRequested();
                 File.Move(temporary, path, overwrite: true);
             }

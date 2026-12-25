@@ -413,10 +413,12 @@ internal sealed partial class PqIdentity : IDisposable
         finally { File.Delete(temp); }
     }
 
-    // Authenticated, bounded format. KDF id 1 fixes PBKDF2-SHA3-512 at 600k.
+    // Authenticated, bounded format. KDF id 2 fixes Argon2id at 64 MiB, 3 passes and 1 lane, for new backups.
+    // KDF id 1 is PBKDF2-SHA3-512 at 600k: older backups keep opening.
     // The local profile uses a random 256-bit file key with access restricted to the profile owner.
-    private static byte[] Derive(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, bool backup)
+    private static byte[] Derive(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt, bool backup, byte kdf = 1)
     {
+        if (backup && kdf == 2 && secret.Length >= 12) return Argon2id.Derive(secret, salt, 32, 64 * 1024, 3);
         if (backup && secret.Length >= 12) return Sha3Crypto.Pbkdf2Sha3_512(secret, salt, 600000, 32);
         if (!backup && secret.Length == 32) return secret.ToArray();
         throw new CryptographicException("Invalid backup password or local key.");
@@ -426,9 +428,9 @@ internal sealed partial class PqIdentity : IDisposable
     {
         byte[] output = new byte[50 + plain.Length];
         "QPI2"u8.CopyTo(output);
-        output[4] = scope; output[5] = backup ? (byte)1 : (byte)0;
+        output[4] = scope; output[5] = backup ? (byte)2 : (byte)0;
         RandomNumberGenerator.Fill(output.AsSpan(6,28));
-        byte[] key = Derive(secret,output.AsSpan(6,16),backup);
+        byte[] key = Derive(secret,output.AsSpan(6,16),backup,output[5]);
         try
         {
             using var aes = new AesGcm(key,16);
@@ -441,8 +443,8 @@ internal sealed partial class PqIdentity : IDisposable
     private static byte[] Open(byte[] data, ReadOnlySpan<byte> secret, byte scope, bool backup)
     {
         if (data.Length is < 51 or > 98304 || !data.AsSpan(0,4).SequenceEqual("QPI2"u8) ||
-            data[4] != scope || data[5] != (backup ? 1 : 0)) throw new InvalidDataException("Wrong profile version, purpose or scope.");
-        byte[] key = Derive(secret,data.AsSpan(6,16),backup);
+            data[4] != scope || !(backup ? data[5] is 1 or 2 : data[5] == 0)) throw new InvalidDataException("Wrong profile version, purpose or scope.");
+        byte[] key = Derive(secret,data.AsSpan(6,16),backup,data[5]);
         byte[] plain = new byte[data.Length - 50];
         try
         {

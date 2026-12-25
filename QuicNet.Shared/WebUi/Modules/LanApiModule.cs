@@ -15,6 +15,8 @@ internal sealed class LanApiModule
 
     [DllImport("libc", EntryPoint = "geteuid", SetLastError = true)]
     private static extern uint geteuid();
+    [DllImport("libc")] private static extern uint getuid();
+    [DllImport("libc")] private static extern uint getgid();
 
     public static bool IsRunningAsAdmin()
     {
@@ -165,8 +167,8 @@ internal sealed class LanApiModule
                 string scriptContent = $@"#!/bin/bash
 set -e
 
-# Allow user access to any newly written files or directories in user home
-umask 0000
+# Nothing written as root may be read or changed by other users.
+umask 0077
 
 # Propagate desktop, display and user session environment
 [ -n {BashQuote(display)} ] && export DISPLAY={BashQuote(display)}
@@ -178,9 +180,6 @@ umask 0000
 [ -n {BashQuote(xdgConfig)} ] && export XDG_CONFIG_HOME={BashQuote(xdgConfig)}
 [ -n {BashQuote(path)} ] && export PATH={BashQuote(path)}
 [ -n {BashQuote(dotnetRoot)} ] && export DOTNET_ROOT={BashQuote(dotnetRoot)}
-
-# WebKitGTK / Photino sandbox allowance under root
-export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 
 {argsArrayCode}
 
@@ -201,18 +200,18 @@ rm -f {BashQuote(scriptPath)}
 
 # Change directory and launch elevated application
 cd {BashQuote(Environment.CurrentDirectory)}
-exec {BashQuote(targetCommand)} {argsExpansion} </dev/null
+# Files created as root go back to their owner when the application closes, or it could not open them next time.
+QUICNET_DATA={BashQuote(global::QuicPunch.QuicPunch.AppDataPath)}
+trap 'chown -Rh --from=0 {getuid()}:{getgid()} -- ""$QUICNET_DATA"" 2>/dev/null || true' EXIT
+{BashQuote(targetCommand)} {argsExpansion} </dev/null
 ";
 
-                await File.WriteAllTextAsync(scriptPath, scriptContent).ConfigureAwait(false);
-                try
+                await using (var script = new StreamWriter(new FileStream(scriptPath, new FileStreamOptions
                 {
-                    File.SetUnixFileMode(scriptPath,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                        UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-                }
-                catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Elevation script not made executable", ex); }
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                })))
+                    await script.WriteAsync(scriptContent).ConfigureAwait(false);
 
                 var psi = new ProcessStartInfo
                 {

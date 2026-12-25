@@ -373,23 +373,6 @@ internal static class Program
                 using var cmd = key.CreateSubKey(@"shell\open\command");
                 cmd.SetValue("", $"\"{exe}\" \"%1\"");
             }
-            catch (UnauthorizedAccessException)
-            {
-                try
-                {
-                    using var id = WindowsIdentity.GetCurrent();
-                    bool admin = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
-                    if (!admin)
-                    {
-                        Process.Start(new ProcessStartInfo(exe, "--elevated")
-                        {
-                            UseShellExecute = true,
-                            Verb = "runas"
-                        });
-                    }
-                }
-                catch { }
-            }
             catch (Exception ex)
             {
                 Diagnostics.CoreErrorReporter.Report("Registrar protocolo de Windows", ex);

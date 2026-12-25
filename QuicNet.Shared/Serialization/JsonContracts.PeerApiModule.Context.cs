@@ -11,6 +11,7 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage12))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage13))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage14))]
+[JsonSerializable(typeof(global::QuicNet.Serialization.OfflineSavedPeers))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage15))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage16))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.PeerApiModuleMessage17))]
