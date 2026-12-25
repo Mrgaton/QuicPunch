@@ -84,6 +84,7 @@ public sealed class AndroidConnectionService : Service
             _metered=!capabilities.HasCapability(Android.Net.NetCapability.NotMetered);
             _vpn=capabilities.HasTransport(Android.Net.TransportType.Vpn);
             _owner._qcc?.SetMobilePathPolicy(_metered,_vpn);
+            _owner._qcc?.SetCaptivePortal(capabilities.HasCapability(Android.Net.NetCapability.CaptivePortal));
         }
         public override void OnAvailable(Android.Net.Network network)
         {
@@ -409,6 +410,9 @@ public sealed class AndroidConnectionService : Service
         {
             token.ThrowIfCancellationRequested();
             _connectivity?.RegisterDefaultNetworkCallback(_networkObserver);
+            // .NET no lee el proxy de la Wi‑Fi. Aquí solo se usa para explicar por qué no hay salida.
+            global::QuicPunch.SecureNetwork.SystemProxy = _ => _connectivity?.DefaultProxy is { Host.Length: > 0, Port: > 0 } proxy
+                ? new UriBuilder("http", proxy.Host, proxy.Port).Uri : null;
             if (_connectivity == null || _lanLinkObserver != null) return;
             using var builder = new Android.Net.NetworkRequest.Builder();
             builder.AddTransportType(Android.Net.TransportType.Wifi);

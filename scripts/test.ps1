@@ -67,7 +67,7 @@ try {
 
         if ($Tests -contains 'all') {
             # These need two nodes, elevation, a public WAN, a live Tor network or a large download. Run them by name.
-            $explicitOnly = '--test-lan-link', '--test-nat-lab', '--test-wan-listener', '--test-vpn-wintun', '--test-vpn-wintun-zones', '--test-tor', '--test-tor-cascade', '--test-speech-live'
+            $explicitOnly = '--test-lan-link', '--test-nat-lab', '--test-restricted-net', '--test-wan-listener', '--test-vpn-wintun', '--test-vpn-wintun-zones', '--test-tor', '--test-tor-cascade', '--test-speech-live'
             $Tests = @(& dotnet $target --list | Where-Object { $_ -like '--test-*' -and $_ -notin $explicitOnly })
             Write-Output "Not included: $($explicitOnly -join ', ')"
         }

@@ -12,6 +12,12 @@ internal sealed partial class PeerApiModule
 {
     private async Task<bool> HandleDiagnosticsRouteAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
+        if (path == "/api/diagnostics/network" && req.HttpMethod == "POST")
+        {
+            var problems = await _qcc.RefreshNetworkAccessAsync(_qcc.LifecycleToken).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, NetworkAdvisor.Explain(problems)).ConfigureAwait(false);
+            return true;
+        }
         if (path != "/api/diagnostics/connection" || req.HttpMethod != "GET") return false;
         byte[] certHash = WebUiContext.ParseCertHash(req.QueryString["certHash"] ?? "");
         await WebUiContext.WriteJsonAsync(resp, DiagnoseContact(certHash)).ConfigureAwait(false);
@@ -61,7 +67,7 @@ internal sealed partial class PeerApiModule
                 "permission-required" => "falta el permiso de red local",
                 "checking" => "comprobando",
                 _ => "el router no la ofrece"
-            });
+            }) { Problems = NetworkAdvisor.Explain(_qcc.ReadNetworkAccess()) };
 
         return ConnectionDiagnostician.Diagnose(network, contact, _qcc.ConnectionTraces.Read(id), DateTime.UtcNow);
     }

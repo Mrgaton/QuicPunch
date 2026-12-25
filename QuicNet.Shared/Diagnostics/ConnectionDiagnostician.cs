@@ -10,7 +10,11 @@ namespace QuicNet.Diagnostics;
 /// <summary>What this device knows about its own network.</summary>
 public sealed record NetworkFacts(
     bool WanStarted, bool TorStarted, bool DiscoveryEnabled, int RelaysConnected, int UdpPort,
-    string[] PublicEndpoints, bool VariablePorts, string RouterMapping);
+    string[] PublicEndpoints, bool VariablePorts, string RouterMapping)
+{
+    /// <summary>Proven obstacles in the order in which they must be solved.</summary>
+    public NetworkAdvice[] Problems { get; init; } = [];
+}
 
 /// <summary>What this device knows about the contact.</summary>
 public sealed record ContactFacts(
@@ -98,6 +102,7 @@ public static class ConnectionDiagnostician
     {
         var (network, contact) = (view.Network, view.Contact);
         var local = !network.WanStarted ? new ConnectionStage("Tu red", "failed", "La conexión directa está apagada.")
+            : network.Problems.Length > 0 ? new("Tu red", "failed", network.Problems[0].Title + ".")
             : network.PublicEndpoints.Length == 0 ? new("Tu red", "failed", "Ningún servidor STUN ha respondido todavía.")
             : new("Tu red", "ok", network.VariablePorts ? "Sale a internet; el router cambia de puerto según el destino." : "Sale a internet con un puerto estable.");
 
@@ -213,9 +218,11 @@ public static class ConnectionDiagnostician
         var (network, contact) = (view.Network, view.Contact);
         bool online = view.Fresh(Step.Announced, Online) != null;
 
-        if (network.PublicEndpoints.Length == 0)
-            add(85, "Tu red no está dejando salir UDP",
-                "Ningún servidor STUN ha contestado: suele ser un cortafuegos, una VPN o una red de empresa o de hotel.",
+        for (int index = 0; index < network.Problems.Length; index++)
+            add(98 - index, network.Problems[index].Title, network.Problems[index].Why, network.Problems[index].Action);
+        if (network.Problems.Length == 0 && network.PublicEndpoints.Length == 0)
+            add(60, "Puede que tu red no deje salir UDP",
+                "Ningún servidor STUN ha contestado todavía: suele ser un cortafuegos, una VPN o una red de empresa o de hotel.",
                 "Permite QuicNet en el cortafuegos, prueba sin VPN o desde otra red; como alternativa, usa Tor.");
 
         if (contact.AddressCount == 0 && view.Trace[Step.Announced] == null)
@@ -223,10 +230,10 @@ public static class ConnectionDiagnostician
             if (!network.DiscoveryEnabled)
                 add(80, "No hay forma de saber dónde está", "El descubrimiento está apagado y no tienes una dirección suya.",
                     "Activa el descubrimiento o pídele una invitación nueva.");
-            else if (network.RelaysConnected == 0)
+            else if (network.RelaysConnected == 0 && network.Problems.Length == 0)
                 add(85, "Sin conexión con los servidores de descubrimiento", "No se puede recibir su presencia.",
                     "Revisa tu conexión a internet o el cortafuegos.");
-            else
+            else if (network.RelaysConnected > 0)
                 add(60, "No ha publicado su presencia", "Su aplicación está cerrada o tiene el descubrimiento apagado.",
                     "Pídele que la abra o que te envíe una invitación.");
         }

@@ -15,6 +15,7 @@
 - **Invitaciones.** Un enlace `qp://` abre el diálogo de invitación relleno y ya no guarda el contacto por sí solo.
 - **Archivos recibidos.** «Abrir» se limita a documentos, imágenes, audio y vídeo; el resto se muestra en su carpeta. En Windows quedan marcados como descargados de Internet y los SVG ya no se previsualizan.
 - **Pantalla compartida en Linux.** El ejecutable incluye FFmpeg y el asistente de Wayland, también en modo temporal: ya no hace falta instalar FFmpeg ni GStreamer. En Wayland también puedes ver las pantallas de tus contactos. QuicNet arranca en sistemas sin `libnuma` y las sesiones temporales funcionan aunque `/tmp` no permita ejecutar programas.
+- **Redes que bloquean.** Si no puedes conectar, Contactos dice por qué: portal de acceso, proxy, inspección TLS, DNS cifrado bloqueado, hora incorrecta, sin internet o UDP bloqueado. También explica qué puedes hacer y permite comprobarlo otra vez.
 - **Arranque.** Si Windows tiene reservados los puertos cercanos al habitual, la interfaz se abre en otro puerto libre.
 
 ## 1.2.5 (Build 36)

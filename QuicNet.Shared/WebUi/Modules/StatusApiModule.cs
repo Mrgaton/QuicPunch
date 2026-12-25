@@ -45,6 +45,7 @@ internal sealed class StatusApiModule
         _peerProjection = new(qcc, geolocation, contactReviews, profiles.TorName);
         _presence = presence;
         _notifications = notifications;
+        qcc.NetworkAccessChanged += static () => WebUiServer.BroadcastStatusUpdate();
     }
 
     public WebUiStatusSnapshot GetStatusObject(bool includeChat = false, bool includeClipboard = false)
@@ -96,7 +97,8 @@ internal sealed class StatusApiModule
 
         var discovery = new global::QuicNet.Serialization.StatusApiModuleMessage8(_qcc.Discovery.WanNostrDiscoveryEnabled, prefs.WanNostrDiscoveryEnabled, _qcc.Discovery.WanNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.WanNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, new global::QuicNet.Serialization.StatusApiModuleMessage9(_qcc.Discovery.WanNostrDiscoveryEnabled, prefs.WanNostrDiscoveryEnabled, _qcc.Discovery.WanNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.WanNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, _qcc.IsWanStarted, prefs.WanEnabled) { lastAnnouncedUtc = _qcc.Discovery.WanNostrDiscovery?.LastAnnouncedUtc, lastAcknowledgedUtc = _qcc.Discovery.WanNostrDiscovery?.LastAcknowledgedUtc }, new global::QuicNet.Serialization.StatusApiModuleMessage9(_qcc.Discovery.TorNostrDiscoveryEnabled, prefs.TorNostrDiscoveryEnabled, _qcc.Discovery.TorNostrDiscovery?.IsRunning ?? false, _qcc.Discovery.TorNostrDiscovery?.ConnectedRelayCount ?? 0, _qcc.Discovery.TorNostrRelays?.Length ?? _qcc.Discovery.NostrRelays?.Length ?? QuicPunch.NostrDiscovery.DefaultRelays.Length, _qcc.IsTorStarted, prefs.TorEnabled) { lastAnnouncedUtc = _qcc.Discovery.TorNostrDiscovery?.LastAnnouncedUtc, lastAcknowledgedUtc = _qcc.Discovery.TorNostrDiscovery?.LastAcknowledgedUtc });
 
-        var wan = new global::QuicNet.Serialization.StatusApiModuleMessage10(prefs.WanEnabled, _qcc.IsWanStarted, _qcc.LocalDiscoveryPort, _qcc.WanLastError ?? "");
+        var wan = new global::QuicNet.Serialization.StatusApiModuleMessage10(prefs.WanEnabled, _qcc.IsWanStarted, _qcc.LocalDiscoveryPort, _qcc.WanLastError ?? "")
+        { problems = Diagnostics.NetworkAdvisor.Explain(_qcc.ReadNetworkAccess()) };
 
         var tor = new global::QuicNet.Serialization.StatusApiModuleMessage11(prefs.TorEnabled, _qcc.IsTorStarted, _qcc.TorOnionAddress ?? "", _qcc.TorBootstrapProgress, _qcc.TorBootstrapStatus, _qcc.TorActiveTransport.ToString(), prefs.TorTransportMode, _qcc.TorHub?.VirtualPort ?? prefs.TorVirtualPort, _qcc.TorManager?.SocksPort ?? 0, _qcc.TorLastError ?? "")
         { bridgesAvailable = _peerModule.TorBridgesAvailable, downloadRequired = _qcc.TorDownloadRequired };

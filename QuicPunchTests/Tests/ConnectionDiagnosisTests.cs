@@ -77,6 +77,15 @@ internal static class ConnectionDiagnosisTests
         Check(Stuck(Diagnose(Network with { WanStarted = false }, Contact)) == "Tu red", "Direct connection off");
         Check(Top(Diagnose(Network, Contact with { Tor = true })) == "Tor está apagado", "Tor off");
 
+        string[] nowhere = [];
+        var unproven = Diagnose(Network with { PublicEndpoints = nowhere, RelaysConnected = 0 }, Contact);
+        Check(Top(unproven).StartsWith("Puede que") && unproven.Causes[0].Likelihood == "Probable", "Unproven UDP blocking was asserted: " + Top(unproven));
+        NetworkAdvice[] problems = [new("proxy", "Hay un proxy", "Motivo", "Acción"), new("udp-blocked", "Sin UDP", "Motivo", "Acción")];
+        var blocked = Diagnose(Network with { PublicEndpoints = nowhere, RelaysConnected = 0, Problems = problems }, Contact with { AddressCount = 0 });
+        Check(Stuck(blocked) == "Tu red" && blocked.Stages[0].Detail == "Hay un proxy." && blocked.Causes[0].Title == "Hay un proxy" &&
+            blocked.Causes[1].Title == "Sin UDP" && !blocked.Causes.Any(cause => cause.Title.StartsWith("Sin conexión con los servidores")),
+            "Proven obstacles must come first and replace the guesses: " + Top(blocked));
+
         var idle = Diagnose(Network, Contact with { Searching = false });
         Check(idle.State == "idle" && idle.Causes.Length == 0, "Without attempts no cause may be invented: " + Top(idle));
         var connected = Diagnose(Network, Contact with { Connected = true }, (ConnectionStep.PunchFailed, 1, null));

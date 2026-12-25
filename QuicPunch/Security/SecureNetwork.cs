@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 
@@ -48,6 +49,7 @@ public static partial class SecureNetwork
     {
         var handler = NewHandler();
         handler.AllowAutoRedirect = redirect;
+        if (route == null) handler.SslOptions.RemoteCertificateValidationCallback = VerifyObserved;
         handler.ConnectCallback = async (context, token) =>
         {
             var endpoint = context.DnsEndPoint;
@@ -87,6 +89,17 @@ public static partial class SecureNetwork
         }
     };
 
+    // La misma comprobación de siempre; además deja constancia del motivo para poder explicarlo.
+    private static bool VerifyObserved(object sender, X509Certificate? cert, X509Chain? chain, SslPolicyErrors errors)
+    {
+        bool accepted = CertificateTransparencyLog.Verify(sender, cert, chain, errors);
+        OnCertificateChecked((sender as SslStream)?.TargetHostName ?? "", cert as X509Certificate2, chain, errors, accepted);
+        return accepted;
+    }
+
+    // Implementado en SecureNetwork.Access.cs; QuicNet.ReleaseTools no lo enlaza y la llamada desaparece.
+    static partial void OnCertificateChecked(string host, X509Certificate2? cert, X509Chain? chain, SslPolicyErrors errors, bool accepted);
+
     private static async ValueTask<Stream> ConnectAsync(IPAddress[] addresses, int port, Tunnel? tunnel, CancellationToken token)
     {
         if (tunnel != null)
@@ -113,6 +126,7 @@ public static partial class SecureNetwork
     private static HttpClient CreateClient(Resolver resolver, Tunnel? tunnel)
     {
         var handler = NewHandler();
+        if (tunnel == null) handler.SslOptions.RemoteCertificateValidationCallback = VerifyObserved;
         handler.ConnectCallback = (_, token) => ConnectAsync([resolver.Ip], 443, tunnel, token);
         return new HttpClient(handler) { MaxResponseContentBufferSize = 65535 };
     }

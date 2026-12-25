@@ -28,7 +28,10 @@ internal sealed record StatusApiModuleMessage7(string id, string sessionId, stri
 internal sealed record VerifiedContact(string id, string certHash, string canonicalId, string name, bool isTor, bool isTrusted);
 internal sealed record StatusApiModuleMessage8(bool enabled, bool desiredEnabled, bool running, int connectedRelays, int relayCount, global::QuicNet.Serialization.StatusApiModuleMessage9 wan, global::QuicNet.Serialization.StatusApiModuleMessage9 tor);
 internal sealed record StatusApiModuleMessage9(bool enabled, bool desiredEnabled, bool running, int connectedRelays, int relayCount, bool serviceRunning, bool serviceDesiredEnabled) { public global::System.DateTime? lastAnnouncedUtc { get; init; } public global::System.DateTime? lastAcknowledgedUtc { get; init; } }
-internal sealed record StatusApiModuleMessage10(bool desiredEnabled, bool isStarted, int port, string lastError);
+internal sealed record StatusApiModuleMessage10(bool desiredEnabled, bool isStarted, int port, string lastError)
+{
+    public global::QuicNet.Diagnostics.NetworkAdvice[] problems { get; init; } = [];
+}
 internal sealed record StatusApiModuleMessage11(bool desiredEnabled, bool isStarted, string onionAddress, int bootstrapProgress, string bootstrapStatus, string activeTransport, string transportMode, int virtualPort, int socksPort, string lastError)
 {
     public bool downloadRequired { get; init; }

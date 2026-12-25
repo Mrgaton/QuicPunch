@@ -41,6 +41,8 @@ internal static class Program
         new("--test-updates", _ => AutoUpdateTests.RunAsync()),
         new("--test-core-logs", _ => CoreErrorReporterTests.RunAsync()),
         new("--test-connection-diagnosis", _ => ConnectionDiagnosisTests.RunAsync()),
+        new("--test-network-access", _ => NetworkAccessTests.RunAsync()),
+        new("--test-restricted-net", NetworkAccessTests.RunLabAsync, Description: "One case of scripts/test-restricted-net.sh, inside its fake network"),
         new("--test-discovery-announcements", _ => DiscoveryAnnouncementTests.RunAsync(), SupportsLoopback: true, DisableJsonReflection: true, Description: "Android/AOT with JSON reflection disabled"),
         new("--test-aot-json", _ => VerifyAotJsonContractAsync()),
         new("--test-critical-reliability", _ => CriticalReliabilityTests.RunAsync()),

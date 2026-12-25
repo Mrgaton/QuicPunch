@@ -286,3 +286,25 @@ Cada contacto sin conexión que esté guardado o tenga un intento fallido ofrece
 - La interfaz consulta `GET /api/diagnostics/connection?certHash=…`. «Copiar informe» recorta las direcciones IP.
 
 Al añadir un paso o un rechazo nuevo en la conexión, anótalo en el registro y da una regla a la función. Pruebas: `./scripts/test.ps1 -Tests connection-diagnosis`.
+
+### Bloqueos de la red
+
+Cuando faltan los servidores de descubrimiento o las respuestas STUN durante ocho segundos, el nodo averigua la causa y la publica en `wan.problems`.
+[`SecureNetwork.Access`](../../QuicPunch/Security/SecureNetwork.Access.cs) reúne las pruebas y [`NetworkAccess`](../../QuicPunch/Diagnostics/NetworkAccess.cs) decide con ellas:
+
+- **Certificados.** Se anota por qué se rechazó cada uno; lo que se acepta no cambia. Dos servidores distintos firmados al vuelo por el mismo emisor significan inspección TLS. Certificados públicos fuera de fecha señalan al reloj.
+- **DNS cifrado.** Si alguno de los servidores habituales contesta, hay salida y no se comprueba nada más.
+- **Solo si falla todo lo anterior:** una petición HTTP a `1.1.1.1`, que descubre portales cautivos; una conexión TLS a `www.gstatic.com` con el DNS del sistema; y un `CONNECT` sin credenciales al proxy configurado.
+
+UDP solo se da por bloqueado si se preguntó a algún servidor STUN y hay salida por otro lado. En modo solo Tor no se comprueba nada, porque sería tráfico fuera de Tor.
+QuicNet todavía no usa proxies ni acepta CA corporativas: solo lo explica.
+
+### Sin DNS cifrado
+
+Si **ningún** resolutor DoH contesta, [`SecureNetwork.Backup`](../../QuicPunch/Security/SecureNetwork.Backup.cs) usa IP incluidas para los cinco relés, el CDN de actualizaciones, las listas de GitHub y los STUN de Cloudflare y Google. Un «no existe» de un resolutor se respeta, ningún otro nombre tiene respaldo y en solo Tor no se usan.
+
+- Las candidatas se prueban con 750 ms de ventaja entre ellas, hasta que una termina el saludo TLS con el certificado y la transparencia del nombre real. Cada conexión empieza por otra.
+- Los dos relés que están en Cloudflare prueban además IP de Cloudflare de otros dominios. El dominio propio solo usa las suyas, porque el acuerdo de Cloudflare no permite otra cosa.
+- Se espera al DoH 4 s en lugar de 8 y, mientras no conteste, durante un minuto se va directo a las IP.
+
+Las IP se anotaron el 2026-12-23 y caducan sin avisar: conviene revisarlas al publicar. No sirven contra un bloqueo por SNI o por rangos. Ver la [investigación](../audits/investigacion-dns-bloqueado-2026-12-23.md). Prueba: `./scripts/test.ps1 -Tests doh`.

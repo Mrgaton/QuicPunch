@@ -18,6 +18,10 @@ let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil ·
 let failFirstTorMode = process.argv.includes('--mode-fail-first-tor');
 let routerPortMode = 'automatic';
 const firewallPreview = process.argv.includes('--firewall');
+if (process.argv.includes('--network-problems')) state.wan.problems = [
+  {code:'proxy-auth',title:'El proxy de esta red pide usuario y contraseña',why:'No hay salida directa y el proxy proxy.empresa.example:8080 (Negotiate, NTLM) exige identificarse. QuicNet todavía no puede usar proxies.',action:'Usa otra red o pide una salida directa a quien la administra.'},
+  {code:'udp-blocked',title:'Esta red no deja pasar UDP',why:'Hay internet, pero ningún servidor contesta por UDP, que es lo que usan las conexiones directas, las llamadas y los archivos.',action:'Permite QuicNet en el cortafuegos, prueba sin VPN o usa otra red.'}
+];
 let firewallAllowed = false;
 let routerPortRetrySucceeded = false;
 function refreshRouterPorts() {
@@ -169,6 +173,7 @@ const server=http.createServer(async(req,res)=>{
     return json(state.presence);
   }
   if(interactive&&path==='/api/notifications/test')return json({sent:false,message:'Vista de demostración: no se envían notificaciones al sistema.',reason:'preview'});
+  if(path==='/api/diagnostics/network'&&req.method==='POST'){state.wan.problems=(state.wan.problems||[]).slice(1);return json(state.wan.problems);}
   if(path==='/api/local-network/firewall'){
     if(req.method==='POST')firewallAllowed=true;
     return json([{name:'Private',enabled:'True',defaultInboundAction:'Block',allowInboundRules:'True',appRule:firewallAllowed?'Allow':'None',blocksApp:!firewallAllowed}]);

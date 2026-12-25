@@ -115,6 +115,76 @@
     document.body.append(dialog);
   }
 
+  // «Tu red»: lo que se ha comprobado que impide conectar, con lo que puede hacer el usuario.
+  let network, networkBody, networkCheck, problems = [], networkTimer;
+
+  function adviceList(items) {
+    const list = QP.el('ul', 'diagnosis-causes');
+    for (const problem of items) {
+      const item = QP.el('li');
+      const action = QP.el('p', 'diagnosis-action');
+      action.append(QP.el('b', '', 'Qué hacer: '), problem.action);
+      item.append(QP.el('strong', '', problem.title), QP.el('p', '', problem.why), action);
+      list.append(item);
+    }
+    return list;
+  }
+
+  function renderNetwork(status) {
+    problems = status?.wan?.problems || [];
+    const alert = document.getElementById('networkAlert');
+    if (!alert) return;
+    alert.classList.toggle('hidden', !problems.length);
+    if (problems.length) QP.setText('networkAlertTitle', problems[0].title + (problems.length > 1 ? ` · y ${problems.length - 1} más` : ''));
+    if (network?.open) networkBody.replaceChildren(problems.length ? adviceList(problems)
+      : QP.el('p', 'diagnosis-summary', 'Ya no se detecta ningún bloqueo en tu red.'));
+    clearTimeout(networkTimer);
+    // Solo mientras el aviso está a la vista: así desaparece cuando la red vuelve a funcionar.
+    if (problems.length) networkTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible') void checkNetwork().catch(() => {});
+      else renderNetwork(QP.state.status);
+    }, 30000);
+  }
+
+  async function checkNetwork() {
+    await QP.api('/api/diagnostics/network', {method: 'POST'});
+    renderNetwork(await QP.getStatus(true));
+  }
+
+  function openNetwork() {
+    if (!network) {
+      network = QP.el('dialog', 'connection-diagnosis');
+      network.id = 'networkProblems';
+      network.setAttribute('aria-labelledby', 'networkProblemsTitle');
+      const header = QP.el('header');
+      const title = QP.el('h2', '', 'Qué pasa en tu red');
+      title.id = 'networkProblemsTitle';
+      header.append(title, QP.el('p', 'muted', 'Esto es lo que impide conectar directamente desde aquí.'));
+      networkBody = QP.el('div', 'diagnosis-body');
+      networkBody.setAttribute('role', 'status');
+      const actions = QP.el('div', 'dialog-actions');
+      networkCheck = QP.button('Comprobar otra vez', '', async () => {
+        networkCheck.disabled = true;
+        networkCheck.textContent = 'Comprobando…';
+        try { await checkNetwork(); }
+        catch (error) { QP.toast(error.message, 'error'); }
+        finally { networkCheck.disabled = false; networkCheck.textContent = 'Comprobar otra vez'; }
+      });
+      const close = QP.button('Cerrar', 'primary', () => network.close());
+      actions.append(networkCheck, close);
+      network.append(header, networkBody, actions);
+      document.body.append(network);
+    }
+    network.showModal();
+    renderNetwork(QP.state.status);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('networkAlertOpen')?.addEventListener('click', openNetwork);
+    QP.on('status_updated', renderNetwork);
+    renderNetwork(QP.state.status);
+  });
+
   QP.connectionDiagnosis = {
     open(contact) {
       if (!dialog) create();
