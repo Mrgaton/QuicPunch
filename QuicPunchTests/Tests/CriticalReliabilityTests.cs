@@ -299,9 +299,11 @@ internal static class CriticalReliabilityTests
             while (!ChatHandler.ActiveChats.ContainsKey(a.CurrentPeer.Id) || !ChatHandler.ActiveChats.ContainsKey(b.CurrentPeer.Id))
                 await Task.Delay(10, deadline.Token);
 
-            foreach (int length in new[] { 4 * 1024 * 1024 + 7, 3 * 1024 * 1024 + 11, 0 })
+            foreach (int length in new[] { 4 * 1024 * 1024 + 7, 3 * 1024 * 1024 + 11, 2 * 1024 * 1024 + 5, 0 })
             {
                 byte[] data = RandomNumberGenerator.GetBytes(length);
+                // Compressible in the middle, so the transfer switches between both kinds of block.
+                if (length == 2 * 1024 * 1024 + 5) data.AsSpan(700_000).Fill((byte)'a');
                 Guid id = Guid.NewGuid();
                 string source = Path.Combine(root, id + ".source");
                 File.WriteAllBytes(source, data);
@@ -332,6 +334,7 @@ internal static class CriticalReliabilityTests
                         File.WriteAllBytes(record.TempPath, data[..ChatHandler.FileChunkBytes]);
                         store.Save(record);
                     }
+                    Check(ChatHandler.ActiveChats[b.CurrentPeer.Id].SupportsFileStreams, "both sides agree to send files outside the chat stream");
                     await bFiles.BeginDownloadAsync(a.CurrentPeer.Id, id, deadline.Token);
                     await received.Task.WaitAsync(deadline.Token);
                     Check(requestedOffset == (resume ? ChatHandler.FileChunkBytes : 0), "native sender starts at the requested durable offset");

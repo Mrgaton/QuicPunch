@@ -44,8 +44,8 @@ try {
   // A delayed image inserted above the viewport preserves the visible message,
   // both before and after its intrinsic dimensions become available.
   let releaseImage;
-  await page.route('**/api/ux-delayed-image',async route=>{await new Promise(resolve=>releaseImage=resolve);await route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="#176b5b"/></svg>'});});
-  const image=message('delayed-image',JSON.stringify({type:'image',name:'IMG-20261018-001.jpg',data:'/api/ux-delayed-image'}),500);
+  await page.route('**/api/chat/view-file?fileId=000000000000000000000000000000d1',async route=>{await new Promise(resolve=>releaseImage=resolve);await route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="#176b5b"/></svg>'});});
+  const image=message('delayed-image',JSON.stringify({type:'image',name:'IMG-20261018-001.jpg',data:'/api/chat/view-file?fileId=000000000000000000000000000000d1'}),500);
   await page.evaluate(msg=>{mergeHistory([msg]);renderChat();},image);
   await page.waitForFunction(()=>document.querySelector('[data-message-id="delayed-image"] img'));
   assert.equal((await position()).anchor.id,before.anchor.id);
@@ -142,10 +142,10 @@ try {
   // Genuine HTTP failure -> retry -> valid WAV, alongside corrupt and missing audio.
   const wav=Buffer.alloc(16044);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(16000,40);
   let audioAttempts=0;
-  await page.route('**/api/ux-audio-retry',route=>{audioAttempts++;return audioAttempts===1?route.fulfill({status:404,body:'Missing'}):route.fulfill({contentType:'audio/wav',body:wav});});
-  await page.route('**/api/ux-audio-corrupt',route=>route.fulfill({contentType:'audio/wav',body:'corrupt audio bytes'}));
+  await page.route('**/api/chat/view-file?fileId=000000000000000000000000000000d2',route=>{audioAttempts++;return audioAttempts===1?route.fulfill({status:404,body:'Missing'}):route.fulfill({contentType:'audio/wav',body:wav});});
+  await page.route('**/api/chat/view-file?fileId=000000000000000000000000000000d3',route=>route.fulfill({contentType:'audio/wav',body:'corrupt audio bytes'}));
   const audioMessage=(id,data)=>message(id,JSON.stringify({type:'audio',name:'Voice note',data}),120000,bob);
-  await emit(audioMessage('audio-retry','/api/ux-audio-retry'));
+  await emit(audioMessage('audio-retry','/api/chat/view-file?fileId=000000000000000000000000000000d2'));
   const retryCard=page.locator('[data-message-id="audio-retry"] .chat-voice-card');
   await page.waitForFunction(()=>document.querySelector('[data-message-id="audio-retry"] .chat-voice-card')?.dataset.audioState==='error');
   assert.match(await retryCard.locator('.chat-audio-status').textContent(),/No se/);
@@ -159,7 +159,7 @@ try {
   await page.locator('#chatAliasInput').fill('Mi otro equipo');await page.getByRole('button',{name:'Guardar nombre',exact:true}).click();
   assert.equal(await retryCard.locator('audio').getAttribute('data-continuity'),'keep','Renaming remounted the audio player');
   assert.equal(audioAttempts,attemptsBeforeRename);
-  await emit(audioMessage('audio-corrupt','/api/ux-audio-corrupt'));
+  await emit(audioMessage('audio-corrupt','/api/chat/view-file?fileId=000000000000000000000000000000d3'));
   await page.waitForFunction(()=>document.querySelector('[data-message-id="audio-corrupt"] .chat-voice-card')?.dataset.audioState==='error');
   assert.match(await page.locator('[data-message-id="audio-corrupt"] .chat-audio-status').textContent(),/No se puede reproducir/);
   await emit(audioMessage('audio-missing',null));
@@ -174,8 +174,8 @@ try {
   await retryCard.locator('audio').evaluate(audio=>{delete audio.duration;audio.dispatchEvent(new Event('durationchange'));});
   // A pending response has a visible loading state and offers a retry on stall.
   let blockedAudio;
-  await page.route('**/api/ux-audio-pending',async route=>{blockedAudio=route;});
-  await emit(audioMessage('audio-pending','/api/ux-audio-pending'));
+  await page.route('**/api/chat/view-file?fileId=000000000000000000000000000000d6',async route=>{blockedAudio=route;});
+  await emit(audioMessage('audio-pending','/api/chat/view-file?fileId=000000000000000000000000000000d6'));
   const pendingCard=page.locator('[data-message-id="audio-pending"] .chat-voice-card');
   assert.match(await pendingCard.locator('.chat-audio-status').textContent(),/Cargando audio/);
   await pendingCard.locator('audio').evaluate(audio=>audio.dispatchEvent(new Event('stalled')));

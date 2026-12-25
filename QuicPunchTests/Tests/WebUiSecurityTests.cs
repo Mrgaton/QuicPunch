@@ -32,8 +32,8 @@ namespace QuicPunchTests.Tests;
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
             {
                 await base.WriteAsync(buffer, cancellationToken);
-                if (OnFrame is not { } callback || buffer.Length <= 4 || buffer.Span[0] != '{') return;
-                using var frame = JsonDocument.Parse(buffer);
+                if (OnFrame is not { } callback || buffer.Length <= 4 || buffer.Span[4] != '{') return;
+                using var frame = JsonDocument.Parse(buffer[4..]);
                 await callback(frame.RootElement);
             }
         }
@@ -1473,6 +1473,16 @@ namespace QuicPunchTests.Tests;
 
         private static async Task TestWatchRoomIsolationAsync()
         {
+            foreach (var (header, expected, from, to) in new (string?, QuicNet.WebUi.HttpByteRange.Result, long, long)[]
+            {
+                (null, QuicNet.WebUi.HttpByteRange.Result.Whole, 0, 99), ("bytes=10-19", QuicNet.WebUi.HttpByteRange.Result.Partial, 10, 19),
+                ("bytes=-30", QuicNet.WebUi.HttpByteRange.Result.Partial, 70, 99), ("bytes=-500", QuicNet.WebUi.HttpByteRange.Result.Partial, 0, 99),
+                ("bytes=90-", QuicNet.WebUi.HttpByteRange.Result.Partial, 90, 99), ("bytes=90-400", QuicNet.WebUi.HttpByteRange.Result.Partial, 90, 99),
+                ("bytes=100-", QuicNet.WebUi.HttpByteRange.Result.Unsatisfiable, 0, 99), ("bytes=20-10", QuicNet.WebUi.HttpByteRange.Result.Unsatisfiable, 0, 99),
+                ("bytes=0-1,5-6", QuicNet.WebUi.HttpByteRange.Result.Whole, 0, 99), ("bytes=x-3", QuicNet.WebUi.HttpByteRange.Result.Whole, 0, 99)
+            })
+                if (QuicNet.WebUi.HttpByteRange.Parse(header, 100, out long start, out long end) != expected || start != from || end != to)
+                    throw new Exception("HTTP range is wrong for " + header);
             Console.Write("[TEST] QuicWatch room ownership and invitation isolation... ");
             string cachePath = Path.Combine(Path.GetTempPath(), "qp_test_watch_" + Guid.NewGuid().ToString("N"));
             try

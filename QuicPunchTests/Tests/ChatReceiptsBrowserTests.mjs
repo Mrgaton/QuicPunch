@@ -11,7 +11,7 @@ try {
   const bob = '00000000-0000-0000-0000-000000000002';
   const timestamp = Date.now() - 60000;
   const incoming = (msgId, message, index, peerId = alice) => ({peerId, msgId, message, timestampMs:timestamp + index, sender:'Ana', isMe:false});
-  const photo = JSON.stringify({type:'image', name:'Foto.png', data:url + 'quicnet-icon.png'});
+  const photo = JSON.stringify({type:'image', name:'Foto.png', data:'/api/chat/view-file?fileId=000000000000000000000000000000e1'});
   const outgoing = {peerId:alice, msgId:'photo', message:photo, timestampMs:timestamp + 30, sender:'Tú', isMe:true, isConfirmed:false};
   const history = [incoming('offscreen', photo, 0), ...Array.from({length:24}, (_, index) =>
     incoming(`line-${index}`, `Mensaje ${index + 1}`, index + 1)), outgoing, incoming('other-peer', photo, 32, bob)];
@@ -20,6 +20,7 @@ try {
     const peerId = new URL(route.request().url()).searchParams.get('peerId');
     return route.fulfill({json:{messages:history.filter(item => item.peerId === peerId), nextBefore:null}});
   });
+  await page.route('**/api/chat/view-file?**', async route => route.fulfill({response:await page.request.get(url + 'quicnet-icon.png')}));
   await page.route('**/api/chat/read', route => {
     readRequests.push(route.request().postDataJSON());
     return route.fulfill({json:{success:true}});

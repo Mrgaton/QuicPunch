@@ -30,7 +30,6 @@ internal sealed record ChatApiModuleMessage18(bool success, string error);
 internal sealed record ChatApiModuleMessage19(string peerId, string msgId, string sender, string message, string time, bool isMe, bool isConfirmed, bool isGlobal, global::System.Nullable<long> expiresAtUnixMs) { public long timestampMs { get; init; } }
 internal sealed record ChatApiModuleMessage20(bool success, string msgId, bool isGlobal);
 internal sealed record ChatApiModuleMessage21(bool success, string msgId, bool viaNostr);
-internal sealed record ChatApiModuleMessage22(string type, string fileId, string name, long size, string sha256, string mime, bool isMe, string path);
 internal sealed record ChatApiModuleMessage23(bool success, string? error, string msgId, string fileId, string name, long size);
 internal sealed record ChatApiModuleMessage24(bool success, bool cached, bool inProgress, bool started, string? path) { public ChatDownloadStatus? download { get; init; } }
 internal sealed record ChatApiModuleMessage25(bool success);

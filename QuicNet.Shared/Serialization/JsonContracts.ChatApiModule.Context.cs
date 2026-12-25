@@ -19,7 +19,6 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage2))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage20))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage21))]
-[JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage22))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage23))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage24))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.ChatApiModuleMessage25))]

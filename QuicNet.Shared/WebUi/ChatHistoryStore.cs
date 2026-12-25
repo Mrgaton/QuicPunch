@@ -18,6 +18,7 @@ internal sealed partial class ChatHistoryStore
         lock (_sync)
         {
             using var db = Open();
+            UseWriteAheadLog(db);
             using var command = db.CreateCommand();
             command.CommandText = """
                 CREATE TABLE IF NOT EXISTS messages (
@@ -77,14 +78,8 @@ internal sealed partial class ChatHistoryStore
             columns.ExecuteNonQuery();
             InitializeSocial(db);
             InitializeAttachments(db);
+            UpgradeFormat(db);
         }
-    }
-
-    private SqliteConnection Open()
-    {
-        var db = new SqliteConnection(_connectionString);
-        db.Open();
-        return db;
     }
 
     internal (string Text, string? Revision) ReadDraft(string peerId)
@@ -395,6 +390,7 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$peer", peerId); command.Parameters.AddWithValue("$id", messageId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.ExecuteNonQuery(); transaction.Commit(); _activityCache = null;
+            EraseLog(db);
             return message;
         }
     }
@@ -415,6 +411,7 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$peer", peerId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.ExecuteNonQuery();
+            EraseLog(db);
         }
     }
 
@@ -433,7 +430,7 @@ internal sealed partial class ChatHistoryStore
                 """;
             command.Parameters.AddWithValue("$now", new DateTimeOffset(nowUtc).ToUnixTimeMilliseconds());
             int affected = command.ExecuteNonQuery();
-            if (affected > 0) _activityCache = null;
+            if (affected > 0) { _activityCache = null; EraseLog(db); }
             return affected;
         }
     }

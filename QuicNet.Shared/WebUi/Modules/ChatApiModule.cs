@@ -139,27 +139,8 @@ internal sealed partial class ChatApiModule : IDisposable
             .Select(m => (m.MsgId, m.Sender, m.Message, m.Timestamp, m.ExpiresAtUtc))
             .ToList();
 
-        _chatHandler.OnHistorySyncReceived += (peer, items) =>
-        {
-            string peerId = peer.Id.ToString();
-            bool anyNew = false;
-            foreach (var item in items)
-            {
-                if (item.ExpiresAtUtc is { } expiry && expiry <= DateTime.UtcNow) continue;
-                var stored = _history.GetMessage(peerId, item.MsgId);
-                if (stored is { IsMe: true, IsConfirmed: false, DeliveryState: "sent" or "failed" or "sending" or "pending" } && _qcc.IsTrustedPeer(peer))
-                    RecordReceipts(peerId, [item.MsgId], outgoing: true, read: false);
-                if (stored == null && !_history.IsHidden(peerId, item.MsgId))
-                {
-                    EnqueueChat(new WebUiServer.ChatMessage(peerId, item.MsgId, item.Sender, item.Content, item.Timestamp, false, true, item.ExpiresAtUtc));
-                    anyNew = true;
-                }
-            }
-            if (anyNew)
-            {
-                _hub.Broadcast("chat_sync", new global::QuicNet.Serialization.ChatApiModuleMessage5(peerId));
-            }
-        };
+        _chatHandler.OnGetKnownMessageIds += peerId => _history.GetKnownIds(peerId.ToString(), ChatHandler.MaxKnownHistoryIds);
+        _chatHandler.OnHistoryItemReceived += ReceiveHistoryItem;
 
         _chatHandler.OnPeerConnected += peer =>
         {

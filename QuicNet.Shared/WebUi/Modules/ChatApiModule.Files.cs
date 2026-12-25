@@ -89,7 +89,7 @@ internal sealed partial class ChatApiModule
                 "", outboxFilePath, 0, "", IsUpload: true, ManagedWorkingFile: true,
                 ExpiresAtUtc: disappearSeconds > 0 ? DateTime.UtcNow.AddSeconds(disappearSeconds) : null);
             string msgId = Guid.NewGuid().ToString();
-            string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage22("file_offer", fileId.ToString(), fileName, totalBytes, sha256, mime, true, outboxFilePath),global::QuicNet.WebUi.WebUiContext.JsonOptions);
+            string offerPayload = JsonSerializer.Serialize(new global::QuicNet.Serialization.ChatApiModuleMessage8("file_offer", fileId.ToString(), fileName, totalBytes, sha256, mime),global::QuicNet.WebUi.WebUiContext.JsonOptions);
 
             WebUiServer.ChatMessage myMsg;
             lock (_chatQueueLock)
@@ -279,21 +279,15 @@ internal sealed partial class ChatApiModule
                 resp.Headers["Content-Security-Policy"] = ReceivedFileSafety.ContentSecurityPolicy;
                 resp.AddHeader("Accept-Ranges", "bytes");
 
-                string? rangeHeader = req.Headers["Range"];
-                if (!string.IsNullOrWhiteSpace(rangeHeader) && rangeHeader.StartsWith("bytes="))
+                var range = HttpByteRange.Parse(req.Headers["Range"], totalLength, out long start, out long end);
+                if (range == HttpByteRange.Result.Unsatisfiable)
                 {
-                    string rangeSpec = rangeHeader["bytes=".Length..].Trim();
-                    string[] parts = rangeSpec.Split('-');
-                    long start = 0;
-                    long end = totalLength - 1;
-
-                    if (!string.IsNullOrEmpty(parts[0]))
-                        long.TryParse(parts[0], out start);
-                    if (parts.Length > 1 && !string.IsNullOrEmpty(parts[1]))
-                        long.TryParse(parts[1], out end);
-
-                    start = Math.Max(0, Math.Min(start, totalLength - 1));
-                    end = Math.Max(start, Math.Min(end, totalLength - 1));
+                    resp.StatusCode = 416;
+                    resp.AddHeader("Content-Range", $"bytes */{totalLength}");
+                    return true;
+                }
+                if (range == HttpByteRange.Result.Partial)
+                {
                     long rangeLength = end - start + 1;
 
                     resp.StatusCode = 206;
@@ -375,7 +369,9 @@ internal sealed partial class ChatApiModule
         state.Cancellation.CancelAfter(TimeSpan.FromMinutes(2));
         try
         {
-            const int bufferSize = ChatHandler.FileChunkBytes;
+            // On its own stream when the contact supports it; otherwise as chunks between the messages.
+            await using var stream = await ChatHandler.TryOpenFileStreamAsync(peer.Id, item.FileId, offset, ct).ConfigureAwait(false);
+            int bufferSize = stream != null ? ChatHandler.FileBlockBytes : ChatHandler.FileChunkBytes;
             byte[] buffer = new byte[bufferSize];
             await using var source = new FileStream(item.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
                 bufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -389,8 +385,9 @@ internal sealed partial class ChatApiModule
                 if (!_qcc.IsTrustedPeer(peer)) throw new UnauthorizedAccessException("Peer trust was revoked.");
                 int read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
                 if (read == 0) throw new EndOfStreamException("The offered file ended early.");
-                byte[] frame = ChatHandler.BuildFileChunkFrame(item.FileId, currentOffset, buffer, read, false);
-                if (!await ChatHandler.SendBinaryChunkAsync(peer.Id, frame, ct).ConfigureAwait(false))
+                if (stream != null) await stream.WriteBlockAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                else if (!await ChatHandler.SendBinaryChunkAsync(peer.Id,
+                    ChatHandler.BuildFileChunkFrame(item.FileId, currentOffset, buffer, read, false), ct).ConfigureAwait(false))
                     throw new IOException("The file connection closed before the upload finished.");
                 currentOffset += read;
                 state.Cancellation.CancelAfter(TimeSpan.FromMinutes(2));
@@ -401,7 +398,8 @@ internal sealed partial class ChatApiModule
                 }
             }
             // An explicit empty terminal frame also completes zero-byte files and fully resumed ranges.
-            if (!await ChatHandler.SendBinaryChunkAsync(peer.Id,
+            if (stream != null) await stream.CompleteAsync(ct).ConfigureAwait(false);
+            else if (!await ChatHandler.SendBinaryChunkAsync(peer.Id,
                 ChatHandler.BuildFileChunkFrame(item.FileId, currentOffset, [], 0, true), ct).ConfigureAwait(false))
                 throw new IOException("Could not send the file end marker.");
             await state.Receipt.Task.WaitAsync(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);

@@ -24,6 +24,22 @@ internal sealed partial class ChatApiModule
         catch (InvalidDataException) { }
     }
 
+    // The contact returns what we are missing. Our own messages come back as ours, but labelled: only the contact vouches for them.
+    private void ReceiveHistoryItem(PeerInfo peer, ChatHandler.HistoryItem item)
+    {
+        if (!_qcc.IsTrustedPeer(peer) || item.ExpiresAtUtc is { } expiry && expiry <= DateTime.UtcNow) return;
+        string peerId = peer.Id.ToString();
+        var stored = _history.GetMessage(peerId, item.MsgId);
+        if (stored is { IsMe: true, IsConfirmed: false })
+            RecordReceipts(peerId, [item.MsgId], outgoing: true, read: false);
+        if (stored != null || _history.IsHidden(peerId, item.MsgId)) return;
+        EnqueueChat(new WebUiServer.ChatMessage(peerId, item.MsgId, item.FromContact ? peer.Name ?? item.Sender : RecoveredSender,
+            item.Content, item.Timestamp, !item.FromContact, true, item.ExpiresAtUtc));
+        _hub.Broadcast("chat_sync", new ChatApiModuleMessage5(peerId));
+    }
+
+    internal const string RecoveredSender = "Recuperado del contacto";
+
     private async Task SendActionAsync(Guid peer, ChatActionUpdate update)
     {
         if (!ChatHandler.ActiveChats.TryGetValue(peer, out var session)) return;

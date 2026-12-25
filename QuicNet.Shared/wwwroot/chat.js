@@ -1908,6 +1908,11 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
       meta.appendChild(label);
     }
     const pending = item.isMe && ['pending', 'sending'].includes(item.deliveryState);
+    if (item.isMe && item.sender === 'Recuperado del contacto') {
+      const recovered = QP.el('span', '', 'Recuperado');
+      recovered.title = 'Esta copia de tu mensaje te la ha devuelto el contacto al sincronizar.';
+      meta.appendChild(recovered);
+    }
     if (item.isMe) meta.appendChild(QP.el('span', 'chat-check'));
     const bubble = QP.el('div',`message ${item.isMe ? 'me' : ''}${pending ? ' pending' : ''}`);
     const content = QP.el('div', 'message-content');
@@ -2022,6 +2027,11 @@ function buildMediaPreviewDom(fileId, fileName, catCls) {
   return preview;
 }
 
+// Un mensaje recibido no decide de dónde se carga nada: solo valen los adjuntos que ya guarda este equipo.
+function localAttachmentUrl(value) {
+  return typeof value === 'string' && /^\/api\/chat\/view-file\?fileId=[0-9a-f-]{32,36}(?:&peerId=[0-9a-f-]{32,36})?$/i.test(value) ? value : '';
+}
+
 function appendMessageContent(container, raw, item) {
   let obj = null;
   if (typeof raw === 'string' && (raw.startsWith('{') || raw.startsWith('['))) {
@@ -2040,9 +2050,7 @@ function appendMessageContent(container, raw, item) {
     // 1. INLINE IMAGE
     if (obj.type === 'image') {
       let src = QP.safeDataUrl(obj.data, 'image');
-      if (!src && typeof obj.data === 'string' && (obj.data.startsWith('http://') || obj.data.startsWith('https://') || obj.data.startsWith('/api/'))) {
-        src = obj.data;
-      }
+      src ||= localAttachmentUrl(obj.data);
       if (!src && obj.fileId) {
         src = `/api/chat/view-file?fileId=${encodeURIComponent(obj.fileId)}`;
       }
@@ -2070,9 +2078,7 @@ function appendMessageContent(container, raw, item) {
     // 2. INLINE AUDIO / VOICE NOTE
     if (obj.type === 'audio') {
       let src = QP.safeDataUrl(obj.data, 'audio');
-      if (!src && typeof obj.data === 'string' && (obj.data.startsWith('http://') || obj.data.startsWith('https://') || obj.data.startsWith('/api/'))) {
-        src = obj.data;
-      }
+      src ||= localAttachmentUrl(obj.data);
       if (!src && obj.fileId) {
         src = `/api/chat/view-file?fileId=${encodeURIComponent(obj.fileId)}`;
       }
@@ -2084,9 +2090,7 @@ function appendMessageContent(container, raw, item) {
     // 3. INLINE VIDEO
     if (obj.type === 'video') {
       let src = QP.safeDataUrl(obj.data, 'video');
-      if (!src && typeof obj.data === 'string' && (obj.data.startsWith('http://') || obj.data.startsWith('https://') || obj.data.startsWith('/api/'))) {
-        src = obj.data;
-      }
+      src ||= localAttachmentUrl(obj.data);
       if (!src && obj.fileId) {
         src = `/api/chat/view-file?fileId=${encodeURIComponent(obj.fileId)}`;
       }
@@ -2148,7 +2152,7 @@ function createFileCardDom(offer, item) {
   const { fileId, size = 0 } = offer;
   const name = offer.name || 'Archivo';
   const cat = /^audio\//i.test(offer.mime) ? {label:'Audio', cls:'cat-audio'} : getFileCategory(name);
-  const local = item.isMe && !!offer.path;
+  const local = item.isMe;
   const wrapper = QP.el('div', 'chat-file-wrapper');
   wrapper.dataset.fileId = fileId;
   const card = QP.el('div', `chat-file-card ${cat.cls}`);

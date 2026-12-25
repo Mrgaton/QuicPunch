@@ -67,7 +67,6 @@ namespace QuicNet.Protocols
         internal event Action<PeerInfo, string[]>? OnMessagesReadReceived;
         internal event Func<Guid, string[]>? OnGetReadMessagesForPeer;
         internal const int ReadReceiptBatchSize = 64;
-        public event Action<PeerInfo, List<(string MsgId, string Sender, string Content, DateTime Timestamp, DateTime? ExpiresAtUtc)>>? OnHistorySyncReceived;
         public event Func<Guid, List<(string MsgId, string Sender, string Content, DateTime Timestamp, DateTime? ExpiresAtUtc)>>? OnGetHistoryForPeer;
         public event Action<PeerInfo>? OnPeerConnected;
         public event Action<PeerInfo>? OnPeerDisconnected;
@@ -81,71 +80,6 @@ namespace QuicNet.Protocols
         public event Action<PeerInfo, Guid, string>? OnFileCompletedReceived;
         public event Func<PeerInfo, Task>? OnPeerDisconnectedAsync;
 
-        public sealed class ChatSession : IDisposable
-        {
-            public PeerInfo Peer { get; }
-            public Stream Stream { get; }
-            public SemaphoreSlim WriteLock { get; } = new(1, 1);
-            private int _disposed;
-            private readonly Func<PeerInfo, string>? _localSenderName;
-            internal bool IsTor => Peer.ActiveTransport == QuicPunch.QuicPunch.TransportType.Tor ||
-                Peer.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(Peer.OnionAddress);
-            internal string SenderNameForTransport(string requested) => IsTor ? _localSenderName?.Invoke(Peer) ?? "Tor" : requested;
-
-            public ChatSession(PeerInfo peer, Stream stream, Func<PeerInfo, string>? localSenderName = null)
-            {
-                Peer = peer;
-                Stream = stream;
-                _localSenderName = localSenderName;
-            }
-
-            public async Task SendJsonAsync(object value, CancellationToken ct = default)
-            {
-                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(value,global::QuicNet.Serialization.SharedJson.Options);
-                if (payload.Length <= 0 || payload.Length > MaxFrameBytes)
-                    throw new InvalidDataException("Chat frame is too large.");
-
-                byte[] header = new byte[4];
-                BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-                await WriteLock.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                    await Stream.WriteAsync(header, ct).ConfigureAwait(false);
-                    await Stream.WriteAsync(payload, ct).ConfigureAwait(false);
-                    await Stream.FlushAsync(ct).ConfigureAwait(false);
-                }
-                catch { try { Stream.Close(); } catch { } throw; }
-                finally { WriteLock.Release(); }
-            }
-
-            public async Task SendBinaryChunkAsync(ReadOnlyMemory<byte> chunk, CancellationToken ct = default)
-            {
-                if (chunk.Length <= 0 || chunk.Length > MaxFrameBytes)
-                    throw new InvalidDataException("Binary frame size is invalid.");
-
-                byte[] header = new byte[4];
-                BinaryPrimitives.WriteInt32LittleEndian(header, chunk.Length);
-                await WriteLock.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                    await Stream.WriteAsync(header, ct).ConfigureAwait(false);
-                    await Stream.WriteAsync(chunk, ct).ConfigureAwait(false);
-                    await Stream.FlushAsync(ct).ConfigureAwait(false);
-                }
-                catch { try { Stream.Close(); } catch { } throw; }
-                finally { WriteLock.Release(); }
-            }
-
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-                // A sender can still be unwinding its finally block after session closure.
-                // This managed gate must stay alive until those references are released.
-            }
-        }
-
         public static ConcurrentDictionary<Guid, ChatSession> ActiveChats { get; } = new();
 
         public Task DeniedAsync(PeerInfo peer, CancellationToken ct)
@@ -158,7 +92,7 @@ namespace QuicNet.Protocols
         {
             QuicPunch.Helpers.MsQuicTuner.TrySetStreamPriority(stream, QuicPunch.Helpers.QuicStreamPriority.High);
             Console.WriteLine($"\n--- DIRECT CHAT SESSION STARTED with {peer.Name} ({peer.ActiveEndPoint}) ---");
-            var session = new ChatSession(peer, stream, p => _localIdentityForPeer?.Invoke(p).Name ?? "Tor");
+            var session = new ChatSession(peer, stream, p => _localIdentityForPeer?.Invoke(p).Name ?? "Tor", connection, ct);
             if (ActiveChats.TryRemove(peer.Id, out var previousSession))
             {
                 try { previousSession.Stream.Close(); } catch { }
@@ -167,10 +101,12 @@ namespace QuicNet.Protocols
             ActiveChats[peer.Id] = session;
             OnPeerConnected?.Invoke(peer);
 
-            try { await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage1("chat_sync_req"), ct).ConfigureAwait(false); }
+            try { await RequestHistoryAsync(session, ct).ConfigureAwait(false); }
             catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Chat history request not sent", ex); }
 
             _ = SynchronizeAvatarAsync(session, ct);
+            using var fileStreams = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task incomingFiles = AcceptFileStreamsAsync(session, fileStreams.Token);
             byte[] header = new byte[4];
             byte[] firstByte = new byte[1];
             try
@@ -208,6 +144,8 @@ namespace QuicNet.Protocols
             {
                 bool wasCurrent = ActiveChats.TryRemove(new KeyValuePair<Guid, ChatSession>(peer.Id, session));
                 session.Dispose();
+                fileStreams.Cancel();
+                await incomingFiles.ConfigureAwait(false);
                 if (wasCurrent)
                 {
                     OnPeerDisconnected?.Invoke(peer);
@@ -229,11 +167,10 @@ namespace QuicNet.Protocols
                 ReadOnlyMemory<byte> data = payload.AsMemory(26);
                 if (fileId == Guid.Empty || offset < 0 || payload[25] > 1 || data.Length > FileChunkBytes)
                     throw new InvalidDataException("Invalid file chunk.");
-                if (OnFileChunkReceivedAsync != null)
-                    foreach (Func<PeerInfo, Guid, long, ReadOnlyMemory<byte>, bool, CancellationToken, Task> callback in OnFileChunkReceivedAsync.GetInvocationList())
-                        await callback(peer, fileId, offset, data, isEnd, ct).ConfigureAwait(false);
+                await DeliverFileChunkAsync(peer, fileId, offset, data, isEnd, ct).ConfigureAwait(false);
                 return;
             }
+            if (payload[0] == ChatCompression.MessageMarker) payload = ChatCompression.UnpackMessage(payload, MaxFrameBytes);
 
             try
             {
@@ -309,9 +246,7 @@ namespace QuicNet.Protocols
                     case "chat_file_cancel":
                     {
                         Guid cancelFileId = root.TryGetProperty("fileId", out var cfEl) && Guid.TryParse(cfEl.GetString(), out var cfid) ? cfid : Guid.Empty;
-                        if (OnFileCancelReceivedAsync != null)
-                            foreach (Func<PeerInfo, Guid, CancellationToken, Task> callback in OnFileCancelReceivedAsync.GetInvocationList())
-                                await callback(peer, cancelFileId, ct).ConfigureAwait(false);
+                        await CancelReceivedFileAsync(peer, cancelFileId, ct).ConfigureAwait(false);
                         break;
                     }
                     case "chat_file_complete":
@@ -324,33 +259,13 @@ namespace QuicNet.Protocols
                         break;
                     }
                     case "chat_sync_req":
-                    {
-                        var history = OnGetHistoryForPeer?.Invoke(peer.Id) ?? new();
-                        foreach (var item in history)
-                        {
-                            await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage3("chat_sync_item", item.MsgId, session.IsTor ? (item.Sender == "Me" ? session.SenderNameForTransport("Tor") : "Tor") : item.Sender, item.Content, item.Timestamp.ToString("o"), item.ExpiresAtUtc.HasValue
-                                    ? new DateTimeOffset(item.ExpiresAtUtc.Value.ToUniversalTime()).ToUnixTimeMilliseconds() : (long?)null), ct).ConfigureAwait(false);
-                        }
-                        var actions = OnGetActionsForPeer?.Invoke(peer.Id) ?? [];
-                        if (actions.Length > 0) await session.SendJsonAsync(new global::QuicNet.Serialization.ChatActionFrame("chat_actions", actions), ct).ConfigureAwait(false);
-                        var readIds = OnGetReadMessagesForPeer?.Invoke(peer.Id) ?? [];
-                        foreach (var batch in readIds.Chunk(ReadReceiptBatchSize))
-                            await session.SendJsonAsync(new global::QuicNet.Serialization.ChatReadFrame("chat_read", batch), ct).ConfigureAwait(false);
-                        await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage1("chat_sync_done"), ct).ConfigureAwait(false);
+                        if (root.TryGetProperty("caps", out var caps) && caps.ValueKind == JsonValueKind.Array && caps.GetArrayLength() <= 32)
+                            session.SetCapabilities(caps.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.String).Select(c => c.GetString()!).ToArray());
+                        await SendHistoryAsync(session, peer, root, ct).ConfigureAwait(false);
                         break;
-                    }
                     case "chat_sync_item":
-                    {
-                        string sender = root.TryGetProperty("sender", out var sEl) ? sEl.GetString() ?? "" : "";
-                        string content = root.TryGetProperty("content", out var cEl) ? cEl.GetString() ?? "" : "";
-                        DateTime timestamp = root.TryGetProperty("timestamp", out var tsEl) && DateTime.TryParse(tsEl.GetString(), out var parsed) ? parsed : DateTime.Now;
-                        DateTime? expiresAtUtc = root.TryGetProperty("expiresAtUnixMs", out var expiryEl) && expiryEl.ValueKind == JsonValueKind.Number && expiryEl.TryGetInt64(out long expiryMs) &&
-                            expiryMs >= DateTimeOffset.MinValue.ToUnixTimeMilliseconds() && expiryMs <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
-                            ? DateTimeOffset.FromUnixTimeMilliseconds(expiryMs).UtcDateTime : null;
-                        if (!string.IsNullOrWhiteSpace(msgId))
-                            OnHistorySyncReceived?.Invoke(peer, new() { (msgId, sender, content, timestamp, expiresAtUtc) });
+                        ReceiveHistoryItem(peer, msgId, root);
                         break;
-                    }
                 }
             }
             catch (JsonException) { }

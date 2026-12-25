@@ -46,6 +46,7 @@ internal static class Program
         new("--test-discovery-announcements", _ => DiscoveryAnnouncementTests.RunAsync(), SupportsLoopback: true, DisableJsonReflection: true, Description: "Android/AOT with JSON reflection disabled"),
         new("--test-aot-json", _ => VerifyAotJsonContractAsync()),
         new("--test-critical-reliability", _ => CriticalReliabilityTests.RunAsync()),
+        new("--test-chat-delivery", _ => ChatDeliveryTests.RunAsync()),
         new("--test-resumable-files", _ => ResumableFileTests.RunAsync()),
         new("--test-session-recovery", _ => SessionRecoveryTests.RunAsync()),
         new("--test-vpn-policy", _ => VpnPolicyTests.RunAsync()),
