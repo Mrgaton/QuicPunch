@@ -39,6 +39,7 @@ static struct timespec deadline_ms(int ms) {
     return t;
 }
 
+#define QP_PENDING_HANDSHAKES 32
 typedef struct qp_stream qp_stream;
 typedef struct qp_context qp_context;
 static const QUIC_API_TABLE* process_api;
@@ -97,6 +98,8 @@ struct qp_stream {
     size_t pending_send_bytes;
     qp_stream* next;
     int eof, stopped, started, start_status, writes_closed, send_shutdown_complete, receive_paused;
+    // released: the application let go of it. finished: MsQuic will not use it again. The second of the two frees it.
+    int released, closing, finished;
     uint64_t id;
     int bidi, can_write;
 };
@@ -109,6 +112,10 @@ struct qp_context {
     qp_signal datagram_signal, path_signal;
     uint64_t path_revision, migration_generation;
     qp_stream *streams_head, *streams_tail;
+    int open_streams, closing_streams;
+    // Handshakes that are not the session yet. Their callbacks use this context, so it outlives them.
+    HQUIC pending[QP_PENDING_HANDSHAKES];
+    int pending_count, handshakes;
     qp_datagram_queue datagrams;
     size_t pending_datagram_bytes, buffer_bytes;
     int scope, authorized, masked;
@@ -126,6 +133,37 @@ struct qp_context {
     uint32_t negotiated_group;
     char negotiated_alpn[32];
 };
+
+// Every registration starts its own worker threads. All connections share one while there is any.
+#ifdef _WIN32
+static SRWLOCK registration_mutex = SRWLOCK_INIT;
+#define REGISTRATION_LOCK() AcquireSRWLockExclusive(&registration_mutex)
+#define REGISTRATION_UNLOCK() ReleaseSRWLockExclusive(&registration_mutex)
+#else
+static pthread_mutex_t registration_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define REGISTRATION_LOCK() pthread_mutex_lock(&registration_mutex)
+#define REGISTRATION_UNLOCK() pthread_mutex_unlock(&registration_mutex)
+#endif
+static HQUIC shared_registration;
+static unsigned registration_users;
+
+static HQUIC acquire_registration(const QUIC_API_TABLE* api) {
+    REGISTRATION_LOCK();
+    if (!shared_registration) {
+        QUIC_REGISTRATION_CONFIG config = { "quicpunch", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
+        if (QUIC_FAILED(api->RegistrationOpen(&config, &shared_registration))) shared_registration = NULL;
+    }
+    HQUIC result = shared_registration;
+    if (result) ++registration_users;
+    REGISTRATION_UNLOCK();
+    return result;
+}
+
+static void release_registration(const QUIC_API_TABLE* api) {
+    REGISTRATION_LOCK();
+    if (--registration_users == 0) { api->RegistrationClose(shared_registration); shared_registration = NULL; }
+    REGISTRATION_UNLOCK();
+}
 
 typedef struct qp_datagram_send { QUIC_BUFFER buffer; qp_context* owner; unsigned char data[]; } qp_datagram_send;
 static void release_datagram_send(void* context) {
@@ -293,6 +331,22 @@ static QUIC_STATUS QUIC_API discard_stream_event(HQUIC handle, void* context, QU
     return QUIC_STATUS_SUCCESS;
 }
 
+static void destroy_stream(qp_stream* s) {
+    qp_context* q = s->owner;
+    q->api->StreamClose(s->handle);
+    qp_chunk* c = s->head;
+    while (c) { qp_chunk* next = c->next; recycle_chunk(s,c); c = next; }
+    int closing = s->closing;
+    pthread_cond_destroy(&s->condition);
+    pthread_mutex_destroy(&s->mutex);
+    free(s);
+    pthread_mutex_lock(&q->mutex);
+    --q->open_streams;
+    if (closing) --q->closing_streams;
+    pthread_cond_broadcast(&q->condition);
+    pthread_mutex_unlock(&q->mutex);
+}
+
 static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREAM_EVENT* event) {
     qp_stream* s = context;
     QLOG("stream event type %d", event->Type);
@@ -319,14 +373,11 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
             s->receive_paused=1;
         }
         if (!append_receive(s,event)) {
-            s->read_error=1;
-            s->stopped=1;
-            signal_waiter(&s->read_signal);
-            signal_waiter(&s->write_signal);
-            pthread_cond_broadcast(&s->condition);
-            pthread_mutex_unlock(&s->mutex);
-            s->owner->api->StreamShutdown(handle,QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE,0x5102);
-            return QUIC_STATUS_SUCCESS;
+            // The memory shared by all streams is in use. Take nothing: MsQuic keeps the data, flow control slows the
+            // peer down, and the reader asks again. Aborting here would lose a transfer that is only waiting its turn.
+            partial=1;
+            event->RECEIVE.TotalBufferLength=0;
+            s->receive_paused=1;
         }
         if (!partial && (event->RECEIVE.Flags & QUIC_RECEIVE_FLAG_FIN)) s->eof = 1;
         signal_waiter(&s->read_signal);
@@ -355,18 +406,23 @@ static QUIC_STATUS QUIC_API stream_event(HQUIC handle, void* context, QUIC_STREA
             (event->Type==QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE && !s->eof)) s->read_error=1;
         s->eof = 1;
         signal_waiter(&s->write_signal);
-        if (event->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE) s->stopped = 1;
+        int complete = event->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE;
+        if (complete) s->stopped = s->finished = 1;
         signal_waiter(&s->read_signal);
         pthread_cond_broadcast(&s->condition);
+        int destroy = complete && s->closing;
         pthread_mutex_unlock(&s->mutex);
+        if (destroy) destroy_stream(s);
     } else if (event->Type == QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE) {
         pthread_mutex_lock(&s->mutex);
         s->send_shutdown_complete = event->SEND_SHUTDOWN_COMPLETE.Graceful ? 1 : -1;
         signal_waiter(&s->write_signal);
         pthread_cond_broadcast(&s->condition);
+        int released = s->released;
         pthread_mutex_unlock(&s->mutex);
+        // Nobody reads it any more: once our data is acknowledged, stop receiving too.
+        if (released) s->owner->api->StreamShutdown(handle, QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
     }
-    (void)handle;
     return QUIC_STATUS_SUCCESS;
 }
 
@@ -379,7 +435,17 @@ static qp_stream* new_stream(qp_context* q, HQUIC h, int bidi, int inbound) {
     q->api->SetCallbackHandler(h, (void*)stream_event, s);
     uint32_t len = sizeof(s->id);
     q->api->GetParam(h, QUIC_PARAM_STREAM_ID, &len, &s->id);
+    pthread_mutex_lock(&q->mutex);
+    ++q->open_streams;
+    pthread_mutex_unlock(&q->mutex);
     return s;
+}
+
+// The caller holds the context's mutex.
+static int forget_handshake(qp_context* q, HQUIC h) {
+    for (int i = 0; i < q->pending_count; ++i)
+        if (q->pending[i] == h) { q->pending[i] = q->pending[--q->pending_count]; return 1; }
+    return 0;
 }
 
 static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNECTION_EVENT* event) {
@@ -424,6 +490,7 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         // first one that passed pinning becomes the session.
         int accept = secure && q->validated == h && !q->stopped && (q->connection == NULL || q->connection == h);
         if (accept) {
+            if (forget_handshake(q, h)) --q->handshakes;
             q->connection = h;
             // A server's initial DATAGRAM_STATE_CHANGED can precede installation
             // of our listener callback. On a minimum-MTU path no later MTU event
@@ -476,8 +543,13 @@ static QUIC_STATUS QUIC_API connection_event(HQUIC h, void* context, QUIC_CONNEC
         } else if (event->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE) {
             pthread_mutex_lock(&q->mutex);
             if (q->validated == h) q->validated = NULL;
+            forget_handshake(q, h);
             pthread_mutex_unlock(&q->mutex);
             q->api->ConnectionClose(h);
+            pthread_mutex_lock(&q->mutex);
+            --q->handshakes;
+            pthread_cond_broadcast(&q->condition);
+            pthread_mutex_unlock(&q->mutex);
         }
     } else if (event->Type == QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED) {
         QLOG("peer stream started");
@@ -548,13 +620,20 @@ static QUIC_STATUS QUIC_API listener_event(HQUIC h, void* context, QUIC_LISTENER
     if (event->Type == QUIC_LISTENER_EVENT_NEW_CONNECTION) {
         HQUIC conn = event->NEW_CONNECTION.Connection;
         pthread_mutex_lock(&q->mutex);
-        int refuse = q->connection != NULL || q->stopped;
+        int refuse = q->connection != NULL || q->stopped || q->pending_count == QP_PENDING_HANDSHAKES;
+        if (!refuse) { q->pending[q->pending_count++] = conn; ++q->handshakes; }
         pthread_mutex_unlock(&q->mutex);
         // Stray or unauthenticated handshakes no longer occupy the session slot:
         // each is pinned independently and closed on SHUTDOWN_COMPLETE if it loses.
         if (refuse) return QUIC_STATUS_CONNECTION_REFUSED;
         q->api->SetCallbackHandler(conn, (void*)connection_event, q);
-        return q->api->ConnectionSetConfiguration(conn, q->configuration);
+        QUIC_STATUS status = q->api->ConnectionSetConfiguration(conn, q->configuration);
+        if (QUIC_FAILED(status)) {
+            pthread_mutex_lock(&q->mutex);
+            if (forget_handshake(q, conn)) --q->handshakes;
+            pthread_mutex_unlock(&q->mutex);
+        }
+        return status;
     }
     (void)h;
     return QUIC_STATUS_SUCCESS;
@@ -590,8 +669,7 @@ QP_EXPORT qp_context* qp_create_v2(const unsigned char* pfx, unsigned pfx_len,
     q->server = server;
     q->scope = scope;
     if (QUIC_FAILED(MsQuicOpen2(&q->api))) goto fail;
-    QUIC_REGISTRATION_CONFIG reg = { "quicpunch", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
-    if (QUIC_FAILED(q->api->RegistrationOpen(&reg, &q->registration))) goto fail;
+    if (!(q->registration = acquire_registration(q->api))) goto fail;
     uint8_t a[] = "quicnet/2";
     QUIC_BUFFER alpn[] = { { 9, a } };
     QUIC_SETTINGS settings = {0};
@@ -651,7 +729,7 @@ QP_EXPORT qp_context* qp_create_v2(const unsigned char* pfx, unsigned pfx_len,
     return q;
 fail:
     if (q->configuration) q->api->ConfigurationClose(q->configuration);
-    if (q->registration) q->api->RegistrationClose(q->registration);
+    if (q->registration) release_registration(q->api);
     if (q->api) MsQuicClose(q->api);
     pthread_cond_destroy(&q->condition);
     pthread_mutex_destroy(&q->mutex);
@@ -917,8 +995,9 @@ QP_EXPORT qp_stream* qp_open_stream(qp_context* q, int bidi) {
     if (QUIC_FAILED(status)) return NULL;
     qp_stream* s = new_stream(q, h, bidi, 0);
     if (!s) { q->api->StreamClose(h); return NULL; }
-    status = q->api->StreamStart(h, QUIC_STREAM_START_FLAG_FAIL_BLOCKED);
-    if (QUIC_FAILED(status)) { qp_stream_close(s); return NULL; }
+    // SHUTDOWN_ON_FAIL: a stream that cannot start also ends with SHUTDOWN_COMPLETE, the event that frees it.
+    status = q->api->StreamStart(h, QUIC_STREAM_START_FLAG_FAIL_BLOCKED | QUIC_STREAM_START_FLAG_SHUTDOWN_ON_FAIL);
+    if (QUIC_FAILED(status)) { destroy_stream(s); return NULL; }
     return s;
 }
 
@@ -964,6 +1043,8 @@ QP_EXPORT int qp_stream_read(qp_stream* s, unsigned char* data, int capacity, in
             recycle_chunk(s,c);
         }
     }
+    // Nothing to read and the receive is paused: it was the shared memory, which frees up without a signal for this stream.
+    if (result==-3 && s->receive_paused) result=-5;
     int resume_receive = s->receive_paused && s->buffered_bytes < 2 * 1024 * 1024;
     if (resume_receive) s->receive_paused = 0;
     pthread_mutex_unlock(&s->mutex);
@@ -982,7 +1063,11 @@ QP_EXPORT int qp_stream_write(qp_stream* s, const unsigned char* data, int lengt
         POOL_LOCK(); ++pool_waits; POOL_UNLOCK();
         pthread_mutex_unlock(&s->mutex); return -3;
     }
-    if (!reserve_payload(s,length)) { pthread_mutex_unlock(&s->mutex); return -4; }
+    if (!reserve_payload(s,length)) {
+        // The memory shared by all streams is in use. It frees up without a signal for this stream: the caller tries again.
+        POOL_LOCK(); ++pool_waits; POOL_UNLOCK();
+        pthread_mutex_unlock(&s->mutex); return -5;
+    }
     s->pending_send_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     qp_send* send = malloc(sizeof(qp_send) + length);
@@ -1055,36 +1140,37 @@ QP_EXPORT int qp_stream_flush(qp_stream* s, int timeout_ms) {
     return result;
 }
 
+// Never waits. Data already accepted keeps travelling and MsQuic reports when it has finished with the stream.
 QP_EXPORT void qp_stream_close(qp_stream* s) {
     if (!s) return;
-    struct timespec deadline = deadline_ms(1000);
+    qp_context* q = s->owner;
     pthread_mutex_lock(&s->mutex);
-    while (s->pending_send_bytes && !s->stopped &&
-           pthread_cond_timedwait(&s->condition, &s->mutex, &deadline) != ETIMEDOUT) {}
-    int graceful = s->can_write && !s->stopped && s->pending_send_bytes == 0;
-    s->stopped = 1;
+    int graceful = s->can_write && !s->stopped;
+    int sent = s->send_shutdown_complete;
+    s->stopped = s->released = 1;
     pthread_cond_broadcast(&s->condition);
     pthread_mutex_unlock(&s->mutex);
-    if (graceful) {
-        s->owner->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL, 0);
-        deadline = deadline_ms(500);
-        pthread_mutex_lock(&s->mutex);
-        while (!s->send_shutdown_complete &&
-               pthread_cond_timedwait(&s->condition, &s->mutex, &deadline) != ETIMEDOUT) {}
-        pthread_mutex_unlock(&s->mutex);
-        s->owner->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
-    } else if (s->can_write) {
-        s->owner->api->StreamShutdown(s->handle,
-            QUIC_STREAM_SHUTDOWN_FLAG_ABORT_SEND | QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
-    } else {
-        s->owner->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
-    }
-    s->owner->api->StreamClose(s->handle);
-    qp_chunk* c = s->head;
-    while (c) { qp_chunk* next = c->next; recycle_chunk(s,c); c = next; }
-    pthread_cond_destroy(&s->condition);
-    pthread_mutex_destroy(&s->mutex);
-    free(s);
+    // The handle stays valid until "closing" is set below, even if the stream finishes meanwhile.
+    if (graceful && !sent) q->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_GRACEFUL, 0);
+    else if (s->can_write && !sent) q->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
+    else q->api->StreamShutdown(s->handle, QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE, 0);
+    pthread_mutex_lock(&q->mutex);
+    ++q->closing_streams;
+    pthread_mutex_unlock(&q->mutex);
+    pthread_mutex_lock(&s->mutex);
+    s->closing = 1;
+    int finished = s->finished;
+    pthread_mutex_unlock(&s->mutex);
+    if (finished) destroy_stream(s);
+}
+
+// Streams the application has closed whose last data is still on its way.
+QP_EXPORT int qp_closing_streams(qp_context* q) {
+    if (!q) return 0;
+    pthread_mutex_lock(&q->mutex);
+    int count = q->closing_streams;
+    pthread_mutex_unlock(&q->mutex);
+    return count;
 }
 
 QP_EXPORT uint64_t qp_stream_id(qp_stream* s) {
@@ -1345,16 +1431,27 @@ QP_EXPORT void qp_close(qp_context* q) {
     }
     pthread_mutex_lock(&q->mutex);
     HQUIC connection = q->connection;
+    // Server handshakes that never became the session close themselves on SHUTDOWN_COMPLETE.
+    // Their handles are valid while they are listed, and the lock keeps them listed here.
+    for (int i = 0; i < q->pending_count; ++i)
+        q->api->ConnectionShutdown(q->pending[i], QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT, 0);
     pthread_mutex_unlock(&q->mutex);
-    if (connection) {
-        q->api->ConnectionShutdown(connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
-        q->api->ConnectionClose(connection);
+    if (connection) q->api->ConnectionShutdown(connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    // The shutdown ends every stream and handshake. Their last callbacks still use this context.
+    struct timespec deadline = deadline_ms(5000);
+    pthread_mutex_lock(&q->mutex);
+    while ((q->open_streams || q->handshakes) &&
+           pthread_cond_timedwait(&q->condition, &q->mutex, &deadline) != ETIMEDOUT) {}
+    int unfinished = q->open_streams || q->handshakes;
+    pthread_mutex_unlock(&q->mutex);
+    if (unfinished) {
+        // Leaking one context is harmless; freeing it under a callback is not.
+        QERROR("Closing timed out: %d streams, %d handshakes", q->open_streams, q->handshakes);
+        return;
     }
-    // Server handshakes that never became the session close themselves on
-    // SHUTDOWN_COMPLETE; RegistrationClose waits for them, so q must stay valid.
-    if (q->registration) q->api->RegistrationShutdown(q->registration, QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT, 0);
+    if (connection) q->api->ConnectionClose(connection);
     if (q->configuration) q->api->ConfigurationClose(q->configuration);
-    if (q->registration) q->api->RegistrationClose(q->registration);
+    if (q->registration) release_registration(q->api);
     if (q->api) MsQuicClose(q->api);
     while (q->datagrams.head) qp_datagram_drop(&q->datagrams);
     free(q->peer_cert);

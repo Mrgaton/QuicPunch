@@ -426,6 +426,9 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
             _connectionSignal?.Unregister(context, MsQuicBridgeNative.SetConnectionSignal);
             streams = _streams.Keys.ToArray();
         }
+        // Streams already closed by their owner may still be delivering their last data.
+        for (long started = Environment.TickCount64; MsQuicBridgeNative.ClosingStreams(context) > 0 &&
+            Environment.TickCount64 - started < 1000;) await Task.Delay(10).ConfigureAwait(false);
         MsQuicBridgeNative.BeginClose(context, errorCode);
         foreach (MsQuicBridgeStream stream in streams) stream.Abort(QuicAbortDirection.Both, 0);
         if (_datagramChannel != null)
@@ -547,7 +550,7 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
     public void Abort(QuicAbortDirection abortDirection, long errorCode)
     {
         // This bridge closes the stream as a unit. Mark the native abort first so
-        // disposal cannot spend 1.5 seconds trying to gracefully drain stale media.
+        // disposal does not keep sending stale media.
         lock (_nativeGate) { if (_stream != 0) MsQuicBridgeNative.StreamAbort(_stream, unchecked((ulong)errorCode)); }
         Dispose();
     }
@@ -584,6 +587,12 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
                 await (changed?.WaitAsync(cancellationToken) ?? Task.Delay(5, cancellationToken)).ConfigureAwait(false);
                 continue;
             }
+            if (count == -5)
+            {
+                // Other streams hold all the shared memory. The data waits in QUIC until some of it is free again.
+                await Task.WhenAny(changed ?? Task.Delay(15, cancellationToken), Task.Delay(15, cancellationToken)).ConfigureAwait(false);
+                continue;
+            }
             if (count < 0) throw new IOException($"MsQuic stream read failed: {count}.");
             if (count == 0) _readsClosed.TrySetResult();
             return count;
@@ -609,6 +618,12 @@ internal sealed class MsQuicBridgeStream : Stream, IQuicStreamTransport
             if (written == -3)
             {
                 await progress.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            if (written == -5)
+            {
+                // Other streams hold all the shared memory. Nothing announces to this one that it is free again.
+                await Task.WhenAny(progress, Task.Delay(15, cancellationToken)).ConfigureAwait(false);
                 continue;
             }
             if (written != length) throw new IOException($"MsQuic stream write failed: 0x{written:X8}.");
@@ -739,6 +754,7 @@ internal static partial class MsQuicBridgeNative
     [LibraryImport(Library, EntryPoint = "qp_stream_abort")] internal static partial void StreamAbort(nint stream, ulong error);
     [LibraryImport(Library, EntryPoint = "qp_stream_flush")] internal static partial int StreamFlush(nint stream, int timeoutMs);
     [LibraryImport(Library, EntryPoint = "qp_stream_close")] internal static partial void StreamClose(nint stream);
+    [LibraryImport(Library, EntryPoint = "qp_closing_streams")] internal static partial int ClosingStreams(nint context);
     [LibraryImport(Library, EntryPoint = "qp_stream_id")] internal static partial ulong StreamId(nint stream);
     [LibraryImport(Library, EntryPoint = "qp_stream_bidi")] internal static partial int StreamBidi(nint stream);
     [LibraryImport(Library, EntryPoint = "qp_stream_set_priority")] internal static partial int StreamSetPriority(nint stream, ushort priority);

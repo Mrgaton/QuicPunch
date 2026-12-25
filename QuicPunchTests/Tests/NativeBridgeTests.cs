@@ -9,7 +9,7 @@ internal static class NativeBridgeTests
     public static async Task RunAsync()
     {
         LoopbackOnlyNetwork.Configure();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = deadline.Token;
         Check(MsQuicTuner.EnsureOptimalConfiguration(minMtu: 1280, keepAliveIntervalMs: 5000), "pre-handshake policy");
         Check(!MsQuicTuner.EnsureOptimalConfiguration(enableZeroRtt: true), "replay-sensitive 0-RTT rejected");
@@ -61,6 +61,41 @@ internal static class NativeBridgeTests
                 await bulk.WritesClosed.WaitAsync(ct);
                 var metrics=MobilityLog.Snapshot(1,[]);
                 Check(metrics.reused>0 && metrics.peakBytes<=256UL*1024*1024,"bounded native memory");
+            }
+            {
+                // Closing returns at once and what was written still arrives, even with a reader that starts late.
+                byte[] tail=new byte[3*1024*1024+5]; Random.Shared.NextBytes(tail);
+                var sender=await pair.Client.OpenOutboundStreamAsync(QuicStreamType.Unidirectional,ct);
+                await sender.WriteAsync(tail.AsMemory(),ct);
+                long closing=System.Diagnostics.Stopwatch.GetTimestamp();
+                await sender.DisposeAsync();
+                Check(System.Diagnostics.Stopwatch.GetElapsedTime(closing).TotalMilliseconds<200,"closing a stream does not hold a thread");
+                await using var late=await pair.Server.AcceptInboundStreamAsync(ct);
+                await Task.Delay(1700,ct);
+                byte[] copy=new byte[tail.Length];
+                await late.ReadExactlyAsync(copy,ct);
+                Check(tail.AsSpan().SequenceEqual(copy) && await late.ReadAsync(new byte[1],ct)==0,"a closed stream delivers all its data");
+            }
+            {
+                // More than the shared memory at once: the writers wait for each other instead of failing.
+                byte[] block=new byte[4*1024*1024]; Random.Shared.NextBytes(block);
+                var transfers=Enumerable.Range(0,12).Select(async _ =>
+                {
+                    await using var s=await pair.Client.OpenOutboundStreamAsync(QuicStreamType.Unidirectional,ct);
+                    await s.WriteAsync(block.AsMemory(),ct);
+                    s.CompleteWrites();
+                    await s.WritesClosed.WaitAsync(ct);
+                }).ToArray();
+                await Task.Delay(100,ct);
+                var readers=Enumerable.Range(0,12).Select(async _ =>
+                {
+                    await using var s=await pair.Server.AcceptInboundStreamAsync(ct);
+                    byte[] copy=new byte[block.Length];
+                    await s.ReadExactlyAsync(copy,ct);
+                    return copy.AsSpan().SequenceEqual(block);
+                }).ToArray();
+                Check((await Task.WhenAll(readers)).All(x=>x),"twelve streams share the send memory without failing");
+                await Task.WhenAll(transfers);
             }
             var tx = pair.Client.DatagramChannel!; var rx = pair.Server.DatagramChannel!;
             Check(tx.IsSendEnabled && rx.IsReceiveEnabled, "RFC9221 negotiated");
