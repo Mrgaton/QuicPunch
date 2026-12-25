@@ -23,6 +23,7 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | --- | --- |
 | `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. [Guía](../doc/deployment/auto-updates.md) |
 | `publish-updates.ps1`, `publish-updates.sh`, `publish-prepared-updates.ps1` | Preparar, firmar y copiar al CDN |
+| `publish-relay-image.ps1` | Construir la imagen del relé público y subirla a ghcr.io. Necesita Docker y `gh` con permiso `write:packages`. [Guía](../QuicNet.Relay/README.md) |
 | `ReleaseToolchain.psm1` | Comprueba SDK, CDN, WSL, Android y espacio antes de compilar |
 | `ReleaseProgress.psm1` | Fases, tiempos, progreso de la subida y `.artifacts/release-status.json` |
 | `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
@@ -65,6 +66,8 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `test-lan-link.sh`, `test-nat64-lab.sh`, `test-quic-migration.sh` | Linux o WSL con root, en espacios de red aislados |
 | `test-nat-lab.sh` | Linux o WSL sin root. Conecta dos nodos a través de NAT reales, con un filtro opcional que bloquea QUIC |
 | `test-restricted-net.sh` | Linux o WSL sin root. Simula redes que bloquean (portal cautivo, inspección TLS, proxies, DNS cifrado…) y comprueba que QuicNet dice la causa. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
+| `test-relay-net.sh` | Linux o WSL sin root, con el módulo `tcp_bbr` cargado. Mide el QUIC de QuicNet a través del relé con pérdidas. Con `QUICNET_RELAY` usa un relé publicado. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
+| `test-relay-hosting.sh` | Docker, en Linux o Git Bash. Prueba en contenedores desechables el certificado, el puerto, la instalación, la actualización y Compose del relé |
 | `test-tor-only-net.sh` | Linux o WSL sin root. Cuenta los paquetes que QuicNet envía fuera del equipo en modo solo Tor |
 | `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |
 | `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs` | Prueban los propios scripts con carpetas temporales |

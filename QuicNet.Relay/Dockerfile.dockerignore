@@ -1,0 +1,5 @@
+**
+!QuicNet.Relay/
+!QuicNet.Relay.Protocol/
+**/bin/
+**/obj/

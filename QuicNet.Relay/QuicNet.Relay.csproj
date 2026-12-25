@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>quicnet-relay</AssemblyName>
+    <RootNamespace>QuicNet.Relay</RootNamespace>
+    <!-- Versión propia: se publica aparte de la aplicación. -->
+    <Version>0.1.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\QuicNet.Relay.Protocol\QuicNet.Relay.Protocol.csproj" />
+    <InternalsVisibleTo Include="QuicPunchTests" />
+    <Using Include="Microsoft.AspNetCore.Builder" />
+    <Using Include="Microsoft.AspNetCore.Hosting" />
+    <Using Include="Microsoft.AspNetCore.Http" />
+    <Using Include="Microsoft.Extensions.Configuration" />
+    <Using Include="Microsoft.Extensions.DependencyInjection" />
+    <Using Include="Microsoft.Extensions.Hosting" />
+    <Using Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <!-- Los hilos en espera no dan vueltas: un relé despierta miles de veces por segundo y eso era la mitad de su CPU. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UnfairSemaphoreSpinLimit" Value="0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="compose.yaml" LogicalName="compose.yaml" />
+  </ItemGroup>
+
+  <!-- Solo aportan ML-KEM donde el sistema no lo trae. Los genera QuicPunch; aquí no se compilan. -->
+  <ItemGroup>
+    <None Include="..\QuicPunch\runtimes\win-x64\native\*.dll" Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(RuntimeIdentifier)' != 'linux-x64'" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\QuicPunch\runtimes\linux-x64\native\*.so" Condition="$([MSBuild]::IsOSPlatform('Linux')) or '$(RuntimeIdentifier)' == 'linux-x64'" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

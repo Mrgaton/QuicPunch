@@ -1,0 +1,51 @@
+# QuicNet public relay. Save it in its own folder and run: docker compose up -d
+# Status and problems: docker compose exec relay /quicnet-relay status     Log: docker compose logs relay
+name: quicnet-relay
+services:
+  relay:
+    image: ghcr.io/mrgaton/quicnet-relay:latest
+    restart: unless-stopped
+    stop_grace_period: 15s
+    # The computer's own network: the relay sees each visitor's real address and can ask the router to open port 443.
+    # With Docker Desktop (Windows and Mac) replace it with  ports: ["443:443"]  and open the port yourself.
+    network_mode: host
+    # Write them here or in a file called .env next to this one.
+    environment: &settings
+      # A name that points here, your public IP address or "auto". Gets a certificate from Let's Encrypt, accepting its
+      # terms. Empty: self-signed certificate, which many firewalls refuse.
+      RELAY_DOMAIN: "${RELAY_DOMAIN:-}"
+      # Shown on the relay's page.
+      RELAY_CONTACT: "${RELAY_CONTACT:-}"
+      # Limits: Mbit/s for the whole relay and GB per month. 0 is unlimited.
+      RELAY_TOTAL_MBPS: "${RELAY_TOTAL_MBPS:-0}"
+      RELAY_MONTHLY_GB: "${RELAY_MONTHLY_GB:-0}"
+      # With a key, the relay is private.
+      RELAY_ACCESS_KEY: "${RELAY_ACCESS_KEY:-}"
+      # Port to listen on if 443 is taken. Empty: the relay chooses.
+      RELAY_PORT: "${RELAY_PORT:-}"
+    volumes: ["data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+
+  # Looks for a new version every six hours. It has no network and serves nobody, but it controls Docker, which amounts to
+  # being administrator of this computer. Delete this service if you prefer to update by hand.
+  updater:
+    image: docker:cli
+    restart: unless-stopped
+    network_mode: none
+    working_dir: /work
+    environment: *settings # To create the relay again with the same settings.
+    command:
+      - sh
+      - -c
+      - |
+        trap 'exit 0' TERM
+        while true; do
+          docker compose pull --quiet relay && docker compose up -d --no-deps relay && docker image prune -f --filter label=org.opencontainers.image.title=quicnet-relay > /dev/null
+          sleep 21600 & wait $$!
+        done
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock", ".:/work:ro"]
+
+volumes:
+  data:

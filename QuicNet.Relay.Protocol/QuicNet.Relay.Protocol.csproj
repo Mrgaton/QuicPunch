@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Lo que comparten el relé y sus clientes. No abre conexiones por su cuenta: recibe hecho el cliente HTTP. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>QuicNet.Relay</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="quicnet-relay" />
+    <InternalsVisibleTo Include="QuicPunchTests" />
+  </ItemGroup>
+
+</Project>
