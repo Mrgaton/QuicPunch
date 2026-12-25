@@ -6,19 +6,24 @@ import assert from 'node:assert/strict';
 const server = startPreviewServer(['--chat']);
 const recognizer = `onmessage = ({data}) => {
   if (data.type === 'load') setTimeout(() => postMessage({type:'ready', engine:data.engine === 'cpu' ? 'wasm' : 'webgpu'}), 50);
-  else setTimeout(() => postMessage({type:'result', id:data.id, text:data.pcm.length > 16000 * 60 ? 'demasiado' : 'texto reconocido'}), 20);
+  else setTimeout(() => postMessage({type:'result', id:data.id, text:data.language === 'en' ? 'Yes, 3,5 now.' : data.pcm.length > 16000 * 60 ? 'demasiado' : 'texto reconocido'}), 20);
 };`;
 let browser;
 try {
   const url = await server.ready;
   browser = await launchBrowser();
-  const context = await browser.newContext({viewport:{width:1100, height:800}}), page = await context.newPage(), errors = [], uploads = [];
+  const context = await browser.newContext({viewport:{width:1100, height:800}, locale:'es-ES'}), page = await context.newPage(), errors = [], uploads = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.method() === 'POST' && (request.postDataBuffer()?.length || 0) > 2000) uploads.push(request.url()); });
   await page.route('**/speech-worker.js', route => route.fulfill({contentType:'application/javascript', headers:{'cross-origin-embedder-policy':'require-corp'}, body:recognizer}));
   // A microphone that alternates speech-like noise and silence.
   await page.addInitScript(() => {
-    window.speaking = true; window.openMicrophones = 0;
+    window.speaking = true; window.openMicrophones = 0; window.requests = [];
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.type === 'transcribe') requests.push({language:message.language, context:message.context?.length || 0});
+      return send.call(this, message, transfer);
+    };
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable:true, value:async () => {
       if (window.denyMicrophone) throw new DOMException('no', 'NotAllowedError');
       const audio = new AudioContext(), tone = audio.createOscillator(), level = audio.createGain(), output = audio.createMediaStreamDestination();
@@ -36,12 +41,12 @@ try {
 
   // First use asks before downloading anything.
   await page.locator('#dictateBtn').click(); await dialog.waitFor();
-  assert.match(await dialog.textContent(), /237 MB.*Hugging Face/);
+  assert.match(await dialog.textContent(), /696 MB.*Hugging Face/);
   assert.equal((await page.evaluate(() => QP.api('/api/speech'))).downloading, false);
   await dialog.getByRole('button', {name:'Ahora no'}).click(); await dialog.waitFor({state:'detached'});
   assert.equal(await bar.isVisible(), false); assert.equal(await page.evaluate(() => openMicrophones), 0);
   await page.locator('#dictateBtn').click();
-  await dialog.getByRole('button', {name:'Descargar 237 MB'}).click();
+  await dialog.getByRole('button', {name:'Descargar 696 MB'}).click();
   await dialog.getByText(/Descargando/).waitFor();
   await bar.waitFor(); // It starts listening as soon as the download ends.
 
@@ -84,19 +89,68 @@ try {
   await note.getByText('texto reconocido').waitFor();
   assert.deepEqual(uploads, [], 'Audio must never leave the page');
 
-  // Settings: engine, delete and download again.
+  // Holding the microphone (or right clicking it) offers the options instead of recording.
+  await page.locator('#dictateBtn').click({button:'right'});
+  const panel = page.locator('.speech-options');
+  await panel.waitFor();
+  assert.equal(await bar.isVisible(), false); assert.equal(await page.evaluate(() => openMicrophones), 0);
+  const choices = () => page.evaluate(() => JSON.parse(localStorage.getItem('qp_speech_options')));
+  await panel.getByLabel('Idioma que hablas').selectOption('en');
+  await panel.getByLabel('Escribir puntos, comas y signos').uncheck();
+  await panel.getByLabel('Dar la frase por terminada tras una pausa').selectOption('60');
+  await panel.getByLabel('Dónde se ejecuta').selectOption('cpu');
+  await panel.getByText('Ahora usa el procesador.').waitFor();
+  assert.deepEqual(await choices(), {language:'en', device:'cpu', pause:60, denoise:true, punctuation:false});
+  assert.equal(await page.evaluate(() => SpeechText.transcribe(new Float32Array(16000), {own:true})), 'Yes 3,5 now', 'Decimals survive without punctuation');
+  assert.equal((await page.evaluate(() => requests.at(-1))).language, 'en');
+  // A recorded sentence accompanies what comes next, without its closing silence.
+  await panel.getByRole('button', {name:'Grabar 5 s'}).click();
+  await panel.getByText('QuicNet no tiene permiso para usar el micrófono.').waitFor();
+  await page.evaluate(() => { denyMicrophone = false; speaking = false; });
+  await panel.getByRole('button', {name:'Grabar 5 s'}).click();
+  await panel.getByText(/No se ha oído nada/).waitFor({timeout:15000});
+  assert.equal(await page.evaluate(() => SpeechText.reference()), null, 'Silence is not a reference');
+  await page.evaluate(() => { speaking = true; });
+  await panel.getByRole('button', {name:'Grabar 5 s'}).click();
+  await panel.getByText(/Guardada en este equipo/).waitFor({timeout:15000});
+  assert.equal(await page.evaluate(() => openMicrophones), 0);
+  const sample = await page.evaluate(() => SpeechText.reference().length);
+  assert.ok(sample > 16000 && sample <= 80000, 'Reference length ' + sample);
+  await page.evaluate(() => SpeechText.transcribe(new Float32Array(16000)));
+  assert.equal((await page.evaluate(() => requests.at(-1))).context, sample);
+  // The other quality is downloaded only on request, and switching back needs no download.
+  await panel.getByLabel('Modelo', {exact:true}).selectOption('light');
+  await panel.getByRole('button', {name:'Descargar 430 MB'}).click();
+  await panel.getByText('En uso.').waitFor();
+  await panel.getByLabel('Modelo', {exact:true}).selectOption('full');
+  await panel.getByRole('button', {name:'Usar este modelo'}).click();
+  await panel.getByText('En uso.').waitFor();
+  await panel.getByRole('button', {name:'Borrar'}).click();
+  assert.equal(await page.evaluate(() => SpeechText.reference()), null);
+  await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
+  // On a narrow phone screen the panel fits and scrolls inside itself.
+  await page.setViewportSize({width:360, height:640});
+  await page.evaluate(() => SpeechOptions.open()); await panel.waitFor();
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth));
+  if (process.env.QUICNET_SPEECH_SHOTS) {
+    await panel.screenshot({path:process.env.QUICNET_SPEECH_SHOTS + '/panel-movil.png'});
+    await page.setViewportSize({width:1100, height:900});
+    await panel.screenshot({path:process.env.QUICNET_SPEECH_SHOTS + '/panel.png'});
+  }
+  await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
+  await page.setViewportSize({width:1100, height:800});
+
+  // Settings: options, delete and download again.
   await page.goto(url + 'settings.html?section=media');
   await page.locator('#speechRemove').waitFor();
   assert.match(await page.locator('#speechState').textContent(), /sin conexión/);
-  await page.locator('#speechEngine').selectOption('cpu');
-  assert.equal(await page.evaluate(() => localStorage.getItem('qp_speech_engine')), 'cpu');
-  await page.evaluate(() => SpeechText.prepare());
-  assert.match(await page.locator('#speechEngineHelp').textContent(), /procesador/);
+  await page.locator('#speechConfigure').click(); await panel.waitFor();
+  await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
   await page.locator('#speechRemove').click(); await page.locator('dialog[open]').getByRole('button', {name:'Borrar', exact:true}).click();
-  await page.locator('#speechDownload').waitFor(); assert.equal(await page.locator('#speechEngine').isVisible(), false);
+  await page.locator('#speechDownload').waitFor(); assert.equal(await page.locator('#speechRemove').isVisible(), false);
   await page.locator('#speechDownload').click(); await page.locator('#speechProgress').waitFor();
   await page.locator('#speechCancel').click(); await page.locator('#speechDownload').waitFor();
 
   assert.deepEqual(errors, []);
-  console.log('PASS speech to text: consent, download, dictation at the cursor, discard, send, silence, microphone release and denial, voice note transcription, settings');
+  console.log('PASS speech to text: consent, download, dictation at the cursor, discard, send, silence, microphone release and denial, voice note transcription, options panel, reference sentence, quality change, settings');
 } finally { await closeBrowserFixture(browser, server); }

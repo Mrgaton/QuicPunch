@@ -57,7 +57,7 @@ internal static class Program
         new("--test-automatic-transport", _ => AutomaticPeerTransportTests.RunAsync(), SupportsLoopback: true),
         new("--test-ffmpeg-installation", _ => FfmpegInstallationTests.RunAsync()),
         new("--test-speech-model", _ => SpeechModelTests.RunAsync()),
-        new("--test-speech-live", _ => SpeechModelTests.RunLiveAsync(), Description: "Downloads the public 237 MB speech model"),
+        new("--test-speech-live", _ => SpeechModelTests.RunLiveAsync(), Description: "Downloads the public 430 MB light speech model"),
         new("--test-ffmpeg-screen", _ => FfmpegScreenEncoderTests.RunAsync()),
         new("--test-platform-video", _ => PlatformVideoTests.RunAsync()),
         new("--test-screen-audio", _ => ScreenAudioTests.RunAsync()),

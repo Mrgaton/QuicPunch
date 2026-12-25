@@ -129,3 +129,14 @@
 .speech-dialog-detail.is-error { color:var(--danger); }
 .speech-dialog progress { width:100%; height:8px; margin-bottom:12px; accent-color:var(--accent); }
 .speech-dialog .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
+
+/* Speech to text options: one field per setting, in a single column. */
+.speech-options { width:min(520px, calc(100vw - 24px)); }
+.speech-options .speech-field { display:grid; gap:6px; padding:14px 0; border-bottom:1px solid var(--line); }
+.speech-options .speech-field > :is(label, strong) { color:var(--text-strong); font-size:14px; font-weight:600; }
+.speech-options .speech-help { color:var(--muted); font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
+.speech-options .speech-help.is-error { color:var(--danger); }
+.speech-options .speech-field progress { margin:0; }
+.speech-options .speech-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.speech-options .speech-actions:not(:has(> :not([hidden]))) { display:none; }
+.speech-options .speech-check { display:flex; align-items:center; gap:10px; min-height:44px; cursor:pointer; font-size:14px; }

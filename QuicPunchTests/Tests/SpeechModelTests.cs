@@ -77,12 +77,14 @@ public static class SpeechModelTests
             Check(json.Contains("\"installed\":true") && json.Contains("\"files\":[{\"name\":\"vocab.txt\",\"size\":1000}"), "Keep the JSON contract used by speech.js: " + json);
             Check(SpeechModelStore.DefaultAssets.All(asset => asset.Sha256.Length == 64 && asset.Url.StartsWith("https://") && !asset.Url.Contains("/main/")),
                 "Public files must be pinned to a revision and a hash.");
+
+            await CheckQualitiesAsync(root, server);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         Console.WriteLine("Speech model tests passed.");
     }
 
-    /// <summary>Descarga los 237 MB reales a una carpeta temporal y comprueba su SHA-256.</summary>
+    /// <summary>Descarga los 430 MB reales de la calidad ligera a una carpeta temporal y comprueba su SHA-256.</summary>
     public static async Task RunLiveAsync()
     {
         string root = Path.Combine(Path.GetTempPath(), "quicnet-speech-live-" + Guid.NewGuid().ToString("N"));
@@ -102,6 +104,48 @@ public static class SpeechModelTests
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         Console.WriteLine("Live speech model download passed.");
+    }
+
+    /// <summary>Dos calidades comparten archivos: cambiar descarga solo lo que falta y nunca deja sin modelo.</summary>
+    private static async Task CheckQualitiesAsync(string root, FakeServer server)
+    {
+        byte[] vocabulary = server.Files["vocab.txt"], light = RandomNumberGenerator.GetBytes(2000), full = RandomNumberGenerator.GetBytes(3000);
+        server.Files["light.onnx"] = light;
+        server.Files["full.onnx"] = full;
+        SpeechAsset[] assets =
+        [
+            Asset("vocab.txt", vocabulary),
+            Asset("encoder.onnx", light) with { Url = "https://models.example/light.onnx", Quality = "light" },
+            Asset("encoder.onnx", full) with { Url = "https://models.example/full.onnx", Quality = "full" }
+        ];
+        string data = Path.Combine(root, "qualities");
+        var store = new SpeechModelStore(data, default, assets, server);
+        store.Install("light");
+        await store.Completion;
+        Check(store.Status is { installed: true, quality: "light", total: 3000 } && File.ReadAllBytes(store.Find("encoder.onnx")!).AsSpan().SequenceEqual(light),
+            "Only the chosen quality is downloaded: " + store.Status.error);
+
+        server.Requests.Clear();
+        server.Files["full.onnx"] = [.. full, 1];
+        store.Install("full");
+        await store.Completion;
+        Check(store.Status is { installed: true, quality: "light" } && store.Status.error.Length > 0 && File.ReadAllBytes(store.Find("encoder.onnx")!).AsSpan().SequenceEqual(light),
+            "A failed change of quality keeps the previous model working.");
+        server.Files["full.onnx"] = full;
+        server.Requests.Clear();
+        store.Install("full");
+        await store.Completion;
+        Check(store.Status is { installed: true, quality: "full", error: "" } && server.Requests.Count == 1, "Shared files are not downloaded twice.");
+        Check(File.ReadAllBytes(store.Find("encoder.onnx")!).AsSpan().SequenceEqual(full), "The chosen encoder is the one served.");
+
+        server.Requests.Clear();
+        store.Install("light");
+        Check(store.Status is { quality: "light", downloading: false } && server.Requests.Count == 0, "A downloaded quality is used at once.");
+        Check(new SpeechModelStore(data, default, assets, server).Status.quality == "light", "The choice survives a restart.");
+        store.Install("unknown");
+        Check(store.Status.quality == "light" && server.Requests.Count == 0, "Unknown qualities change nothing.");
+        await store.RemoveAsync();
+        Check(store.Status is { installed: false, quality: "" } && store.Status.qualities.All(entry => !entry.installed), "Deleting removes every quality.");
     }
 
     private static SpeechAsset Asset(string name, byte[] data) => new(name, "https://models.example/" + name, data.Length, Convert.ToHexStringLower(SHA256.HashData(data)));

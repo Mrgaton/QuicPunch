@@ -21,7 +21,7 @@ internal sealed class SpeechApiModule(SpeechModelStore store)
         switch (request.HttpMethod, path)
         {
             case ("GET", "/api/speech"): break;
-            case ("POST", "/api/speech/install"): store.Install(); break;
+            case ("POST", "/api/speech/install"): store.Install(request.QueryString["quality"]); break;
             case ("POST", "/api/speech/cancel"): store.Cancel(); break;
             case ("POST", "/api/speech/remove"): await store.RemoveAsync().ConfigureAwait(false); break;
             default: return false;

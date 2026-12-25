@@ -107,7 +107,7 @@ const server=http.createServer(async(req,res)=>{
   let body={};if(req.method==='POST'){let raw='';for await(const part of req)raw+=part;body=JSON.parse(raw||'{}');}
   const json=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   if(path==='/api/status')return json(state);
-  if(speech(path,req.method,res,json))return;
+  if(speech(path,req.method,res,json,url.searchParams))return;
   if(path==='/api/chat/disappearing'&&req.method==='POST'){
     const {peerId,seconds}=body;
     if(typeof peerId!=='string'||!peerId||![0,60,3600,86400,604800,2592000].includes(seconds))

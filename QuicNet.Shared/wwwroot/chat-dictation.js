@@ -1,8 +1,9 @@
 /* Dictado en la barra de escritura: el micrófono se convierte en texto editable, sin guardar ni enviar el audio.
-   Cada pausa vuelve a leer la frase en curso; al cabo de una pausa larga (o de 22 s) esa frase queda fija. */
+   Cada pausa vuelve a leer la frase en curso; al cabo de una pausa larga (o de 22 s) esa frase queda fija.
+   El silencio no se recorta: sin él, el modelo reconoce bastante peor las frases cortas. */
 globalThis.ChatDictation = (() => {
   const $ = id => document.getElementById(id);
-  const RATE = 16000, BLOCK = RATE / 10, PAUSE = 6, SETTLED = 16, LONGEST = 220, KEPT_SILENCE = 3;
+  const RATE = 16000, BLOCK = RATE / 10, PAUSE = 6, LONGEST = 220, KEPT_SILENCE = 6;
   let session = null, starting = false, finishing = null;
 
   function bar(message, {busy = false, level = true} = {}) {
@@ -51,20 +52,22 @@ globalThis.ChatDictation = (() => {
     current.blocks.push(block);
     if (speaking) { current.speech = true; current.silence = 0; } else current.silence++;
     if (!current.speech) { while (current.blocks.length > KEPT_SILENCE) current.blocks.shift(); return; }
-    if (current.silence >= SETTLED || current.blocks.length >= LONGEST) void read(current, true);
+    if (current.silence >= SpeechText.options().pause || current.blocks.length >= LONGEST) void read(current, true);
     else if (current.silence === PAUSE || SpeechText.engine === 'webgpu' && current.silence < PAUSE && current.blocks.length - current.readAt >= 12) void read(current, false);
   }
   /** `settle` deja fija la frase; si no, su texto se podrá corregir con lo que venga después. */
   function read(current, settle) {
     if (!current.speech || !settle && current.reading) return current.work;
-    const blocks = current.blocks, revision = current.revision;
+    const blocks = current.blocks, revision = current.revision, silence = current.silence;
     current.readAt = blocks.length;
     if (settle) { current.blocks = []; current.speech = false; current.silence = 0; current.readAt = 0; }
     current.reading++;
     current.work = current.work.then(async () => {
       if (current.dropped) return;
       if (session === current && !finishing && SpeechText.engine !== 'webgpu') bar('Escribiendo lo que has dicho…');
-      const text = await SpeechText.transcribe(joined(blocks));
+      const text = await SpeechText.transcribe(joined(blocks), {own:true});
+      // La voz de esta frase, sin el silencio final, ayuda a entender la siguiente.
+      if (settle && text) SpeechText.remember(joined(blocks.slice(0, blocks.length - Math.max(0, silence - KEPT_SILENCE))));
       // Typing in the meantime moved the insertion point; provisional text is read again anyway.
       if (current.dropped || revision !== current.revision && !settle) return;
       if (settle) { current.fixed = [current.fixed, text].filter(Boolean).join(' '); current.draft = ''; } else current.draft = text;
@@ -88,7 +91,7 @@ globalThis.ChatDictation = (() => {
       globalThis.VoiceNote?.stop(true);
       const preparing = SpeechText.prepare();
       preparing.catch(() => {});
-      stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
+      stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:SpeechText.options().denoise, autoGainControl:true}});
       context = new AudioContext({sampleRate:RATE});
       await context.audioWorklet.addModule('/speech-capture.js');
       if (peer !== selectedPeerId || QP.currentPage !== 'chat') throw new DOMException('', 'AbortError');
