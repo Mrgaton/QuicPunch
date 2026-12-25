@@ -46,14 +46,11 @@ internal sealed class StatusPeerProjection(
                 if (mux.TryGetTelemetry(out var muxTelem))
                 {
                     liveTelem = muxTelem;
-                    peer.LastTelemetry = muxTelem;
-                    peer.Ping = TimeSpan.FromMilliseconds(Math.Max(0.1, Math.Round(muxTelem.RttMs, 1)));
-                    peer.LastPingResponseUtc = DateTime.UtcNow;
-                    peer.LastSeen = DateTime.UtcNow;
                 }
             }
 
-            int lastSeenSec = peer.LastSeen > DateTime.MinValue ? (int)Math.Max(0, (DateTime.UtcNow - peer.LastSeen).TotalSeconds) : 99999;
+            // Painting the list only reads: "last seen" belongs to what the contact sends.
+            int lastSeenSec = isQuicConnected ? 0 : peer.LastSeen > DateTime.MinValue ? (int)Math.Max(0, (DateTime.UtcNow - peer.LastSeen).TotalSeconds) : 99999;
             int? unresponsiveSec = isQuicConnected
                 ? 0
                 : (int)Math.Max(0, System.Diagnostics.Stopwatch.GetElapsedTime(peer.LastActivityTimestampMonotonic).TotalSeconds);
@@ -71,7 +68,7 @@ internal sealed class StatusPeerProjection(
             string displayName = !string.IsNullOrWhiteSpace(savedPeer?.Name) ? savedPeer.Name :
                 !string.IsNullOrWhiteSpace(remoteName) ? remoteName : isTor ? "Contacto Tor" : "Peer";
 
-            return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, savedPeer?.AutomaticPermissions ?? [], savedPeer?.Profile == PeerProfile.Administrator ? "administrator" : "friend", lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
+            return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, savedPeer?.AutomaticPermissions ?? [], savedPeer is { Profile: not PeerProfile.Friend } ? "administrator" : "friend", lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
             {
                 activeTransport = isQuicConnected ? peer.ActiveTransport.ToString().ToLowerInvariant() : null,
                 connectionPaused = node.IsConnectionPaused(peer.Id),

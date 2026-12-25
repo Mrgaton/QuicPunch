@@ -209,6 +209,16 @@ namespace QuicPunch
             }
         }
 
+        private long _lanBeaconNetwork = -1, _lanBeaconSince;
+
+        // A device that starts or changes network looks for the others quickly, and they answer. Afterwards it only confirms it is there.
+        private TimeSpan LanBeaconInterval()
+        {
+            long network = Volatile.Read(ref _networkGeneration);
+            if (network != _lanBeaconNetwork) { _lanBeaconNetwork = network; _lanBeaconSince = Stopwatch.GetTimestamp(); }
+            return Stopwatch.GetElapsedTime(_lanBeaconSince) < TimeSpan.FromMinutes(1) ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(10);
+        }
+
         private async Task StartWanCoreAsync(int port, CancellationToken cancellationToken, CancellationToken startupCancellation = default)
         {
             QuicPunchLog.Info("[WAN] Starting WAN UDP service...");
@@ -240,6 +250,7 @@ namespace QuicPunch
             }
             if (newUdp.Client.AddressFamily == AddressFamily.InterNetwork) newUdp.Client.DontFragment = true;
 
+            _lanBeaconNetwork = -1;
             udp = newUdp;
             LocalDiscoveryPort = ((IPEndPoint)newUdp.Client.LocalEndPoint!).Port;
             LocalPort = LocalDiscoveryPort;
@@ -267,7 +278,7 @@ namespace QuicPunch
                     }
                     catch (OperationCanceledException) when (wanToken.IsCancellationRequested) { break; }
                     catch (Exception ex) { QuicPunchLog.Info($"[LAN] Beacon failed: {ex.Message}"); }
-                    await Task.Delay(LanDiscoveryInterval?.Invoke() ?? TimeSpan.FromSeconds(2), wanToken).ConfigureAwait(false);
+                    await Task.Delay(LanDiscoveryInterval?.Invoke() ?? LanBeaconInterval(), wanToken).ConfigureAwait(false);
                 }
             }, wanToken);
 

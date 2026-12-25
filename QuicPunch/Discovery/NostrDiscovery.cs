@@ -19,7 +19,11 @@ namespace QuicPunch
     public sealed partial class NostrDiscovery : IAsyncDisposable, IDisposable
     {
         public const int DiscoveryKind = 27227;
-        private static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(45);
+        // Changes and contacts that have just appeared are announced at once. The periodic announcement only has to arrive
+        // before the previous one is considered old (EventMaxAge), so it slows down when nothing changes.
+        private static readonly TimeSpan ActiveInterval = TimeSpan.FromSeconds(45), SettledInterval = TimeSpan.FromSeconds(135);
+        private long _lastChange = Environment.TickCount64;
+        private TimeSpan PublishInterval => Environment.TickCount64 - Interlocked.Read(ref _lastChange) < 180_000 ? ActiveInterval : SettledInterval;
         private static readonly TimeSpan EventMaxAge = TimeSpan.FromMinutes(3);
         public static TimeSpan AnnouncementMaxAge => EventMaxAge;
         private static readonly TimeSpan EventFutureTolerance = TimeSpan.FromMinutes(1);
@@ -152,6 +156,7 @@ namespace QuicPunch
             if (!IsRunning)
                 return;
 
+            Interlocked.Exchange(ref _lastChange, Environment.TickCount64);
             string? token;
             try
             {

@@ -620,7 +620,7 @@ public sealed partial class WebUiServer
                 return;
             }
 
-            if (await TryServeStaticAsync(path, resp).ConfigureAwait(false)) return;
+            if (await TryServeStaticAsync(path, req, resp).ConfigureAwait(false)) return;
 
             if (_temporary && req.HttpMethod == "POST" &&
                 path is "/api/wan/router-ports" or "/api/wan/router-ports/retry" or "/api/voice/ffmpeg/install"
@@ -753,7 +753,7 @@ public sealed partial class WebUiServer
         [".webm"] = "video/webm"
     };
 
-    private async Task<bool> TryServeStaticAsync(string path, HttpListenerResponse resp)
+    private async Task<bool> TryServeStaticAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
         string cleanPath = path.Split('?')[0].TrimStart('/', '\\').Replace('\\', '/');
         if (string.IsNullOrEmpty(cleanPath) ||
@@ -784,8 +784,24 @@ public sealed partial class WebUiServer
         }
         else
         {
+            // The page itself carries the session token and is never stored. Its files are: the browser asks whether they changed.
+            string? known = ResourceTags.GetValueOrDefault(cleanPath);
+            if (known != null && req.Headers["If-None-Match"] == known)
+            {
+                resp.Headers["Cache-Control"] = "no-cache";
+                resp.Headers["ETag"] = known;
+                resp.StatusCode = 304;
+                return true;
+            }
             body = ReadRawBytes(cleanPath);
             if (body == null) return false;
+            string? diskPath = GetDevResourcePath(cleanPath);
+            if (diskPath == null || !File.Exists(diskPath))
+            {
+                known ??= ResourceTags.GetOrAdd(cleanPath, "\"" + Convert.ToHexStringLower(SHA256.HashData(body))[..32] + "\"");
+                resp.Headers["Cache-Control"] = "no-cache";
+                resp.Headers["ETag"] = known;
+            }
         }
 
         resp.ContentType = contentType;
@@ -816,13 +832,17 @@ public sealed partial class WebUiServer
         return FindManifestResourceName(relativePath) != null;
     }
 
+    private static readonly Lazy<Dictionary<string, string>> ResourceNames = new(() =>
+        typeof(WebUiServer).Assembly.GetManifestResourceNames().DistinctBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(name => name, StringComparer.OrdinalIgnoreCase));
+    // Only embedded files, which cannot change while the application runs.
+    private static readonly ConcurrentDictionary<string, string> ResourceTags = new(StringComparer.OrdinalIgnoreCase);
+
     private string? FindManifestResourceName(string relativePath)
     {
         if (!IsSafeResourcePath(relativePath)) return null;
-        Assembly assembly = typeof(WebUiServer).Assembly;
         string normalized = relativePath.Replace('/', '.').Replace('\\', '.');
-        return assembly.GetManifestResourceNames().FirstOrDefault(name =>
-            name.Equals("QuicNet.wwwroot." + normalized, StringComparison.OrdinalIgnoreCase));
+        return ResourceNames.Value.GetValueOrDefault("QuicNet.wwwroot." + normalized);
     }
 
     private static bool IsSafeResourcePath(string relativePath) =>

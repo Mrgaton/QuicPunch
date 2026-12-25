@@ -612,7 +612,12 @@ public sealed partial class PeerStore : IDisposable
         }
         if (added) Safe(() => PeerAdded?.Invoke(savedPeerToNotify.Copy(), false));
         if (modified) Safe(() => PeerModified?.Invoke(savedPeerToNotify.Copy(), false));
-        if (save && !manualEdit) Save();
+        if (save && !manualEdit)
+        {
+            // Each announcement carries a new revision. If the route is the same, an older revision would lead to the same place.
+            if (modified && (old! with { WanRouteRevision = savedPeerToNotify.WanRouteRevision }).SameValue(savedPeerToNotify)) SaveSoon();
+            else Save();
+        }
 
         return true;
     }
@@ -733,6 +738,7 @@ public sealed partial class PeerStore : IDisposable
 
             using (FileLock())
             {
+                Volatile.Write(ref _unsavedHistory, 0);
                 merged = ReadUnlocked();
 
                 lock (_sync)
@@ -763,6 +769,7 @@ public sealed partial class PeerStore : IDisposable
 
             using (FileLock())
             {
+                Volatile.Write(ref _unsavedHistory, 0);
                 lock (_sync)
                     snapshot = _peers.ToDictionary(x => x.Key, x => x.Value.Copy(), StringComparer.Ordinal);
                 WriteUnlocked(snapshot);
@@ -809,10 +816,11 @@ public sealed partial class PeerStore : IDisposable
 
         lock (_sync)
         {
-            foreach (var (k, p) in next)
+            foreach (var (k, loaded) in next)
             {
                 expected.TryGetValue(k, out var snapshot);
                 _peers.TryGetValue(k, out var old);
+                var p = external && old != null && Volatile.Read(ref _unsavedHistory) != 0 ? KeepNewerHistory(loaded, old) : loaded;
                 // A local edit may have arrived after the disk snapshot.
                 if (!ReferenceEquals(snapshot, old)) continue;
                 if (old == null) added.Add(p.Copy());
@@ -1097,7 +1105,9 @@ public sealed partial class PeerStore : IDisposable
     {
         if (_disposed) return;
 
+        FlushHistory();
         _disposed = true;
+        _historyTimer?.Dispose();
         _watcher?.Dispose();
         _debounce?.Dispose();
     }

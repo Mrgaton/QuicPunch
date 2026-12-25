@@ -83,14 +83,14 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
 
     private async Task RunAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             do
             {
                 try { lock (_reconcileGate) Reconcile(); }
                 catch (Exception ex) { Console.Error.WriteLine($"[VPN] Error al actualizar las zonas: {ex.Message}"); }
-            } while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false));
+                await Task.Delay(TimeSpan.FromSeconds(_tunnels.IsEmpty && !Volatile.Read(ref _known).Any(item => item.Enabled) ? 5 : 1), _stop.Token).ConfigureAwait(false);
+            } while (true);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         finally

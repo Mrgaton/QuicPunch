@@ -21,9 +21,20 @@ internal sealed class UserPresenceService : IDisposable
     {
         _node = node; _preferences = preferences; _platform = platform;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        _preferences.Changed += Wake;
         _worker = RunAsync();
     }
-    internal void Activity() => Interlocked.Exchange(ref _lastActivity, Stopwatch.GetTimestamp());
+    internal void Activity()
+    {
+        Interlocked.Exchange(ref _lastActivity, Stopwatch.GetTimestamp());
+        if (_last?.isAfk == true) Wake();
+    }
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private void Wake()
+    {
+        try { if (_wake.CurrentCount == 0) _wake.Release(); }
+        catch (SemaphoreFullException) { }
+    }
     internal Dictionary<string, QuicPeerMultiplexer.UserPresence> RemoteSnapshot()
     {
         var result = new Dictionary<string, QuicPeerMultiplexer.UserPresence>();
@@ -53,7 +64,6 @@ internal sealed class UserPresenceService : IDisposable
     {
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
             do
             {
                 try
@@ -80,10 +90,12 @@ internal sealed class UserPresenceService : IDisposable
                     }
                 }
                 catch (Exception error) when (!_stop.IsCancellationRequested) { WebUi.WebUiServer.LogEvent("[PRESENCE] " + error.Message); }
-            } while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false));
+                // Idle time is counted in minutes. What the user changes is announced at once.
+                await _wake.WaitAsync(TimeSpan.FromSeconds(5), _stop.Token).ConfigureAwait(false);
+            } while (!_stop.IsCancellationRequested);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception) when (_stop.IsCancellationRequested) { }
     }
-    public void Dispose() => _stop.Cancel();
+    public void Dispose() { _preferences.Changed -= Wake; _stop.Cancel(); }
 }

@@ -63,7 +63,6 @@ internal sealed class ProfileAvatarSync : QuicPunch.QuicPunch.IProtocolHandler, 
     private async Task RunAsync(CancellationToken ct)
     {
         var attempts = new Dictionary<Guid, Attempt>();
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             do
@@ -96,7 +95,8 @@ internal sealed class ProfileAvatarSync : QuicPunch.QuicPunch.IProtocolHandler, 
                     attempts[peer.Id] = new(mux, version, name, Stopwatch.GetTimestamp(), PublishAsync(mux, store, version, name, ct));
                     active++;
                 }
-            } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+                await Task.Delay(TimeSpan.FromSeconds(active > 0 ? 1 : 3), ct).ConfigureAwait(false);
+            } while (true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally { await Task.WhenAll(attempts.Values.Select(attempt => attempt.Task)).ConfigureAwait(false); }

@@ -18,7 +18,7 @@ internal sealed class ContactReviewNotifier : IDisposable
     private readonly AppPreferencesStore _preferences;
     private readonly AppNotificationService _notifications;
     private readonly Action _statusChanged;
-    private readonly PeriodicTimer _timer = new(TimeSpan.FromSeconds(2));
+    private readonly PeriodicTimer _timer = new(TimeSpan.FromSeconds(5)); // Below FreshConfirmationAge, or a contact could be missed.
     private readonly object _sync = new();
     private readonly ConditionalWeakTable<PeerInfo, PresenceWindow> _windows = new();
     private readonly HashSet<string> _notified = new(StringComparer.Ordinal);

@@ -188,7 +188,10 @@ public partial class QuicPunch
                     if (attempts.Count >= PeerTransport.MaxConcurrentAttempts) continue;
                     attempts[peer.Id] = ConnectDiscoveredPeerAsync(peer, token);
                 }
-                await Task.Delay(PeerMaintenanceDelay, token).ConfigureAwait(false);
+                // With every contact connected or parked there is nothing to hurry.
+                bool settled = attempts.Count == 0 && AvailablePeers.Values.All(peer => IsConnectionPaused(peer.Id) ||
+                    TryGetPeerMultiplexer(peer.Id, out var mux) && mux is { IsDisposed: false } || retries.TryGetValue(peer.Id, out var retry) && retry.Parked);
+                await Task.Delay(settled && PeerMaintenanceDelay < TimeSpan.FromSeconds(1) && !AvailablePeers.IsEmpty ? PeerMaintenanceDelay * 2 : PeerMaintenanceDelay, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

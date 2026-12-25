@@ -1117,8 +1117,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (typeof ChatSocial !== 'undefined') ChatSocial.configure({peer:()=>selectedPeerId,status:()=>chatStatus,merge:mergeHistory,render:()=>{lastRenderedFingerprint='';renderChatMessagesOnly();}});
   refreshChat();
-  setInterval(tickConnecting, 1000);
-  setInterval(() => removeExpiredMessages(), 1000);
+  const everySecond = () => { tickConnecting(); removeExpiredMessages(); };
+  setInterval(() => { if (!document.hidden) everySecond(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) everySecond(); });
 });
 
 function sendTyping(peerId, isTyping) {

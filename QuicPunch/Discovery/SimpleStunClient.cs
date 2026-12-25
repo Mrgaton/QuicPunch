@@ -379,11 +379,18 @@ namespace QuicPunch
             return false;
         }
 
+        private sealed record LocalAddresses(long ReadAt, IPAddress[] Addresses);
+        private static volatile LocalAddresses? _localAddresses;
+
         private static bool IsLocalInterfaceAddress(IPAddress address)
         {
             try
             {
-                foreach (var localIp in Utilities.GetValidLocalIPAddresses())
+                // Listing the interfaces takes tens of milliseconds and this runs several times for each STUN answer.
+                var known = _localAddresses;
+                if (known == null || Environment.TickCount64 - known.ReadAt >= 2000)
+                    _localAddresses = known = new(Environment.TickCount64, [.. Utilities.GetValidLocalIPAddresses()]);
+                foreach (var localIp in known.Addresses)
                 {
                     if (localIp.Equals(address)) return true;
                 }
