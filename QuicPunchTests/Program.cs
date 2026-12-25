@@ -23,6 +23,9 @@ internal static class Program
     [
         new("--test-native-video", _ => NativeVideoTests.RunAsync()),
         new("--test-doh", _ => SecureNetworkTests.RunAsync()),
+        new("--test-warp", _ => WarpTests.RunAsync()),
+        new("--test-warp-addon", _ => WarpTests.RunAddOnAsync()),
+        new("--test-warp-live", WarpTests.RunLiveAsync, Description: "Real Cloudflare WARP with the saved device; --accept-terms registers one"),
         new("--test-stun-validation", _ => StunValidationTests.RunAsync()),
         new("--test-wan-mobility", _ => WanMobilityTests.RunAsync(), SupportsLoopback: true),
         new("--test-ipv6", _ => Ipv6ConnectivityTests.RunAsync()),

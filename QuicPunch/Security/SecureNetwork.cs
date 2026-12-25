@@ -43,6 +43,8 @@ public static partial class SecureNetwork
     // QuicNet.ReleaseTools enlaza este archivo sin él y siempre sale directamente.
     private static volatile Func<Tunnel?>? egress;
 
+    // Fijado por SecureNetwork.Route: el túnel elegido para las conexiones propias. El modo solo Tor manda sobre él.
+    private static volatile Tunnel? outbound = null; // Lo asigna SecureNetwork.Route.cs, que ReleaseTools no compila.
 
     internal static SocketsHttpHandler CreateHandler(bool redirect = false) => CreateHandler(null, redirect);
 
@@ -57,7 +59,7 @@ public static partial class SecureNetwork
             var uri = context.InitialRequestMessage.RequestUri!;
             if (uri.Scheme is not ("https" or "wss") && !uri.IsLoopback)
                 throw new HttpRequestException("Public connections require TLS.");
-            var tunnel = route?.Invoke(uri) ?? (uri.IsLoopback ? null : egress?.Invoke());
+            var tunnel = route?.Invoke(uri) ?? (uri.IsLoopback ? null : egress?.Invoke() ?? outbound);
             if (tunnel != null && endpoint.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
                 return await tunnel([endpoint.Host], endpoint.Port, token).ConfigureAwait(false);
             var (addresses, backup) = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
@@ -135,7 +137,7 @@ public static partial class SecureNetwork
     }
 
     public static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken token = default) =>
-        (await ResolveCoreAsync(host, egress?.Invoke(), token).ConfigureAwait(false)).Addresses;
+        (await ResolveCoreAsync(host, egress?.Invoke() ?? outbound, token).ConfigureAwait(false)).Addresses;
 
     // Backup indica que ningún resolutor contestó y las direcciones son las incluidas (SecureNetwork.Backup.cs).
     private static async Task<(IPAddress[] Addresses, bool Backup)> ResolveCoreAsync(string host, Tunnel? tunnel, CancellationToken token)

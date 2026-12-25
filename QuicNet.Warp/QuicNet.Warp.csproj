@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Saca conexiones TCP y datagramas UDP de la aplicación por Cloudflare WARP sin instalar nada ni tocar la red del equipo. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- System.Net.Quic no existe en todas las plataformas; se comprueba QuicConnection.IsSupported antes de usarlo. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <Description>Conexiones TCP y datagramas UDP de una aplicación por Cloudflare WARP, sin instalar nada ni tocar la red del equipo.</Description>
+  </PropertyGroup>
+
+  <Import Project="Package.props" />
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="QuicPunchTests" />
+    <InternalsVisibleTo Include="QuicNet.Warp.AddOn" />
+    <InternalsVisibleTo Include="quicroute" />
+  </ItemGroup>
+
+</Project>

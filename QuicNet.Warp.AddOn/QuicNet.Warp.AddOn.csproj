@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Saca por WARP todo lo que el proceso envía, desviando sus propias llamadas a Winsock. Solo Windows x64. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <Description>Añádelo a una aplicación y todo su TCP y UDP sale por Cloudflare WARP, sin administrador ni cambios de código. Solo Windows x64.</Description>
+  </PropertyGroup>
+
+  <Import Project="..\QuicNet.Warp\Package.props" />
+
+  <ItemGroup>
+    <!-- AutoStart.cs se compila dentro de la aplicación que importa el .targets, no aquí. -->
+    <Compile Remove="build\**" />
+    <ProjectReference Include="..\QuicNet.Warp\QuicNet.Warp.csproj" />
+    <InternalsVisibleTo Include="QuicPunchTests" />
+    <!-- En build y no en buildTransitive: solo se activa en quien referencia el paquete. -->
+    <None Include="build\QuicNet.Warp.AddOn.targets;build\AutoStart.cs" Pack="true" PackagePath="build\" />
+  </ItemGroup>
+
+</Project>

@@ -17,6 +17,8 @@
     <ProjectReference Include="..\QuicPunch.Vpn\QuicPunch.Vpn.csproj" />
     <ProjectReference Include="..\QuicNet\QuicNet.csproj" />
     <ProjectReference Include="..\QuicNet.Relay\QuicNet.Relay.csproj" />
+    <ProjectReference Include="..\QuicNet.Warp\QuicNet.Warp.csproj" />
+    <ProjectReference Include="..\QuicNet.Warp.AddOn\QuicNet.Warp.AddOn.csproj" />
   </ItemGroup>
 
   <ItemGroup>

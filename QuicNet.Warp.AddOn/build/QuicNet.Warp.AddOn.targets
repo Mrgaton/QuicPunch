@@ -1,0 +1,42 @@
+<Project>
+
+  <!--
+    Lo importa NuGet al referenciar el paquete; dentro de este repositorio se importa a mano. Basta para que la
+    aplicación salga por WARP desde que arranca.
+    WarpAcceptTerms=true acepta las condiciones de Cloudflare para registrar el dispositivo la primera vez.
+    WarpUdp=false deja el UDP (llamadas, QUIC) en directo y lleva por WARP solo el TCP.
+    WarpAutoStart=false no arranca solo.
+  -->
+  <PropertyGroup>
+    <_WarpExecutable Condition="'$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe'">true</_WarpExecutable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- El proyecto solo existe en el repositorio; el paquete trae las bibliotecas compiladas. -->
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\QuicNet.Warp.AddOn.csproj"
+                      Condition="Exists('$(MSBuildThisFileDirectory)..\QuicNet.Warp.AddOn.csproj')" />
+    <Compile Include="$(MSBuildThisFileDirectory)AutoStart.cs" Link="WarpAutoStart.cs" Visible="false"
+             Condition="'$(_WarpExecutable)' == 'true' And '$(WarpAutoStart)' != 'false'" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(WarpAcceptTerms)' == 'true'">
+    <DefineConstants>$(DefineConstants);WARP_ACCEPT_TERMS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(WarpUdp)' == 'false'">
+    <DefineConstants>$(DefineConstants);WARP_NO_UDP</DefineConstants>
+  </PropertyGroup>
+
+  <!--
+    La publicación AOT quita msquic.dll, y sin él el TCP no puede ir por WARP: se copia al terminar. Se toma el oficial
+    de .NET; si la aplicación ya publica otro se respeta, pero System.Net.Quic no funciona con la compilación propia
+    de QuicPunch.
+  -->
+  <Target Name="_WarpAddMsQuic" AfterTargets="Publish" Condition="'$(_WarpExecutable)' == 'true' And '$(PublishAot)' == 'true' And '$(RuntimeIdentifier)' == 'win-x64'">
+    <PropertyGroup>
+      <_WarpMsQuic>$(NetCoreTargetingPackRoot)\..\shared\Microsoft.NETCore.App\$(BundledNETCoreAppPackageVersion)\msquic.dll</_WarpMsQuic>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_WarpMsQuic)" DestinationFolder="$(PublishDir)" Condition="!Exists('$(PublishDir)msquic.dll') And Exists('$(_WarpMsQuic)')" />
+    <Warning Condition="!Exists('$(PublishDir)msquic.dll')" Text="No se encontró msquic.dll en $(_WarpMsQuic): el TCP no saldrá por WARP." />
+  </Target>
+
+</Project>
