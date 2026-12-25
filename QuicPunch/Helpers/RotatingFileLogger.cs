@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
@@ -21,6 +22,11 @@ namespace QuicPunch.Helpers
         private string _filePrefix = "quicpunch";
         private long _maxFileSizeBytes = 50 * 1024 * 1024; // 50 MB
         private CompressionLevel _compressionLevel = CompressionLevel.Optimal;
+        private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5), Retention = TimeSpan.FromDays(30);
+        private long _maxTotalBytes = 300 * 1024 * 1024;
+
+        /// <summary>Space for all the logs with this prefix. The oldest go first; the one in use always stays.</summary>
+        public long MaxTotalBytes { get => _maxTotalBytes; set => _maxTotalBytes = Math.Max(0, value); }
 
         private StreamWriter? _currentWriter;
         private string? _currentFilePath;
@@ -138,19 +144,40 @@ namespace QuicPunch.Helpers
         private async Task ProcessLogQueueAsync()
         {
             var reader = _channel.Reader;
-            Command? current = null;
             Exception? failure = null;
+            long retryAt = 0;
+            void Fail(Exception ex)
+            {
+                // A full disk or a removed folder may be temporary: drop what arrives meanwhile and try again.
+                if (failure == null) Console.Error.WriteLine($"[RotatingFileLogger] Writing paused: {ex.Message}");
+                failure = ex;
+                retryAt = Environment.TickCount64 + (long)RetryDelay.TotalMilliseconds;
+                lock (_lock)
+                {
+                    try { _currentWriter?.Dispose(); } catch { }
+                    _currentWriter = null;
+                }
+            }
             try
             {
                 while (await reader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    while (reader.TryRead(out current))
+                    while (reader.TryRead(out var current))
                     {
+                        if (failure != null)
+                        {
+                            if (current.Directory != null) failure = null; // Another folder may work.
+                            else if (current.Message == null) { current.Completion!.TrySetException(failure); continue; }
+                            else if (Environment.TickCount64 < retryAt) continue;
+                        }
+                        try
+                        {
                         if (current.Message is { } message)
                         {
                             EnsureWriterReady();
                             await _currentWriter!.WriteLineAsync(message.AsMemory()).ConfigureAwait(false);
                             _currentFileLength += Encoding.UTF8.GetByteCount(message) + Environment.NewLine.Length;
+                            failure = null;
                         }
                         else
                         {
@@ -167,26 +194,20 @@ namespace QuicPunch.Helpers
                             if (current.Rotate) RotateWriter(DateTime.Now.ToString("yyyy-MM-dd"));
                             current.Completion!.TrySetResult();
                         }
-                        current = null;
+                        }
+                        catch (Exception ex)
+                        {
+                            Fail(ex);
+                            current.Completion?.TrySetException(ex);
+                        }
                     }
 
-                    if (_currentWriter != null)
-                    {
-                        await _currentWriter.FlushAsync().ConfigureAwait(false);
-                    }
+                    try { if (_currentWriter != null) await _currentWriter.FlushAsync().ConfigureAwait(false); }
+                    catch (Exception ex) { Fail(ex); }
                 }
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-                current?.Completion?.TrySetException(ex);
-                Console.Error.WriteLine($"[RotatingFileLogger] Worker error: {ex.Message}");
             }
             finally
             {
-                _channel.Writer.TryComplete(failure);
-                while (reader.TryRead(out var abandoned))
-                    abandoned.Completion?.TrySetException(failure ?? new ObjectDisposedException(nameof(RotatingFileLogger)));
                 lock (_lock)
                 {
                     try
@@ -321,10 +342,27 @@ namespace QuicPunch.Helpers
 
                     await CompressFileToZstandardAsync(logFile, ct, _compressionLevel).ConfigureAwait(false);
                 }
+                RemoveOldLogs(activeFile, todayActiveName);
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[RotatingFileLogger] Compression error: {ex.Message}");
+            }
+        }
+
+        private void RemoveOldLogs(string activeFile, string todayActiveName)
+        {
+            long total = 0;
+            var oldest = DateTime.UtcNow - Retention;
+            foreach (var file in new DirectoryInfo(_logDirectory).GetFiles($"{_filePrefix}_*.log*").OrderByDescending(file => file.LastWriteTimeUtc))
+            {
+                if (!file.Name.EndsWith(".log", StringComparison.Ordinal) && !file.Name.EndsWith(".log.zst", StringComparison.Ordinal) &&
+                    !file.Name.EndsWith(".log.br", StringComparison.Ordinal)) continue;
+                total += file.Length;
+                if (file.Name.Equals(todayActiveName, StringComparison.OrdinalIgnoreCase) || file.FullName.Equals(activeFile, StringComparison.OrdinalIgnoreCase) ||
+                    (total <= _maxTotalBytes && file.LastWriteTimeUtc >= oldest)) continue;
+                try { file.Delete(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
         }
 

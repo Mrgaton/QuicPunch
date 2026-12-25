@@ -67,6 +67,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (s, e) =>
         {
             Console.WriteLine($"[FATAL UNHANDLED EXCEPTION] {e.ExceptionObject}");
+            if (e.IsTerminating) Diagnostics.CrashLog.Write(QuicPunch.QuicPunch.AppDataPath, e.ExceptionObject);
         };
         TaskScheduler.UnobservedTaskException += (s, e) =>
         {

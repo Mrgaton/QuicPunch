@@ -24,6 +24,7 @@ public sealed class AndroidConnectionService : Service
     private const string StopDevicesAction = "org.quicpunch.androidprobe.STOP_DEVICES";
     private const int DevicesNotice = 5073;
     private bool _started, _microphoneAllowed;
+    private static int _crashLogReady;
     private WebUiServer? _server;
     private QuicNet.Updates.AutoUpdateService? _updater;
     private AndroidDeviceIdle? _deviceIdle;
@@ -189,7 +190,14 @@ public sealed class AndroidConnectionService : Service
         }
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
         if (FilesDir?.AbsolutePath is { } dataDirectory)
+        {
             QuicNet.Diagnostics.CoreErrorReporter.Start(dataDirectory, typeof(AndroidConnectionService).Assembly);
+            if (Interlocked.Exchange(ref _crashLogReady, 1) == 0)
+                AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                {
+                    if (e.IsTerminating) QuicNet.Diagnostics.CrashLog.Write(dataDirectory, e.ExceptionObject);
+                };
+        }
         try
         {
             // Android can recreate a sticky service with no intent. Recheck the latest
