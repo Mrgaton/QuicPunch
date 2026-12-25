@@ -231,21 +231,7 @@ namespace QuicPunch
             int sentCount = 0;
             try
             {
-                foreach (var kvp in _connections)
-                {
-                    if (kvp.Value.State == WebSocketState.Open)
-                    {
-                        try
-                        {
-                            await SendToRelayAsync(kvp.Key, kvp.Value, utf8Bytes, cancellationToken).ConfigureAwait(false);
-                            sentCount++;
-                        }
-                        catch (Exception ex)
-                        {
-                            QuicPunchLog.Info($"[NOSTR MAILBOX] Failed to send message to relay {kvp.Key}: {ex.Message}");
-                        }
-                    }
-                }
+                sentCount = await SendToRelaysAsync(utf8Bytes, cancellationToken).ConfigureAwait(false);
 
                 if (sentCount == 0)
                     throw new InvalidOperationException("No Nostr mailbox relay is connected; the message must remain queued for retry.");
@@ -483,22 +469,7 @@ namespace QuicPunch
             string jsonMessage = JsonSerializer.Serialize(new object[] { "EVENT", evt }, MailboxJsonOptions);
             byte[] utf8Bytes = Encoding.UTF8.GetBytes(jsonMessage);
 
-            int sentCount = 0;
-            foreach (var kvp in _connections)
-            {
-                if (kvp.Value.State == WebSocketState.Open)
-                {
-                    try
-                    {
-                        await SendToRelayAsync(kvp.Key, kvp.Value, utf8Bytes, cancellationToken).ConfigureAwait(false);
-                        sentCount++;
-                    }
-                    catch (Exception ex)
-                    {
-                        QuicPunchLog.Info($"[NOSTR MAILBOX] Failed to send global message to relay {kvp.Key}: {ex.Message}");
-                    }
-                }
-            }
+            int sentCount = await SendToRelaysAsync(utf8Bytes, cancellationToken).ConfigureAwait(false);
 
             QuicPunchLog.Info($"[NOSTR MAILBOX] Sent global message from {safeName} (Proto: {proto}, Event ID: {id[..8]}..., broadcasted to {sentCount} relays).");
             return id;
@@ -620,6 +591,28 @@ namespace QuicPunch
                 try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, 1 << failures)), token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
+        }
+
+        /// <summary>Sends to every open relay at once, so a stalled one does not hold back the others.</summary>
+        private async Task<int> SendToRelaysAsync(byte[] payload, CancellationToken cancellationToken)
+        {
+            var sent = await Task.WhenAll(_connections.Where(relay => relay.Value.State == WebSocketState.Open).Select(async relay =>
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                limit.CancelAfter(TimeSpan.FromSeconds(8));
+                try
+                {
+                    await SendToRelayAsync(relay.Key, relay.Value, payload, limit.Token).ConfigureAwait(false);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    QuicPunchLog.Info($"[NOSTR MAILBOX] Failed to send to relay {relay.Key}: {ex.Message}");
+                    return false;
+                }
+            })).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return sent.Count(static ok => ok);
         }
 
         private async Task SendToRelayAsync(string relay, ClientWebSocket socket, byte[] payload, CancellationToken cancellationToken)

@@ -29,6 +29,7 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
     private readonly ConcurrentDictionary<TorTcpConnection, byte> _openLanes = new();
     private readonly Task _messagePump;
     private readonly int _maxMessageBytes;
+    private long _droppedMessages;
 
     private long _remoteCloseErrorCode;
     private int _closed;
@@ -592,8 +593,10 @@ public sealed class TorQuicConnectionManager : IDummyQuicLaneProvider, IDisposab
                     continue;
                 }
 
-                if (!_messages.Writer.TryWrite(payload))
-                    throw new IOException("Tor message receive queue is full.");
+                // These are control packets that are sent again if they get no answer, as over UDP.
+                // A burst must not close the lane that also carries the QUIC session.
+                if (!_messages.Writer.TryWrite(payload) && Interlocked.Increment(ref _droppedMessages) == 1)
+                    QuicPunchLog.Info($"[TOR] Control queue full on role {Role}; discarding packets until it drains.");
             }
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)

@@ -236,7 +236,7 @@ internal sealed partial class PeerApiModule
         _hub.Broadcast("petition_received", new global::QuicNet.Serialization.PeerApiModuleMessage2(request.Id.ToString(), peerId.ToString(), peerName, request.ProtocolId.ToString(), protocolName, showNotice));
         if (!tcs.Task.IsCompleted && !ct.IsCancellationRequested) request.ConfirmPending?.Invoke();
 
-        ct.Register(() =>
+        var expiry = ct.Register(() =>
         {
             if (PendingPetitions.TryRemove(request.Id, out var expired))
             {
@@ -244,6 +244,7 @@ internal sealed partial class PeerApiModule
                 WebUiServer.BroadcastStatusUpdate();
             }
         });
+        _ = tcs.Task.ContinueWith(_ => expiry.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return tcs.Task;
     }
 

@@ -40,8 +40,14 @@ namespace QuicPunch.PacketHandler
                 return;
             long timestamp = r.ReadInt64();
             long now = PreciseTime.GetCorrectTime().Ticks;
-            if (timestamp < now - TimeSpan.FromSeconds(25).Ticks || timestamp > now + TimeSpan.FromSeconds(5).Ticks)
+            // Same tolerance as the greeting: a contact that answers but whose requests are dropped looks broken for no visible reason.
+            // Repeated requests are recognised by their identifier for longer than this window.
+            if (!PreciseTime.IsTimestampFresh(timestamp, now, qc.AvailablePeers.TryGetValue(peerId, out var clockPeer) ? clockPeer.ClockSkewTicks : 0))
+            {
+                qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedClock,
+                    ((timestamp - now) / TimeSpan.TicksPerSecond).ToString(System.Globalization.CultureInfo.InvariantCulture), onlyKnown: true);
                 return;
+            }
 
             int kemSize = r.ReadUInt16();
             if (guid == Guid.Empty || connectionType != Guid.Empty || !Enum.IsDefined(handShakeType)) return;
@@ -351,6 +357,7 @@ namespace QuicPunch.PacketHandler
                                                 qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
                                                 sessionHandedOff = true;
                                                 handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                                                ReleaseWith(mux, handshakeCts);
                                             }
                                         }
                                     }
@@ -386,6 +393,7 @@ namespace QuicPunch.PacketHandler
 
                                             sessionHandedOff = true;
                                             handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                                            ReleaseWith(mux, handshakeCts);
                                         }
                                         catch (OperationCanceledException)
                                         {
@@ -449,6 +457,12 @@ namespace QuicPunch.PacketHandler
                     return;
             }
         }
+
+        // The session outlives the handshake that opened it, and its token is linked to the node's: without this, each
+        // accepted connection would leave a registration behind until the node stops.
+        private static void ReleaseWith(Multiplexer.QuicPeerMultiplexer mux, CancellationTokenSource handshake) =>
+            _ = mux.Completion.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), handshake,
+                CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
         private static void ResendCachedResponse(QuicPunch qc, IncomingHandshakeSession session, EndPoint remoteEndPoint, TransportType transport, TorQuicConnectionManager? torChannel)
         {

@@ -915,19 +915,25 @@ namespace QuicPunch.Multiplexer
             // Await control stream readiness (prevents race condition on startup)
             var stream = await _controlStreamReadyTcs.Task.WaitAsync(ct).ConfigureAwait(false);
 
+            byte[] frame = new byte[512];
+            msg.Encode(frame.AsSpan(4), out int payloadLen);
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payloadLen);
             await _controlSendLock.WaitAsync(ct).ConfigureAwait(false);
+            // The caller's deadline only ends its wait. A started frame always finishes, so a short
+            // probe on a slow link can no longer take every session down with it.
+            await WriteControlFrameAsync(stream, frame.AsMemory(0, 4 + payloadLen)).WaitAsync(ct).ConfigureAwait(false);
+        }
+
+        private async Task WriteControlFrameAsync(Stream stream, ReadOnlyMemory<byte> frame)
+        {
             try
             {
-                byte[] frame = new byte[512];
-                msg.Encode(frame.AsSpan(4), out int payloadLen);
-                BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payloadLen);
-
-                await stream.WriteAsync(frame.AsMemory(0, 4 + payloadLen), ct).ConfigureAwait(false);
-                await stream.FlushAsync(ct).ConfigureAwait(false);
+                await stream.WriteAsync(frame, _cts.Token).ConfigureAwait(false);
+                await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
             }
             catch
             {
-                // A cancelled partial frame cannot be followed by another frame on this stream.
+                // Only the transport can interrupt a frame, and nothing can follow a partial one.
                 _ = DisposeAsync();
                 throw;
             }

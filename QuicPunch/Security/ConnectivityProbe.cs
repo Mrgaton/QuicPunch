@@ -61,7 +61,7 @@ internal static class ConnectivityProbe
         if (secret is not { Length: >= 32 } || connectionId == Guid.Empty || packet.Length != PacketSize ||
             !packet.StartsWith(QuicPunchHolePacket.Magic) || new Guid(packet.Slice(4,16)) != connectionId ||
             !packet.Slice(52,32).SequenceEqual(sender.CertHash) || !packet.Slice(84,32).SequenceEqual(recipient.CertHash) ||
-            !Helpers.PreciseTime.IsTimestampFresh(BinaryPrimitives.ReadInt64BigEndian(packet[116..]), Helpers.PreciseTime.GetCorrectTime().Ticks) ||
+            !Helpers.PreciseTime.IsTimestampFresh(BinaryPrimitives.ReadInt64BigEndian(packet[116..]), Helpers.PreciseTime.GetCorrectTime().Ticks, sender.ClockSkewTicks) ||
             !CryptographicOperations.FixedTimeEquals(packet[Body..],Helpers.Sha3Crypto.Hmac256(secret,packet[..Body])))
             return false;
         challenge = new Guid(packet.Slice(20,16));

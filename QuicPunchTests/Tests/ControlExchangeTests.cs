@@ -52,10 +52,27 @@ internal static class ControlExchangeTests
             await receiver.ProcessAsync(receiverSocket, blind, spoofed, false, _ => sinkAt, deadline.Token);
         }
         Check((await Exchange(record)).SequenceEqual(record), "Spoofed offers cannot block a legitimate record");
+
+        // One lost fragment is requested alone, without waiting for the sender to repeat the record.
+        record = RandomNumberGenerator.GetBytes(6000);
+        byte[] first = sender.Publish(record), again = sender.Publish(record);
+        Check(first.AsSpan().SequenceEqual(again), "Repeating a record repeats the same offer");
+        int fragments = 0, lost = 0;
+        Check((await Exchange(record, drop: packet => packet[4] == 5 && ++fragments == 3 && ++lost == 1)).SequenceEqual(record), "A record with a lost fragment still arrives");
+        Check(fragments == 7, "Only the lost fragment is sent again: " + fragments);
+        int answers = 0;
+        Check((await Exchange(record, drop: packet => { answers++; return false; })).SequenceEqual(record) && answers == 1,
+            "A repeated offer of a complete record needs no further traffic");
+        record = RandomNumberGenerator.GetBytes(6000);
+        int confirms = 0;
+        Check((await Exchange(record, dropToSender: packet => packet[4] == 4 && ++confirms == 1)).SequenceEqual(record) && confirms == 2, "A lost confirmation is asked again");
+
+        record = RandomNumberGenerator.GetBytes(6000);
         Check((await Exchange(record, withoutEcho: true)).SequenceEqual(record), "A sender that predates the echoed token still delivers");
         Check(!verified, "Without the echoed token the return path is not proven");
 
-        async Task<byte[]> Exchange(byte[] payload, bool withoutEcho = false, byte[]? offer = null)
+        async Task<byte[]> Exchange(byte[] payload, bool withoutEcho = false, byte[]? offer = null,
+            Func<byte[], bool>? drop = null, Func<byte[], bool>? dropToSender = null)
         {
             await senderSocket.SendAsync(offer ?? sender.Publish(payload), receiverAt, deadline.Token);
             toReceiver ??= receiverSocket.ReceiveAsync(deadline.Token).AsTask();
@@ -67,7 +84,9 @@ internal static class ControlExchangeTests
                     .ContinueWith(task => task.IsCompletedSuccessfully ? task.Result : null);
                 if (next == null) return [];
                 var datagram = await next;
-                if (next == toReceiver)
+                if (next == toReceiver && drop?.Invoke(datagram.Buffer) == true) toReceiver = receiverSocket.ReceiveAsync(deadline.Token).AsTask();
+                else if (next == toSender && dropToSender?.Invoke(datagram.Buffer) == true) toSender = senderSocket.ReceiveAsync(deadline.Token).AsTask();
+                else if (next == toReceiver)
                 {
                     var done = await receiver.ProcessAsync(receiverSocket, datagram.Buffer, senderAt, false, x => x, deadline.Token);
                     toReceiver = receiverSocket.ReceiveAsync(deadline.Token).AsTask();

@@ -96,6 +96,7 @@ namespace QuicPunch
         private async Task ReceiveUdpLoopAsync(UdpClient socket, CancellationToken ct)
         {
             byte[] receiveBuffer = ArrayPool<byte>.Shared.Rent(65536);
+            int failures = 0;
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -112,6 +113,7 @@ namespace QuicPunch
                             remoteEndPoint,
                             ct).ConfigureAwait(false);
 
+                        failures = 0;
                         int bytesRead = result.ReceivedBytes;
                         if (bytesRead <= 0) continue;
 
@@ -138,13 +140,21 @@ namespace QuicPunch
                     }
                     catch (SocketException sex)
                     {
-                        if (ct.IsCancellationRequested ||
-                            sex.SocketErrorCode == SocketError.OperationAborted ||
-                            sex.SocketErrorCode == SocketError.Interrupted ||
-                            sex.SocketErrorCode == SocketError.InvalidArgument)
+                        if (ct.IsCancellationRequested || !ReferenceEquals(udp, socket)) break;
+                        // These are about one destination, not about the socket.
+                        if (sex.SocketErrorCode is SocketError.ConnectionReset or SocketError.NetworkReset or SocketError.MessageSize && failures < 100) { failures++; continue; }
+                        // The rest repeat at full speed if nothing changes: wait a little longer each time, then open the port again.
+                        if (++failures >= 6 || sex.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted or SocketError.InvalidArgument or SocketError.NotSocket)
                         {
+                            QuicPunchLog.Info($"[WAN] The UDP port stopped receiving ({sex.SocketErrorCode}). Opening it again.");
+                            _ = Task.Run(() => ReopenListenerAsync(socket, ct), CancellationToken.None);
                             break;
                         }
+                        try { await Task.Delay(25 << failures, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                    }
+                    catch (Exception ex) when (Diagnostics.MalformedPacketLog.IsMalformed(ex))
+                    {
+                        Diagnostics.MalformedPacketLog.Report("UDP", ex);
                     }
                     catch (Exception ex)
                     {
@@ -160,6 +170,19 @@ namespace QuicPunch
             }
         }
             
+        private async Task ReopenListenerAsync(UdpClient failed, CancellationToken ct)
+        {
+            try
+            {
+                for (int seconds = 1; !ct.IsCancellationRequested && ReferenceEquals(udp, failed); seconds = Math.Min(seconds * 2, 60))
+                {
+                    if (RebindListenerPort((ushort)LocalPort)) return;
+                    await Task.Delay(TimeSpan.FromSeconds(seconds), ct).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+        }
+
         internal void StartTorReceiveLoop(TorQuicConnectionManager channel, CancellationToken token = default)
         {
             foreach (var completed in _torReceiveLoopTasks.Where(kvp => kvp.Value.IsCompleted).ToArray())

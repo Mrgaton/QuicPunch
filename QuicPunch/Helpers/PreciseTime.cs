@@ -111,6 +111,11 @@ public static class PreciseTime
         timestamp >= DateTime.MinValue.Ticks && timestamp <= DateTime.MaxValue.Ticks &&
         timestamp >= nowTicks - TimeSpan.TicksPerMinute && timestamp <= nowTicks + TimeSpan.TicksPerMinute;
 
+    /// <summary>Also accepts the clock that a contact proved when it answered our challenge, even if it is wrong.</summary>
+    internal static bool IsTimestampFresh(long timestamp, long nowTicks, long skewTicks) =>
+        IsTimestampFresh(timestamp, nowTicks) || (skewTicks != 0 && nowTicks + (decimal)skewTicks is >= 0 and <= long.MaxValue &&
+            IsTimestampFresh(timestamp, nowTicks + skewTicks));
+
     public static DateTime GetCorrectTime()
     {
         lock (_syncLock)

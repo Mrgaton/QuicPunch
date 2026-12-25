@@ -14,12 +14,18 @@ namespace QuicPunch;
 // echo creates a reassembly entry. The sender side keeps no per-challenge state either.
 // Peers that predate the echo use a small separate pool.
 //
+// Repeating a record repeats the same offer. While it is incomplete the receiver asks again, and its Confirm
+// lists the fragments it already has, so one lost datagram does not cost the other five. Once complete, a repeated
+// offer is answered from memory. Peers that do not know the list send every fragment.
+//
 // In a room, the LAN beacon is a RoomOffer: the same frame with a member tag in the cookie field,
 // and the record sealed for the room. Other nodes drop it without answering.
 internal sealed class ControlExchange
 {
     private const int Header = 44, Echo = 16, Chunk = 1024, Maximum = 16384, Capacity = 128;
-    private const int OfferCapacity = 512, IncomingCapacity = 256, LegacyCapacity = 32, PerAddress = 16;
+    private const int OfferCapacity = 512, IncomingCapacity = 256, LegacyCapacity = 32, PerAddress = 16, CompletedCapacity = 64;
+    private const int MissingAttempts = 3, FirstMissingDelay = 120;
+    private const long LifetimeMilliseconds = 10000;
     private const long EpochMilliseconds = 10000;
     private const byte Offer = 1, Fetch = 2, Challenge = 3, Confirm = 4, Data = 5, RoomOffer = 6;
     private readonly object _gate = new();
@@ -28,14 +34,22 @@ internal sealed class ControlExchange
     private readonly Dictionary<(IPEndPoint, Guid), Offered> _offers = new();
     private readonly Dictionary<(IPEndPoint, Guid), Incoming> _incoming = new();
     private readonly Dictionary<(IPEndPoint, Guid, Guid), long> _served = new();
-    private sealed record Outbound(byte[] Payload, long Until);
-    private sealed record Offered(bool Lan, long Until);
+    private readonly Dictionary<(IPEndPoint, Guid), Completed> _completed = new();
+    private sealed record Outbound(byte[] Payload, byte[] Hash, long Until);
+    private sealed record Completed(byte[] Payload, bool Lan, long Until);
+    private sealed class Offered(bool lan, long until, long askedAt)
+    {
+        internal readonly bool Lan = lan;
+        internal readonly long Until = until;
+        internal long AskedAt = askedAt;
+    }
     private sealed class Incoming(bool lan, bool legacy, long until)
     {
         internal readonly bool Lan = lan;
         internal readonly bool Legacy = legacy;
         internal readonly long Until = until;
-        internal Guid ReturnCookie;
+        internal Guid ReturnCookie, PreviousCookie;
+        internal bool Recovering;
         internal byte[]? Payload;
         internal int Mask;
     }
@@ -105,13 +119,19 @@ internal sealed class ControlExchange
         if (room == null && record.Length <= Chunk) return record;
         if (room != null) record = DiscoveryGroup.Seal(room, record, "lan"u8);
         if (record.Length > Maximum) throw new InvalidDataException("Control record too large.");
+        byte[] hash = SHA256.HashData(record);
         var id = Guid.NewGuid();
         lock (_gate)
         {
             long now = Environment.TickCount64;
             Expire(_published,x=>x.Until,now);
-            MakeRoom(_published, Capacity, x=>x.Until);
-            _published.Add(id,new(record.ToArray(),now+10000));
+            var same = room == null ? _published.FirstOrDefault(x=>x.Value.Hash.AsSpan().SequenceEqual(hash)) : default;
+            if (same.Value != null) _published[id = same.Key] = same.Value with { Until = now+LifetimeMilliseconds };
+            else
+            {
+                MakeRoom(_published, Capacity, x=>x.Until);
+                _published.Add(id,new(record.ToArray(),hash,now+LifetimeMilliseconds));
+            }
         }
         return room == null ? Frame(Offer,id,port:lanPort) : Frame(RoomOffer,id,DiscoveryGroup.OfferTag(room,id,lanPort),lanPort);
     }
@@ -137,19 +157,32 @@ internal sealed class ControlExchange
         }
         var key = (source,id);
         byte[]? response = null, payload = null;
+        int received = 0;
+        Incoming? recovering = null;
         lock (_gate)
         {
             long now = Environment.TickCount64;
             Expire(_served,x=>x,now);
             Expire(_offers,x=>x.Until,now);
             Expire(_incoming,x=>x.Until,now);
+            Expire(_completed,x=>x.Until,now);
             switch (kind)
             {
                 case Offer:
                 case RoomOffer when lan:
-                    if (_offers.ContainsKey(key) || _incoming.ContainsKey(key)) return default;
-                    MakeRoom(_offers, OfferCapacity, x=>x.Until);
-                    _offers.Add(key,new(lan,now+5000));
+                    if (_completed.TryGetValue(key,out var complete) && complete.Lan == lan) return (complete.Payload,lan,true);
+                    if (_incoming.ContainsKey(key)) return default; // Already asking for what is missing.
+                    if (_offers.TryGetValue(key,out var repeated))
+                    {
+                        // The first question or its answer was lost. Never ask more often than the offers arrive.
+                        if (now-repeated.AskedAt < FirstMissingDelay) return default;
+                        repeated.AskedAt = now;
+                    }
+                    else
+                    {
+                        MakeRoom(_offers, OfferCapacity, x=>x.Until);
+                        _offers.Add(key,new(lan,now+5000,now));
+                    }
                     response = Frame(Fetch,id,Token(ReceiverPurpose(lan),source,id,now/EpochMilliseconds));
                     break;
                 case Fetch:
@@ -162,7 +195,7 @@ internal sealed class ControlExchange
                     }
                     break;
                 case Challenge:
-                    if (cookie == Guid.Empty) return default;
+                    if (cookie == Guid.Empty || _completed.ContainsKey(key)) return default;
                     bool fromLan = false;
                     if (echoes)
                     {
@@ -189,8 +222,12 @@ internal sealed class ControlExchange
                     }
                     // A blind, unechoed challenge never replaces the cookie of a verified exchange.
                     else if (!echoes && !request.Legacy) return default;
+                    // Fragments of the previous answer may still be on their way.
+                    request.PreviousCookie = request.ReturnCookie;
                     request.ReturnCookie = cookie;
                     response = Frame(Confirm,id,cookie);
+                    BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(39),(ushort)request.Mask);
+                    if (echoes && !request.Recovering) { request.Recovering = true; recovering = request; }
                     break;
                 case Confirm:
                     if (!Issued(cookie,SenderPurpose,source,id) || !_published.TryGetValue(id,out var item) ||
@@ -198,9 +235,11 @@ internal sealed class ControlExchange
                     MakeRoom(_served, OfferCapacity, x=>x);
                     _served.Add((source,id,cookie),now+2*EpochMilliseconds);
                     payload = item.Payload;
+                    received = BinaryPrimitives.ReadUInt16BigEndian(packet.Span[39..]);
                     break;
                 case Data:
-                    if (cookie == Guid.Empty || !_incoming.TryGetValue(key,out var rx) || rx.ReturnCookie != cookie) return default;
+                    if (cookie == Guid.Empty || !_incoming.TryGetValue(key,out var rx) ||
+                        (rx.ReturnCookie != cookie && rx.PreviousCookie != cookie)) return default;
                     int total = BinaryPrimitives.ReadUInt16BigEndian(packet.Span[39..]);
                     int index = packet.Span[41], offset = index*Chunk;
                     if (total is <= Chunk or > Maximum || offset >= total ||
@@ -213,16 +252,24 @@ internal sealed class ControlExchange
                     _incoming.Remove(key);
                     // In a room every LAN exchange started from a RoomOffer, so its record is sealed.
                     var record = rx.Lan && room != null ? DiscoveryGroup.Open(room,rx.Payload,"lan"u8) : rx.Payload;
-                    return record == null ? default : (record,rx.Lan,!rx.Legacy);
+                    if (record == null) return default;
+                    if (!rx.Legacy)
+                    {
+                        MakeRoom(_completed, CompletedCapacity, x=>x.Until);
+                        _completed[key] = new(record,rx.Lan,now+LifetimeMilliseconds);
+                    }
+                    return (record,rx.Lan,!rx.Legacy);
                 default: return default;
             }
         }
         var destination = translate(source);
         if (response != null) await socket.SendAsync(response,destination,token).ConfigureAwait(false);
+        if (recovering != null) _ = AskForMissingAsync(socket,key,recovering,destination,token);
         if (payload != null)
         {
             for (int offset=0;offset<payload.Length;offset+=Chunk)
             {
+                if ((received & 1<<(offset/Chunk)) != 0) continue;
                 var part = Frame(Data,id,cookie);
                 int length = Math.Min(Chunk,payload.Length-offset);
                 Array.Resize(ref part,Header+length);
@@ -233,5 +280,27 @@ internal sealed class ControlExchange
             }
         }
         return default;
+    }
+
+    // The source has already proven that it receives here, so asking again cannot be aimed at anybody else.
+    private async Task AskForMissingAsync(UdpClient socket, (IPEndPoint Source, Guid Id) key, Incoming request, IPEndPoint destination, CancellationToken token)
+    {
+        try
+        {
+            for (int attempt = 0; attempt < MissingAttempts; attempt++)
+            {
+                await Task.Delay(FirstMissingDelay << attempt,token).ConfigureAwait(false);
+                byte[] question;
+                lock (_gate)
+                {
+                    long now = Environment.TickCount64;
+                    if (!_incoming.TryGetValue(key,out var current) || !ReferenceEquals(current,request) || request.Until <= now) return;
+                    question = Frame(Fetch,key.Id,Token(ReceiverPurpose(request.Lan),key.Source,key.Id,now/EpochMilliseconds));
+                }
+                await socket.SendAsync(question,destination,token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+        catch (SocketException ex) { QuicPunchLog.Recovered("Missing control fragments not requested",ex); }
     }
 }

@@ -237,7 +237,8 @@ namespace QuicPunch
         public long LastSeenHelloTicks;
         internal QuicPunch.LanClock? LocalLinkClock;
         internal QuicPunch.LanRoutes? LocalRoutes;
-        public long LastSeenAckTicks;
+        /// <summary>How far ahead this device's clock is, measured with a signed answer to our own challenge.</summary>
+        internal long ClockSkewTicks;
 
         public PeerInfo() { }
 

@@ -26,8 +26,8 @@ namespace QuicPunch
         internal readonly ConcurrentDictionary<Guid, long> LastSeenDisconnectTicks = new();
         public int MaxIncomingHandshakeSessions { get; set; } = 1000;
         public TimeSpan HandshakePendingTtl { get; set; } = TimeSpan.FromSeconds(45);
-        public TimeSpan HandshakeCompletedTtl { get; set; } = TimeSpan.FromSeconds(90);
-        public TimeSpan HandshakeRejectedTtl { get; set; } = TimeSpan.FromSeconds(30);
+        public TimeSpan HandshakeCompletedTtl { get; set; } = TimeSpan.FromSeconds(130);
+        public TimeSpan HandshakeRejectedTtl { get; set; } = TimeSpan.FromSeconds(130);
 
         internal readonly ConcurrentDictionary<Guid, IncomingHandshakeSession> IncomingHandshakeSessions = new();
         private readonly object _incomingHandshakeSessionsLock = new();

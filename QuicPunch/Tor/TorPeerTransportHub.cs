@@ -209,6 +209,10 @@ public sealed class TorPeerTransportHub : IAsyncDisposable
                     break;
             }
         }
+        catch (Exception ex) when (Diagnostics.MalformedPacketLog.IsMalformed(ex))
+        {
+            Diagnostics.MalformedPacketLog.Report("Tor", ex);
+        }
         catch (Exception ex)
         {
             if (!_shutdown.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

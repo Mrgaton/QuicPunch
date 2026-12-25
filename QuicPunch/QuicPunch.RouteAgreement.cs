@@ -88,7 +88,9 @@ public partial class QuicPunch
         byte stability = total<3 ? (byte)0 : (byte)Math.Clamp(4*consistent/total,0,4);
         byte continuity = (byte)Math.Clamp((Environment.TickCount64-Volatile.Read(ref _routeSince))/60000,0,3);
         bool lease = EnableUpnp && _tunnelMappings.TryGetValue(port,out var mapping) &&
-            mapping is { IsDisposed:false, Lease:not null, Result.IsPublic:true } && mapping.Result.InternalPort==port;
+            mapping is { IsDisposed:false, Lease:not null, Result.IsPublic:true } && mapping.Result.InternalPort==port
+            // Without a router in between there is nothing to open. A firewall can still refuse: then the move fails and it reconnects.
+            || PublicIPv4Host();
         int families=0;
         using var data = new MemoryStream();
         using var writer = new BinaryWriter(data);
@@ -107,6 +109,10 @@ public partial class QuicPunch
             new Guid(Sha3Crypto.Hash384(data.ToArray()).AsSpan(0,16)),parent,revision,reverse,
             MsQuicTuner.DefaultPolicy.MigrationEnabled);
     }
+
+    private static bool PublicIPv4Host() =>
+        SecureNetwork.LocalAddressToward(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("1.1.1.1"),443)) is { AddressFamily: AddressFamily.InterNetwork } source &&
+        !SimpleStunClient.IsBogonOrLocalhost(source) && !IsTunnel(source);
 
     internal RouteAgreement AgreeRoute(Guid id,RouteOffer local,RouteOffer remote,PeerInfo peer) =>
         RouteAgreement.Resolve(id,local,remote,PqIdentity.DeviceId(CertManager.Device.Certificate),

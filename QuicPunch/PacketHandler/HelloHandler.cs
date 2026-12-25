@@ -142,7 +142,7 @@ namespace QuicPunch.PacketHandler
                         qc.ProbeLanControl(peerId, certHash, targetControlEndPoint, isKnownPeer ? peer : null);
                     // A signed answer to our unexpired one-use challenge proves freshness
                     // without requiring synchronized wall clocks.
-                    if (!isChallengeFresh && !PreciseTime.IsTimestampFresh(remoteTicks, nowTicks))
+                    if (!isChallengeFresh && !PreciseTime.IsTimestampFresh(remoteTicks, nowTicks, peer?.ClockSkewTicks ?? 0))
                     {
                         qc.ConnectionTraces.Record(peerId, global::QuicPunch.Diagnostics.ConnectionStep.RejectedClock,
                             ((remoteTicks - nowTicks) / TimeSpan.TicksPerSecond).ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -182,6 +182,7 @@ namespace QuicPunch.PacketHandler
                             ProbePublicKey = kem,
                             SessionNonce = remoteSessionNonce
                         };
+                        if (isChallengeFresh) peerInfo.ClockSkewTicks = remoteTicks - nowTicks;
 
                         peerInfo.SetDevice(certBytes, certHash, scope);
                         bool certTransferred = false;
@@ -256,6 +257,8 @@ namespace QuicPunch.PacketHandler
                         // Reuse the exact local entropy that was advertised with that
                         // challenge before deriving the replacement session keys.
                         pendingChallenge?.ApplyLocalEntropy(peer!);
+                        // Its answer to our own challenge says how far apart the two clocks are.
+                        if (isChallengeFresh) peer!.ClockSkewTicks = remoteTicks - nowTicks;
 
                         IPEndPoint? previousControlEndPoint = peer!.ActiveEndPoint;
                         bool remoteChanged = peer.SessionNonce == null || !CryptographicOperations.FixedTimeEquals(peer.SessionNonce, remoteSessionNonce);
@@ -315,6 +318,10 @@ namespace QuicPunch.PacketHandler
             catch (ObjectDisposedException)
             {
                 QuicPunchLog.Info($"[HELLO HANDLER] Packet from {remoteEndPoint} ignored: local cryptographic context or peer already disposed.");
+            }
+            catch (Exception ex) when (Diagnostics.MalformedPacketLog.IsMalformed(ex))
+            {
+                Diagnostics.MalformedPacketLog.Report($"Hello from {remoteEndPoint}", ex);
             }
             catch (Exception ex)
             {

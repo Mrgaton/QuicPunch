@@ -21,6 +21,7 @@ namespace QuicPunch.Helpers
             public readonly Dictionary<IpKey, int> Buckets;
             public readonly int Capacity;
             public long CurrentSec;
+            public int Untracked;
 
             public Shard(int capacity)
             {
@@ -36,6 +37,7 @@ namespace QuicPunch.Helpers
                     if (sec != CurrentSec)
                     {
                         Buckets.Clear();
+                        Untracked = 0;
                         CurrentSec = sec;
                     }
 
@@ -46,8 +48,9 @@ namespace QuicPunch.Helpers
                         return count <= maxPerSecond;
                     }
 
+                    // With the table full, whoever is not in it shares one allowance instead of being locked out.
                     if (Buckets.Count >= Capacity)
-                        return false;
+                        return ++Untracked <= maxPerSecond;
 
                     Buckets[key] = 1;
                     return true;
@@ -125,7 +128,10 @@ namespace QuicPunch.Helpers
         public bool IsAllowed(IPAddress? address)
         {
             if (address == null) return false;
-            return IsAllowed(IpKey.FromIPAddress(address));
+            var key = IpKey.FromIPAddress(address);
+            // One IPv6 connection owns a whole /64, except on the local link, where each device is one address.
+            if (key.High != 0 && !address.IsIPv6LinkLocal) key = key with { Low = 0 };
+            return IsAllowed(key);
         }
     }
 

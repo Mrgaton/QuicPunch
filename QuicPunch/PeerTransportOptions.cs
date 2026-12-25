@@ -3,8 +3,10 @@ namespace QuicPunch;
 /// <summary>Controls authenticated peer transport independently of application trust.</summary>
 public sealed record PeerTransportOptions
 {
-    // Enable separately only after validating the target platform and network policy.
-    public bool EnableActiveMigration { get; init; }
+    // Moves the live connection to the new address when the network changes. It only happens towards a server
+    // with an open port; in any other case the session reconnects as before.
+    public bool EnableActiveMigration { get; init; } = true;
+    // Keeps two connections for a while. Not validated on real devices yet.
     public bool EnableParallelReplacement { get; init; }
     // Only gates the parallel replacement, which keeps two connections open. Moving the
     // existing one costs less data than the reconnection that would otherwise follow.

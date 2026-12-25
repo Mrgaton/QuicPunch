@@ -134,18 +134,20 @@ public partial class QuicPunch
             var target=SelectSource(remote);
             if (target==null || old.Address.Equals(target)) return;
             bool overlap=IsAssigned(old.Address);
+            bool movable=PeerTransport.EnableActiveMigration && ServerAcceptsNewPath(auth,remote);
+            async Task<bool> MovedAsync()
+            {
+                if (!movable || !Current() ||
+                    !await TryMoveAsync(mux,target,generation,PeerTransport.SessionRecoveryWindow,token).ConfigureAwait(false) ||
+                    !Current() || !target.Equals(SelectSource(remote))) return false;
+                MobilityLog.Record("migration",generation,Environment.TickCount64-started,trace:trace);
+                return true;
+            }
             MobilityLog.Record("changing",generation,detail:overlap ? "overlap" : "lost",metered:_metered,trace:trace);
             if (!overlap)
             {
                 // The old address is gone, so the old path cannot answer: move or reconnect at once.
-                bool movable=PeerTransport.EnableActiveMigration && ServerAcceptsNewPath(auth,remote);
-                if (movable && Current() &&
-                    await TryMoveAsync(mux,target,generation,PeerTransport.SessionRecoveryWindow,token).ConfigureAwait(false) &&
-                    Current() && target.Equals(SelectSource(remote)))
-                {
-                    MobilityLog.Record("migration",generation,Environment.TickCount64-started,trace:trace);
-                    return;
-                }
+                if (await MovedAsync().ConfigureAwait(false)) return;
                 if (!Current()) return;
                 MobilityLog.Record("recovering",generation,detail:movable ? "move-failed" : "not-movable",trace:trace);
                 await mux.DisposeAsync().ConfigureAwait(false);
@@ -155,6 +157,8 @@ public partial class QuicPunch
                 await PrepareReplacementAsync(mux,token).ConfigureAwait(false);
             else if (Current() && !await mux.CheckPathAsync(TimeSpan.FromSeconds(2),token).ConfigureAwait(false) && Current())
             {
+                // The old address is still there but leads nowhere, as with a Wi-Fi that lost its internet.
+                if (await MovedAsync().ConfigureAwait(false) || !Current()) return;
                 MobilityLog.Record("recovering",generation,trace:trace);
                 await mux.DisposeAsync().ConfigureAwait(false);
             }

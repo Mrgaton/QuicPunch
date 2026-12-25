@@ -43,11 +43,19 @@ internal static class QuicMigrationTests
         .Where(ip => !IPAddress.IsLoopback(ip) && !ip.IsIPv6LinkLocal && !ip.ToString().StartsWith("169.254.", StringComparison.Ordinal))
         .ToArray();
 
+    // A route is not enough: with a virtual adapter in between, the system may accept a packet and never deliver it.
     private static bool CanReach(IPAddress source, IPAddress server)
     {
         if (source.AddressFamily != server.AddressFamily) return false;
-        using var probe = new Socket(source.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-        try { probe.Bind(new IPEndPoint(source, 0)); probe.Connect(new IPEndPoint(server, 9)); return true; }
+        try
+        {
+            using var receiver = new Socket(server.AddressFamily, SocketType.Dgram, ProtocolType.Udp) { ReceiveTimeout = 300 };
+            using var probe = new Socket(source.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            receiver.Bind(new IPEndPoint(server, 0));
+            probe.Bind(new IPEndPoint(source, 0));
+            probe.SendTo(new byte[1200], receiver.LocalEndPoint!);
+            return receiver.Receive(new byte[1500]) == 1200;
+        }
         catch (SocketException) { return false; }
     }
 

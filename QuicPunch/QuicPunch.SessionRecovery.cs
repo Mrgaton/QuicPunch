@@ -59,7 +59,7 @@ public partial class QuicPunch
         }
         if (!resume)
         {
-            var consent = _sessionRecovery.GetDecision(peer.Id, protocol, session, PeerTransport.SessionRecoveryWindow, DecideAsync);
+            var consent = _sessionRecovery.GetDecision(peer.Id, protocol, session, ConsentWindow, DecideAsync);
             if (consent == null) return false;
             var result = consent.Result.Value;
             if (confirmPending != null && await Task.WhenAny(result, consent.Pending.Task).WaitAsync(ct).ConfigureAwait(false) == consent.Pending.Task && !result.IsCompleted)
@@ -100,7 +100,7 @@ public partial class QuicPunch
             // Consent belongs to the logical request. Losing its transport must not
             // open a second prompt, or forget an answer that arrives during reconnection.
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken, cancelled);
-            deadline.CancelAfter(PeerTransport.SessionRecoveryWindow);
+            deadline.CancelAfter(ConsentWindow);
             try
             {
                 bool accepted = await AuthorizeIncomingSessionAsync(peer, protocol, peer.ActiveTransport, deadline.Token, pending)
@@ -116,6 +116,9 @@ public partial class QuicPunch
             catch (Exception ex) { QuicPunchLog.Info($"[SESSION] Consent failed: {ex.Message}"); return false; }
         }
     }
+
+    // A person answers this. Whoever invites waits just as long, so the notice must not disappear before.
+    private TimeSpan ConsentWindow => PeerTransport.SessionRecoveryWindow > SessionConsentTimeout ? PeerTransport.SessionRecoveryWindow : SessionConsentTimeout;
 
     internal void CancelRecoverableConsent(PeerInfo peer, Guid protocol, Guid session) =>
         _sessionRecovery.CancelDecision(peer.Id, protocol, session);

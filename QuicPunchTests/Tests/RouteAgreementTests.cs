@@ -51,8 +51,8 @@ internal static class RouteAgreementTests
             !new QuicPolicy(Dscp:64).Valid && !new QuicPolicy(MtuDiscoveryMissingProbeCount:0).Valid,
             "Validate the entire policy");
         Require(new QuicPolicy().Native.Values().Count()==16,"Complete native settings contract");
-        Require(new PeerTransportOptions() is { EnableActiveMigration:false, EnableParallelReplacement:false },
-            "Rollout requires platform measurements");
+        Require(new PeerTransportOptions() is { EnableActiveMigration:true, EnableParallelReplacement:false },
+            "Active migration is on; the parallel replacement still needs platform measurements");
         for (int i=0;i<100;i++) MobilityLog.Record("migration",i,i);
         var history=MobilityLog.Snapshot(0,[]);
         Require(history.recent.Length==64 && history.p50Ms==67 && history.p95Ms==96 && history.activeBytes==null,

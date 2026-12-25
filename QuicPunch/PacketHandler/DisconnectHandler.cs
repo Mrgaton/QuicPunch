@@ -28,7 +28,7 @@ namespace QuicPunch.PacketHandler
 
                 long nowTicks = PreciseTime.GetCorrectTime().Ticks;
                 long diffTicks = nowTicks - ticks;
-                if (!PreciseTime.IsTimestampFresh(ticks, nowTicks)) // Bounded skew tolerance; signature and replay checks remain mandatory.
+                if (!PreciseTime.IsTimestampFresh(ticks, nowTicks, qc.AvailablePeers.TryGetValue(peerId, out var clockPeer) ? clockPeer.ClockSkewTicks : 0)) // Bounded skew tolerance; signature and replay checks remain mandatory.
                 {
                     QuicPunch.WriteLine($"[DisconnectHandler] Packet from {remoteEndPoint} rejected: timestamp drifted by {diffTicks / 10_000.0}ms.");
                     return;
