@@ -22,6 +22,7 @@ internal static class Program
     private static readonly Suite[] Suites =
     [
         new("--test-native-video", _ => NativeVideoTests.RunAsync()),
+        new("--test-app-routing", _ => AppRoutingTests.RunAsync(), Description: "Per-application tunnels; the isolation cases need Linux"),
         new("--test-doh", _ => SecureNetworkTests.RunAsync()),
         new("--test-warp", _ => WarpTests.RunAsync()),
         new("--test-warp-addon", _ => WarpTests.RunAddOnAsync()),
@@ -136,6 +137,13 @@ internal static class Program
             Console.Error.WriteLine($"[UNOBSERVED TASK EXCEPTION] {e.Exception}");
             e.SetObserved();
         };
+
+        // Dentro del espacio de red de las pruebas de Linux este ejecutable hace de puente, como quicroute.
+        if (args is [QuicNet.Routing.Cli.Linux.NamespaceHost.ShimCommand, .. var shim])
+            return await QuicNet.Routing.Cli.Linux.NamespaceShim.RunAsync(shim);
+        // Y este es el «programa» que encaminan esas pruebas: fuera del corredor de suites para que valga su código.
+        if (args is ["--test-app-routing", "probe", .. var probe])
+            return await AppRoutingTests.ProbeAsync(probe);
 
         Console.OutputEncoding = Encoding.UTF8;
         string? command = args.FirstOrDefault();

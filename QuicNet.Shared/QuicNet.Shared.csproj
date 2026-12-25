@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\QuicPunch\QuicPunch.csproj" />
     <ProjectReference Include="..\QuicNet.Geolocation\QuicNet.Geolocation.csproj" />
+    <ProjectReference Include="..\QuicNet.Routing\QuicNet.Routing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../QuicNet.Geolocation/Data/NOTICE.txt" Link="GEOLOCATION-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

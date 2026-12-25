@@ -19,6 +19,8 @@
     <ProjectReference Include="..\QuicNet.Relay\QuicNet.Relay.csproj" />
     <ProjectReference Include="..\QuicNet.Warp\QuicNet.Warp.csproj" />
     <ProjectReference Include="..\QuicNet.Warp.AddOn\QuicNet.Warp.AddOn.csproj" />
+    <ProjectReference Include="..\QuicNet.Routing\QuicNet.Routing.csproj" />
+    <ProjectReference Include="..\QuicNet.Routing.Cli\QuicNet.Routing.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>

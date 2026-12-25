@@ -10,6 +10,8 @@
   <Project Path="QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj" />
   <Project Path="QuicNet.Relay.Protocol/QuicNet.Relay.Protocol.csproj" />
   <Project Path="QuicNet.Relay/QuicNet.Relay.csproj" />
+  <Project Path="QuicNet.Routing/QuicNet.Routing.csproj" />
+  <Project Path="QuicNet.Routing.Cli/QuicNet.Routing.Cli.csproj" />
   <Project Path="QuicNet.Warp/QuicNet.Warp.csproj" />
   <Project Path="QuicNet.Warp.AddOn/QuicNet.Warp.AddOn.csproj" />
   <Project Path="QuicPunch.Vpn/QuicPunch.Vpn.csproj" />
