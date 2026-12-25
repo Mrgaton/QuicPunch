@@ -27,6 +27,11 @@ internal sealed record PeerApiModuleMessage21(bool success, bool starting);
 internal sealed record PeerApiModuleMessage22();
 internal sealed record PeerApiModuleMessage23(string? onion);
 internal sealed record PeerApiModuleMessage24(bool success, int port);
+// Verificación en dos pasos de los administradores. Solo existe en contactos protegidos.
+internal sealed record AdminVerificationState(bool configured, int durationMinutes, int recoveryCodesLeft, System.DateTime? activeUntilUtc);
+internal sealed record AdminSetupState(bool success, string secret, string uri, string device, string account);
+internal sealed record AdminRecoveryState(bool success, string[] recoveryCodes);
+internal sealed record AdminAccessState(bool success, bool supported, string level, string? result, int activeSeconds, int retrySeconds, int attemptsLeft, int durationMinutes, bool usedRecoveryCode);
 
 internal sealed record ConnectionTokenTransportError(bool success, string error, string requiredTransport);
 internal sealed record LocalInvitationCode(string address, string code, string? network = null);

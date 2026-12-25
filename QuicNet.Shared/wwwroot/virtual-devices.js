@@ -315,6 +315,7 @@
         return QP.toast('Detén la sesión de dispositivos actual antes de iniciar otra.', 'warning');
       if (!receiver || sending || open.disabled || picker.open) return;
       if (current) peerId = current.peerId;
+      else if (peerId && !await QP.adminGuard.ensure(peerId)) return;
       const origin = QP.currentPage;
       open.disabled = true;
       try {

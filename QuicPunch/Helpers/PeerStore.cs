@@ -9,7 +9,8 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace QuicPunch.Helpers;
 
-public enum PeerProfile { Friend, Administrator }
+// Una versión anterior no conoce ProtectedAdministrator y lo lee como Friend: nunca concede de más.
+public enum PeerProfile { Friend, Administrator, ProtectedAdministrator }
 
 public sealed partial class PeerStore : IDisposable
 {
@@ -301,16 +302,42 @@ public sealed partial class PeerStore : IDisposable
         "chat", "voice", "vpn", "speedtest", "watch", "screen-share-request", "screen-settings", "virtual-disk"
     };
 
+    private AdminVerification? _verification;
+
+    /// <summary>Verificación en dos pasos de los administradores, junto a la agenda.</summary>
+    public AdminVerification Verification
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (_verification != null) return _verification;
+                _verification = new AdminVerification(_path + ".2fa");
+                _verification.Changed += VerificationChanged;
+                return _verification;
+            }
+        }
+    }
+
+    private void VerificationChanged(byte[] certificate)
+    {
+        if (TryGet(certificate, out var peer)) Safe(() => PeerModified?.Invoke(peer!, false));
+    }
+
+    // Un administrador protegido solo manda mientras dure el pase que abrió su código.
+    private bool ActsAsAdministrator(SavedPeer peer) => peer.Profile == PeerProfile.Administrator ||
+        (peer.Profile == PeerProfile.ProtectedAdministrator && Verification.IsElevated(peer.CertHash));
+
     public bool HasAutomaticPermission(byte[]? certificate, string permission)
     {
         if (certificate is null || !SupportedAutomaticPermissions.Contains(permission)) return false;
         lock (_sync)
             return _peers.TryGetValue(Key(certificate), out var peer) && peer.Trusted &&
-                (peer.Profile == PeerProfile.Administrator || peer.AutomaticPermissions.Contains(permission, StringComparer.Ordinal));
+                (ActsAsAdministrator(peer) || peer.AutomaticPermissions.Contains(permission, StringComparer.Ordinal));
     }
 
     public bool IsAdministrator(byte[]? certificate) => certificate != null &&
-        TryGet(certificate, out var peer) && peer?.Trusted == true && peer.Profile == PeerProfile.Administrator;
+        TryGet(certificate, out var peer) && peer?.Trusted == true && ActsAsAdministrator(peer);
 
     public bool SetProfile(byte[] certificate, PeerProfile profile)
     {
@@ -331,6 +358,7 @@ public sealed partial class PeerStore : IDisposable
             lock (_sync) { _peers[updated.Key] = previous; UpdateCacheLocked(); }
             throw;
         }
+        if (profile != PeerProfile.ProtectedAdministrator) Verification.Remove(certificate);
         Safe(() => PeerModified?.Invoke(updated.Copy(), false));
         return true;
     }
@@ -355,6 +383,7 @@ public sealed partial class PeerStore : IDisposable
             lock (_sync) { _peers[updated.Key] = previous; UpdateCacheLocked(); }
             throw;
         }
+        if (!trusted) Verification.Lock(certificate);
         Safe(() => PeerModified?.Invoke(updated.Copy(), false));
         return true;
     }
@@ -718,6 +747,7 @@ public sealed partial class PeerStore : IDisposable
 
         if (save)
             SaveOverwrite();
+        Verification.Remove(certificate);
 
         return true;
     }
@@ -1109,6 +1139,7 @@ public sealed partial class PeerStore : IDisposable
         _disposed = true;
         _historyTimer?.Dispose();
         _watcher?.Dispose();
+        _verification?.Dispose();
         _debounce?.Dispose();
     }
 }

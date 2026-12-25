@@ -100,6 +100,14 @@ function sendLiveStatus(socket){
 const speech=previewSpeech(process.argv.find(arg=>arg.startsWith('--speech='))?.slice(9));
 function broadcast(){statusRevision++;for(const socket of sockets)sendLiveStatus(socket);}
 async function html(file,base){let content=await readFile(resolve(base,file),'utf8');const matches=[...content.matchAll(/<!--\s*@include\s+([^\s]+)\s*-->/g)];for(const match of matches)content=content.replace(match[0],await html(match[1],base));return content;}
+// --admins: un administrador sin verificación, otro con ella y un contacto que pide código.
+// El código 000000 se rechaza; cualquier otro de 6 cifras vale.
+if(process.argv.includes('--admins')&&!process.argv.includes('--empty')){
+  people[0].profile='administrator';
+  Object.assign(people[1],{profile:'administrator',verification:{configured:true,durationMinutes:60,recoveryCodesLeft:8,activeUntilUtc:null}});
+}
+let remoteAdminUntil=0;
+const adminContact=certHash=>people.find(p=>p.certHash===certHash);
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://127.0.0.1');const path=url.pathname;
@@ -302,6 +310,31 @@ const server=http.createServer(async(req,res)=>{
     const message={peerId:body.peerId,msgId:String(Date.now()),message:body.message,sender:'Tú',isMe:true,isConfirmed:true,time:'12:00'};
     state.chatMessages.push(message);for(const socket of sockets)send(socket,{type:'chat_msg',data:message});
     return json({success:true,msgId:message.msgId});
+  }
+  if(path==='/api/peer/profile'&&req.method==='POST'){
+    const peer=adminContact(body.certHash);if(!peer)return json({success:false,error:'Contacto no disponible'},404);
+    peer.profile=body.profile;delete peer.verification;broadcast();return json({success:true});
+  }
+  if(path.startsWith('/api/admin-2fa/')&&req.method==='POST'){
+    const peer=adminContact(body.certHash),action=path.slice('/api/admin-2fa/'.length);
+    if(!peer)return json({success:false,error:'Contacto no disponible'},404);
+    if(action==='setup')return json({success:true,secret:'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',device:'Mi portátil',account:peer.name,
+      uri:'otpauth://totp/QuicNet%20%28Mi%20port%C3%A1til%29:'+encodeURIComponent(peer.name)+'?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=QuicNet%20%28Mi%20port%C3%A1til%29'});
+    if(action==='close'){if(peer.verification)peer.verification.activeUntilUtc=null;broadcast();return json({success:true});}
+    if(body.code==='000000')return json({success:false,error:'El código no es correcto. Comprueba la hora de los dos dispositivos.'},403);
+    if(action==='confirm'){
+      peer.profile='administrator';peer.verification={configured:true,durationMinutes:body.minutes,recoveryCodesLeft:8,activeUntilUtc:null};broadcast();
+      return json({success:true,recoveryCodes:['K7Q2M-9TRXA','PF4HD-2NWCE','Z8VBL-6JYQS','3GTMA-RX5KD','HW9CF-4PNEB','QD2JX-7LMVG','5SYRT-KA8HZ','NB6EW-3CQFP']});
+    }
+    delete peer.verification;broadcast();return json({success:true});
+  }
+  if(path==='/api/admin-access'&&req.method==='POST'){
+    const protectedPeer=process.argv.includes('--admins')&&body.peerId===people[0].id;
+    let result=null;
+    if(body.action==='unlock'){result=body.code==='000000'?'WrongCode':'Unlocked';if(result==='Unlocked')remoteAdminUntil=Date.now()+3600000;}
+    if(body.action==='lock')remoteAdminUntil=0;
+    return json({success:true,supported:true,level:protectedPeer?'protected':'none',result,activeSeconds:Math.max(0,Math.round((remoteAdminUntil-Date.now())/1000)),
+      retrySeconds:0,attemptsLeft:4,durationMinutes:60,usedRecoveryCode:false});
   }
   if(path==='/api/peer/trust'){const peer=state.peers.find(p=>p.id===body.peerId);if(peer){peer.isTrusted=body.trust;if(!body.trust)state.preferences.ReviewedUntrustedPeers=[...new Set([...(state.preferences.ReviewedUntrustedPeers||[]),peer.certHash])];}broadcast();return json({success:true});}
   if(path==='/api/chat/history')return json({messages:[],disappearingSeconds:0});

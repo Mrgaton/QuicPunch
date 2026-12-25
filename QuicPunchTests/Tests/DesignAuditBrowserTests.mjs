@@ -16,15 +16,18 @@ try{
  await page.evaluate(()=>{window.auditFocused=document.activeElement;const s=structuredClone(QP.state.status);s.savedPeers[0].name+=' actualizado';QP.emit('status_updated',s);});
  assert.ok(await page.evaluate(()=>auditFocused===document.activeElement&&auditFocused.isConnected));assert.ok(await page.locator('#savedPeersBody .peer-permissions').first().evaluate(e=>e.open));ok('03: permisos conservan apertura y foco al actualizar datos');
  const profiles=[];await page.route('**/api/peer/profile',r=>{profiles.push(r.request().postDataJSON().profile);return r.fulfill({json:{success:true}});});
- const adminDialog=page.getByRole('dialog',{name:'Conceder acceso de administrador'});
+ const adminDialog=page.getByRole('dialog',{name:/^Hacer administrador a /});
  await adminSwitch.focus();await page.keyboard.press('Space');await adminDialog.waitFor();assert.equal(profiles.length,0);assert.equal(await adminSwitch.isChecked(),false);
  assert.match(await adminDialog.textContent(),/ratón y el teclado.*discos.*carpetas y archivos/);
- assert.ok(await adminDialog.getByRole('button',{name:'Cancelar'}).evaluate(button=>document.activeElement===button));await page.keyboard.press('Escape');
+ // El foco cae en la opción protegida; sin verificación hay que abrirlo aparte y aceptarlo.
+ assert.ok(await adminDialog.getByRole('button',{name:'Configurar y conceder'}).evaluate(button=>document.activeElement===button));
+ assert.equal(await adminDialog.getByRole('button',{name:'Conceder sin verificación'}).count(),0);await page.keyboard.press('Escape');
  await adminDialog.waitFor({state:'hidden'});assert.equal(profiles.length,0);
  assert.ok(await adminSwitch.evaluate(control=>document.activeElement===control));
  await adminSwitch.click();
  const pending=()=>page.waitForResponse(response=>new URL(response.url()).pathname==='/api/peer/profile'&&response.request().method()==='POST');
- await Promise.all([pending(),adminDialog.getByRole('button',{name:'Conceder acceso',exact:true}).click()]);
+ await adminDialog.getByRole('button',{name:'Prefiero no usar verificación'}).click();await adminDialog.getByRole('checkbox').check();
+ await Promise.all([pending(),adminDialog.getByRole('button',{name:'Conceder sin verificación'}).click()]);
  await page.waitForFunction(()=>!document.querySelector('#savedPeersBody [role="switch"]').hasAttribute('aria-disabled'));
  assert.deepEqual(profiles,['administrator']);
  await page.evaluate(()=>{const s=structuredClone(QP.state.status);s.savedPeers[0].profile='administrator';QP.emit('status_updated',s);});

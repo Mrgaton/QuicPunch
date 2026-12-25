@@ -70,6 +70,7 @@ internal sealed class StatusPeerProjection(
 
             return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, savedPeer?.AutomaticPermissions ?? [], savedPeer is { Profile: not PeerProfile.Friend } ? "administrator" : "friend", lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
             {
+                verification = Verification(savedPeer),
                 activeTransport = isQuicConnected ? peer.ActiveTransport.ToString().ToLowerInvariant() : null,
                 connectionPaused = node.IsConnectionPaused(peer.Id),
                 identityVerified = peer.HasCertificate && peer.IsSessionReady,
@@ -85,11 +86,23 @@ internal sealed class StatusPeerProjection(
         }).OrderByDescending(p => p.isTrusted).ThenBy(p => p.name).ToList();
     }
 
+    private AdminVerificationState? Verification(PeerStore.SavedPeer? saved)
+    {
+        if (saved is not { Profile: PeerProfile.ProtectedAdministrator } || node.PeerStore is not { } store) return null;
+        var status = store.Verification.Status(saved.CertHash);
+        // Redondeado a diez segundos para que el estado no cambie en cada envío.
+        DateTime? until = status.ActiveFor > TimeSpan.Zero
+            ? new DateTime((DateTime.UtcNow + status.ActiveFor).Ticks / (TimeSpan.TicksPerSecond * 10) * TimeSpan.TicksPerSecond * 10, DateTimeKind.Utc)
+            : null;
+        return new(status.Configured, status.DurationMinutes, status.RecoveryCodesLeft, until);
+    }
+
     internal List<SavedPeerStatus> GetSaved(IEnumerable<PeerStore.SavedPeer> saved)
     {
-        return saved.Select(item => new SavedPeerStatus(new Guid(System.IO.Hashing.XxHash128.Hash(item.CertHash)).ToString(), Utilities.ToCanonicalPeerId(item.CertHash), item.Name ?? "", Convert.ToBase64String(item.CertHash), item.NostrPubKey ?? "", !string.IsNullOrEmpty(item.NostrPubKey), item.AutoConnect, item.AutomaticPermissions, item.Profile == PeerProfile.Administrator ? "administrator" : "friend", item.OnionAddress ?? "", item.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.PortArray ?? Array.Empty<ushort>(), item.ConnectionFlags?.PortMode.ToString() ?? "Single", item.NetworkType.ToString())
+        return saved.Select(item => new SavedPeerStatus(new Guid(System.IO.Hashing.XxHash128.Hash(item.CertHash)).ToString(), Utilities.ToCanonicalPeerId(item.CertHash), item.Name ?? "", Convert.ToBase64String(item.CertHash), item.NostrPubKey ?? "", !string.IsNullOrEmpty(item.NostrPubKey), item.AutoConnect, item.AutomaticPermissions, item.Profile != PeerProfile.Friend ? "administrator" : "friend", item.OnionAddress ?? "", item.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.PortArray ?? Array.Empty<ushort>(), item.ConnectionFlags?.PortMode.ToString() ?? "Single", item.NetworkType.ToString())
         {
             continuousWanSearch = item.ContinuousWanSearch,
+            verification = Verification(item),
             connectionPaused = item.ConnectionPaused,
             lockEndpoints = item.LockEndpoints,
             discoveryAvailableUntilUtc = GetDiscoveryAvailableUntilUtc(item.CertHash),

@@ -42,6 +42,7 @@ public sealed partial class WebUiServer
     }
     private readonly SpeedTestApiModule? _speedTestModule;
     private readonly PeerApiModule? _peerModule;
+    private readonly AdminAccessApiModule? _adminModule;
     private readonly StatusApiModule? _statusModule;
     private readonly QuicNet.Networking.LocalIpGeolocation? _geolocation;
     private readonly AppSettingsApiModule? _appSettingsModule;
@@ -224,6 +225,7 @@ public sealed partial class WebUiServer
         _lanModule = new LanApiModule();
         _speedTestModule = new SpeedTestApiModule(_qcc, _speedTestHandler, _hub, _cts);
         _peerModule = new PeerApiModule(_qcc, _chatHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
+        _adminModule = new(_qcc, _voiceHandler, (title, message, pin) => Notifications.Publish("system", title, message, "/", pin));
         Func<AppPreferences, Task>? startNode = null;
         if (startAfterOnboarding != null)
         {
@@ -260,7 +262,12 @@ public sealed partial class WebUiServer
     {
         if (_qcc?.PeerStore is not { } store) return;
         store.PeerAdded += (_, _) => BroadcastStatusUpdate();
-        store.PeerModified += (_, _) => BroadcastStatusUpdate();
+        store.PeerModified += (peer, _) =>
+        {
+            // Un pase que se abre o caduca cambia lo que las sesiones en curso pueden hacer.
+            _voiceHandler?.VirtualDevices.RefreshAuthorization(peer.CertHash);
+            BroadcastStatusUpdate();
+        };
         store.PeerRemoved += (_, _) => BroadcastStatusUpdate();
     }
 
@@ -360,6 +367,7 @@ public sealed partial class WebUiServer
         _chatModule?.Dispose();
         _voiceModule?.Dispose();
         _diskModule?.Dispose();
+        _adminModule?.Dispose();
         _geolocation?.Dispose();
         _contactReviews?.Dispose();
         Notifications?.Dispose();
@@ -649,6 +657,7 @@ public sealed partial class WebUiServer
             if (_lanModule != null && await _lanModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_speechModule != null && await _speechModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_speedTestModule != null && await _speedTestModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_adminModule != null && await _adminModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_peerModule != null && await _peerModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
 
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Not found."), 404).ConfigureAwait(false);

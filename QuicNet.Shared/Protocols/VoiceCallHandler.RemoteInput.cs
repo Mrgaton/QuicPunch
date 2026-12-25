@@ -72,6 +72,12 @@ internal sealed partial class VoiceCallHandler
     private bool IsCurrentInputCall(VoiceCallSession call) => ActiveCalls.TryGetValue(call.Peer.Id, out var current) &&
         ReferenceEquals(current, call) && _qcc.IsTrustedPeer(call.Peer);
 
+    /// <summary>Alguien está manejando ahora mismo el ratón y el teclado de este equipo.</summary>
+    internal bool IsControlledRemotely
+    {
+        get { lock (_remoteInputGate) return _remoteInput is { Incoming: true } session && session.Lease != Guid.Empty; }
+    }
+
     private bool IsAdministrator(VoiceCallSession call) => call.Peer.TryGetCertificateHash(out var hash) &&
         _qcc.PeerStore?.IsAdministrator(hash) == true;
 

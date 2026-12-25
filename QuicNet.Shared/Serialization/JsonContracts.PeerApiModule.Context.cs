@@ -2,6 +2,9 @@
 using System.Text.Json.Serialization;
 namespace QuicNet.Serialization;
 
+[JsonSerializable(typeof(global::QuicNet.Serialization.AdminAccessState))]
+[JsonSerializable(typeof(global::QuicNet.Serialization.AdminRecoveryState))]
+[JsonSerializable(typeof(global::QuicNet.Serialization.AdminSetupState))]
 [JsonSerializable(typeof(global::QuicNet.Diagnostics.ConnectionReport))]
 [JsonSerializable(typeof(global::QuicNet.Diagnostics.NetworkAdvice[]))]
 [JsonSerializable(typeof(global::QuicNet.Networking.ConnectionModeTransition))]

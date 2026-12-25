@@ -1,0 +1,499 @@
+// Verificación en dos pasos de los administradores: configurarla y vigilarla en el equipo protegido, y
+// escribir el código desde el equipo que quiere entrar. El equipo protegido es quien decide siempre.
+(() => {
+  const SNOOZE_KEY = 'quicnet.adminGuardSnooze';
+  const SNOOZE_DAYS = 7;
+  const DURATIONS = [[15, '15 minutos'], [60, '1 hora'], [480, '8 horas']];
+  const remote = new Map(); // peerId -> {level, activeUntil, durationMinutes, checked, pending}
+  let nextId = 0;
+
+  const el = (tag, className, text) => QP.el(tag, className, text);
+  const nameOf = item => item?.savedName || item?.name || 'Este contacto';
+  const clock = date => date.toLocaleTimeString('es', {hour: '2-digit', minute: '2-digit'});
+  const durationText = minutes => DURATIONS.find(entry => entry[0] === minutes)?.[1] || minutes + ' minutos';
+  const openUntil = verification => {
+    const until = verification?.activeUntilUtc ? new Date(verification.activeUntilUtc) : null;
+    return until && until > new Date() ? until : null;
+  };
+  const find = certHash => {
+    const status = QP.state.status;
+    return status?.savedPeers?.find(item => item.certHash === certHash) || status?.peers?.find(item => item.certHash === certHash);
+  };
+
+  // Sin pasar por QP.api: un contacto antiguo o sin conexión no es un error que haya que registrar.
+  async function post(path, body) {
+    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    let data = {};
+    try { data = await response.json(); } catch { }
+    if (!response.ok || data.success === false) throw new Error(data.error || 'No se pudo completar la solicitud.');
+    return data;
+  }
+
+  // Un diálogo cuyos pasos se van sustituyendo. Se resuelve con lo que indique close().
+  function openDialog(render, {dismissible = () => true} = {}) {
+    return new Promise(resolve => {
+      const opener = document.activeElement;
+      const dialog = el('dialog', 'admin-guard-dialog');
+      const id = 'adminGuardTitle' + ++nextId;
+      dialog.setAttribute('aria-labelledby', id);
+      let result = null;
+      const close = value => { result = value; dialog.close(); };
+      const focus = () => (dialog.querySelector('[data-autofocus]') || dialog.querySelector('button'))?.focus();
+      const show = (...nodes) => {
+        dialog.replaceChildren(...nodes);
+        const heading = dialog.querySelector('h2');
+        if (heading) heading.id = id;
+        focus();
+      };
+      dialog.addEventListener('cancel', event => { if (!dismissible()) event.preventDefault(); });
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (opener?.isConnected) opener.focus({preventScroll: true});
+        resolve(result);
+      }, {once: true});
+      document.body.append(dialog);
+      render(show, close);
+      dialog.showModal();
+      // showModal elige por su cuenta el primer control; el paso ya dijo cuál quiere.
+      focus();
+    });
+  }
+
+  function actions(...buttons) {
+    const row = el('div', 'dialog-actions');
+    row.append(...buttons);
+    return row;
+  }
+
+  function codeField(label) {
+    const field = el('label', 'admin-code-field');
+    const input = el('input', 'input');
+    input.inputMode = 'numeric';
+    input.autocomplete = 'one-time-code';
+    input.maxLength = 7;
+    input.placeholder = '000000';
+    input.spellcheck = false;
+    input.dataset.autofocus = '';
+    field.append(el('span', '', label), input);
+    return {field, input};
+  }
+
+  function errorLine() {
+    const line = el('p', 'admin-error');
+    line.setAttribute('role', 'alert');
+    return line;
+  }
+
+  // ---- Equipo protegido: configurar ------------------------------------------------------------
+
+  function choiceStep(item, show, close, proceed) {
+    const name = nameOf(item);
+    const recommended = el('div', 'admin-recommended');
+    recommended.append(el('strong', '', 'Con verificación en dos pasos'), el('span', 'badge yellow', 'Recomendado'),
+      el('p', '', 'Cada vez que quiera actuar como administrador tendrá que escribir un código de tu app de autenticación. Si alguien le roba el equipo o su identidad, sin el código no puede hacer nada de esto.'));
+
+    const risky = el('div', 'admin-unprotected');
+    risky.hidden = true;
+    const accept = el('label', 'admin-accept');
+    const box = el('input');
+    box.type = 'checkbox';
+    accept.append(box, el('span', '', 'Entiendo que quien tenga ese equipo podrá controlar este sin que se me pregunte.'));
+    const grant = QP.button('Conceder sin verificación', 'danger', async () => {
+      grant.disabled = true;
+      try {
+        await QP.api('/api/peer/profile', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({certHash: item.certHash, profile: 'administrator'})});
+        close(true);
+        QP.toast('Acceso de administrador concedido sin verificación');
+      } catch (failure) { error.textContent = failure.message; grant.disabled = false; }
+    });
+    grant.disabled = true;
+    box.addEventListener('change', () => { grant.disabled = !box.checked; });
+    risky.append(accept, grant);
+    const reveal = QP.button('Prefiero no usar verificación', 'ghost admin-reveal', () => {
+      risky.hidden = false;
+      reveal.hidden = true;
+      box.focus();
+    });
+    const error = errorLine();
+    const primary = QP.button('Configurar y conceder', 'primary', proceed);
+    primary.dataset.autofocus = '';
+    show(el('h2', '', `Hacer administrador a ${name}`),
+      el('p', 'admin-lead', 'Podrá manejar el ratón y el teclado, ver tu pantalla y usar la cámara y el micrófono, incluso sin una llamada. También podrá explorar los discos y darse acceso a las carpetas y archivos que QuicNet pueda abrir.'),
+      recommended, reveal, risky, error,
+      actions(QP.button('Cancelar', '', () => close(false)), primary));
+  }
+
+  async function scanStep(item, show, close, lock, currentCode) {
+    show(el('h2', '', 'Verificación en dos pasos'), el('p', 'admin-lead', 'Preparando el código…'),
+      actions(QP.button('Cancelar', '', () => close(false))));
+    let setup;
+    try { setup = await post('/api/admin-2fa/setup', {certHash: item.certHash, currentCode}); }
+    catch (failure) {
+      const error = errorLine();
+      error.textContent = failure.message;
+      show(el('h2', '', 'Verificación en dos pasos'), error, actions(QP.button('Cerrar', '', () => close(false))));
+      return;
+    }
+
+    const qr = el('div', 'admin-qr');
+    qr.append(QuicNetQr.svg(setup.uri, 'Código QR para la app de autenticación'));
+    const secret = el('code', 'admin-secret', setup.secret.match(/.{1,4}/g).join(' '));
+    const copy = QP.button('Copiar clave', '', () => void QP.copy(setup.secret));
+    const manual = el('div', 'admin-manual');
+    manual.append(el('p', '', '¿No puedes escanearlo? Escribe esta clave en la app:'), secret, copy);
+    const steps = el('ol', 'admin-steps');
+    steps.append(
+      el('li', '', 'Abre una app de autenticación en el móvil de quien vaya a entrar: Google Authenticator, Microsoft Authenticator, Aegis o la de tu gestor de contraseñas.'),
+      el('li', '', `Añade una cuenta escaneando el código. Aparecerá como «QuicNet (${setup.device})».`),
+      el('li', '', 'Escribe abajo las 6 cifras que muestre.'));
+    const guide = el('div', 'admin-guide');
+    guide.append(steps, manual);
+    const scan = el('div', 'admin-scan');
+    scan.append(qr, guide);
+
+    const {field, input} = codeField('Código de 6 cifras');
+    const period = el('fieldset', 'admin-duration');
+    const choices = el('div', 'segmented');
+    let minutes = item.verification?.durationMinutes || 60;
+    for (const [value, text] of DURATIONS) {
+      const option = el('button', 'filter-chip', text);
+      option.type = 'button';
+      option.setAttribute('aria-pressed', String(value === minutes));
+      option.addEventListener('click', () => {
+        minutes = value;
+        for (const other of choices.children) other.setAttribute('aria-pressed', String(other === option));
+      });
+      choices.append(option);
+    }
+    period.append(el('legend', '', 'Cada código abre el acceso durante'), choices);
+
+    const error = errorLine();
+    const confirm = QP.button('Activar', 'primary');
+    confirm.type = 'submit';
+    const form = el('form', 'admin-form');
+    form.noValidate = true;
+    form.append(scan, field, period, error, actions(QP.button('Cancelar', '', event => { event.preventDefault(); close(false); }), confirm));
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (input.value.replace(/\D/g, '').length !== 6) { error.textContent = 'Escribe las 6 cifras del código.'; input.focus(); return; }
+      confirm.disabled = true;
+      error.textContent = '';
+      try {
+        const result = await post('/api/admin-2fa/confirm', {certHash: item.certHash, code: input.value, minutes});
+        lock();
+        recoveryStep(item, result.recoveryCodes, show, close);
+      } catch (failure) {
+        error.textContent = failure.message;
+        confirm.disabled = false;
+        input.select();
+      }
+    });
+    for (const button of form.querySelectorAll('.dialog-actions button:first-child')) button.type = 'button';
+    show(el('h2', '', `Protege el acceso de ${nameOf(item)}`), form);
+  }
+
+  function recoveryStep(item, codes, show, close) {
+    const list = el('ul', 'admin-recovery');
+    list.append(...codes.map(code => el('li', '', code)));
+    const saved = el('label', 'admin-accept');
+    const box = el('input');
+    box.type = 'checkbox';
+    saved.append(box, el('span', '', 'Los he guardado en un lugar seguro.'));
+    const done = QP.button('Terminar', 'primary', () => close(true));
+    done.disabled = true;
+    box.addEventListener('change', () => { done.disabled = !box.checked; });
+    const copy = QP.button('Copiar códigos', '', () => void QP.copy(codes.join('\n')));
+    copy.dataset.autofocus = '';
+    show(el('h2', '', 'Guarda los códigos de recuperación'),
+      el('p', 'admin-lead', 'Sirven para entrar si pierdes el móvil. Cada uno vale una sola vez y no se volverán a mostrar. Guárdalos fuera de los equipos que pueden entrar.'),
+      list, saved, actions(copy, done));
+  }
+
+  // Alta o cambio. Con `choose`, primero se ofrece conceder el perfil con o sin verificación.
+  async function configure(item, {choose = false, currentCode = ''} = {}) {
+    let locked = false;
+    const changed = await openDialog((show, close) => {
+      const scan = () => void scanStep(item, show, close, () => { locked = true; }, currentCode);
+      if (choose) choiceStep(item, show, close, scan);
+      else scan();
+    }, {dismissible: () => !locked});
+    if (changed) await QP.getStatus?.().catch(() => {});
+    return !!changed;
+  }
+
+  // Pide un código de este equipo para cambiar o quitar la protección.
+  function askCurrent(item, {title, message, confirmLabel, danger = false, submit}) {
+    return openDialog((show, close) => {
+      const {field, input} = codeField('Código de la app o de recuperación');
+      input.inputMode = 'text';
+      input.maxLength = 16;
+      const error = errorLine();
+      const confirm = QP.button(confirmLabel, danger ? 'danger' : 'primary');
+      confirm.type = 'submit';
+      const cancel = QP.button('Cancelar', '', () => close(false));
+      cancel.type = 'button';
+      const form = el('form', 'admin-form');
+      form.append(field, error, actions(cancel, confirm));
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        confirm.disabled = true;
+        try { close(await submit(input.value)); }
+        catch (failure) { error.textContent = failure.message; confirm.disabled = false; input.select(); }
+      });
+      show(el('h2', '', title), el('p', 'admin-lead', message), form);
+    });
+  }
+
+  function change(item) {
+    // El código se comprueba al pedir el nuevo QR; si no vale, el propio paso lo explica.
+    return askCurrent(item, {title: 'Cambiar la verificación', confirmLabel: 'Continuar',
+      message: 'Para cambiar de móvil o de duración, escribe primero un código válido de ahora.',
+      submit: code => code.trim() ? code : Promise.reject(new Error('Escribe un código.'))})
+      .then(code => code ? configure(item, {currentCode: code}) : false);
+  }
+
+  function remove(item) {
+    return askCurrent(item, {title: 'Quitar la verificación', confirmLabel: 'Quitar', danger: true,
+      message: `${nameOf(item)} volverá a ser administrador sin pedir ningún código.`,
+      submit: async code => { await post('/api/admin-2fa/disable', {certHash: item.certHash, code}); return true; }});
+  }
+
+  async function close(certHash) {
+    try {
+      await post('/api/admin-2fa/close', {certHash});
+      QP.toast('Acceso cerrado');
+    } catch (failure) { QP.toast(failure.message, 'error'); }
+  }
+
+  // Fila de estado bajo el interruptor Administrador. Su estructura no cambia, para que las filas
+  // guardadas puedan actualizarse sin recrear los botones.
+  function summary(item, idKey) {
+    const row = el('div', 'admin-guard');
+    row.hidden = item.profile !== 'administrator';
+    const verification = item.verification, until = openUntil(verification);
+    const state = !verification?.configured ? 'off' : until ? 'open' : 'on';
+    row.dataset.state = state;
+    const copy = el('div', 'admin-guard-copy');
+    copy.append(el('strong', '', 'Verificación en dos pasos'), el('span', '',
+      state === 'off' ? 'Sin activar. Entra sin ningún código.'
+        : state === 'open' ? `Acceso abierto hasta las ${clock(until)}.`
+        : `Activada. Cada código abre ${durationText(verification.durationMinutes)}.` +
+          (verification.recoveryCodesLeft <= 2 ? ` Quedan ${verification.recoveryCodesLeft} códigos de recuperación.` : '')));
+    const buttons = el('div', 'admin-guard-actions');
+    const make = (label, action, style) => {
+      const button = el('button', `btn sm ${style}`.trim(), label);
+      button.type = 'button';
+      button.dataset.adminAction = action;
+      button.dataset.cert = item.certHash || '';
+      if (idKey) button.dataset.actionKey = idKey + ':guard-' + action;
+      button.setAttribute('aria-label', `${label}: verificación de ${nameOf(item)}`);
+      return button;
+    };
+    if (state === 'off') {
+      const protect = make('Activar', 'protect', 'primary');
+      const hidden = make('', 'remove', 'ghost');
+      hidden.hidden = true;
+      buttons.append(protect, hidden);
+    } else buttons.append(state === 'open' ? make('Cerrar acceso', 'close', '') : make('Cambiar', 'change', ''), make('Quitar', 'remove', 'ghost'));
+    row.append(copy, buttons);
+    return row;
+  }
+
+  // ---- Equipo protegido: avisos en Inicio -------------------------------------------------------
+
+  function snoozed(hashes) {
+    try {
+      const value = JSON.parse(localStorage.getItem(SNOOZE_KEY) || 'null');
+      return !!value && value.until > Date.now() && hashes.every(hash => value.hashes.includes(hash));
+    } catch { return false; }
+  }
+
+  const unprotected = status => (status?.savedPeers || []).filter(item =>
+    item.profile === 'administrator' && item.isTrusted !== false && !item.verification?.configured);
+
+  let announced = '';
+  function renderAlerts(status) {
+    const warning = document.getElementById('adminGuardAlert'), pass = document.getElementById('adminPassAlert');
+    if (!warning || !pass) return;
+    const list = unprotected(status), hashes = list.map(item => item.certHash).sort();
+    warning.classList.toggle('hidden', !list.length || snoozed(hashes));
+    if (list.length) {
+      warning.querySelector('strong').textContent = list.length === 1
+        ? `${nameOf(list[0])} es administrador y entra sin verificación en dos pasos`
+        : `${list.length} administradores entran sin verificación en dos pasos`;
+      const primary = warning.querySelector('.admin-alert-protect');
+      primary.dataset.adminAction = list.length === 1 ? 'protect' : 'review';
+      primary.dataset.cert = list.length === 1 ? list[0].certHash : '';
+      primary.textContent = list.length === 1 ? 'Proteger' : 'Revisar';
+      // Una sola entrada en el historial de avisos por cada conjunto de contactos sin proteger.
+      const key = hashes.join('|');
+      if (announced !== key) {
+        announced = key;
+        QP.emit('notice_history', {type: 'warning', id: 'admin-guard:' + key,
+          message: 'Activa la verificación en dos pasos para tus administradores en Ajustes, Contactos.'});
+      }
+    }
+    const open = (status?.savedPeers || []).filter(item => openUntil(item.verification));
+    pass.classList.toggle('hidden', !open.length);
+    if (open.length) {
+      const until = new Date(Math.max(...open.map(item => openUntil(item.verification).getTime())));
+      pass.querySelector('strong').textContent = open.length === 1
+        ? `${nameOf(open[0])} tiene acceso de administrador hasta las ${clock(until)}`
+        : `${open.length} contactos tienen acceso de administrador abierto`;
+      pass.querySelector('button').dataset.cert = open.map(item => item.certHash).join(' ');
+    }
+  }
+
+  // ---- Equipo que quiere entrar ------------------------------------------------------------------
+
+  async function query(peerId, action = 'status', code = '') {
+    const reply = await post('/api/admin-access', {peerId, action, code});
+    const entry = {level: reply.supported ? reply.level : 'none', durationMinutes: reply.durationMinutes,
+      activeUntil: reply.activeSeconds > 0 ? Date.now() + reply.activeSeconds * 1000 : 0, checked: Date.now()};
+    remote.set(peerId, entry);
+    paintRemote(peerId);
+    return {...reply, ...entry};
+  }
+
+  function codeDialog(peerId, name, {optional}) {
+    return openDialog((show, close) => {
+      let recovery = false;
+      const {field, input} = codeField('Código de 6 cifras');
+      const error = errorLine();
+      const toggle = QP.button('Usar un código de recuperación', 'ghost admin-reveal', () => {
+        recovery = !recovery;
+        input.value = '';
+        input.inputMode = recovery ? 'text' : 'numeric';
+        input.maxLength = recovery ? 16 : 7;
+        input.placeholder = recovery ? 'XXXXX-XXXXX' : '000000';
+        field.querySelector('span').textContent = recovery ? 'Código de recuperación' : 'Código de 6 cifras';
+        toggle.textContent = recovery ? 'Usar la app de autenticación' : 'Usar un código de recuperación';
+        input.focus();
+      });
+      toggle.type = 'button';
+      const later = QP.button(optional ? 'Seguir sin código' : 'Cancelar', '', () => close(optional ? 'skip' : null));
+      later.type = 'button';
+      const unlock = QP.button('Desbloquear', 'primary');
+      unlock.type = 'submit';
+      const form = el('form', 'admin-form');
+      form.noValidate = true;
+      form.append(field, toggle, error, actions(later, unlock));
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!input.value.trim()) { input.focus(); return; }
+        unlock.disabled = true;
+        error.textContent = '';
+        try {
+          const reply = await query(peerId, 'unlock', input.value);
+          if (reply.result === 'Unlocked') { close('unlocked'); return; }
+          error.textContent = reply.result === 'Locked'
+            ? `Demasiados intentos. Vuelve a probar en ${Math.max(1, Math.ceil(reply.retrySeconds / 60))} min.`
+            : reply.result === 'CodeAlreadyUsed' ? 'Ese código ya se ha usado. Espera a que cambie en la app.'
+            : reply.result === 'WrongCode' ? `El código no es correcto. Quedan ${reply.attemptsLeft} intentos.`
+            : 'Ese equipo ya no pide código.';
+        } catch (failure) { error.textContent = failure.message; }
+        unlock.disabled = false;
+        input.select();
+      });
+      show(el('h2', '', `Código de administrador de ${name}`),
+        el('p', 'admin-lead', `Ese equipo pide verificación en dos pasos. Escribe el código de su cuenta «QuicNet» en tu app de autenticación.`
+          + (optional ? ' Sin código, tendrá que aceptar allí cada petición.' : '')), form);
+    });
+  }
+
+  const peerName = peerId => QP.state.status?.peers?.find(peer => peer.id === peerId)?.name || 'este contacto';
+
+  /** Antes de pedir algo que un administrador obtiene solo. Devuelve false si se abandona la acción. */
+  async function ensure(peerId) {
+    let entry;
+    try { entry = await query(peerId); } catch { return true; }
+    if (entry.level !== 'protected' || entry.activeUntil > Date.now()) return true;
+    return await codeDialog(peerId, peerName(peerId), {optional: true}) !== null;
+  }
+
+  function fillRemote(block, peerId) {
+    const entry = remote.get(peerId);
+    block.hidden = entry?.level !== 'protected';
+    if (block.hidden) return;
+    const open = entry.activeUntil > Date.now();
+    block.dataset.state = open ? 'open' : 'on';
+    block.querySelector('span').textContent = open
+      ? `Abierto hasta las ${clock(new Date(entry.activeUntil))}.` : 'Bloqueado. Pide un código de tu app de autenticación.';
+    const button = block.querySelector('button');
+    button.dataset.adminAction = open ? 'lock' : 'unlock';
+    button.textContent = open ? 'Cerrar' : 'Introducir código';
+    button.classList.toggle('primary', !open);
+  }
+
+  function paintRemote(peerId) {
+    for (const block of document.querySelectorAll('[data-admin-remote]'))
+      if (block.dataset.adminRemote === peerId) fillRemote(block, peerId);
+  }
+
+  function refreshRemote(peerId) {
+    const entry = remote.get(peerId);
+    if (entry && (entry.pending || Date.now() - entry.checked < 15000)) return;
+    remote.set(peerId, {...entry, pending: true, checked: Date.now()});
+    query(peerId).catch(() => remote.set(peerId, {level: 'none', checked: Date.now()}));
+  }
+
+  /** Bloque «tu acceso de administrador» del contacto; solo aparece si ese equipo pide código. */
+  function remoteBlock(peer, idKey) {
+    const block = el('div', 'admin-guard admin-guard-remote');
+    block.dataset.adminRemote = peer.id;
+    const copy = el('div', 'admin-guard-copy');
+    copy.append(el('strong', '', 'Tu acceso de administrador'), el('span', ''));
+    const button = el('button', 'btn sm');
+    button.type = 'button';
+    button.dataset.peer = peer.id;
+    if (idKey) button.dataset.actionKey = idKey + ':guard-remote';
+    const actionRow = el('div', 'admin-guard-actions');
+    actionRow.append(button);
+    block.append(copy, actionRow);
+    fillRemote(block, peer.id);
+    refreshRemote(peer.id);
+    return block;
+  }
+
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-admin-action]');
+    if (!button || button.disabled) return;
+    const action = button.dataset.adminAction;
+    if (action === 'snooze') {
+      const hashes = unprotected(QP.state.status).map(item => item.certHash);
+      try { localStorage.setItem(SNOOZE_KEY, JSON.stringify({until: Date.now() + SNOOZE_DAYS * 864e5, hashes})); } catch { }
+      renderAlerts(QP.state.status);
+      return;
+    }
+    if (action === 'review') { QP.navigate('settings', '/settings.html?section=contacts'); return; }
+    if (action === 'unlock') {
+      if (await codeDialog(button.dataset.peer, peerName(button.dataset.peer), {optional: false}) === 'unlocked')
+        QP.toast('Acceso de administrador abierto');
+      return;
+    }
+    if (action === 'lock') {
+      try { await query(button.dataset.peer, 'lock'); } catch (failure) { QP.toast(failure.message, 'error'); }
+      return;
+    }
+    if (action === 'close') { for (const cert of button.dataset.cert.split(' ')) await close(cert); return; }
+    const item = find(button.dataset.cert);
+    if (!item) return;
+    if (action === 'protect') { if (await configure(item)) QP.toast('Verificación en dos pasos activada'); }
+    else if (action === 'change') { if (await change(item)) QP.toast('Verificación actualizada'); }
+    else if (action === 'remove') { if (await remove(item)) QP.toast('Verificación desactivada'); }
+  });
+
+  // Los pases caducan solos: refresca lo visible sin esperar a otro cambio de estado.
+  setInterval(() => {
+    if (document.hidden) return;
+    renderAlerts(QP.state.status);
+    for (const block of document.querySelectorAll('[data-admin-remote]')) {
+      refreshRemote(block.dataset.adminRemote);
+      fillRemote(block, block.dataset.adminRemote);
+    }
+  }, 30000);
+
+  QP.on('status_updated', renderAlerts);
+  QP.adminGuard = {grant: item => configure(item, {choose: true}), summary, remoteBlock, ensure, renderAlerts};
+})();

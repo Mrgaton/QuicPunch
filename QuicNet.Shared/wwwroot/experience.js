@@ -168,7 +168,8 @@
       ? peer.ping.toLocaleString('es', {maximumFractionDigits: 1}) + ' ms' : 'Midiendo…']);
     if (peer.isSaved) rows.push(
       ['Conexión automática', peer.connectionPaused ? 'En pausa' : peer.autoConnect ? 'Activada' : 'Desactivada'],
-      ['Cámara, micrófono y archivos', peer.profile === 'administrator' ? 'Acceso sin confirmación' : 'Pide confirmación']);
+      ['Cámara, micrófono y archivos', peer.profile !== 'administrator' ? 'Pide confirmación'
+        : peer.verification ? 'Con código en dos pasos' : 'Acceso sin confirmación']);
     const signature = JSON.stringify(rows);
     if (facts.dataset.signature === signature) return;
     facts.dataset.signature = signature;
@@ -307,6 +308,7 @@
         checked: peer.profile === 'administrator',
         save: (_, input) => changeSavedAdministrator(peer, input)
       }));
+      permissions.append(QP.adminGuard.summary(peer, key));
       panel.append(QP.el('h3', '', 'Conexión'), connection, QP.el('h3', '', 'Permisos'), permissions);
     } else if (peer.source === 'live') {
       panel.append(contactButton('Guardar contacto', 'save', peer, true));
@@ -391,7 +393,7 @@
     if (!list.some(p => p.isTrusted && (p.certHash || p.id) === expandedContact)) expandedContact = null;
     const signature = JSON.stringify([query, filter, connectionFilter, sort, hasContacts, expandedContact, selectedContact, split,
       status.wan?.isStarted ?? status.wan?.running, status.tor?.isStarted ?? status.tor?.running,
-      list.map(p => [p.id, p.certHash, p.name, p.isTrusted, needsReview(p), reviewedHashes.has(p.certHash), p.isSaved, p.isQuicConnected, p.connectionPaused, p.connectionState, p.interrogationId, p.udpUnanswered, p.identityVerified, p.source, p.lastConnectionError, p.hasNameCollision, p.isTor, p.networkType, !!p.onionAddress, p.autoConnect, p.continuousWanSearch, p.profile, status.avatars?.[p.id], status.torAvatars?.[p.id], QP.userPresence?.(p, status)]), [...pending]]);
+      list.map(p => [p.id, p.certHash, p.name, p.isTrusted, needsReview(p), reviewedHashes.has(p.certHash), p.isSaved, p.isQuicConnected, p.connectionPaused, p.connectionState, p.interrogationId, p.udpUnanswered, p.identityVerified, p.source, p.lastConnectionError, p.hasNameCollision, p.isTor, p.networkType, !!p.onionAddress, p.autoConnect, p.continuousWanSearch, p.profile, p.verification, status.avatars?.[p.id], status.torAvatars?.[p.id], QP.userPresence?.(p, status)]), [...pending]]);
     if (signature === contactSignature) {
       const byKey = new Map(list.map(p => [p.certHash || p.id, p]));
       for (const card of $('homeContacts').querySelectorAll('[data-contact-key]')) {
@@ -519,6 +521,7 @@
         renderContactActivity(activity, card);
         profile.querySelector('.ci-profile-copy').append(activity);
       }
+      if (p.isTrusted && p.isQuicConnected) target.append(QP.adminGuard.remoteBlock(p, card.dataset.contactKey));
       if (p.lastConnectionError && !p.connectionPaused && !p.isQuicConnected && p.connectionState !== 'connecting') target.append(
         QP.el('p', 'contact-error', 'No se pudo establecer la conexión. ' + p.lastConnectionError));
       if (p.isTrusted && p.source === 'offline') {

@@ -30,6 +30,21 @@ En [Dispositivos virtuales](../protocols/virtual-devices.md), el administrador p
 
 En [Disco virtual](../protocols/virtual-disk.md), el administrador también puede explorar todos los discos y carpetas accesibles para el proceso y compartírselos sin una nueva aceptación. Un amigo necesita una carpeta compartida por el propietario; aceptar la sesión abre la selección local de carpeta y no comparte automáticamente el disco. Los permisos de lectura, escritura, borrado y caducidad se validan en el equipo que comparte en cada operación.
 
+## Verificación en dos pasos de los administradores
+
+Al activar **Administrador**, QuicNet propone proteger el acceso con un código TOTP (RFC 6238: seis cifras cada 30 segundos) de cualquier app de autenticación. Conceder sin código sigue siendo posible, pero hay que pedirlo aparte y aceptar la advertencia. Los administradores que ya existían sin código aparecen en un aviso de Contactos, que se puede posponer siete días, y en sus ajustes.
+
+- **Quién decide.** El equipo protegido. El código se escribe en el equipo del administrador y viaja por su conexión QuicNet autenticada (protocolo `00000000-0000-0000-0000-00000000000c`); un código correcto abre un pase de 15 minutos, 1 hora u 8 horas, según se eligió al configurar.
+- **Sin pase**, ese contacto se trata como Amigo y conserva solo los permisos concedidos uno a uno. El perfil se guarda como un valor nuevo que las versiones anteriores leen como Amigo, así que volver a una versión antigua no concede de más.
+- **El pase** vive solo en memoria y con reloj monotónico. Termina al caducar, al reiniciar, con **Cerrar acceso**, al retirar la confianza o a los dos minutos de perder la conexión.
+- **Límites.** Cada código sirve una vez. Tras cinco fallos se bloquea 1, 2, 4… minutos, hasta 60, también después de reiniciar. Al configurar se entregan ocho códigos de recuperación de un solo uso.
+- **Secretos.** Se guardan junto a la agenda (`.2fa`), cifrados con DPAPI en Windows y con permisos `0600` en los demás sistemas. Si el archivo no se puede leer, nadie obtiene el pase y se guarda una copia `.unreadable`.
+- **Configuración.** El QR se dibuja en la propia interfaz. No se muestra mientras se comparte la pantalla o alguien controla el equipo. Cambiar o quitar la verificación pide un código válido.
+
+La verificación protege el acceso desde fuera. Quien ya maneja la interfaz del equipo protegido, en persona o con un control remoto concedido, puede retirar el perfil Administrador y volver a concederlo sin código. Con el móvil perdido se usa un código de recuperación, o se retira el perfil y se concede de nuevo desde ese equipo.
+
+La API local usa `POST /api/admin-2fa/setup`, `confirm`, `disable` y `close` en el equipo protegido, y `POST /api/admin-access` (`peerId`, `action`, `code`) en el del administrador. `/api/status` publica `verification` en los contactos protegidos, sin secretos. Pruebas: `QuicPunchTests --test-admin-2fa`.
+
 ## Control remoto de pantalla en una llamada
 
 Con la pantalla del contacto a la vista, **Solicitar control remoto** pide el ratón y el teclado desde Windows, Android o Linux. Antes de verla, **Pedir que comparta pantalla** ofrece pedir también el control. El botón queda en gris, con el motivo, si el emisor anuncia `ControlIssue`: control desactivado al compartir (`disabled`), falta el permiso de accesibilidad (`accessibility`), comparte una ventana (`source`) o su sistema no lo admite (`platform`). Las versiones que no lo anuncian se tratan como antes. El dispositivo que comparte concede automáticamente el ratón y el teclado a los contactos de confianza guardados allí como administradores. Los amigos confirman el control en el dispositivo que comparte. El portapapeles requiere que ambos lo activen. Detener el control, cerrar la llamada, finalizar la captura o revocar el perfil de administrador termina el control concedido automáticamente.

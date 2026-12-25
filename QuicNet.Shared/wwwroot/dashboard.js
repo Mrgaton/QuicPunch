@@ -728,6 +728,7 @@ function createSavedContactRow(item, identity) {
   addSwitch('Conexión automática', 'Conectar automáticamente con ' + identity.name, !!item.autoConnect,
     input => toggleSavedAutoConnect(item.certHash, input.checked));
   header.append(QP.el('div', 'saved-contact-identity'), controls);
+  const guard = QP.adminGuard.summary(item);
 
   const facts = savedConnectionFacts(item);
   const actions = QP.el('div', 'saved-contact-actions');
@@ -765,7 +766,7 @@ function createSavedContactRow(item, identity) {
   const trustNote = QP.el('p', 'saved-access-note', 'Guardado sin confianza. Revisa su identidad en Inicio para conceder permisos.');
   trustNote.hidden = !untrusted;
   footer.append(actions, permissions, connection);
-  row.append(header, footer, trustNote);
+  row.append(header, guard, footer, trustNote);
   return row;
 }
 
@@ -826,17 +827,22 @@ async function changeSavedAdministrator(item, input) {
   input.dataset.pending = 'true';
   input.setAttribute('aria-disabled', 'true');
   try {
-    if (enable && !await QP.confirmAction({
-      title: 'Conceder acceso de administrador',
-      message: `«${item.name || 'Este contacto'}» podrá usar tu cámara y micrófono incluso sin una llamada, abrir sesiones de QuicNet, solicitar tu pantalla, cambiar los ajustes de la transmisión y usar el ratón y el teclado mientras compartes. También podrá explorar los discos y darse acceso a las carpetas y archivos que QuicNet pueda abrir. Estas acciones se autorizarán sin volver a pedirte permiso. Para retirar el acceso, desactiva Administrador.`,
-      confirmLabel: 'Conceder acceso',
-      danger: true
-    })) return;
-    const profile = enable ? 'administrator' : 'friend';
-    await QP.api('/api/peer/profile', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({certHash: item.certHash, profile})});
-    item.profile = profile;
-    QP.toast(enable ? 'Acceso de administrador concedido' : 'Acceso de administrador retirado');
+    if (enable) {
+      // El diálogo ofrece la verificación en dos pasos y concede el perfil por sí mismo.
+      if (!await QP.adminGuard.grant(item)) return;
+      item.profile = 'administrator';
+    } else {
+      if (item.verification && !await QP.confirmAction({
+        title: 'Retirar el acceso de administrador',
+        message: `También se borrará la verificación en dos pasos de «${item.name || 'este contacto'}». Si vuelves a hacerlo administrador tendrás que escanear un código nuevo.`,
+        confirmLabel: 'Retirar acceso',
+        danger: true
+      })) return;
+      await QP.api('/api/peer/profile', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({certHash: item.certHash, profile: 'friend'})});
+      item.profile = 'friend';
+      QP.toast('Acceso de administrador retirado');
+    }
     await refreshDashboard();
   } catch (error) {
     QP.toast(error.message, 'error');

@@ -64,6 +64,17 @@
         <button class="btn sm" id="firewallAlertAllow" type="button">Permitir QuicNet</button>
         <button class="btn sm" id="firewallAlertDismiss" type="button">Ahora no</button>
       </div>
+      <div id="adminPassAlert" class="untrusted-alert is-info hidden" role="status">
+        <strong></strong>
+        <button class="btn sm" data-admin-action="close" type="button">Cerrar acceso</button>
+      </div>
+      <div id="adminGuardAlert" class="untrusted-alert hidden" role="status">
+        <strong></strong>
+        <div class="admin-alert-actions">
+          <button class="btn sm" data-admin-action="snooze" type="button">Más tarde</button>
+          <button class="btn sm admin-alert-protect" data-admin-action="protect" type="button">Proteger</button>
+        </div>
+      </div>
       <div id="untrustedAlert" class="untrusted-alert hidden" role="status" aria-live="polite">
         <strong id="untrustedAlertTitle">Hay contactos pendientes de revisión</strong>
         <button class="btn sm" id="openUntrustedBtn" type="button">Revisar</button>

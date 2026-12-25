@@ -54,6 +54,27 @@ dialog.notification-history[open] { display: flex; flex-direction: column; max-h
 .untrusted-alert:has(.btn + .btn) { flex-wrap: wrap; justify-content: flex-end; }
 .untrusted-alert .btn { flex: none; border-color: transparent; background: none; color: var(--text-strong); }
 .untrusted-alert .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.admin-alert-actions { display: flex; flex: none; gap: 4px; margin-inline-start: auto; }
+#adminGuardAlert { padding-block: 8px; border: 1px solid var(--warn-border); }
+.untrusted-alert .btn.admin-alert-protect { background: var(--warn); color: var(--surface); }
+.untrusted-alert .btn.admin-alert-protect:hover:not(:disabled) { background: color-mix(in srgb, var(--warn) 85%, var(--text-strong)); }
+.untrusted-alert.is-info { background: var(--accent-soft); }
+.untrusted-alert.is-info strong { color: var(--accent); }
+.untrusted-alert.is-info .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+
+/* Verificación en dos pasos: la misma fila en Ajustes, en los ajustes del contacto y en su ficha */
+.admin-guard { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-width: 0; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--surface-2); text-align: start; }
+.admin-guard[hidden] { display: none; }
+.admin-guard[data-state=off] { background: var(--warn-soft); }
+.admin-guard-copy { display: grid; flex: 1 1 220px; gap: 2px; min-width: 0; }
+.admin-guard-copy strong { color: var(--text-strong); font-size: 13px; font-weight: 600; }
+.admin-guard-copy span { color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.admin-guard[data-state=off] .admin-guard-copy span { color: var(--warn); }
+.admin-guard[data-state=open] .admin-guard-copy span { color: var(--accent); }
+.admin-guard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.admin-guard-actions .btn[hidden] { display: none; }
+.contact-setting-group > .admin-guard { border-radius: 0; padding: 12px 16px; }
+.contact-detail .admin-guard-remote, .contact-card > .admin-guard-remote { margin-block: 10px; }
 
 /* Agenda: one quiet row per contact; only the selected or pointed one has a surface */
 .contact-group-title { display: flex; align-items: baseline; gap: 8px; padding: 14px 10px 6px; color: var(--muted); font-size: 13px; letter-spacing: 0; }

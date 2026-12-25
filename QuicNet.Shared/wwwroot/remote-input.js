@@ -596,6 +596,7 @@ globalThis.QuicNetRemoteInput = (() => {
 
   async function requestCurrent(peerId) {
     if (busy || capturePending) return;
+    if (!await QP.adminGuard.ensure(peerId)) return;
     if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
     if (busy || capturePending || document.hidden) return;
     busy = true;
@@ -616,6 +617,7 @@ globalThis.QuicNetRemoteInput = (() => {
       QP.toast('Ya hay una solicitud o sesión de control remoto.', 'warning');
       return;
     }
+    if (!await QP.adminGuard.ensure(peerId) || capturePending) return;
     QP.toast('Solicitando control remoto. El contacto puede tener que autorizar la captura en su dispositivo.');
     capturePending = true;
     try { requested(await post('request-with-capture', { peerId })); }

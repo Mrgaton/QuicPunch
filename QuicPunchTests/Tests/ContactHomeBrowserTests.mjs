@@ -83,13 +83,18 @@ try {
   await continuous.press('Space');
   await page.waitForFunction(()=>contactRequests.length === 2);
   await administrator.press('Space');
-  const confirmation = page.getByRole('dialog',{name:'Conceder acceso de administrador'});
+  const confirmation = page.getByRole('dialog',{name:/^Hacer administrador a /});
   await confirmation.getByRole('button',{name:'Cancelar',exact:true}).click();
   await controls('first').locator('.contact-setting input[id^="contact-setting-administrator-"]:not([aria-disabled])').waitFor();
   assert.equal(await administrator.isChecked(),false);
   assert.equal(await page.evaluate(()=>contactRequests.length),2);
   await administrator.press('Space');
-  await confirmation.getByRole('button',{name:'Conceder acceso',exact:true}).click();
+  // Sin verificación hay que pedirlo aparte y asumirlo antes de que el botón se active.
+  await confirmation.getByRole('button',{name:'Prefiero no usar verificación'}).click();
+  const unprotected = confirmation.getByRole('button',{name:'Conceder sin verificación'});
+  assert.ok(await unprotected.isDisabled());
+  await confirmation.getByRole('checkbox').check();
+  await unprotected.click();
   await connect.click();
   await page.waitForFunction(()=>contactRequests.length === 4);
   assert.deepEqual(await page.evaluate(()=>contactRequests),[

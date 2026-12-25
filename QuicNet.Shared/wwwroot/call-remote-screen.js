@@ -111,6 +111,7 @@
   // --- The dialog ---
   async function openRemoteScreen(peerId, { live = false, resumeControl = false } = {}) {
     if (roomState.remoteShare) return;
+    if (!await QP.adminGuard.ensure(peerId) || roomState.remoteShare) return;
     const name = resolvePeerName(peerId);
     // Until its computer answers there is nothing to choose.
     const waiting = { remote: true, simple: true, peerId, name, config: savedConfig(), encoders: [], heights: [], rates: [], receivers: () => [], reception: () => [], controlIssue: '' };

@@ -292,6 +292,7 @@
 #view-settings .saved-addresses .set-tag { text-align: center; padding-inline: 4px; }
 #view-settings .saved-addresses .mono { overflow-wrap: anywhere; user-select: text; }
 #view-settings .saved-ports { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+#view-settings .saved-contact > .admin-guard { grid-column: 1 / -1; grid-row: 3; margin-block: 2px 6px; }
 #view-settings .saved-access-note { grid-column: 1 / -1; max-width: 72ch; margin: 0; padding: 0 0 8px; color: var(--muted); font-size: 13px; }
 #view-settings .peer-permission-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 0 20px; padding: 0 0 8px; }
 #view-settings .peer-permission-choice { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border: 0; font-size: 14px; cursor: pointer; }

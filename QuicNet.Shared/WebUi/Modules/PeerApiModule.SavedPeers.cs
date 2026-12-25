@@ -18,6 +18,13 @@ internal sealed partial class PeerApiModule
             string value = doc.RootElement.GetProperty("profile").GetString() ?? "";
             var profile = value switch { "friend" => PeerProfile.Friend, "administrator" => PeerProfile.Administrator,
                 _ => throw new InvalidDataException("Unknown peer profile.") };
+            // Quitar la protección exige un código; bajar a Amigo siempre está permitido.
+            if (profile == PeerProfile.Administrator && _qcc.PeerStore?.TryGet(hash, out var current) == true &&
+                current!.Profile == PeerProfile.ProtectedAdministrator)
+            {
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Este administrador ya está protegido con verificación en dos pasos."), 409).ConfigureAwait(false);
+                return true;
+            }
             if (_qcc.PeerStore?.SetProfile(hash, profile) != true)
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Guarda antes este contacto."), 404).ConfigureAwait(false);
