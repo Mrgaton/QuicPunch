@@ -330,7 +330,7 @@ internal sealed class VirtualDiskWebDav(VirtualDiskApiModule api, string? profil
                 bool conditional = req.HttpMethod == "GET" && validator != null && req.Headers["Range"] != null;
                 var read = await api.ExecuteAsync(mount.Peer, new("open-read", ShareId: mount.Share, Path: relative, StreamHash: !conditional));
                 if (!read.Success) { resp.StatusCode = 404; break; }
-                await using var reader = new DiskRead(read, request => api.ExecuteAsync(mount.Peer, request));
+                await using var reader = api.Reader(mount.Peer, read);
                 try
                 {
                     if (read.Version != null) resp.Headers["ETag"] = '"' + read.Version + '"';
@@ -379,14 +379,20 @@ internal sealed class VirtualDiskWebDav(VirtualDiskApiModule api, string? profil
                 try
                 {
                     byte[] buffer = new byte[VirtualDiskService.ChunkBytes]; long offset = 0;
+                    var sent = new Queue<Task<DiskReply>>();
+                    int window = mount.Peer == Guid.Empty ? 1 : api.Handler.Window(mount.Peer);
                     while (offset < req.ContentLength64)
                     {
                         int count = (int)Math.Min(buffer.Length, req.ContentLength64 - offset);
                         await req.InputStream.ReadExactlyAsync(buffer.AsMemory(0, count));
-                        var result = await api.ExecuteAsync(mount.Peer, new("write", TransferId: write.TransferId, Offset: offset, Data: buffer[..count]));
-                        if (!result.Success) { resp.StatusCode = 403; return true; }
+                        var block = new DiskRequest("write", TransferId: write.TransferId, Offset: offset, Data: buffer[..count]);
+                        sent.Enqueue(mount.Peer == Guid.Empty ? api.ExecuteAsync(mount.Peer, block) : await api.Handler.BeginAsync(mount.Peer, block, CancellationToken.None));
+                        while (sent.Count >= window)
+                            if (!(await sent.Dequeue()).Success) { resp.StatusCode = 403; return true; }
                         offset += count;
                     }
+                    while (sent.TryDequeue(out var pending))
+                        if (!(await pending).Success) { resp.StatusCode = 403; return true; }
                     var commit = await api.ExecuteAsync(mount.Peer, new("commit", TransferId: write.TransferId));
                     resp.StatusCode = commit.Success ? version == null ? 201 : 204 : commit.Code == "Conflict" ? 412 : 403;
                     if (commit.Success) resp.Headers["ETag"] = '"' + commit.Version + '"';

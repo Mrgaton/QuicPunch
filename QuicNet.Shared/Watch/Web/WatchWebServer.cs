@@ -44,6 +44,8 @@ public sealed class WatchWebServer : IAsyncDisposable
         _hub = new WebSocketHub(_json);
 
         _rooms.RoomChanged += () => _ = PublishStatusAsync();
+        _rooms.InvitationReceived += peer => QuicNet.WebUi.WebUiServer.Instance?.Notifications?.Publish("system", peer.Name ?? "Un contacto",
+            "Te invita a ver un vídeo", "/watch.html", peer.TryGetCertificateHash(out var hash) ? Convert.ToHexString(hash) : null);
         _rooms.PlaybackChanged += state => _ = _hub.BroadcastAsync("playback", state);
         _rooms.MediaChanged += manifest => _ = _hub.BroadcastAsync("media", manifest);
         _rooms.Error += message => _ = _hub.BroadcastAsync("error", new global::QuicNet.Serialization.WatchWebServerMessage1(message));
@@ -112,6 +114,13 @@ public sealed class WatchWebServer : IAsyncDisposable
                         PeerRequest body = await ReadAsync<PeerRequest>(req).ConfigureAwait(false);
                         await _connector.ConnectAsync(body.PeerId, _cts.Token).ConfigureAwait(false);
                         await JsonAsync(resp, new global::QuicNet.Serialization.WatchWebServerMessage5(true)).ConfigureAwait(false);
+                        return;
+                    }
+                    case "/api/room/accept":
+                    case "/api/room/decline":
+                    {
+                        await _rooms.AnswerInvitationAsync(path == "/api/room/accept", _cts.Token).ConfigureAwait(false);
+                        await JsonAsync(resp, BuildStatus()).ConfigureAwait(false);
                         return;
                     }
                     case "/api/room/leave":
@@ -237,7 +246,9 @@ public sealed class WatchWebServer : IAsyncDisposable
         {
             cache = room?.Media is { } media && media.SourcePeerId != localId
                 ? new(media.MediaId, _library.GetCachedBytes(media.MediaId), media.Size)
-                : null
+                : null,
+            invitation = _rooms.Invitation is { } invitation
+                ? new(invitation.PeerId, invitation.PeerName, invitation.RoomName, invitation.MediaName) : null
         };
     }
 
@@ -256,45 +267,38 @@ public sealed class WatchWebServer : IAsyncDisposable
         MediaManifest? manifest = _library.GetManifest(mediaId);
         if (manifest == null) { resp.StatusCode = 404; return; }
 
-        long start = 0;
-        long requestedEnd = manifest.Size - 1;
-        string? range = req.Headers["Range"];
-        if (!string.IsNullOrEmpty(range))
-        {
-            if (!range.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) || range.Contains(','))
-            {
-                resp.StatusCode = 416;
-                resp.AddHeader("Content-Range", $"bytes */{manifest.Size}");
-                return;
-            }
-            string[] parts = range[6..].Split('-', 2);
-            if (parts.Length != 2 ||
-                (parts[0].Length == 0 && (!long.TryParse(parts[1], out long suffix) || suffix <= 0)) ||
-                (parts[0].Length > 0 && !long.TryParse(parts[0], out start)) ||
-                (parts[1].Length > 0 && parts[0].Length > 0 && !long.TryParse(parts[1], out requestedEnd)))
-            {
-                resp.StatusCode = 416;
-                resp.AddHeader("Content-Range", $"bytes */{manifest.Size}");
-                return;
-            }
-            if (parts[0].Length == 0 && long.TryParse(parts[1], out long suffixLength))
-                start = Math.Max(0, manifest.Size - suffixLength);
-        }
-        if (start < 0 || start >= manifest.Size || requestedEnd < start) { resp.StatusCode = 416; resp.AddHeader("Content-Range", $"bytes */{manifest.Size}"); return; }
-        long end = Math.Min(Math.Min(requestedEnd, manifest.Size - 1), start + MediaLibrary.LogicalChunkBytes - 1);
-        int length = checked((int)(end - start + 1));
-
-        byte[]? bytes = req.HttpMethod == "HEAD" ? null : await _library.ReadRangeAsync(mediaId, start, length, ct).ConfigureAwait(false);
-
-        resp.StatusCode = 206;
+        var range = QuicNet.WebUi.HttpByteRange.Parse(req.Headers["Range"], manifest.Size, out long start, out long end);
         // A room owner chooses this type; only media may render in the app's origin.
         resp.ContentType = ReceivedFileSafety.CanRenderInline(manifest.MimeType) ? manifest.MimeType : "application/octet-stream";
         resp.Headers["Content-Security-Policy"] = ReceivedFileSafety.ContentSecurityPolicy;
-        resp.ContentLength64 = length;
         resp.AddHeader("Accept-Ranges", "bytes");
-        resp.AddHeader("Content-Range", $"bytes {start}-{end}/{manifest.Size}");
         resp.AddHeader("Cache-Control", "no-store");
-        if (bytes != null) await resp.OutputStream.WriteAsync(bytes, ct).ConfigureAwait(false);
+        if (range == QuicNet.WebUi.HttpByteRange.Result.Unsatisfiable)
+        {
+            resp.StatusCode = 416;
+            resp.AddHeader("Content-Range", $"bytes */{manifest.Size}");
+            return;
+        }
+        if (req.HttpMethod == "HEAD") { resp.StatusCode = 200; resp.ContentLength64 = manifest.Size; return; }
+
+        // The first block is read before answering, so that a failure still has a status code. The rest flows as it
+        // arrives: the browser stops reading when its buffer is full, and nothing more is asked from the other side.
+        int First(long position) => (int)Math.Min(end - position + 1, MediaLibrary.LogicalChunkBytes - position % MediaLibrary.LogicalChunkBytes);
+        byte[] bytes = await _library.ReadRangeAsync(mediaId, start, First(start), ct).ConfigureAwait(false);
+        resp.StatusCode = 206;
+        resp.AddHeader("Content-Range", $"bytes {start}-{end}/{manifest.Size}");
+        resp.ContentLength64 = end - start + 1;
+        try
+        {
+            for (long position = start; ;)
+            {
+                await resp.OutputStream.WriteAsync(bytes, ct).ConfigureAwait(false);
+                position += bytes.Length;
+                if (position > end) return;
+                bytes = await _library.ReadRangeAsync(mediaId, position, First(position), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { resp.Abort(); } // Headers are gone; a short body tells the browser to ask again.
     }
 
     private async Task ServeResourceAsync(HttpListenerResponse resp, string file)

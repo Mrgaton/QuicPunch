@@ -40,7 +40,7 @@ internal sealed partial class VirtualDiskApiModule : IDisposable
             if (!Guid.TryParse(req.QueryString["peerId"], out var peer) || !Guid.TryParse(req.QueryString["shareId"], out var share)) throw new InvalidDataException("Disco inválido.");
             var open = await ExecuteAsync(peer, new("open-read", ShareId: share, Path: req.QueryString["path"] ?? "", StreamHash: true));
             if (!open.Success) { await WriteAsync(resp, open, 403); return true; }
-            await using var reader = new DiskRead(open, request => ExecuteAsync(peer, request));
+            await using var reader = Reader(peer, open);
             try
             {
                 resp.ContentType = "application/octet-stream";
@@ -110,12 +110,16 @@ internal sealed partial class VirtualDiskApiModule : IDisposable
         var output = download.Stream;
         var opened = await ExecuteAsync(target, new("open-read", ShareId: share, Path: filePath, StreamHash: true));
         if (!opened.Success) return opened;
-        await using var reader = new DiskRead(opened, request => ExecuteAsync(target, request));
+        await using var reader = Reader(target, opened);
         await reader.CopyAsync(output, 0, opened.Length, _lifetime);
         await output.FlushAsync(_lifetime);
         download.Complete();
         return new(true);
     }
+
+    internal DiskRead Reader(Guid peer, DiskReply opened) => peer == Guid.Empty
+        ? new(opened, request => ExecuteAsync(peer, request))
+        : new(opened, request => ExecuteAsync(peer, request), request => Handler.BeginAsync(peer, request, _lifetime), Handler.Window(peer));
 
     internal Task<DiskReply> ExecuteAsync(Guid peer, DiskRequest request) => peer == Guid.Empty
         ? Task.Run(() => Service.Execute(null, request, _lifetime), _lifetime)

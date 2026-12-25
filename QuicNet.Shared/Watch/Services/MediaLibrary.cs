@@ -10,15 +10,23 @@ public sealed class MediaLibrary : IDisposable
     public const long MaximumMediaBytes = 64L * 1024 * 1024 * 1024;
     internal const int MaximumCaches = 8;
     internal const int MaximumPeerCaches = 4;
-    internal const int CacheBytes = 4 * 1024 * 1024; // 32 MiB globally / 16 MiB per origin.
+    internal const int CacheBytes = 8 * 1024 * 1024; // 64 MiB globally / 32 MiB per origin. A room keeps only one.
+    private const int ReadAhead = 3; // With the block being read, the four that a session serves at once.
     private const int MaximumChunks = 1024;
 
     private sealed class RemoteCache(MediaManifest manifest, MediaTransferHandler transfer)
     {
-        private readonly Dictionary<long, (byte[] Data, long Used)> _chunks = new();
-        private readonly SemaphoreSlim _fetchLock = new(1, 1);
+        private sealed class Chunk(int length)
+        {
+            internal readonly int Length = length;
+            internal long Used;
+            internal Task<byte[]> Data = null!;
+        }
+
+        private readonly object _sync = new();
+        private readonly Dictionary<long, Chunk> _chunks = new();
         private readonly CancellationTokenSource _stop = new();
-        private long _clock;
+        private long _clock, _lastRead = -2;
         public MediaManifest Manifest { get; } = manifest;
         private long _cachedBytes;
         public long CachedBytes
@@ -34,48 +42,83 @@ public sealed class MediaLibrary : IDisposable
         {
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
             ct = lifetime.Token;
-            await _fetchLock.WaitAsync(ct).ConfigureAwait(false);
-            try
+            byte[] result = new byte[length];
+            int copied = 0;
+            while (copied < length)
             {
-                byte[] result = new byte[length];
-                int copied = 0;
-                while (copied < length)
-                {
-                    long position = offset + copied;
-                    long chunk = position / Manifest.ChunkSize;
-                    if (!_chunks.TryGetValue(chunk, out var entry))
-                    {
-                        long chunkOffset = chunk * Manifest.ChunkSize;
-                        int chunkLength = (int)Math.Min(Manifest.ChunkSize, Manifest.Size - chunkOffset);
-                        byte[] data = await transfer.RequestRangeAsync(Manifest.SourcePeerId, Manifest.MediaId, chunkOffset, chunkLength, ct).ConfigureAwait(false);
-                        ct.ThrowIfCancellationRequested();
-                        while (CachedBytes + data.Length > CacheBytes || _chunks.Count >= MaximumChunks)
-                        {
-                            long oldest = _chunks.MinBy(x => x.Value.Used).Key;
-                            CachedBytes -= _chunks[oldest].Data.Length;
-                            _chunks.Remove(oldest);
-                        }
-                        entry = (data, ++_clock);
-                        _chunks.Add(chunk, entry);
-                        CachedBytes += data.Length;
-                    }
-                    _chunks[chunk] = (entry.Data, ++_clock);
-                    int within = (int)(position % Manifest.ChunkSize);
-                    int count = Math.Min(length - copied, entry.Data.Length - within);
-                    entry.Data.AsSpan(within, count).CopyTo(result.AsSpan(copied));
-                    copied += count;
-                }
-                return result;
+                long position = offset + copied;
+                long index = position / Manifest.ChunkSize;
+                Task<byte[]> data = Get(index);
+                byte[] bytes;
+                try { bytes = await data.WaitAsync(ct).ConfigureAwait(false); }
+                catch { Forget(index, data); throw; }
+                int within = (int)(position % Manifest.ChunkSize);
+                int count = Math.Min(length - copied, bytes.Length - within);
+                bytes.AsSpan(within, count).CopyTo(result.AsSpan(copied));
+                copied += count;
             }
-            finally { _fetchLock.Release(); }
+            return result;
+        }
+
+        private Task<byte[]> Get(long index)
+        {
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_stop.IsCancellationRequested, this);
+                var wanted = Start(index, required: true)!;
+                // Only while the video plays forward: after a jump the next blocks may never be needed.
+                bool forward = index == _lastRead || index == _lastRead + 1;
+                if (forward)
+                    for (int ahead = 1; ahead <= ReadAhead; ahead++) Start(index + ahead, required: false);
+                _lastRead = index;
+                wanted.Used = ++_clock;
+                return wanted.Data;
+            }
+        }
+
+        private Chunk? Start(long index, bool required)
+        {
+            long start = index * Manifest.ChunkSize;
+            if (start >= Manifest.Size) return null;
+            if (_chunks.TryGetValue(index, out var existing))
+            {
+                existing.Used = ++_clock;
+                return existing;
+            }
+            var chunk = new Chunk((int)Math.Min(Manifest.ChunkSize, Manifest.Size - start)) { Used = ++_clock };
+            while (CachedBytes + chunk.Length > CacheBytes || _chunks.Count >= MaximumChunks)
+            {
+                var oldest = _chunks.Where(entry => entry.Value.Data.IsCompleted).OrderBy(entry => entry.Value.Used).FirstOrDefault();
+                if (oldest.Value == null) { if (required) break; return null; }
+                Remove(oldest.Key, oldest.Value);
+            }
+            // Its lifetime is the room's, not the reader's: several readers can wait for the same block.
+            chunk.Data = transfer.RequestRangeAsync(Manifest.SourcePeerId, Manifest.MediaId, start, chunk.Length, _stop.Token);
+            _chunks.Add(index, chunk);
+            CachedBytes += chunk.Length;
+            _ = chunk.Data.ContinueWith(task => { _ = task.Exception; Forget(index, chunk.Data); }, CancellationToken.None,
+                TaskContinuationOptions.NotOnRanToCompletion, TaskScheduler.Default);
+            return chunk;
+        }
+
+        private void Forget(long index, Task<byte[]> data)
+        {
+            lock (_sync)
+                if (data.IsCompleted && !data.IsCompletedSuccessfully && _chunks.TryGetValue(index, out var chunk) && chunk.Data == data) Remove(index, chunk);
+        }
+
+        private void Remove(long index, Chunk chunk)
+        {
+            _chunks.Remove(index);
+            CachedBytes -= chunk.Length;
         }
 
         public void Retire() { Retired = true; _stop.Cancel(); }
         public void Dispose()
         {
             // The parent counts active readers and waiters before allowing disposal.
-            _chunks.Clear(); CachedBytes = 0;
-            _fetchLock.Dispose(); _stop.Dispose();
+            lock (_sync) { _chunks.Clear(); CachedBytes = 0; }
+            _stop.Dispose();
         }
     }
 

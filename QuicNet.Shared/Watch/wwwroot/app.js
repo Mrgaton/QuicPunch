@@ -63,7 +63,14 @@ function render(next){
   $('peopleHelp').textContent=room?(room.isOwner?'Invita a tus contactos y elige quién controla el vídeo.':'Estas son las personas conectadas. El anfitrión gestiona los permisos.'):'Selecciona contactos para invitarlos al crear la sala.';
   $('emptyTitle').textContent=!room?'Crea una sala':room.isOwner?'Tu sala está lista':'Esperando el vídeo';
   $('emptyDescription').textContent=!room?'Invita a tus contactos y mirad el mismo vídeo de forma sincronizada.':room.isOwner?'Elige un vídeo de tu dispositivo para compartirlo en la sala.':'El anfitrión está eligiendo el vídeo. Aparecerá aquí cuando esté preparado.';
-  $('startWatching').hidden=!!room&&(!room.isOwner||next.canPickMedia===false&&next.canSelectPath===false);
+  const invitation=room?null:next.invitation;
+  if(invitation){
+    $('emptyTitle').textContent=`${invitation.peerName||'Un contacto'} te invita a su sala`;
+    $('emptyDescription').textContent=invitation.mediaName?`«${invitation.roomName}» · ${invitation.mediaName}`:`«${invitation.roomName}»`;
+  }
+  $('invitationActions').hidden=!invitation;
+  $('acceptInvitation').disabled=$('declineInvitation').disabled=!!roomAction;
+  $('startWatching').hidden=!!invitation||!!room&&(!room.isOwner||next.canPickMedia===false&&next.canSelectPath===false);
   $('startWatching').disabled=!!roomAction||mediaActionPending;
   $('startWatching').textContent=creating?'Creando sala…':mediaActionPending?'Preparando vídeo…':!room?'Configurar sala':next.canPickMedia===false?'Abrir vídeo por ruta':'Elegir vídeo';
   $('copyToken').disabled=!next.local.token;
@@ -240,6 +247,8 @@ async function selectMedia(action){
   mediaActionPending=true;render(state);
   try{await run(action,'Vídeo preparado.');}finally{mediaActionPending=false;if(state)render(state);}
 }
+$('acceptInvitation').onclick=()=>run(()=>api('/api/room/accept',{}),'Has entrado en la sala.');
+$('declineInvitation').onclick=()=>run(()=>api('/api/room/decline',{}));
 $('pickMedia').onclick=()=>selectMedia(()=>api('/api/media/pick',{}));
 $('pathForm').onsubmit=e=>{e.preventDefault();selectMedia(()=>api('/api/media/select-path',{path:$('pathInput').value}));};
 $('copyToken').onclick=async()=>{if(!state?.local?.token)return;try{await navigator.clipboard.writeText(state.local.token);toast('Invitación copiada.');}catch{toast('No se pudo copiar. Abre el código y cópialo manualmente.',true);$('myToken').parentElement.open=true;}};

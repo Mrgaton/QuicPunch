@@ -4,7 +4,8 @@ using System.Security.Cryptography;
 namespace QuicNet.VirtualDisk;
 
 /// <summary>One open snapshot, one ordered sequence of reads, one final checksum.</summary>
-internal sealed class DiskRead(DiskReply opened, Func<DiskRequest, Task<DiskReply>> send) : IAsyncDisposable
+internal sealed class DiskRead(DiskReply opened, Func<DiskRequest, Task<DiskReply>> send,
+    Func<DiskRequest, Task<Task<DiskReply>>>? begin = null, int window = 1) : IAsyncDisposable
 {
     private bool _closed;
 
@@ -18,11 +19,27 @@ internal sealed class DiskRead(DiskReply opened, Func<DiskRequest, Task<DiskRepl
         using var version = start == 0 && end == opened.Length && (hash == null || rememberWriteVersion != null)
             ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         ReadOnlyMemory<byte> last = default;
+        // Several blocks travel at once: one at a time, the round trip decides the speed and not the line.
+        var asked = new Queue<(long Length, Task<DiskReply> Reply)>();
+        long next = start;
+        async Task AskAsync()
+        {
+            while (asked.Count < window && next < end)
+            {
+                long length = Math.Min(VirtualDiskService.ChunkBytes, end - next);
+                var request = new DiskRequest("read", TransferId: opened.TransferId, Offset: next, Length: length);
+                asked.Enqueue((length, begin == null ? send(request) : await begin(request)));
+                next += length;
+            }
+        }
+        try
+        {
         for (long offset = start; offset < end;)
         {
             ct.ThrowIfCancellationRequested();
-            long requested = Math.Min(VirtualDiskService.ChunkBytes, end - offset);
-            var part = await send(new("read", TransferId: opened.TransferId, Offset: offset, Length: requested));
+            await AskAsync();
+            var (requested, reply) = asked.Dequeue();
+            var part = await reply;
             if (!part.Success || part.Data is not { Length: > 0 } data ||
                 data.Length > VirtualDiskService.ChunkBytes || hash != null && data.Length > requested)
                 throw new IOException("Lectura interrumpida o permiso revocado.");
@@ -33,6 +50,13 @@ internal sealed class DiskRead(DiskReply opened, Func<DiskRequest, Task<DiskRepl
             offset += count;
             if (offset == end) last = data.AsMemory(0, count);
             else await output.WriteAsync(data.AsMemory(0, count), ct);
+            if (count < requested) throw new IOException("Lectura incompleta.");
+        }
+        }
+        finally
+        {
+            // Nobody will look at these after an error; do not leave their exceptions unobserved.
+            foreach (var (_, reply) in asked) _ = reply.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
 
         var closed = await send(new("close", TransferId: opened.TransferId));

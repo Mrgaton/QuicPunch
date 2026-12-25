@@ -362,6 +362,22 @@ public static class VirtualDiskTests
         var closed = Ok(await handlerA.RequestAsync(second.Id, new("close", TransferId: open.TransferId)));
         Check(chunk.Data!.SequenceEqual(fixture[317..4413]) && closed.Length == 4096 &&
             closed.Xxh128 == Convert.ToHexString(System.IO.Hashing.XxHash128.Hash(chunk.Data!)), "Wire lost the range checksum");
+        // Several blocks in flight, binary frames and one running checksum over all of them.
+        Check(handlerA.Window(second.Id) > 1, "Both ends are new and still ask for one block at a time");
+        var large = RandomNumberGenerator.GetBytes(3 * 1024 * 1024 + 77);
+        File.WriteAllBytes(Path.Combine(directory, "large.bin"), large);
+        var openLarge = Ok(await handlerA.RequestAsync(second.Id, new("open-read", ShareId: share, Path: "large.bin", StreamHash: true)));
+        using (var copy = new MemoryStream())
+        {
+            await using (var reader = new DiskRead(openLarge, r => handlerA.RequestAsync(second.Id, r),
+                r => handlerA.BeginAsync(second.Id, r, default), handlerA.Window(second.Id)))
+                await reader.CopyAsync(copy, 0, large.Length, lifetime.Token);
+            Check(copy.ToArray().AsSpan().SequenceEqual(large), "Parallel blocks changed the file");
+        }
+        var frame = new DiskWire(Guid.NewGuid(), true, Reply: new(true, Data: large[..1000]), Fast: true);
+        Check(VirtualDiskHandler.Encode(frame, true).Length < VirtualDiskHandler.Encode(frame, false).Length &&
+            new[] { true, false }.All(binary => VirtualDiskHandler.Decode(VirtualDiskHandler.Encode(frame, binary)).Reply!.Data!.SequenceEqual(large[..1000])),
+            "Binary and text frames do not carry the same data");
         var denied = await handlerA.RequestAsync(second.Id, new("grant", Path: directory, Recipient: a));
         Check(!denied.Success, "Remote payload overrode transport ACLs");
         Console.WriteLine("Closing duplex disk session.");

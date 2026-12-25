@@ -18,7 +18,7 @@ public sealed record DiskReply(bool Success, string? Error = null, string? Code 
     bool StreamHash = false, string? Xxh128 = null);
 public sealed record DiskAudit(DateTime Utc, string Actor, string Operation, Guid ShareId, string Path, bool Success);
 public sealed record DiskReceipt(string Actor, Guid ShareId, string Path, long Length);
-internal sealed record DiskWire(Guid Id, bool Response, DiskRequest? Request = null, DiskReply? Reply = null);
+internal sealed record DiskWire(Guid Id, bool Response, DiskRequest? Request = null, DiskReply? Reply = null, bool Fast = false);
 internal sealed record DiskMountPreference(Guid PeerId, Guid ShareId, string Certificate, string Name);
 internal sealed record DiskMountStatus(Guid PeerId, Guid ShareId, string Name, bool Automatic, bool Active, string? Drive, string? Problem,
     bool RemovalPending = false);

@@ -138,6 +138,17 @@ internal static class AutoUpdateTests
                 await updater.CheckAsync(true);
                 Require(updater.Status.Stage == "error", "Offline failure not shown");
             }
+            var cutHandler = new FakeHandler(Envelope(ReleaseIdentity.Build + 1), binary) { CutAt = binary.Length / 2 };
+            using (var updater = new AutoUpdateService(Path.Combine(directory, "cut"), "win-x64", (_, _, _) => Task.FromResult(true), cutHandler, publicKey))
+            {
+                await updater.CheckAsync();
+                await updater.InstallAsync();
+                Require(updater.Status.Stage == "error" && updater.ReadyPath == null, "An interrupted download was staged");
+                await updater.CheckAsync();
+                await updater.InstallAsync();
+                Require(updater.ReadyPath != null && cutHandler.ResumedAt == binary.Length / 2, "The download did not continue where it stopped");
+                Require(!Directory.EnumerateFiles(Path.Combine(directory, "cut"), "*.partial*", SearchOption.AllDirectories).Any(), "The finished download left its partial file");
+            }
             // A valid signature does not make a redirect or oversized response acceptable.
             using (var updater = new AutoUpdateService(Path.Combine(directory, "redirect"), "win-x64",
                 (_, _, _) => throw new Exception("Redirect installer invoked"), new FakeHandler(Envelope(99), binary) { Redirect = true }, publicKey))
@@ -396,6 +407,8 @@ internal static class AutoUpdateTests
         public bool Offline, Redirect, Missing, MissingBeta, StableOffline;
         public bool MissingStable;
         public Action? OnDownload;
+        public int CutAt;
+        public long ResumedAt;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             if (Offline) throw new HttpRequestException("Offline test");
@@ -408,6 +421,19 @@ internal static class AutoUpdateTests
             if (isManifest && (beta ? MissingBeta : MissingStable)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             if (isManifest) { Require(request.RequestUri.Query.StartsWith("?check="), "Manifest requests must avoid immutable CDN cache"); Require(request.Headers.CacheControl == null, "Cache-Control triggers a CDN challenge"); }
             if (!isManifest) { Downloads++; OnDownload?.Invoke(); }
+            if (!isManifest && request.Headers.Range?.Ranges.Single().From is long from)
+            {
+                ResumedAt = from;
+                var rest = new ByteArrayContent(binary[(int)from..]);
+                rest.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(from, binary.Length - 1, binary.Length);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = rest });
+            }
+            if (!isManifest && CutAt > 0)
+            {
+                var cut = new ByteArrayContent(binary[..CutAt]);
+                cut.Headers.ContentLength = binary.Length;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = cut });
+            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(isManifest ? (beta ? BetaManifest ?? Manifest : Manifest) : binary) });
         }
     }

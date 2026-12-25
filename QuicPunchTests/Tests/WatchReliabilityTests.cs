@@ -238,6 +238,14 @@ internal static class WatchReliabilityTests
         await coordinator.HandleMessageAsync(owner, invite with { TargetPeerId = Guid.NewGuid() });
         Check(coordinator.Snapshot() == null, "WAN invitations reject incorrect sender and target identities");
         await coordinator.HandleMessageAsync(owner, invite);
+        Check(coordinator.Snapshot() == null && coordinator.Invitation?.PeerId == owner.Id, "an invitation waits for an answer and opens nothing");
+        await coordinator.HandleMessageAsync(owner, invite with { Type = "room_closed" });
+        Check(coordinator.Invitation == null, "closing the room withdraws its invitation");
+        await coordinator.HandleMessageAsync(owner, invite);
+        await coordinator.AnswerInvitationAsync(false, default);
+        Check(coordinator.Snapshot() == null && coordinator.Invitation == null, "declining leaves no room and no invitation");
+        await coordinator.HandleMessageAsync(owner, invite);
+        await coordinator.AnswerInvitationAsync(true, default);
         Check(coordinator.LocalPeerId == local && coordinator.Snapshot()!.Participants.ContainsKey(local), "WAN invitation retains the local WAN identity");
         Guid last = Guid.Empty;
         for (int i = 1; i <= 1000; i++)
@@ -251,6 +259,7 @@ internal static class WatchReliabilityTests
         await coordinator.HandleMessageAsync(owner, invite with { Type = "room_closed" });
         Check(coordinator.Snapshot() == null && library.RemoteCacheCount == 0, "room_closed retires the room's caches");
         await coordinator.HandleMessageAsync(owner, invite with { RoomId = Guid.NewGuid() });
+        await coordinator.AnswerInvitationAsync(true, default);
         await coordinator.LeaveAsync(default);
         Check(coordinator.Snapshot() == null && library.RemoteCacheCount == 0, "a fresh WAN invitation and local leave preserve cleanup");
     }
@@ -275,6 +284,8 @@ internal static class WatchReliabilityTests
         await rb.HandleMessageAsync(alice, invalid with { SenderPeerId = Guid.NewGuid(), TargetPeerId = bob.Id });
         Check(rb.Snapshot() == null, "WAN target is rejected on an authenticated Tor channel");
         WatchRoom room = await ra.CreateRoomAsync("Tor fixture", [bob.Id], stop.Token);
+        await Until(() => rb.Invitation != null);
+        await rb.AnswerInvitationAsync(true, stop.Token);
         await Until(() => rb.Snapshot() != null);
         Check(room.OwnerPeerId == alice.Id && room.LocalPeerId == alice.Id && rb.LocalPeerId == bob.Id,
             "real control frames invite Tor identities without requiring WAN IDs");

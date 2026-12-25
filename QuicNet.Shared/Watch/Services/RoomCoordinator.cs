@@ -11,8 +11,9 @@ public sealed class RoomCoordinator
     private readonly MediaLibrary _mediaLibrary;
     private readonly Guid _defaultLocalPeerId;
     private readonly object _sync = new();
-    private readonly ConcurrentDictionary<Guid, double> _clockOffsetsMs = new();
     private WatchRoom? _room;
+    private RoomInvitation? _invitation;
+    private sealed record RoomInvitation(PeerInfo Peer, WatchWireMessage Message);
 
     public event Action? RoomChanged;
     public event Action<PlaybackSnapshot>? PlaybackChanged;
@@ -41,6 +42,41 @@ public sealed class RoomCoordinator
         lock (_sync) return _room is { } room && room.OwnerPeerId == room.LocalPeerId &&
             room.Media?.MediaId == mediaId && room.Participants.ContainsKey(peerId) &&
             _control.LocalIdFor(peerId, _defaultLocalPeerId) == room.LocalPeerId;
+    }
+
+    internal (Guid PeerId, string? PeerName, string RoomName, string? MediaName)? Invitation
+    {
+        get
+        {
+            lock (_sync) return _room == null && _invitation is { } invitation
+                ? (invitation.Peer.Id, invitation.Peer.Name, invitation.Message.RoomName ?? "Sala", invitation.Message.MediaName) : null;
+        }
+    }
+    internal event Action<PeerInfo>? InvitationReceived;
+
+    // Entering a room downloads its video and lets another person control the player: it needs a yes.
+    public async Task AnswerInvitationAsync(bool accept, CancellationToken ct)
+    {
+        RoomInvitation? invitation;
+        lock (_sync) { invitation = _invitation; _invitation = null; }
+        if (invitation == null) throw new InvalidOperationException("La invitación ya no está disponible.");
+        if (accept) AcceptRoomState(invitation.Peer, invitation.Message);
+        else await _control.SendAsync(invitation.Peer.Id, new WatchWireMessage("room_leave", invitation.Message.RoomId,
+            _control.LocalIdFor(invitation.Peer, _defaultLocalPeerId)), ct).ConfigureAwait(false);
+        RoomChanged?.Invoke();
+    }
+
+    private void KeepInvitation(PeerInfo peer, WatchWireMessage message)
+    {
+        if (message.RoomId == Guid.Empty || message.TargetPeerId != _control.LocalIdFor(peer, _defaultLocalPeerId)) return;
+        bool repeated;
+        lock (_sync)
+        {
+            repeated = _invitation?.Message.RoomId == message.RoomId && _invitation.Peer.Id == peer.Id;
+            _invitation = new(peer, message);
+        }
+        RoomChanged?.Invoke();
+        if (!repeated) InvitationReceived?.Invoke(peer);
     }
 
     public async Task LeaveAsync(CancellationToken ct)
@@ -238,12 +274,49 @@ public sealed class RoomCoordinator
 
     private async Task OnPeerConnectedAsync(PeerInfo peer)
     {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        await _control.SendAsync(peer.Id, new WatchWireMessage("clock_ping", Guid.Empty, _control.LocalIdFor(peer, _defaultLocalPeerId), IssuedAtUnixMs: now)).ConfigureAwait(false);
+        _clocks[peer.Id] = new();
+        await PingClockAsync(peer.Id, _control.LocalIdFor(peer, _defaultLocalPeerId)).ConfigureAwait(false);
         WatchRoom? room = Snapshot();
         if (room != null && room.OwnerPeerId == room.LocalPeerId && room.Participants.ContainsKey(peer.Id))
             await SendInviteAsync(peer.Id, room, CancellationToken.None).ConfigureAwait(false);
     }
+
+    private Task PingClockAsync(Guid peerId, Guid localId) => _control.SendAsync(peerId,
+        new WatchWireMessage("clock_ping", Guid.Empty, localId, IssuedAtUnixMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+    // The clocks drift during a film and one measurement can be bad. Ask a few times at the start and then every half minute.
+    private async Task FollowClockAsync(Guid roomId, Guid ownerId, Guid localId)
+    {
+        try
+        {
+            for (int sample = 0; ; sample++)
+            {
+                await Task.Delay(sample < 4 ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                if (Snapshot()?.RoomId != roomId) return;
+                try { await PingClockAsync(ownerId, localId).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException) { }
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    // The sample with the shortest round trip has the least room for error. Old ones leave after a few minutes.
+    internal sealed class PeerClock
+    {
+        private readonly Queue<(double Offset, double RoundTrip)> _samples = new();
+        internal double Offset { get { lock (_samples) return _samples.Count == 0 ? 0 : _samples.MinBy(sample => sample.RoundTrip).Offset; } }
+        internal void Add(double offset, double roundTrip)
+        {
+            if (roundTrip is < 0 or > 10_000) return;
+            lock (_samples)
+            {
+                _samples.Enqueue((offset, roundTrip));
+                if (_samples.Count > 8) _samples.Dequeue();
+            }
+        }
+    }
+    private readonly ConcurrentDictionary<Guid, PeerClock> _clocks = new();
+    private double ClockOffset(Guid peerId) => _clocks.TryGetValue(peerId, out var clock) ? clock.Offset : 0;
 
     private void OnMessage(PeerInfo peer, WatchWireMessage message) => _ = HandleMessageAsync(peer, message);
 
@@ -261,9 +334,13 @@ public sealed class RoomCoordinator
                 {
                     lock (_sync)
                     {
-                        if (_room == null || _room.RoomId != message.RoomId || _room.OwnerPeerId != peer.Id) return;
-                        _room = null;
-                        _mediaLibrary.KeepRemoteMedia(null);
+                        if (_invitation is { } pending && pending.Peer.Id == peer.Id && pending.Message.RoomId == message.RoomId) _invitation = null;
+                        else
+                        {
+                            if (_room == null || _room.RoomId != message.RoomId || _room.OwnerPeerId != peer.Id) return;
+                            _room = null;
+                            _mediaLibrary.KeepRemoteMedia(null);
+                        }
                     }
                     RoomChanged?.Invoke();
                     return;
@@ -290,9 +367,10 @@ public sealed class RoomCoordinator
                 {
                     long received = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     double offset = message.ApplyAtUnixMs - ((message.IssuedAtUnixMs + received) / 2.0);
-                    _clockOffsetsMs.AddOrUpdate(peer.Id, offset, (_, old) => old * 0.7 + offset * 0.3);
+                    double before = ClockOffset(peer.Id);
+                    _clocks.GetOrAdd(peer.Id, _ => new()).Add(offset, received - message.IssuedAtUnixMs);
                     WatchRoom? active = Snapshot();
-                    if (active?.OwnerPeerId == peer.Id)
+                    if (active?.OwnerPeerId == peer.Id && Math.Abs(ClockOffset(peer.Id) - before) >= 30)
                         await _control.SendAsync(peer.Id, new WatchWireMessage("state_request", active.RoomId, active.LocalPeerId)).ConfigureAwait(false);
                     return;
                 }
@@ -304,6 +382,9 @@ public sealed class RoomCoordinator
                     await _control.SendAsync(peer.Id, ToWire("state_sync", room, snapshot, peer.Id)).ConfigureAwait(false);
                     return;
                 }
+                case "room_invite" when Snapshot() == null:
+                    KeepInvitation(peer, message);
+                    return;
                 case "room_invite":
                 case "media":
                     AcceptRoomState(peer, message);
@@ -336,7 +417,7 @@ public sealed class RoomCoordinator
                     if (!double.IsFinite(message.PositionSeconds) || message.PositionSeconds < 0 ||
                         !double.IsFinite(message.PlaybackRate) || message.PlaybackRate <= 0) return;
                     MediaManifest? newMedia = UpdateRemoteMedia(room, peer, message);
-                    double offset = _clockOffsetsMs.GetValueOrDefault(peer.Id);
+                    double offset = ClockOffset(peer.Id);
                     var snapshot = new PlaybackSnapshot(
                         room.RoomId,
                         message.MediaId,
@@ -370,6 +451,7 @@ public sealed class RoomCoordinator
         Guid localId = _control.LocalIdFor(peer, _defaultLocalPeerId);
         WatchRoom room;
         MediaManifest? newMedia;
+        bool entered;
         lock (_sync)
         {
             if (message.Type == "room_invite")
@@ -383,7 +465,8 @@ public sealed class RoomCoordinator
             }
             if (_room?.RoomId == message.RoomId && message.Revision < (_room.Playback?.Revision ?? 0)) return;
 
-            room = _room?.RoomId == message.RoomId ? _room : new WatchRoom
+            entered = _room?.RoomId != message.RoomId;
+            room = !entered ? _room! : new WatchRoom
             {
                 RoomId = message.RoomId,
                 OwnerPeerId = peer.Id,
@@ -396,7 +479,7 @@ public sealed class RoomCoordinator
                     ? role : ParticipantRole.Viewer;
 
             newMedia = UpdateRemoteMedia(room, peer, message);
-            double offset = _clockOffsetsMs.GetValueOrDefault(peer.Id);
+            double offset = ClockOffset(peer.Id);
             room.Playback = new PlaybackSnapshot(
                 room.RoomId,
                 message.MediaId,
@@ -407,11 +490,13 @@ public sealed class RoomCoordinator
                 message.IssuedAtUnixMs - (long)offset,
                 message.ApplyAtUnixMs - (long)offset);
             _room = room;
+            _invitation = null;
         }
         if (newMedia != null) MediaChanged?.Invoke(newMedia);
         if (room.Playback != null) PlaybackChanged?.Invoke(room.Playback);
         RoomChanged?.Invoke();
         _ = _control.SendAsync(peer.Id, new WatchWireMessage("state_request", room.RoomId, room.LocalPeerId));
+        if (entered) _ = FollowClockAsync(room.RoomId, peer.Id, localId);
     }
 
     private MediaManifest? UpdateRemoteMedia(WatchRoom room, PeerInfo peer, WatchWireMessage message)

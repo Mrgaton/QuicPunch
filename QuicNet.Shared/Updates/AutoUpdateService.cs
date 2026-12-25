@@ -106,7 +106,7 @@ public sealed class AutoUpdateService : IDisposable
         _manualInstallationMessage = manualInstallationMessage;
         _publicKey = keys.RsaPem;
         _anchor = keys.MlDsa65;
-        _http = new HttpClient(handler ?? global::QuicPunch.SecureNetwork.CreateHandler()) { Timeout = TimeSpan.FromMinutes(10) };
+        _http = new HttpClient(handler ?? global::QuicPunch.SecureNetwork.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan }; // Each request sets its own limit.
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("QuicNet/" + ReleaseIdentity.Version);
     }
 
@@ -373,33 +373,7 @@ public sealed class AutoUpdateService : IDisposable
                 }
                 catch (InvalidDataException) { File.Delete(destination); }
             }
-            using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            downloadTimeout.CancelAfter(TimeSpan.FromMinutes(10));
-            token = downloadTimeout.Token;
-            using var request = new HttpRequestMessage(HttpMethod.Get, wire.Url);
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is long size && size != wire.Size)
-                throw new InvalidDataException("El tamaño publicado no coincide con la descarga.");
-            using var input = await response.Content.ReadAsStreamAsync(token);
-            await using (var output = new FileStream(wirePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
-            {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                byte[] buffer = new byte[65536];
-                long total = 0;
-                int count;
-                while ((count = await input.ReadAsync(buffer, token)) > 0)
-                {
-                    total += count;
-                    if (total > wire.Size) throw new InvalidDataException("La descarga supera el tamaño firmado.");
-                    hash.AppendData(buffer.AsSpan(0, count));
-                    await output.WriteAsync(buffer.AsMemory(0, count), token);
-                    Set(s => s with { Downloaded = total });
-                }
-                if (total != wire.Size) throw new InvalidDataException("Tamaño de actualización incorrecto.");
-                UpdateManifest.VerifyHash(hash.GetHashAndReset(), wire.Sha256);
-                await output.FlushAsync(token);
-            }
+            await ReceiveAsync(wire, wirePath, token);
             await UpdateManifest.VerifyFileAsync(wirePath, wire, token);
             if (artifact.Compressed != null)
             {
@@ -412,8 +386,61 @@ public sealed class AutoUpdateService : IDisposable
             File.Move(temporary, destination, true);
             _readyPath = destination;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); if (wirePath != temporary && File.Exists(wirePath)) File.Delete(wirePath); }
+        catch (Exception ex) when (ex is HttpRequestException or TimeoutException or OperationCanceledException or IOException && ex is not InvalidDataException)
+        {
+            // The part already received stays for the next attempt; the hashes decide in the end whether it was good.
+            if (wirePath != temporary && File.Exists(temporary)) File.Delete(temporary);
+            throw;
+        }
+        catch { DeleteWork(); throw; }
+        DeleteWork();
+        void DeleteWork() { foreach (string file in new[] { temporary, wirePath }) if (File.Exists(file)) File.Delete(file); }
         Set(s => s with { Stage = "ready", Message = "Actualización verificada y lista para instalar." });
+    }
+
+    private static readonly TimeSpan DownloadStall = TimeSpan.FromSeconds(60);
+
+    /// <summary>Downloads what is missing. A slow line may take as long as it needs, provided that data keeps arriving.</summary>
+    private async Task ReceiveAsync(UpdateArtifact wire, string path, CancellationToken token)
+    {
+        foreach (string old in Directory.EnumerateFiles(_directory, "release-*.partial*"))
+            if (!string.Equals(old, path, StringComparison.OrdinalIgnoreCase)) try { File.Delete(old); } catch (IOException) { }
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            long total = File.Exists(path) ? new FileInfo(path).Length : 0;
+            if (total > wire.Size) { File.Delete(path); total = 0; }
+            bool resumed = total > 0;
+            if (total < wire.Size)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, wire.Url);
+                if (resumed) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(total, null);
+                stall.CancelAfter(DownloadStall);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+                response.EnsureSuccessStatusCode();
+                bool partial = resumed && response.StatusCode == System.Net.HttpStatusCode.PartialContent && response.Content.Headers.ContentRange?.From == total;
+                if (!partial) { total = 0; resumed = false; } // The server sent the whole file.
+                if (response.Content.Headers.ContentLength is long size && size != wire.Size - total)
+                    throw new InvalidDataException("El tamaño publicado no coincide con la descarga.");
+                using var input = await response.Content.ReadAsStreamAsync(stall.Token);
+                await using var output = new FileStream(path, partial ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 65536, true);
+                byte[] buffer = new byte[65536];
+                while (true)
+                {
+                    stall.CancelAfter(DownloadStall);
+                    int count = await input.ReadAsync(buffer, stall.Token);
+                    if (count == 0) break;
+                    total += count;
+                    if (total > wire.Size) throw new InvalidDataException("La descarga supera el tamaño firmado.");
+                    await output.WriteAsync(buffer.AsMemory(0, count), token);
+                    Set(s => s with { Downloaded = total });
+                }
+                await output.FlushAsync(token);
+            }
+            if (total != wire.Size) throw new IOException("La descarga se cortó antes de terminar. Continuará por donde iba.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new TimeoutException("La descarga lleva un minuto sin recibir datos. Continuará por donde iba."); }
     }
 
     private async Task InstallCoreAsync(bool automatic, CancellationToken token, Action? endCalls = null,
