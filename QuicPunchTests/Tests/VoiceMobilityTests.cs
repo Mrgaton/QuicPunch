@@ -353,7 +353,8 @@ internal static class VoiceMobilityTests
         if (VoiceCallHandler.IsLocalScreenSharing || capture.Starts.Count != 1)
             throw new Exception("A locked device kept sharing or asked for consent before it was unlocked.");
         capture.Unlocked.SetResult();
-        for (int i = 0; i < 100 && !(capture.Starts.Count == 2 && VoiceCallHandler.IsLocalScreenSharing); i++) await Task.Delay(50);
+        // The decoder check of a peer that does not answer takes six seconds.
+        for (int i = 0; i < 240 && !(capture.Starts.Count == 2 && VoiceCallHandler.IsLocalScreenSharing); i++) await Task.Delay(50);
         if (capture.Starts.Count != 2 || !VoiceCallHandler.IsLocalScreenSharing || capture.Starts[0] != capture.Starts[1])
             throw new Exception("The share did not resume with the same settings after unlocking.");
 

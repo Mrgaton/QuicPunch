@@ -202,8 +202,8 @@ public static class FfmpegScreenEncoderTests
         var controller = new ScreenBandwidthController(12_000_000, 60);
         var peer = Guid.NewGuid();
         long sent = 0, lost = 0;
-        (int Bitrate, int Fps) Observe(int acknowledged, int expired) =>
-            controller.Observe([(peer, sent += acknowledged, lost += expired)]);
+        (int Bitrate, int Fps) Observe(int acknowledged, int expired, bool queued = false) =>
+            controller.Observe([(peer, sent += acknowledged, lost += expired, queued)]);
         Assert(Observe(0, 0) == (12_000_000, 60), "Initial rate must match the requested profile.");
         Assert(Observe(90, 10) == (12_000_000, 60), "One congested interval must not change the profile.");
         Assert(Observe(90, 10) == (9_000_000, 60), "Sustained loss must lower bitrate before cadence.");
@@ -212,6 +212,12 @@ public static class FfmpegScreenEncoderTests
         Assert(floor.Bitrate == 4_000_000 && floor.Fps is >= 15 and < 60, "Adapted bitrate and cadence must remain bounded.");
         Assert(Observe(100, 0) == floor, "Recovery must avoid raising the rate after a brief respite.");
         Assert(Observe(100, 0).Fps > floor.Fps, "Sustained recovery should restore cadence first.");
+        for (int interval = 0; interval < 30; interval++) Observe(90, 10);
+        Assert(Observe(100, 0) == (1_500_000, 15), "A very slow path must reach an eighth of the bitrate at the lowest cadence.");
+        for (int interval = 0; interval < 120; interval++) Observe(100, 0);
+        Assert(Observe(100, 0) == (12_000_000, 60), "A path that recovers must return to the requested profile.");
+        Observe(100, 0, queued: true);
+        Assert(Observe(100, 0, queued: true).Bitrate < 12_000_000, "Growing delay must lower the rate before anything is lost.");
     }
 
     private static async Task TestNativeWindowsEncodeAsync(string implementation)

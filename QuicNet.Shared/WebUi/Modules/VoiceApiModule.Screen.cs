@@ -220,11 +220,18 @@ internal sealed partial class VoiceApiModule
             Interlocked.Increment(ref _platformGeneration);
             _voiceHandler.PlatformScreenProfile = null;
             _platformTarget = null;
-            if (_voiceHandler.VirtualDevices.Status.session is not { incoming: true, camera: true, phase: "starting" or "active" }
-                && WebUiServer.Instance?.PlatformScreenCapture is { } platformCapture) await platformCapture.StopAsync().ConfigureAwait(false);
-            await _voiceHandler.ScreenEncoder.StopAsync().ConfigureAwait(false);
-            await VoiceCallHandler.StopScreenShareAsync().ConfigureAwait(false);
-            BroadcastVoiceState();
+            try
+            {
+                if (_voiceHandler.VirtualDevices.Status.session is not { incoming: true, camera: true, phase: "starting" or "active" }
+                    && WebUiServer.Instance?.PlatformScreenCapture is { } platformCapture) await platformCapture.StopAsync().ConfigureAwait(false);
+                await _voiceHandler.ScreenEncoder.StopAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                // Whatever the capture does, nobody keeps receiving it.
+                await VoiceCallHandler.StopScreenShareAsync().ConfigureAwait(false);
+                BroadcastVoiceState();
+            }
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3("local", "You") { requestId = requestId });
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage33(true, false)).ConfigureAwait(false);
             return true;

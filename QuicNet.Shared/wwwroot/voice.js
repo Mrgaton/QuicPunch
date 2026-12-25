@@ -1625,7 +1625,9 @@
     }
   }
 
+  // The page shows what really applies: a change the program rejects goes back to its previous value.
   async function setMasterVolume(val) {
+    const previous = voiceState.masterVolume;
     voiceState.masterVolume = val;
     try {
       await QP.api('/api/voice/volume', {
@@ -1633,10 +1635,14 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ masterVolume: val })
       });
-    } catch { }
+    } catch (e) {
+      if (voiceState.masterVolume === val) { voiceState.masterVolume = previous; renderVoice(); }
+      QP.toast('No se pudo cambiar el volumen: ' + e.message, 'error');
+    }
   }
 
   async function setPeerVolume(peerId, volume) {
+    const previous = localPeerVolumes.get(peerId);
     localPeerVolumes.set(peerId, volume);
     try {
       await QP.api('/api/voice/volume', {
@@ -1644,7 +1650,13 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ peerId, volume })
       });
-    } catch { }
+    } catch (e) {
+      if (localPeerVolumes.get(peerId) === volume) {
+        if (previous === undefined) localPeerVolumes.delete(peerId); else localPeerVolumes.set(peerId, previous);
+        renderVoice();
+      }
+      QP.toast('No se pudo cambiar el volumen: ' + e.message, 'error');
+    }
   }
 
   async function togglePeerMute(peerId) {
@@ -1660,6 +1672,8 @@
       renderVoice();
       QP.toast(next ? 'Audio del contacto silenciado' : 'Audio del contacto activado');
     } catch (e) {
+      localPeerMutes.set(peerId, current);
+      renderVoice();
       QP.toast(e.message, 'error');
     }
   }
@@ -1678,7 +1692,9 @@
       const peerName = resolvePeerName(peerId);
       QP.toast(next ? `Tu micrófono está silenciado para ${peerName}` : `Tu micrófono está activado para ${peerName}`);
     } catch (e) {
-      QP.toast(e.message, 'error');
+      localOutboundMutes.set(peerId, current);
+      renderVoice();
+      QP.toast((next ? 'Tu micrófono sigue activo para ' : 'Tu micrófono sigue silenciado para ') + resolvePeerName(peerId) + '. ' + e.message, 'error');
     }
   }
 
@@ -2139,7 +2155,8 @@
   async function stopScreenShareCore() {
     clearDecoderWarnings(true);
     const wasSharing = !!screenStream || nativeSharing || !!voiceState.isScreenSharing;
-    const wasCamera = localVideoKind === 'camera';
+    const wasCamera = localVideoKind === 'camera', previousKind = localVideoKind;
+    const wasNative = nativeSharing, previousTarget = activeScreenTargetPeerId;
     localVideoKind = 'screen';
     nativeSharing = false;
     stopScreenAudioCapture();
@@ -2162,7 +2179,18 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId })
       });
-    } catch { }
+    } catch (e) {
+      // The capture may still be running outside this page: never say that it has stopped.
+      if (wasNative) {
+        nativeSharing = true; voiceState.isScreenSharing = true;
+        localVideoKind = previousKind; activeScreenTargetPeerId = previousTarget;
+      } else voiceState.isScreenSharing = false;
+      renderVoice();
+      if (wasSharing) QP.toast((wasCamera ? 'No se pudo apagar la cámara' : 'No se pudo dejar de compartir la pantalla') +
+        (wasNative ? ' y es posible que se siga viendo. Vuelve a intentarlo o cuelga. ' : '. ') + e.message, 'error');
+      try { await refreshVoice(); } catch { }
+      return;
+    }
 
     voiceState.isScreenSharing = false;
     activeScreenTargetPeerId = null;

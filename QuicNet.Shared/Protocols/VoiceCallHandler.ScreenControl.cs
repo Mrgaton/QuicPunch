@@ -452,7 +452,7 @@ internal sealed partial class VoiceCallHandler
             {
                 lastFeedback = Stopwatch.GetTimestamp();
                 var current = ActiveCalls.Values.Where(session => CanReceiveLocalScreen(session) && session.IsScreenDecoderApproved && session.Connection.IsNativeQuic)
-                    .Select(session => { var sample = session.VideoNetworkCounts; return (session.Peer.Id, sample.Sent, sample.Lost); });
+                    .Select(session => { var sample = session.VideoNetworkCounts; return (session.Peer.Id, sample.Sent, sample.Lost, session.IsCongested); });
                 var rate = bandwidth.Observe(current);
                 ScreenEncoder.SetRealtimeRate(rate.Bitrate, rate.Fps);
             }

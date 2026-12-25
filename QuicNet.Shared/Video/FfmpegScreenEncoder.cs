@@ -190,7 +190,9 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         bool software = !ScreenEncoderOptions.IsHardware(encoder);
         // Software encoders need an average below the ceiling to vary; hardware ones already drop on still images.
         long average = rateControl == "vbr" && software ? options.Bitrate * 3L / 4 : options.Bitrate;
-        var args = new List<string> { "-an", "-c:v", encoder, "-pix_fmt", "yuv420p", "-g", Number(Math.Max(1, options.Fps * options.KeyFrameIntervalMs / 1000)),
+        var args = new List<string> { "-an", "-c:v", encoder, "-pix_fmt", "yuv420p",
+            // Without these the viewer guesses the matrix from the size and the colours shift.
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-g", Number(Math.Max(1, options.Fps * options.KeyFrameIntervalMs / 1000)),
             "-b:v", Number(average), "-maxrate", Number(options.Bitrate), "-bufsize", Number(Math.Max(options.Bitrate / options.Fps, (long)options.Bitrate * options.BufferMs / 1000)), "-bf", "0" };
         if (options.Codec == "h264") args.AddRange(["-profile:v", "high"]);
         if (options.Codec == "hevc") args.AddRange(["-profile:v", "main"]);
@@ -424,7 +426,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
     }
 
     internal static string ScaleFilter(ScreenEncoderOptions options) =>
-        $"scale=w='trunc(min(iw,min({options.Width},{options.Height}*iw/ih))/2)*2':h='trunc(min(ih,min({options.Height},{options.Width}*ih/iw))/2)*2'";
+        $"scale=w='trunc(min(iw,min({options.Width},{options.Height}*iw/ih))/2)*2':h='trunc(min(ih,min({options.Height},{options.Width}*ih/iw))/2)*2':out_color_matrix=bt709:out_range=tv";
 
     public async Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options,
         Func<NativeScreenProfile, Task<bool>> approve,
