@@ -7,6 +7,9 @@
 - **Solo Tor.** Con la conexión directa desactivada, QuicNet ya no envía nada fuera de Tor, tampoco durante el arranque ni al cambiar de modo. Con Tor activado, abrir un enlace, un archivo recibido o un instalador muestra antes un aviso con cuenta atrás, y descargar Tor requiere tu permiso.
 - **Voz a texto.** El micrófono de la barra de escritura dicta el mensaje y cada nota de voz se puede transcribir. Todo se procesa en el equipo, con la gráfica cuando es compatible, tras una descarga única y opcional de 237 MB.
 - **Menús contextuales.** El clic derecho, o una pulsación larga en el móvil, ofrece acciones propias en Contactos, Mensajes, Llamadas, Ajustes y herramientas en lugar del menú del navegador.
+- **Llamadas más estables.** La voz usa Opus 1.6: cada paquete puede llevar un resumen de lo último que has dicho, y con él se reconstruyen los cortes cortos de la conexión con mucho menos consumo de datos que antes. Cuando nadie habla casi no se envía nada. En Ajustes → Conexión, la protección de la voz se llama ahora «Media» y «Alta».
+- **Sonido de la pantalla en estéreo.** Al compartir la pantalla, el sonido llega en estéreo. Si el otro equipo tiene una versión anterior, lo oye en mono.
+- **Micrófono virtual.** Se oye con menos retardo y aguanta mejor las pérdidas, también mientras compartes la cámara. Los dos equipos deben actualizarse para notarlo.
 - **Android.** «Fotos y vídeos» abre la galería del sistema y «Hacer una foto», la cámara.
 - **Android.** Los datos de QuicNet, incluidas las claves de identidad, ya no entran en las copias de seguridad ni en el traspaso a otro móvil.
 - **Actualizaciones.** La pantalla se ha rediseñado: muestra primero el estado y su acción, explica los errores con palabras sencillas y deja el mensaje original en «Detalles técnicos». Con las actualizaciones automáticas desactivadas ya no aparece el aviso de versión pendiente fuera de Ajustes.

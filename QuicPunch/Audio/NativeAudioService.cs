@@ -18,7 +18,7 @@ public sealed class NativeAudioService : IDisposable
     private ushort _outgoingSeqNum;
     private readonly object _captureLock = new();
     private readonly short[] _captureFrame = new short[OpusVoiceCodec.DefaultFrameSize];
-    private int _capturedSamples;
+    private int _capturedSamples, _pausePackets;
     private long _captureTimestamp, _lastCaptureAt;
     private volatile bool _isMuted;
     private volatile bool _isDeafened;
@@ -110,13 +110,23 @@ public sealed class NativeAudioService : IDisposable
         set => _opusCodec.Bitrate = value;
     }
 
+    /// <summary>The packet loss the voice encoder prepares for. Without losses, those bits go to quality.</summary>
+    internal int ExpectedLossPercent { get => _opusCodec.ExpectedLossPercent; set => _opusCodec.ExpectedLossPercent = value; }
+
+    /// <summary>Whether voice packets describe the speech before them, so that whoever receives them can rebuild losses.</summary>
+    internal bool SpeechSummaries { get => _opusCodec.Summaries; set => _opusCodec.Summaries = value; }
+
+    // The receiver learns about the pause from any of these. Then nothing is sent until someone speaks, apart from the
+    // short update of the background noise that Opus produces every 400 ms.
+    private const int PausePackets = 2;
+
     public event Action<byte[]>? OnAudioPacketReady;
     public event Action<Guid, float>? OnPeerAudioLevel;
     public event Action<float>? OnLocalAudioLevel;
 
     public NativeAudioService(INativeAudioBackend? backend = null)
     {
-        _opusCodec = new OpusVoiceCodec();
+        _opusCodec = new OpusVoiceCodec { Pauses = true };
 
         if (backend != null)
         {
@@ -331,7 +341,11 @@ public sealed class NativeAudioService : IDisposable
             if (revision != Interlocked.Read(ref _captureRevision)) return;
             long now = Environment.TickCount64;
             if (_lastCaptureAt == 0 || now - _lastCaptureAt > 100)
-            { _capturedSamples = 0; _captureTimestamp = now; }
+            {
+                // What was said before a mute or a stalled capture must not travel inside later packets.
+                _capturedSamples = 0; _pausePackets = 0; _captureTimestamp = now;
+                _opusCodec.ResetEncoder();
+            }
             _lastCaptureAt = now;
             int offset = 0;
             while (offset < pcmSamples.Length)
@@ -380,8 +394,12 @@ public sealed class NativeAudioService : IDisposable
 
         try
         {
-            ushort seq = unchecked(++_outgoingSeqNum);
+            // The sequence only counts packets that are sent: a pause is not a loss. The timestamp keeps running.
+            ushort seq = unchecked((ushort)(_outgoingSeqNum + 1));
             byte[] opusPacket = _opusCodec.EncodeFramed(outputSamples, seq, timestamp, OpusVoiceCodec.DefaultFrameSize);
+            _pausePackets = OpusVoiceCodec.IsPause(opusPacket) ? _pausePackets + 1 : 0;
+            if (_pausePackets > PausePackets) return;
+            _outgoingSeqNum = seq;
             OnAudioPacketReady?.Invoke(opusPacket);
         }
         catch (Exception ex)

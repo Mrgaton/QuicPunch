@@ -19,6 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The codec of earlier versions, to check that both sides still understand each other. The application does not use it. -->
+    <PackageReference Include="Concentus" Version="2.2.3" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="QuicNet.Protocols" />
     <Using Include="QuicNet.Settings" />
     <Using Include="QuicNet.WebUi" />

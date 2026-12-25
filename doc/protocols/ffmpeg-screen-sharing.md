@@ -145,9 +145,14 @@ from 3%, and goes down one level after 15 calm observations. For video, `auto` a
 nothing while the path is congested, or when the receiver's buffer leaves enough time
 for a normal retransmission.
 
-- **Voice and screen audio:** each packet repeats the previous one or two Opus frames
-  (`RedundantAudioPacket.cs`, codec byte `0x03`). Voice travels in datagrams and drops
-  the oldest copy if the packet would not fit.
+- **Voice:** the packet carries an Opus speech summary (DRED) of the previous 120 ms, in
+  alternate packets with `medium` (about 17 kbps more) and in all with `high` (about 34).
+  The voice is encoded once; the summary is removed for whoever does not need it. While the
+  path is congested, `auto` stays at one level. A summary is only sent after 200 ms of
+  continuous voice to that person, so it never describes speech from a mute.
+- **Screen audio:** each packet repeats the previous one or two Opus frames
+  (`RedundantAudioPacket.cs`, codec byte `0x03`). Summaries only model speech and would
+  spoil music. Voice copies from earlier versions are still understood.
 - **Video:** the unit is split into up to eight data shards plus one or two of parity
   (`VideoShards.cs`, frame `0x31`). Each shard has its own QUIC stream, and the sender
   resets the remaining ones as soon as enough were acknowledged.

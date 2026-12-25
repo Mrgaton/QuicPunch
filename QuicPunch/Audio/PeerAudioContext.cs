@@ -1,17 +1,16 @@
 using System.Diagnostics;
-using Concentus;
-using Concentus.Structs;
 using QuicPunch.Helpers;
 
 namespace QuicPunch.Audio;
 
 public sealed record AudioBufferStatistics(int TargetMs, double BufferedMs, long ConcealedPackets,
-    long FecAttempts, long LatePackets, long DuplicatePackets, long OverflowPackets, long InvalidPackets,
+    long SummaryPackets, long LatePackets, long DuplicatePackets, long OverflowPackets, long InvalidPackets,
     int HistorySamples, int DelayEpisodes, double PlaybackRate, long RecoveredPackets = 0);
 
 /// <summary>
 /// Orders encoded packets before decoding. ReadFrame is the only decoder consumer and
-/// returns exactly 10 ms, including bounded concealment when a packet misses its turn.
+/// returns exactly 10 ms. A packet that misses its turn is rebuilt from the speech summary of a later one that already
+/// arrived, or else concealed for a bounded time. While the other person pauses it plays soft background noise.
 /// </summary>
 internal sealed class PeerAudioContext : IDisposable
 {
@@ -19,12 +18,16 @@ internal sealed class PeerAudioContext : IDisposable
     private const int SamplesPerMs = OpusVoiceCodec.DefaultSampleRate / 1000;
     private const int OutputSamples = OpusVoiceCodec.DefaultFrameSize;
     private readonly object _sync = new();
-    private readonly IOpusDecoder _decoder = OpusCodecFactory.CreateDecoder(48000, 1);
+    private readonly OpusDecoder _decoder = new(channels: 1, voice: true);
     private readonly Func<double> _clock;
     private readonly AdaptiveAudioDelay _delay = new();
     private readonly SortedDictionary<long, Packet> _packets = new();
     private readonly List<short> _pcm = new(6240);
-    private sealed record Packet(byte[] Payload, int Samples, bool Pcm, bool Copy = false);
+    private sealed record Packet(byte[] Payload, int Samples, bool Pcm, bool Copy = false)
+    {
+        public bool Pause => !Pcm && OpusPacket.IsPause(Payload);
+        public bool Summary => !Pcm && OpusPacket.HasPadding(Payload);
+    }
     private long? _newestSequence;
     private long _nextSequence, _legacySequence;
     private ushort _newestTimestamp;
@@ -33,8 +36,16 @@ internal sealed class PeerAudioContext : IDisposable
     private int _packetSamples = OutputSamples, _missingSamples;
     private double _position, _rate = 1;
     private short _lastOutput;
-    private long _concealed, _fec, _late, _duplicates, _overflow, _invalid, _recovered;
+    private long _concealed, _summaries, _late, _duplicates, _overflow, _invalid, _recovered;
     private int _copies;
+    // Pause: the sender stopped on purpose, so nothing is missing until packets come back and _resumeAt passes.
+    private const int MaximumPauseMs = 1000;
+    private bool _paused;
+    private double _resumeAt;
+    // Which packets carry a summary: how many frames apart, and the one loaded in the decoder.
+    private long? _newestSummary, _loadedSummary;
+    private int _summarySpacing;
+    private (int Oldest, int Newest) _summaryRange;
 
     public PeerAudioContext(Func<double>? clock = null) =>
         _clock = clock ?? (() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency);
@@ -42,11 +53,14 @@ internal sealed class PeerAudioContext : IDisposable
     public AudioBufferStatistics Statistics
     {
         get { lock (_sync) return new(TargetMs, BufferedSamples / (double)SamplesPerMs,
-            _concealed, _fec, _late, _duplicates, _overflow, _invalid,
+            _concealed, _summaries, _late, _duplicates, _overflow, _invalid,
             _delay.HistoryCount, _delay.EpisodeCount, _rate, _recovered); }
     }
-    // A copy of a frame arrives one packet later per position. Playing sooner would waste it.
-    private int TargetMs => Math.Max(_delay.TargetMs, _copies * OpusVoiceCodec.DefaultFrameDurationMs);
+    // A copy of a frame arrives one packet later per position, and a summary comes in the first protected packet after
+    // the loss. Playing sooner would waste them.
+    private int TargetMs => Math.Max(_delay.TargetMs, Math.Max(_copies * OpusVoiceCodec.DefaultFrameDurationMs, SummaryDelayMs));
+    private int SummaryDelayMs => _summarySpacing == 0 ? 0 :
+        Math.Min(AdaptiveAudioDelay.MaximumMs, _delay.BurstMs + _summarySpacing * OpusVoiceCodec.DefaultFrameDurationMs);
     private int BufferedSamples => _packets.Values.Sum(p => p.Samples) + _pcm.Count - (int)_position;
 
     public void Enqueue(ReadOnlySpan<byte> data)
@@ -71,8 +85,7 @@ internal sealed class PeerAudioContext : IDisposable
                 long missing = extended - i - 1;
                 if (missing < _nextSequence || _packets.ContainsKey(missing)) continue;
                 var payload = data[copies[i]];
-                try { if (OpusPacketInfo.GetNumSamples(payload, 48000) != _packets[extended].Samples) continue; }
-                catch { _invalid++; continue; }
+                if (OpusPacket.Samples(payload) != _packets[extended].Samples) continue;
                 _packets[missing] = new(payload.ToArray(), _packets[extended].Samples, Pcm: false, Copy: true);
             }
         }
@@ -90,9 +103,7 @@ internal sealed class PeerAudioContext : IDisposable
             int header = framed ? OpusVoiceCodec.FramedHeaderSize : 1;
             if (data.Length <= header || data.Length > 11521 || (!framed && !pcm && data[0] != OpusVoiceCodec.CodecOpus)) { _invalid++; return false; }
             var payload = data[header..];
-            int samples;
-            try { samples = pcm ? payload.Length / 2 : OpusPacketInfo.GetNumSamples(payload, 48000); }
-            catch { _invalid++; return false; }
+            int samples = pcm ? payload.Length / 2 : OpusPacket.Samples(payload);
             if (samples < 120 || samples > 5760 || (pcm && payload.Length % 2 != 0)) { _invalid++; return false; }
             ushort sequence = framed ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[1..]) : (ushort)++_legacySequence;
             ushort timestamp = framed ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data[3..]) : (ushort)(long)now;
@@ -121,6 +132,9 @@ internal sealed class PeerAudioContext : IDisposable
             // Observe late arrivals too: measuring only successful packets hides jitter.
             if (advancing)
             {
+                if (_newestSequence is long before && extended - before - 1 is > 0 and var lost)
+                    _delay.ObserveBurst(now, (int)Math.Min(lost, 1000) * samples / SamplesPerMs);
+                ObserveSummary(extended, OpusPacket.HasPadding(payload) && !pcm);
                 _delay.Observe(now, now - senderTime);
                 _senderTime = senderTime;
                 _newestTimestamp = timestamp;
@@ -136,18 +150,20 @@ internal sealed class PeerAudioContext : IDisposable
                 // Ordinary reordered/duplicate packets never rewind decoder state.
                 if (_missingSamples < 20 * SamplesPerMs || _packets.Count != 0 || !advancing) return false;
                 _nextSequence = extended; _pcm.Clear(); _position = 0;
-                _decoder.ResetState(); _transition = true; _missingSamples = 0;
+                ResetDecoder(); _missingSamples = 0;
             }
             if (!_started) _nextSequence = Math.Min(_nextSequence, extended);
             _lastArrival = now;
             if (advancing) _copies = copies;
+            // The first packet after a pause waits like the first one of a call.
+            if (_paused && _packets.Count == 0) _resumeAt = now + TargetMs;
             _packets[extended] = new(payload.ToArray(), samples, pcm);
             if (_started && (extended - _nextSequence) * _packetSamples > MaximumBufferedMs * SamplesPerMs)
             {
                 // Bound sequence gaps as well as stored bytes (e.g. sender restart).
                 foreach (long key in _packets.Keys.Where(k => k < extended).ToArray()) { _packets.Remove(key); _overflow++; }
                 _nextSequence = extended; _pcm.Clear(); _position = 0;
-                _decoder.ResetState(); _transition = true; _missingSamples = 0;
+                ResetDecoder(); _missingSamples = 0;
             }
             bool trimmed = false;
             while (BufferedSamples > MaximumBufferedMs * SamplesPerMs && _packets.Count > 1)
@@ -158,7 +174,7 @@ internal sealed class PeerAudioContext : IDisposable
             {
                 _nextSequence = _packets.First().Key;
                 _pcm.Clear(); _position = 0;
-                _decoder.ResetState(); _transition = true;
+                ResetDecoder();
             }
             return _packets.ContainsKey(extended);
         }
@@ -178,7 +194,7 @@ internal sealed class PeerAudioContext : IDisposable
                 while (_packets.Count > 1 && BufferedSamples > (TargetMs + 20) * SamplesPerMs)
                 { _packets.Remove(_packets.First().Key); _overflow++; }
                 _nextSequence = _packets.First().Key;
-                _pcm.Clear(); _position = 0; _decoder.ResetState(); _transition = true;
+                _pcm.Clear(); _position = 0; ResetDecoder();
             }
             _lastRead = now;
             if (!_started)
@@ -193,7 +209,7 @@ internal sealed class PeerAudioContext : IDisposable
             // Half a frame of phase tolerance keeps the low-water mark above a
             // full output tick, including when sender/device clocks drift apart.
             double errorMs = BufferedSamples / (double)SamplesPerMs - (TargetMs + 15);
-            double desiredRate = errorMs > 2 ? 1.02 : errorMs < -2 ? 0.98 : 1;
+            double desiredRate = _paused ? 1 : errorMs > 2 ? 1.02 : errorMs < -2 ? 0.98 : 1;
             _rate += Math.Clamp(desiredRate - _rate, -0.002, 0.002);
             int needed = (int)Math.Floor(_position + (OutputSamples - 1) * _rate) + 1;
             while (_pcm.Count < needed && !_dormant) DecodeNext(now);
@@ -230,8 +246,52 @@ internal sealed class PeerAudioContext : IDisposable
         }
     }
 
+    private void ObserveSummary(long sequence, bool summary)
+    {
+        if (summary)
+        {
+            // Alternate packets are protected. A longer distance means that packets were lost in between.
+            if (_newestSummary is long previous) _summarySpacing = (int)Math.Clamp(sequence - previous, 1, 2);
+            _newestSummary = sequence;
+        }
+        else if (_newestSummary is long previous && sequence - previous > 50) { _newestSummary = null; _summarySpacing = 0; }
+    }
+
+    /// <summary>Rebuilds the next frame from the first later packet whose summary reaches back to it.</summary>
+    private bool TryDecodeSummary(short[] frame)
+    {
+        int inspected = 0;
+        foreach (var (sequence, packet) in _packets)
+        {
+            long offset = (sequence - _nextSequence) * _packetSamples;
+            if (offset > OpusVoiceCodec.SummaryMs * 2 * SamplesPerMs || inspected == 2) break;
+            if (offset <= 0 || !packet.Summary || packet.Samples != _packetSamples) continue;
+            inspected++;
+            if (_loadedSummary != sequence)
+            {
+                _loadedSummary = null;
+                _summaryRange = _decoder.ReadSummary(packet.Payload);
+                _loadedSummary = sequence;
+            }
+            // It says nothing about moments when nobody was speaking.
+            if (_summaryRange.Oldest < offset || _summaryRange.Newest >= offset) continue;
+            return _decoder.DecodeSummary((int)offset, frame, frame.Length) == frame.Length;
+        }
+        return false;
+    }
+
     private void DecodeNext(double now)
     {
+        if (_paused && (_packets.Count == 0 || now < _resumeAt))
+        {
+            // Muting during a pause sends nothing more: fade out instead of keeping the noise forever.
+            if (_packets.Count == 0 && now - _lastArrival > MaximumPauseMs) { _paused = false; _dormant = true; _transition = true; return; }
+            var background = new short[_packetSamples];
+            try { _decoder.Decode([], background, background.Length); }
+            catch (OpusCodecException) { ResetDecoder(); }
+            _pcm.AddRange(background);
+            return;
+        }
         if (_packets.Remove(_nextSequence, out var packet))
         {
             _packetSamples = packet.Samples;
@@ -241,7 +301,7 @@ internal sealed class PeerAudioContext : IDisposable
             {
                 if (packet.Pcm)
                     for (int i = 0; i < decoded.Length; i++) decoded[i] = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(packet.Payload.AsSpan(i * 2));
-                else if (_decoder.Decode(packet.Payload, decoded, decoded.Length, false) != decoded.Length)
+                else if (_decoder.Decode(packet.Payload, decoded, decoded.Length) != decoded.Length)
                     throw new InvalidDataException("Unexpected Opus duration.");
                 if (_missingSamples > 0)
                 {
@@ -253,7 +313,7 @@ internal sealed class PeerAudioContext : IDisposable
                     for (int i = 0; i < blend; i++) decoded[i] = (short)Math.Clamp(
                         decoded[i] + correction * (1.0 - (i + 1.0) / blend), short.MinValue, short.MaxValue);
                 }
-                _missingSamples = 0;
+                _missingSamples = 0; _paused = packet.Pause;
                 if (packet.Copy) _recovered++;
                 _pcm.AddRange(decoded);
                 _nextSequence++;
@@ -261,17 +321,21 @@ internal sealed class PeerAudioContext : IDisposable
             }
             catch { _invalid++; _transition = true; }
         }
+        _paused = false;
         if (_missingSamples >= 120 * SamplesPerMs && now - _lastArrival >= 120)
         { _dormant = true; _transition = true; return; }
         var replacement = new short[_packetSamples];
-        bool fec = !_lastWasPcm && _packets.TryGetValue(_nextSequence + 1, out var next) && !next.Pcm && next.Samples == _packetSamples;
         try
         {
             if (!_lastWasPcm)
             {
-                // Request exactly the missing duration, never the decoder's capacity.
-                if (fec) { _decoder.Decode(_packets[_nextSequence + 1].Payload, replacement, replacement.Length, true); _fec++; }
-                else _decoder.Decode(ReadOnlySpan<byte>.Empty, replacement, replacement.Length, false);
+                if (TryDecodeSummary(replacement))
+                {
+                    _pcm.AddRange(replacement);
+                    _summaries++; _recovered++; _missingSamples = 0; _nextSequence++;
+                    return;
+                }
+                _decoder.Decode([], replacement, replacement.Length);
             }
             else
             {
@@ -279,20 +343,27 @@ internal sealed class PeerAudioContext : IDisposable
                 for (int i = 0; i < replacement.Length; i++) replacement[i] = (short)(last * (1.0 - (i + 1.0) / replacement.Length));
             }
         }
-        catch { _decoder.ResetState(); _transition = true; }
+        catch (OpusCodecException) { ResetDecoder(); }
         _pcm.AddRange(replacement);
         _concealed++; _missingSamples += _packetSamples; _nextSequence++;
     }
+
+    private void ResetDecoder() { _decoder.Reset(); _transition = true; _loadedSummary = null; _paused = false; }
 
     private void ResetStream()
     {
         _packets.Clear(); _pcm.Clear(); _position = 0; _rate = 1;
         _newestSequence = null; _started = _dormant = false; _copies = 0;
-        _missingSamples = 0; _transition = true; _decoder.ResetState();
+        _newestSummary = null; _summarySpacing = 0; _missingSamples = 0; ResetDecoder();
     }
 
     public void Dispose()
     {
-        lock (_sync) { _disposed = true; ResetStream(); }
+        lock (_sync)
+        {
+            if (_disposed) return;
+            ResetStream(); _disposed = true;
+            _decoder.Dispose();
+        }
     }
 }

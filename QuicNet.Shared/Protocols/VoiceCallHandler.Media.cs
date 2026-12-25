@@ -255,7 +255,7 @@ internal sealed partial class VoiceCallHandler
             try
             {
                 media = await Connection.OpenOutboundStreamAsync(QuicStreamType.Unidirectional, ct).ConfigureAwait(false);
-                media.SetQuicPriority(type is FrameTypeScreenShareVideo or FrameTypeVideoShard ? QuicStreamPriority.Normal : QuicStreamPriority.Critical);
+                media.SetQuicPriority(type is FrameTypeScreenShareVideo or FrameTypeVideoShard ? QuicStreamPriority.AboveNormal : QuicStreamPriority.Critical);
                 byte[] header = new byte[13]; header[0] = type;
                 BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(1), sequence);
                 BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(5), body.Length);

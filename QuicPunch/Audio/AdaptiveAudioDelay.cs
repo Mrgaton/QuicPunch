@@ -7,6 +7,7 @@ internal sealed class AdaptiveAudioDelay
     internal const int MinimumMs = 10, MaximumMs = 100;
     private readonly Queue<(double At, double Transit)> _history = new();
     private readonly List<Episode> _episodes = new();
+    private readonly Queue<(double At, int Ms)> _bursts = new();
     private sealed class Episode(double at, double peak)
     {
         public double First = at, Last = at, Peak = peak;
@@ -15,6 +16,26 @@ internal sealed class AdaptiveAudioDelay
     public int TargetMs { get; private set; } = 20;
     public int HistoryCount => _history.Count;
     public int EpisodeCount => _episodes.Count;
+
+    /// <summary>
+    /// Records consecutive lost packets. Speech summaries can rebuild them, but only if playback still waits for the
+    /// packet that comes after them. One burst is not worth the delay; two within a minute are.
+    /// </summary>
+    public void ObserveBurst(double now, int lostMs)
+    {
+        if (_bursts.Count >= 600) _bursts.Dequeue();
+        _bursts.Enqueue((now, Math.Min(lostMs, MaximumMs)));
+    }
+
+    /// <summary>The usual length of recent loss bursts, or zero.</summary>
+    public int BurstMs { get; private set; }
+
+    private void EvaluateBursts(double now)
+    {
+        while (_bursts.TryPeek(out var first) && now - first.At >= HistoryMs) _bursts.Dequeue();
+        int[] lengths = _bursts.Select(burst => burst.Ms).Order().ToArray();
+        BurstMs = lengths.Length < 2 ? 0 : lengths[(lengths.Length - 1) * 3 / 4];
+    }
 
     public void Observe(double now, double transit)
     {
@@ -42,6 +63,7 @@ internal sealed class AdaptiveAudioDelay
         Expire(now);
         if (now < _nextEvaluation) return;
         _nextEvaluation = now + 250;
+        EvaluateBursts(now);
         if (_history.Count == 0) return;
         double[] recent = _history.Where(p => now - p.At <= 2000).Select(p => p.Transit).Order().ToArray();
         if (recent.Length == 0) return;

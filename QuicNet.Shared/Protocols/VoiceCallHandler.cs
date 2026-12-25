@@ -52,7 +52,7 @@ namespace QuicNet.Protocols
             {
                 if (!_sessionBitrateLimits.TryGetValue(session, out int limit)) return;
                 if (!double.IsFinite(packetLossRatio) || !double.IsFinite(rttMs) || rttMs <= 0) return;
-                session.MinimumRttMs = Math.Min(session.MinimumRttMs, rttMs);
+                session.ObserveRtt(rttMs);
                 double queueDelay = rttMs - session.MinimumRttMs;
                 if (packetLossRatio > 0.05 || queueDelay > Math.Max(30, session.MinimumRttMs * 0.5))
                     limit = Math.Max(Math.Min(16000, _requestedBitrate), Math.Min(limit, _requestedBitrate) - 8000);
@@ -72,7 +72,7 @@ namespace QuicNet.Protocols
                 session.PreviousTelemetry = telemetry;
                 if (previous == null || telemetry.SendTotalPackets < previous.SendTotalPackets)
                 {
-                    session.MinimumRttMs = telemetry.RttMs > 0 ? telemetry.RttMs : double.PositiveInfinity;
+                    session.ResetRtt(telemetry.RttMs);
                     return;
                 }
                 ulong sent = telemetry.SendTotalPackets - previous.SendTotalPackets;
@@ -82,6 +82,18 @@ namespace QuicNet.Protocols
                 double ratio = Math.Clamp(lost / sent, 0, 1);
                 UpdateAudioBitrate(session, ratio, telemetry.RttMs);
                 session.ObserveNetwork(ratio, telemetry.RttMs, sent);
+                ApplyVoiceProtection();
+            }
+        }
+
+        // One encoder feeds every call, so it prepares for the worst path; each session removes what its peer does not need.
+        private void ApplyVoiceProtection()
+        {
+            lock (_bitrateLock)
+            {
+                double? worst = _sessionBitrateLimits.Keys.Max(session => session.ExpectedLoss);
+                if (worst is double loss) AudioService.ExpectedLossPercent = (int)Math.Ceiling(loss * 100);
+                AudioService.SpeechSummaries = _sessionBitrateLimits.Keys.Any(session => session.VoiceProtection > 0);
             }
         }
 
@@ -89,7 +101,9 @@ namespace QuicNet.Protocols
         {
             lock (_bitrateLock)
             {
-                if (_sessionBitrateLimits.Remove(session)) ApplyAudioBitrate();
+                if (!_sessionBitrateLimits.Remove(session)) return;
+                ApplyAudioBitrate();
+                ApplyVoiceProtection();
             }
         }
 
@@ -176,7 +190,6 @@ namespace QuicNet.Protocols
 
         public sealed partial class VoiceCallSession : IDisposable
         {
-            internal double MinimumRttMs = double.PositiveInfinity;
             internal QuicConnectionTelemetry? PreviousTelemetry;
             private readonly VoiceCallHandler _owner;
             private readonly CancellationTokenSource _sessionCts = new();
@@ -189,7 +202,12 @@ namespace QuicNet.Protocols
             public Stream Stream { get; }
             public QuicConnection Connection { get; }
             public CancellationToken CancellationToken => _sessionCts.Token;
-            public bool IsOutboundMuted { get; set; }
+            public bool IsOutboundMuted
+            {
+                get => Volatile.Read(ref _outboundMuted);
+                set { ForgetSentVoice(); Volatile.Write(ref _outboundMuted, value); }
+            }
+            private bool _outboundMuted;
             public bool IsScreenDecoderApproved { get; set; } = true;
             public uint RemoteScreenEncoderCodecMask { get; internal set; }
             public uint RemoteScreenDecoderCodecMask { get; internal set; }
@@ -841,12 +859,15 @@ namespace QuicNet.Protocols
 
         public static async Task BroadcastAudioDatagramAsync(byte[] audioData)
         {
-            byte[][] previous;
-            lock (RecentVoice) { previous = RecentVoice.Snapshot(); RecentVoice.Add(audioData); }
+            byte[]? plain = null;
             foreach (var call in ActiveCalls.Values.ToArray())
             {
                 if (call.IsOutboundMuted) continue;
-                try { await call.SendDatagramAsync(call.AddVoiceCopies(audioData, previous)).ConfigureAwait(false); }
+                try
+                {
+                    byte[] packet = call.KeepsVoiceSummary(audioData) ? audioData : plain ??= OpusVoiceCodec.WithoutSummary(audioData);
+                    await call.SendDatagramAsync(packet).ConfigureAwait(false);
+                }
                 catch (Exception ex) { Console.WriteLine($"[VOICE CALL] Broadcast error to {call.Peer.Name}: {ex.Message}"); }
             }
         }

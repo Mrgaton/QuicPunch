@@ -345,10 +345,12 @@
       network.rebuiltVideo > 0 && `${number(network.rebuiltVideo, 0)} imágenes recuperadas de su vídeo`].filter(Boolean).join(' · ');
   }
 
-  // Bits that one more copy of the audio costs, and the share that protects the video.
-  const copyCost = media => (media === 'voice' ? roomState.voiceState.opusBitrate || 96000 : screenAudio?.bitrate || 128000) / 1000;
+  // What protection costs: a short summary of the previous speech, whole copies of the screen sound, or spare parts of the video.
   const extraText = (media, level) => media === 'video' ? `+${level === 1 ? 13 : 25} % de datos`
-    : `${level === 1 ? '1 copia' : level + ' copias'} · +${Math.round(copyCost(media) * level)} kb/s`;
+    : media === 'voice' ? `+${17 * level} kb/s`
+    : `${level === 1 ? '1 copia' : level + ' copias'} · +${Math.round((screenAudio?.bitrate || 128000) / 1000 * level)} kb/s`;
+  const coverage = { voice: ['y rehace cortes de hasta 0,1 s', 'y aguanta mejor las conexiones muy malas'],
+    screenAudio: ['y aguanta un corte suelto', 'y aguanta dos cortes seguidos'] };
 
   // What is being added right now to what we send to one person.
   function protection(network) {
@@ -357,7 +359,7 @@
     const sharing = roomState.nativeSharing || roomState.voiceState.isScreenSharing;
     const pause = { queue: 'En pausa: la conexión va llena', retransmission: 'No hace falta: da tiempo a repetir lo perdido' }[network.videoPause];
     const line = (label, media, level, note) => [label, level ? extraText(media, level) : note || 'Sin datos extra', level > 0];
-    return [line('Voz', 'voice', network.voiceCopies),
+    return [line('Voz', 'voice', network.voiceProtection),
       ...(sharing ? [line('Vídeo', 'video', network.videoParity, pause)] : []),
       ...(sharing && roomState.voiceState.nativeSettings?.ShareAudio ? [line('Sonido', 'screenAudio', network.screenAudioCopies)] : [])];
   }
@@ -367,9 +369,9 @@
     for (const media of ['voice', 'screenAudio', 'video']) {
       const mode = redundancy[media], video = media === 'video';
       for (const input of document.querySelectorAll(`[data-redundancy="${media}"]`)) input.checked = input.value === mode;
-      setNote(`redundancy-${media}`, mode === 'off' ? 'Lo que se pierda no se recupera.' :
+      setNote(`redundancy-${media}`, mode === 'off' ? media === 'voice' ? 'Solo se disimulan los cortes muy breves.' : 'Lo que se pierda no se recupera.' :
         mode === 'auto' ? `Sin pérdidas no añade nada. Si las hay, hasta ${extraText(media, 2)}.` :
-        `Siempre añade ${extraText(media, mode === 'high' ? 2 : 1)}${video ? '' : mode === 'high' ? ' y aguanta dos cortes seguidos' : ' y aguanta un corte suelto'}.`);
+        `Siempre añade ${extraText(media, mode === 'high' ? 2 : 1)}${video ? '' : ` ${coverage[media][mode === 'high' ? 1 : 0]}`}.`);
     }
   }
 

@@ -26,11 +26,11 @@ internal static class NativeBuildProvenance
             ?? throw new InvalidDataException("Invalid native provenance manifest.");
         var expected = CreateManifest(root, rid, manifest.Toolchain, files);
         if (manifest.Abi != expected.Abi || manifest.TlsGroups != expected.TlsGroups || manifest.Rid != expected.Rid || manifest.MsQuicCommit != expected.MsQuicCommit ||
-            manifest.OpenSslCommit != expected.OpenSslCommit || manifest.OpenSslVersion != expected.OpenSslVersion ||
+            manifest.OpenSslCommit != expected.OpenSslCommit || manifest.OpenSslVersion != expected.OpenSslVersion || manifest.OpusVersion != expected.OpusVersion ||
             string.IsNullOrWhiteSpace(manifest.Toolchain) || !manifest.Inputs.SequenceEqual(expected.Inputs) ||
             !manifest.Files.SequenceEqual(expected.Files))
             throw new InvalidDataException($"The {rid} native libraries do not match the source lock or their verified hashes. Rebuild them before packaging.");
-        Console.WriteLine($"Verified native provenance for {rid}: MsQuic {manifest.MsQuicCommit}, OpenSSL {manifest.OpenSslVersion}.");
+        Console.WriteLine($"Verified native provenance for {rid}: MsQuic {manifest.MsQuicCommit}, OpenSSL {manifest.OpenSslVersion}, Opus {manifest.OpusVersion}.");
     }
 
     private static void Record(string root, string rid, string directory, string toolchain, IEnumerable<(string Name, string Path)> files)
@@ -52,14 +52,14 @@ internal static class NativeBuildProvenance
         const string bridge = "QuicPunch.AndroidProbe/native/";
         string[] inputs = [builder + "native-build.lock.json", builder + "msquic-openssl-pqc.patch",
             builder + "msquic-callback-query.patch", builder + "msquic-ack-frequency.patch", builder + "msquic-migration-guard.patch", builder + "msquic-openssl4.patch", builder + "msquic-cms.patch", builder + "msquic-bbr-implicit.patch", builder + "msquic-mask.patch",
-            builder + "Program.cs", builder + "NativeBuildProvenance.cs", bridge + "qp_identity.h", bridge + "qp_transport.c", bridge + "qp_platform.h", bridge + "qp_datagram_queue.h"];
+            builder + "Program.cs", builder + "NativeBuildProvenance.cs", bridge + "qp_identity.h", bridge + "qp_transport.c", bridge + "qp_opus.c", bridge + "qp_platform.h", bridge + "qp_datagram_queue.h"];
         string[] platformInputs = rid.StartsWith("android-", StringComparison.Ordinal)
             ? [bridge + "qp_probe.c", "QuicPunch.AndroidProbe/build-native-android.sh"]
             : [bridge + "CMakeLists.txt"];
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, inputs[0])));
         var pin = document.RootElement;
         return new(2, pin.GetProperty("tlsGroups").GetString()!, rid, pin.GetProperty("msQuicCommit").GetString()!, pin.GetProperty("openSslCommit").GetString()!,
-            pin.GetProperty("openSslVersion").GetString()!, toolchain,
+            pin.GetProperty("openSslVersion").GetString()!, pin.GetProperty("opusVersion").GetString()!, toolchain,
             inputs.Concat(platformInputs).Select(name => new Entry(name, SourceHash(Path.Combine(root, name)))).ToArray(),
             files.Select(file => new Entry(file.Name, FileHash(file.Path))).ToArray());
     }
@@ -89,5 +89,5 @@ internal static class NativeBuildProvenance
 
     private sealed record Entry(string Name, string Sha256);
     private sealed record Manifest(int Abi, string TlsGroups, string Rid, string MsQuicCommit, string OpenSslCommit, string OpenSslVersion,
-        string Toolchain, Entry[] Inputs, Entry[] Files);
+        string OpusVersion, string Toolchain, Entry[] Inputs, Entry[] Files);
 }

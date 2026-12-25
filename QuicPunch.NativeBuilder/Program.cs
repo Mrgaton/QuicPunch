@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Formats.Tar;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -73,9 +75,11 @@ internal static partial class NativeBuilder
                 "QUICNET_PARAM_GLOBAL_MASK_VERSION",StringComparison.Ordinal))
                 Run(tools.Git,["-C",sourceDirectory,"apply",mask],null,tools.Path);
             VerifyPinnedOpenSsl(sourceDirectory, buildLock.OpenSslVersion);
+            string opusSource = await PrepareOpusAsync(buildLock, artifactsRoot);
             if (prepareSource)
             {
                 Console.WriteLine($"MSQUIC_SOURCE={sourceDirectory}");
+                Console.WriteLine($"OPUS_SOURCE={opusSource}");
                 return 0;
             }
             BuildMsQuic(tools, sourceDirectory, rid);
@@ -87,7 +91,7 @@ internal static partial class NativeBuilder
                 VerifyNativeDependencies(tools, builtLibrary, rid);
                 VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups);
             }
-            string bridge = BuildTransportBridge(tools, repositoryRoot, sourceDirectory, rid);
+            string bridge = BuildTransportBridge(tools, repositoryRoot, sourceDirectory, opusSource, rid);
             if (compileOnly)
             {
                 // Never install unverified artifacts or write a provenance stamp.
@@ -132,7 +136,7 @@ internal static partial class NativeBuilder
         }
     }
 
-    private static string BuildTransportBridge(Toolchain tools, string root, string source, string rid)
+    private static string BuildTransportBridge(Toolchain tools, string root, string source, string opus, string rid)
     {
         string platform = rid == WindowsRid ? "windows" : "linux";
         string openssl = Path.Combine(source, "build", platform, "x64_openssl", "_deps", "opensslquic-build", "openssl");
@@ -141,10 +145,10 @@ internal static partial class NativeBuilder
         string library = FindBuiltLibrary(source, rid);
         if (rid == WindowsRid) library = Path.ChangeExtension(library, ".lib");
         var arguments = new List<string> { "-S", Path.Combine(root, "QuicPunch.AndroidProbe", "native"), "-B", output,
-            "-DMSQUIC_ROOT=" + source, "-DMSQUIC_LIBRARY=" + library, "-DOPENSSL_ROOT=" + openssl };
+            "-DMSQUIC_ROOT=" + source, "-DMSQUIC_LIBRARY=" + library, "-DOPENSSL_ROOT=" + openssl, "-DOPUS_ROOT=" + opus };
         if (rid == WindowsRid) arguments.AddRange(["-A", "x64"]);
         Run(tools.CMake, arguments, root, tools.Path);
-        Run(tools.CMake, ["--build", output, "--config", "Release"], root, tools.Path);
+        Run(tools.CMake, ["--build", output, "--config", "Release", "--parallel"], root, tools.Path);
         string name = rid == WindowsRid ? "qp_transport.dll" : "libqp_transport.so";
         return Path.Combine(output, rid == WindowsRid ? "Release" : "", name);
     }
@@ -240,6 +244,45 @@ internal static partial class NativeBuilder
             Run(tools.Git, ["clone", "--filter=blob:none", "--no-checkout", buildLock.OpenSslRepository, openSslDirectory], null, tools.Path);
         Run(tools.Git, ["-C", openSslDirectory, "fetch", "--depth", "1", "origin", buildLock.OpenSslCommit], null, tools.Path);
         Run(tools.Git, ["-C", openSslDirectory, "checkout", "--detach", buildLock.OpenSslCommit], null, tools.Path);
+    }
+
+    /// <summary>
+    /// The official release archive, not the git tree: it is the one that carries the neural models. Every build checks the
+    /// archive against the pinned hash and extracts it again, so an altered cache cannot reach the bridge.
+    /// </summary>
+    private static async Task<string> PrepareOpusAsync(BuildLock buildLock, string artifactsRoot)
+    {
+        string name = $"opus-{buildLock.OpusVersion}";
+        string archive = Path.Combine(artifactsRoot, name + ".tar.gz");
+        if (!File.Exists(archive) || HashFile(archive) != buildLock.OpusSha256)
+        {
+            Console.WriteLine($"Downloading {buildLock.OpusUrl}");
+            string pending = archive + ".tmp";
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
+            await using (var output = File.Create(pending))
+            await using (var input = await http.GetStreamAsync(buildLock.OpusUrl))
+                await input.CopyToAsync(output);
+            string actual = HashFile(pending);
+            if (actual != buildLock.OpusSha256)
+            {
+                File.Delete(pending);
+                throw new InvalidDataException($"The Opus {buildLock.OpusVersion} archive has SHA-256 {actual} instead of the pinned one.");
+            }
+            File.Move(pending, archive, overwrite: true);
+        }
+        // Extracting keeps the dates of the archive, so CMake does not rebuild unchanged sources.
+        await using var compressed = File.OpenRead(archive);
+        await using var tar = new GZipStream(compressed, CompressionMode.Decompress);
+        await TarFile.ExtractToDirectoryAsync(tar, artifactsRoot, overwriteFiles: true);
+        string source = Path.Combine(artifactsRoot, name);
+        Console.WriteLine($"Opus source version: {buildLock.OpusVersion}");
+        return source;
+    }
+
+    private static string HashFile(string path)
+    {
+        using var file = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(file));
     }
 
     private static void ApplyPqcPatch(Toolchain tools, string sourceDirectory, string repositoryRoot)
@@ -549,5 +592,8 @@ internal static partial class NativeBuilder
         string OpenSslRepository,
         string OpenSslCommit,
         string OpenSslVersion,
+        string OpusUrl,
+        string OpusVersion,
+        string OpusSha256,
         string TlsGroups);
 }

@@ -101,39 +101,123 @@ public static class RedundancyTests
         }
         Assert(protectedAudio.Statistics.RecoveredPackets == 0, "A frame that arrived was counted as recovered");
         Console.WriteLine("PASS voice copies: recovery, unchanged clean audio and bounded delay.");
-        MeasureInbandFec();
+        TestVoiceSummaries();
     }
 
-    // How close Opus's own recovery data gets to the lost speech, compared with guessing it.
-    private static void MeasureInbandFec()
+    // Losses that come together, as on a busy Wi-Fi: copies of one or two frames cannot cover them.
+    private static void TestVoiceSummaries()
     {
-        foreach (int bitrate in new[] { 32_000, 96_000 })
+        using var codec = new OpusVoiceCodec { Summaries = true };
+        var packets = Enumerable.Range(0, 3000).Select(i => codec.EncodeFramed(OpusCodecTests.Voice(i), (ushort)(65000 + i), (ushort)(i * 10))).ToArray();
+        var plain = packets.Select(OpusVoiceCodec.WithoutSummary).ToArray();
+        var random = new Random(11);
+        var lost = new bool[packets.Length];
+        for (int i = 100; i < packets.Length - 10; i += random.Next(30, 70))
+            for (int length = random.Next(1, 6); length > 0; length--) lost[i++] = true;
+
+        (AudioBufferStatistics Statistics, double Milliseconds) Play(int every)
         {
-            using var encoder = new OpusVoiceCodec(bitrate: bitrate);
-            var packets = Enumerable.Range(0, 200).Select(i => encoder.EncodeFramed(Speech(i), (ushort)i, 0)).ToArray();
-            double Snr(bool fec)
+            double now = 0; var times = new List<double>();
+            using var context = new PeerAudioContext(() => now);
+            for (int i = 0; i < packets.Length; i++)
             {
-                double signal = 0, noise = 0;
-                for (int lost = 60; lost < 190; lost += 10)
-                {
-                    using var good = new OpusVoiceCodec(); using var damaged = new OpusVoiceCodec();
-                    for (int i = 0; i < lost; i++) { good.Decode(packets[i], 480); damaged.Decode(packets[i], 480); }
-                    var real = good.Decode(packets[lost], 480);
-                    var guess = new short[480];
-                    if (fec)
-                    {
-                        using var context = new PeerAudioContext(() => 0);
-                        var decoder = Concentus.OpusCodecFactory.CreateDecoder(48000, 1);
-                        for (int i = 0; i < lost; i++) decoder.Decode(packets[i].AsSpan(5), new short[480], 480, false);
-                        decoder.Decode(packets[lost + 1].AsSpan(5), guess, 480, true);
-                    }
-                    else guess = damaged.DecodeLoss(480);
-                    for (int i = 0; i < 480; i++) { signal += (double)real[i] * real[i]; noise += Math.Pow(real[i] - guess[i], 2); }
-                }
-                return 10 * Math.Log10(signal / noise);
+                now = i * 10 + 5;
+                if (!lost[i]) context.Enqueue(every > 0 && i % every == 0 ? packets[i] : plain[i]);
+                now = i * 10 + 10;
+                long started = Stopwatch.GetTimestamp();
+                Assert(context.ReadFrame().Length == 480, "Playback skipped a frame");
+                if (i > 200) times.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
-            Console.WriteLine($"  one lost frame at {bitrate / 1000} kbps: {Snr(false):F1} dB when guessed, {Snr(true):F1} dB from in-band data; exact from a copy");
+            times.Sort();
+            return (context.Statistics, times[times.Count * 99 / 100]);
         }
+        var none = Play(0); var all = Play(1); var half = Play(2);
+        Console.WriteLine($"  bursts of 10-50 ms, {lost.Count(l => l) * 100.0 / lost.Length:F0}% loss: concealed {none.Statistics.ConcealedPackets} without summaries, " +
+            $"{half.Statistics.ConcealedPackets} with alternate ones, {all.Statistics.ConcealedPackets} with all; buffer {none.Statistics.BufferedMs:F0} / {half.Statistics.BufferedMs:F0} / {all.Statistics.BufferedMs:F0} ms; 99% of frames under {all.Milliseconds:F1} ms");
+        Assert(half.Statistics.ConcealedPackets < none.Statistics.ConcealedPackets / 4 && all.Statistics.ConcealedPackets < none.Statistics.ConcealedPackets / 4,
+            "Summaries did not rebuild the lost speech");
+        Assert(half.Statistics.SummaryPackets > 100 && half.Statistics.InvalidPackets == 0, "Rebuilt frames were miscounted");
+        Assert(half.Statistics.BufferedMs - none.Statistics.BufferedMs < 90, "Summaries added too much delay");
+
+        // The buffer returns to its usual delay once the losses end.
+        double clock = 0;
+        using var calm = new PeerAudioContext(() => clock);
+        for (int i = 0; i < 9000; i++)
+        {
+            clock = i * 10 + 5;
+            if (i is < 100 or > 1000 || i % 60 > 3) calm.Enqueue(Renumber(i < 1000 ? packets[i % 3000] : plain[i % 3000], i));
+            clock = i * 10 + 10;
+            calm.ReadFrame();
+            if (i == 990) Assert(calm.Statistics.TargetMs >= 40, "Repeated bursts did not raise the reserve");
+        }
+        Assert(calm.Statistics.TargetMs <= 20 && calm.Statistics.BufferedMs < 45, "The reserve outlived the losses");
+        TestPausedVoice();
+        Console.WriteLine("PASS voice summaries: bursts rebuilt, bounded delay and pauses that are not losses.");
+
+        static byte[] Renumber(byte[] packet, int i)
+        {
+            var copy = packet.ToArray();
+            BinaryPrimitives.WriteUInt16LittleEndian(copy.AsSpan(1), (ushort)i);
+            BinaryPrimitives.WriteUInt16LittleEndian(copy.AsSpan(3), (ushort)(i * 10));
+            return copy;
+        }
+    }
+
+    // The real sender: a microphone that speaks, stops for two seconds and speaks again.
+    private static void TestPausedVoice()
+    {
+        using var backend = new SilentBackend();
+        using var service = new NativeAudioService(backend);
+        var sent = new List<byte[]>();
+        service.OnAudioPacketReady += sent.Add;
+        service.Start();
+        double now = 0;
+        using var context = new PeerAudioContext(() => now);
+        var random = new Random(5);
+        int quietPackets = 0, lateSilence = 0;
+        long concealed = 0;
+        for (int i = 0; i < 700; i++)
+        {
+            bool speaking = i is < 200 or >= 400;
+            backend.Capture(speaking ? OpusCodecTests.Voice(i) : Enumerable.Range(0, 480).Select(_ => (short)random.Next(-30, 31)).ToArray());
+            now = i * 10 + 5;
+            foreach (var packet in sent) { context.Enqueue(packet); if (!speaking && i > 230) quietPackets++; }
+            sent.Clear();
+            now = i * 10 + 10;
+            var output = context.ReadFrame();
+            if (i is > 260 and < 400) Assert(output.Max(v => Math.Abs((int)v)) < 2000, "The pause was not quiet");
+            if (i > 410 && output.All(v => v == 0)) lateSilence++;
+            concealed = context.Statistics.ConcealedPackets;
+        }
+        Console.WriteLine($"  a two-second pause: {quietPackets} packets instead of 170, {concealed} frames concealed");
+        Assert(quietPackets < 40, "The pause was transmitted");
+        Assert(concealed == 0 && lateSilence == 0 && context.Statistics.LatePackets == 0, "The pause was treated as a loss");
+        // Muting inside a pause leaves nothing behind.
+        for (int i = 0; i < 200; i++)
+        {
+            if (i < 60) backend.Capture(Enumerable.Range(0, 480).Select(_ => (short)random.Next(-30, 31)).ToArray());
+            now += 10;
+            foreach (var packet in sent) context.Enqueue(packet);
+            sent.Clear();
+            context.ReadFrame();
+        }
+        Assert(context.ReadFrame().All(v => v == 0), "Background noise outlived the muted microphone");
+    }
+
+    private sealed class SilentBackend : INativeAudioBackend
+    {
+        private Action<short[]>? _captured;
+        public string Name => "Test";
+        public bool IsSupported => true;
+        public void Capture(short[] samples) => _captured!(samples);
+        public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => [];
+        public IReadOnlyList<AudioDeviceInfo> GetOutputDevices() => [];
+        public bool StartCapture(Action<short[]> onPcmSamples, string? deviceId = null) { _captured = onPcmSamples; return true; }
+        public void StopCapture() { }
+        public bool StartPlayback(string? deviceId = null) => true;
+        public void PlaySamples(short[] pcmSamples) { }
+        public void StopPlayback() { }
+        public void Dispose() { }
     }
 
     private static void TestScreenAudioRecovery()
@@ -287,32 +371,46 @@ public static class RedundancyTests
         var arrivals = new Dictionary<int, long>();
         viewer.OnScreenFrameReceived += (_, _, data) => { lock (arrivals) arrivals[BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(1))] = Stopwatch.GetTimestamp(); };
         int voicePackets = 0;
-        using var codec = new OpusVoiceCodec();
+        using var codec = new OpusVoiceCodec { Summaries = true };
         ushort voiceSequence = 0;
         var saved = (VoiceCallHandler.VoiceRedundancy, VoiceCallHandler.ScreenAudioRedundancy, VoiceCallHandler.VideoRedundancy);
         try
         {
             VoiceCallHandler.VideoRedundancy = VoiceCallHandler.VoiceRedundancy = RedundancyMode.auto;
-            Assert(outgoing.VideoParity == 0 && outgoing.VoiceCopies == 0, "Automatic protection spent bandwidth without any loss");
+            Assert(outgoing.VideoParity == 0 && outgoing.VoiceProtection == 0, "Automatic protection spent bandwidth without any loss");
             relay.LossEnabled = true;
             var off = await MeasureAsync("off", RedundancyMode.off, compatible: true);
             var medium = await MeasureAsync("medium", RedundancyMode.medium, compatible: true);
             var high = await MeasureAsync("high", RedundancyMode.high, compatible: true);
             var old = await MeasureAsync("old peer", RedundancyMode.high, compatible: false, seconds: 1.5);
             foreach (var r in new[] { off, medium, high, old })
-                Console.WriteLine($"  video {r.Name,-8} {100.0 * r.Received / r.Sent:F1}% of {r.Sent} frames, p95 {r.P95Ms:F0} ms, {r.MegaBytes:F2} MB sent, {r.Rebuilt} rebuilt; voice packets with copies {r.Voice}");
+                Console.WriteLine($"  video {r.Name,-8} {100.0 * r.Received / r.Sent:F1}% of {r.Sent} frames, p95 {r.P95Ms:F0} ms, {r.MegaBytes:F2} MB sent, {r.Rebuilt} rebuilt; voice packets with a summary {r.Voice}");
             Assert(medium.Rebuilt > 0 && high.Rebuilt > 0 && off.Rebuilt == 0, "Lost shards were not rebuilt");
             Assert(high.Received >= off.Received * high.Sent / off.Sent, "Protection made video worse");
-            Assert(old.Rebuilt == 0 && old.Voice == 0 && old.Received > 0, "An old peer received the new formats");
-            Assert(off.Voice == 0 && medium.Voice > 0, "The voice setting was not applied");
+            Assert(old.Rebuilt == 0 && old.Received > 0, "An old peer received the new formats");
+            Assert(off.Voice == 0 && medium.Voice > 0 && high.Voice > medium.Voice * 1.5, "The voice setting was not applied");
+            CheckSummaryPrivacy(outgoing);
 
             outgoing.ReceiveRedundancyCapabilities([1, 7]);
             VoiceCallHandler.VideoRedundancy = VoiceCallHandler.VoiceRedundancy = RedundancyMode.auto;
-            Assert(outgoing.VoiceCopies > 0, "Automatic protection ignored measured losses");
+            Assert(outgoing.VoiceProtection > 0 && sender.AudioService.SpeechSummaries, "Automatic protection ignored measured losses");
             Volatile.Write(ref outgoing.RemoteVideoBufferMs, 330);
             Assert(outgoing.VideoParity == 0, "A retransmission that arrives in time must be preferred");
             for (int i = 0; i < 31; i++) outgoing.ObserveNetwork(0, 100, 500);
-            Assert(outgoing.VoiceCopies == 0, "Automatic protection never stopped");
+            Assert(outgoing.VoiceProtection == 0, "Automatic protection never stopped");
+
+            // A call that moves to a longer route must not look congested for the rest of its life.
+            long now = Environment.TickCount64;
+            outgoing.ResetRtt(20);
+            outgoing.ObserveRtt(90, now + 1_000); outgoing.ObserveNetwork(0, 90, 500);
+            Assert(outgoing.IsCongested, "A sudden delay was not noticed");
+            for (int second = 2; second <= 100; second += 2) outgoing.ObserveRtt(90, now + second * 1_000L);
+            outgoing.ObserveNetwork(0, 90, 500);
+            Assert(!outgoing.IsCongested && outgoing.MinimumRttMs == 90, "The delay of the previous route never expired");
+            outgoing.ObserveNetwork(0.1, 90, 500);
+            Assert(outgoing.ExpectedLoss == 0.1, "The encoder did not learn the measured loss");
+            for (int i = 0; i < 40; i++) outgoing.ObserveNetwork(0, 90, 500);
+            Assert(outgoing.ExpectedLoss == 0, "The encoder kept protecting against losses that ended");
         }
         finally { (VoiceCallHandler.VoiceRedundancy, VoiceCallHandler.ScreenAudioRedundancy, VoiceCallHandler.VideoRedundancy) = saved; }
         await VoiceCallHandler.StopScreenShareAsync();
@@ -327,7 +425,7 @@ public static class RedundancyTests
             await Task.Delay(300);
             lock (arrivals) arrivals.Clear();
             voicePackets = 0;
-            void CountCopies(PeerInfo peer, byte[] data) { if (peer.Id == senderPeer.Id && data[0] == RedundantAudioPacket.Codec) voicePackets++; }
+            void CountCopies(PeerInfo peer, byte[] data) { if (peer.Id == senderPeer.Id && OpusVoiceCodec.HasSummary(data)) voicePackets++; }
             viewer.OnAudioDatagramReceived += CountCopies;
             long bytes = Interlocked.Read(ref relay.UpBytes), rebuilt = incoming.ScreenTransport.rebuilt, waiting = outgoing.ScreenTransport.awaitingKey;
             int frames = (int)(seconds * 60);
@@ -344,7 +442,7 @@ public static class RedundancyTests
                 BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1), i);
                 sentAt[i] = Stopwatch.GetTimestamp();
                 await VoiceCallHandler.SendScreenFrameAsync(frame);
-                await VoiceCallHandler.BroadcastAudioDatagramAsync(codec.EncodeFramed(Speech(i), ++voiceSequence, (ushort)(voiceSequence * 10)));
+                await VoiceCallHandler.BroadcastAudioDatagramAsync(codec.EncodeFramed(OpusCodecTests.Voice(i), ++voiceSequence, (ushort)(voiceSequence * 10)));
                 // Stands in for the encoder: a requested keyframe is ready for the next frame.
                 long now = outgoing.ScreenTransport.awaitingKey;
                 key = now != waiting; waiting = now;
@@ -358,6 +456,24 @@ public static class RedundancyTests
                     (Interlocked.Read(ref relay.UpBytes) - bytes) / 1e6, voicePackets, incoming.ScreenTransport.rebuilt - rebuilt);
             }
         }
+    }
+
+    // Someone who was muted for this person must not learn what was said from the summary of a later packet.
+    private static void CheckSummaryPrivacy(VoiceCallHandler.VoiceCallSession session)
+    {
+        VoiceCallHandler.VoiceRedundancy = RedundancyMode.high;
+        using var codec = new OpusVoiceCodec { Summaries = true };
+        ushort sequence = 20_000;
+        byte[] Next() { sequence++; return codec.EncodeFramed(OpusCodecTests.Voice(sequence), sequence, (ushort)(sequence * 10)); }
+        int Kept(int count) { int kept = 0; for (int i = 0; i < count; i++) if (session.KeepsVoiceSummary(Next())) kept++; return kept; }
+        Kept(40);
+        Assert(Kept(10) == 10, "Summaries never started");
+        session.IsOutboundMuted = true; for (int i = 0; i < 30; i++) Next();
+        session.IsOutboundMuted = false;
+        Assert(Kept(18) == 0, "A summary described speech from a mute");
+        Assert(Kept(20) > 10, "Summaries did not return after the mute");
+        for (int i = 0; i < 3; i++) Next();
+        Assert(Kept(18) == 0, "A summary described packets that were not sent");
     }
 
     private static async Task Until(Func<bool> condition)

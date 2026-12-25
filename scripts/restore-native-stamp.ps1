@@ -26,7 +26,7 @@ function Get-Sha256([byte[]] $Bytes) { [Convert]::ToHexString([Security.Cryptogr
 $manifest = Get-Content -LiteralPath $provenance -Raw | ConvertFrom-Json
 $pin = Get-Content -LiteralPath (Join-Path $Repository 'QuicPunch.NativeBuilder/native-build.lock.json') -Raw | ConvertFrom-Json
 if ($manifest.abi -ne 2 -or $manifest.rid -cne $Rid -or $manifest.msQuicCommit -cne $pin.msQuicCommit -or
-    $manifest.openSslCommit -cne $pin.openSslCommit -or $manifest.openSslVersion -cne $pin.openSslVersion -or
+    $manifest.openSslCommit -cne $pin.openSslCommit -or $manifest.openSslVersion -cne $pin.openSslVersion -or $manifest.opusVersion -cne $pin.opusVersion -or
     $manifest.tlsGroups -cne $pin.tlsGroups) { return }
 
 $sources = @($manifest.inputs | ForEach-Object { Join-Path $Repository $_.name })

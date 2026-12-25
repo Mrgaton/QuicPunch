@@ -263,7 +263,7 @@ public static class NativeAudioServiceTests
     {
         using var backend = new CaptureTestBackend();
         using var service = new NativeAudioService(backend);
-        using var reference = new OpusVoiceCodec();
+        using var reference = new OpusVoiceCodec { Pauses = true };
         service.Start();
         var packets = new List<byte[]>();
         service.OnAudioPacketReady += packets.Add;
@@ -277,7 +277,7 @@ public static class NativeAudioServiceTests
         {
             OpusVoiceCodec.TryUnpackFramed(packets[i], out ushort seq, out ushort timestamp, out var payload);
             if (seq != i + 1 || (i > 0 && unchecked((ushort)(timestamp - previousTimestamp)) != 10) ||
-                Concentus.Structs.OpusPacketInfo.GetNumSamples(payload, 48000) != 480 ||
+                OpusPacket.Samples(payload) != 480 ||
                 !packets[i].SequenceEqual(reference.EncodeFramed(signal.AsSpan(i * 480, 480), seq, timestamp)))
                 throw new Exception("Capture packetization changed PCM, duration, sequence or media timestamps.");
             previousTimestamp = timestamp;
@@ -420,7 +420,7 @@ public static class NativeAudioServiceTests
             preferences.Update(p => p.VoiceBitrate = 64000);
             using var module = new VoiceApiModule(handler, hub, preferences);
             if (handler.RequestedBitrate != 64000) throw new Exception("Saved voice quality ignored.");
-            using var referenceCodec = new OpusVoiceCodec();
+            using var referenceCodec = new OpusVoiceCodec { Pauses = true };
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             using var listener = new HttpListener();
             using var portReservation = new TcpListener(IPAddress.Loopback, 0);
@@ -486,6 +486,9 @@ public static class NativeAudioServiceTests
 
             void AssertCapturedPacket(int expectedBitrate)
             {
+                // The encoder forgets the past after any gap. A mute makes that independent of how long the requests took.
+                handler.AudioService.IsMuted = true; handler.AudioService.IsMuted = false;
+                referenceCodec.ResetEncoder();
                 lastPacket = null;
                 backend.Capture(samples);
                 if (lastPacket == null || !OpusVoiceCodec.TryUnpackFramed(lastPacket, out ushort sequence, out ushort timestamp, out _))

@@ -234,6 +234,7 @@ public enum QuicStreamPriority : ushort
     VeryLow = 0x2000,
     Low = 0x4000,
     Normal = 0x7FFF,   // Default in MsQuic (32767)
+    AboveNormal = 0xA000,
     High = 0xC000,
     VeryHigh = 0xE000,
     Critical = 0xFFFF,  // Highest priority (65535)

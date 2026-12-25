@@ -1,6 +1,6 @@
 # Low-Latency Voice Call Protocol
 
-> [`VoiceCallHandler`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) implements a hybrid control/data plane architecture designed for real-time audio, combining RFC 9221 QUIC Datagrams with the pure C# Concentus Opus audio codec.
+> [`VoiceCallHandler`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) implements a hybrid control/data plane architecture designed for real-time audio, combining RFC 9221 QUIC Datagrams with native Opus 1.6.
 
 ---
 
@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Protocol GUID** | `00000000-0000-0000-0000-000000000003` | [`VoiceCallHandler.ProtocolId`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
 | **Protocol Name** | `VoiceCall` | [`VoiceCallHandler.ProtocolName`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
-| **Audio Codec** | Concentus Opus 48 kHz VoIP (`OpusVoiceCodec`) | 20ms frames, in-band FEC, 10% packet loss concealment |
+| **Audio Codec** | Opus 1.6.1, 48 kHz VoIP (`OpusVoiceCodec`) | 10 ms frames, speech summaries (DRED), pauses and neural concealment |
 | **Primary Data Plane** | RFC 9221 QUIC Datagrams (`IQuicDatagramChannel`) | Hardware DSCP 46 (Voice EF) prioritized, unbuffered, TLS-encrypted |
 | **Max Voice Frame Size** | `64 KiB` (`65,536 bytes`) | [`VoiceCallHandler`](../../QuicNet.Shared/Protocols/VoiceCallHandler.cs) |
 | **Control Plane** | Reliable `QuicConnection` & `QuicStream` | Lifecycle, call signaling, keepalive, and session teardown |
@@ -29,8 +29,8 @@ graph TD
     end
 
     subgraph AudioEngine [" 2. Audio Pipeline (OpusVoiceCodec)"]
-        Mic["Microphone Input (48 kHz PCM)"] --> Enc["Opus Encoder (VoIP, 96 kbps, FEC)"]
-        Dec["Opus Decoder (PLC Enabled)"] --> Spk["Speaker Output"]
+        Mic["Microphone Input (48 kHz PCM)"] --> Enc["Opus Encoder (VoIP, 96 kbps, DRED)"]
+        Dec["Opus Decoder (DRED + neural PLC)"] --> Spk["Speaker Output"]
     end
 
     subgraph FastTransport [" 3. Real-Time Data Plane (Zero Head-of-Line Blocking)"]
@@ -43,11 +43,12 @@ graph TD
 ### Why a Hybrid Plane?
 1. **Zero Head-of-Line Blocking**: In TCP and standard QUIC reliable streams, a single lost audio packet stalls all newer incoming frames until retransmitted. In real-time voice, late frames are useless and induce audible stutter.
 2. **Hardware QoS Prioritization**: Under MsQuic native tuning, audio datagrams are tagged with DSCP 46 (`DscpTag.Voice_EF`), granting them top queue priority across corporate and ISP routers.
-3. **Resilience with In-Band FEC**: `OpusVoiceCodec` includes forward error correction bits, allowing the receiver to reconstruct lost packets without retransmissions even over 10% packet drop networks.
+3. **Resilience with speech summaries**: a protected packet also describes the previous 120 ms of speech, so the receiver rebuilds bursts of losses without retransmissions. See [loss protection](ffmpeg-screen-sharing.md#loss-protection).
+4. **Silence is not sent**: when nobody speaks, two short packets announce the pause and then only a few go out every 400 ms. The sequence counts sent packets and the timestamp keeps running, so the receiver tells a pause from a loss.
 
 ## Native microphone failures and Android permissions
 
-On Windows the mixer runs on a dedicated thread with an MMCSS `Audio` registration and a [high-resolution waitable timer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw). Deadlines follow a monotonic clock rather than accumulating relative waits; expired ticks are skipped after a stall. Unsupported hosts retain the standard timer. This adds no prebuffer: frames remain 20 ms and the existing three-frame queue limit is unchanged. Linux and Android keep their previous mixer scheduling. The clock is cancelled and its native resources/MMCSS registration are released when audio stops; it does not call `timeBeginPeriod` or spin-wait.
+On Windows the mixer runs on a dedicated thread with an MMCSS `Audio` registration and a [high-resolution waitable timer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw). Deadlines follow a monotonic clock rather than accumulating relative waits; expired ticks are skipped after a stall. Unsupported hosts retain the standard timer. This adds no prebuffer: frames are 10 ms. Linux and Android keep their previous mixer scheduling. The clock is cancelled and its native resources/MMCSS registration are released when audio stops; it does not call `timeBeginPeriod` or spin-wait.
 
 Framed Opus decoding rejects duplicates and late sequence numbers, handles 16-bit sequence wraparound, and serializes sequence checks with decoder state updates. After two seconds without an accepted packet it can resynchronize immediately without producing a backlog of concealment frames. This avoids replaying stale speech without waiting for a packet-reordering buffer. `--test-native-audio --verbose` reports old/new timing measurements on the current Windows host, tests decoder continuity and cancellation, and exercises the WinMM output with silence. These checks do not establish audible quality on a real network call.
 

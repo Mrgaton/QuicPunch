@@ -15,7 +15,7 @@ internal enum RedundancyMode { off, auto, medium, high }
 /// losses: "queue" (the connection is full) or "retransmission" (a lost packet arrives again in time).
 /// </summary>
 internal sealed record CallNetworkStatus(double? rttMs, double? lossPercent, bool redundancySupported,
-    int voiceCopies, int screenAudioCopies, int videoParity, string? videoPause = null, long rebuiltVideo = 0);
+    int voiceProtection, int screenAudioCopies, int videoParity, string? videoPause = null, long rebuiltVideo = 0);
 
 internal sealed partial class VoiceCallHandler
 {
@@ -29,9 +29,14 @@ internal sealed partial class VoiceCallHandler
     private const int CalmObservations = 15;
     private const int MinimumObservedPackets = 50;
 
-    private static readonly RecentAudioFrames RecentVoice = new(), RecentScreenAudio = new();
+    private static readonly RecentAudioFrames RecentScreenAudio = new();
 
-    internal static RedundancyMode VoiceRedundancy { get; set; } = RedundancyMode.auto;
+    private static RedundancyMode _voiceRedundancy = RedundancyMode.auto;
+    internal static RedundancyMode VoiceRedundancy
+    {
+        get => _voiceRedundancy;
+        set { _voiceRedundancy = value; Instance?.ApplyVoiceProtection(); }
+    }
     internal static RedundancyMode ScreenAudioRedundancy { get; set; } = RedundancyMode.auto;
     internal static RedundancyMode VideoRedundancy { get; set; } = RedundancyMode.auto;
 
@@ -42,7 +47,12 @@ internal sealed partial class VoiceCallHandler
         private bool _congested;
         private double? _lossRatio, _rttMs;
         private long _rebuiltUnits;
-        private AudioRun _voiceRun, _screenAudioRun;
+        private double _currentRttFloor = double.PositiveInfinity, _previousRttFloor = double.PositiveInfinity;
+        private long _rttFloorSince;
+        private AudioRun _screenAudioRun;
+        private readonly object _sentVoiceGate = new();
+        private ushort _lastVoiceSequence, _lastVoiceTimestamp;
+        private int _sentVoiceMs = -1, _voiceSinceSummary;
 
         /// <summary>Counts how many earlier frames this peer was already sent, so a copy never reveals one it was denied.</summary>
         private struct AudioRun
@@ -72,7 +82,12 @@ internal sealed partial class VoiceCallHandler
             _ => Volatile.Read(ref _automaticLevel)
         };
 
-        internal int VoiceCopies => Understands(VoiceCopiesFlag) ? Level(VoiceRedundancy) : 0;
+        /// <summary>
+        /// 1 sends the speech summary in alternate packets and 2 in all of them. Both rebuild the same losses; the second
+        /// survives losing many packets in a row that carry it. A full connection gets no more than the first.
+        /// </summary>
+        internal int VoiceProtection => !Connection.IsNativeQuic ? 0 :
+            VoiceRedundancy == RedundancyMode.auto && _congested ? Math.Min(1, Level(RedundancyMode.auto)) : Level(VoiceRedundancy);
         internal int ScreenAudioCopies => Understands(ScreenAudioCopiesFlag) && UsesMediaStreams ? Level(ScreenAudioRedundancy) : 0;
 
         internal int VideoParity
@@ -92,9 +107,39 @@ internal sealed partial class VoiceCallHandler
         private bool UsesMediaStreams => RemoteScreenControlVersion >= 2;
 
         internal CallNetworkStatus Network => new(_rttMs, _lossRatio * 100, Volatile.Read(ref _redundancyFlags) != 0,
-            VoiceCopies, ScreenAudioCopies, VideoParity,
+            VoiceProtection, ScreenAudioCopies, VideoParity,
             VideoRedundancy == RedundancyMode.auto && Understands(VideoShardsFlag) && UsesMediaStreams && Level(RedundancyMode.auto) > 0
                 ? VideoProtectionPause : null, Interlocked.Read(ref _rebuiltUnits));
+
+        /// <summary>
+        /// The lowest delay of the last minute or so. It must expire: after moving to a longer route, the old minimum
+        /// would make the call look congested, and hold back its quality, for as long as it lasted.
+        /// </summary>
+        internal double MinimumRttMs => Math.Min(_currentRttFloor, _previousRttFloor);
+
+        internal void ResetRtt(double rttMs)
+        {
+            _previousRttFloor = double.PositiveInfinity;
+            _currentRttFloor = rttMs > 0 ? rttMs : double.PositiveInfinity;
+            _rttFloorSince = Environment.TickCount64;
+        }
+
+        internal void ObserveRtt(double rttMs, long? at = null)
+        {
+            long now = at ?? Environment.TickCount64;
+            if (now - _rttFloorSince >= 45_000)
+            {
+                _previousRttFloor = _currentRttFloor;
+                _currentRttFloor = double.PositiveInfinity;
+                _rttFloorSince = now;
+            }
+            _currentRttFloor = Math.Min(_currentRttFloor, rttMs);
+        }
+
+        /// <summary>More delay than usual for this route: data is waiting somewhere along the way.</summary>
+        internal bool IsCongested => _congested;
+        /// <summary>The recent loss, which rises at once and fades over several measurements.</summary>
+        internal double? ExpectedLoss { get; private set; }
 
         internal void ObserveNetwork(double lossRatio, double rttMs, ulong sentPackets)
         {
@@ -102,6 +147,7 @@ internal sealed partial class VoiceCallHandler
             // One loss among a handful of packets says nothing about the path.
             if (sentPackets < MinimumObservedPackets) return;
             _lossRatio = lossRatio;
+            ExpectedLoss = Math.Max(lossRatio, (ExpectedLoss ?? 0) * 0.85) is > 0.002 and var expected ? expected : 0;
             double queue = rttMs - MinimumRttMs;
             _congested = queue > Math.Max(30, MinimumRttMs * 0.5);
             int wanted = lossRatio >= 0.03 ? 2 : lossRatio >= 0.005 ? 1 : 0;
@@ -109,10 +155,30 @@ internal sealed partial class VoiceCallHandler
             else if (++_calmObservations >= CalmObservations) { _calmObservations = 0; Volatile.Write(ref _automaticLevel, _automaticLevel - 1); }
         }
 
-        internal byte[] AddVoiceCopies(byte[] framed, byte[][] previous) =>
-            OpusVoiceCodec.IsFramedOpusPacket(framed)
-                ? AddCopies(ref _voiceRun, framed, previous, VoiceCopies, Connection.DatagramChannel?.MaxSendDatagramLength ?? 0, OpusVoiceCodec.DefaultFrameDurationMs)
-                : framed;
+        // The encoder reaches a little further back than the summary it is asked for.
+        private const int SummaryReachMs = OpusVoiceCodec.SummaryMs + 80;
+
+        /// <summary>
+        /// Whether this packet goes to this peer with its speech summary. A summary describes earlier speech, so it never
+        /// travels until the peer has been sent everything that it could describe.
+        /// </summary>
+        internal bool KeepsVoiceSummary(byte[] framed)
+        {
+            if (!OpusVoiceCodec.TryUnpackFramed(framed, out ushort sequence, out ushort timestamp, out _)) return false;
+            lock (_sentVoiceGate)
+            {
+                _sentVoiceMs = _sentVoiceMs >= 0 && sequence == (ushort)(_lastVoiceSequence + 1)
+                    ? Math.Min(SummaryReachMs, _sentVoiceMs + (ushort)(timestamp - _lastVoiceTimestamp)) : 0;
+                _lastVoiceSequence = sequence; _lastVoiceTimestamp = timestamp;
+                int level = VoiceProtection;
+                if (level == 0 || _sentVoiceMs < SummaryReachMs || ++_voiceSinceSummary < (level == 1 ? 2 : 1) ||
+                    !OpusVoiceCodec.HasSummary(framed) || framed.Length > (Connection.DatagramChannel?.MaxSendDatagramLength ?? 0)) return false;
+                _voiceSinceSummary = 0;
+                return true;
+            }
+        }
+
+        private void ForgetSentVoice() { lock (_sentVoiceGate) _sentVoiceMs = -1; }
 
         internal byte[] AddScreenAudioCopies(byte[] framed, byte[][] previous) =>
             AddCopies(ref _screenAudioRun, framed, previous, ScreenAudioCopies, ScreenAudioDecoder.MaximumPacketBytes, ScreenAudioFormat.FrameMs);

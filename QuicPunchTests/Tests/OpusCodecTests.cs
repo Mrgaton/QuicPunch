@@ -17,6 +17,8 @@ public static class OpusCodecTests
         TestPacketLossConcealment();
         TestPcmFallbackDecoding();
         TestFramedOpusWithSequenceAndPLC();
+        TestSummaries();
+        TestPauses();
 
         Console.WriteLine("==================================================");
         Console.WriteLine("       ALL OPUS CODEC TESTS PASSED!               ");
@@ -178,6 +180,71 @@ public static class OpusCodecTests
             throw new Exception($"Expected {frameSize} samples, got {decoded2.Length}");
 
         Console.WriteLine("PASSED");
+    }
+
+    // A summary must cost what the interface says, travel without disturbing older decoders and be removable per person.
+    private static void TestSummaries()
+    {
+        if (NativeOpus.Version?.Contains("1.6.1", StringComparison.Ordinal) != true) throw new Exception($"Unexpected Opus version: {NativeOpus.Version}");
+        const int frames = 600;
+        using var plainEncoder = new OpusVoiceCodec();
+        using var encoder = new OpusVoiceCodec { Summaries = true };
+        long plainBytes = 0, voiceBytes = 0, summaryBytes = 0;
+        // Concentus stands for the versions that came before.
+        var older = Concentus.OpusCodecFactory.CreateDecoder(48000, 1);
+        var olderStripped = Concentus.OpusCodecFactory.CreateDecoder(48000, 1);
+        using var current = new OpusVoiceCodec();
+        short[] a = new short[480], b = new short[480];
+        for (int i = 0; i < frames; i++)
+        {
+            var speech = Voice(i);
+            plainBytes += plainEncoder.EncodeFramed(speech, (ushort)i, 0).Length;
+            byte[] packet = encoder.EncodeFramed(speech, (ushort)i, 0), stripped = OpusVoiceCodec.WithoutSummary(packet);
+            if (i > 20 && !OpusVoiceCodec.HasSummary(packet)) throw new Exception($"Packet {i} has no summary.");
+            if (OpusVoiceCodec.HasSummary(stripped) || !stripped.AsSpan(0, 5).SequenceEqual(packet.AsSpan(0, 5))) throw new Exception("The summary was not removed cleanly.");
+            voiceBytes += stripped.Length; summaryBytes += packet.Length - stripped.Length;
+            if (older.Decode(packet.AsSpan(5), a, 480, false) != 480 || olderStripped.Decode(stripped.AsSpan(5), b, 480, false) != 480 || !a.AsSpan().SequenceEqual(b))
+                throw new Exception("An older decoder was disturbed by the summary.");
+            if (current.Decode(packet).Length != 480) throw new Exception("Wrong duration.");
+        }
+        double Rate(long bytes) => bytes * 8 / (frames * 0.010) / 1000;
+        Console.WriteLine($"[TEST 7] Speech summaries: {Rate(plainBytes):F0} kb/s without them, {Rate(voiceBytes):F0} + {Rate(summaryBytes):F0} kb/s in every packet");
+        if (Rate(summaryBytes) > OpusVoiceCodec.SummaryBitrate / 1000.0 + 4) throw new Exception("Summaries cost more than announced.");
+        if (Rate(voiceBytes) < Rate(plainBytes) * 0.9) throw new Exception("Summaries took quality away from the voice.");
+    }
+
+    private static void TestPauses()
+    {
+        using var encoder = new OpusVoiceCodec { Pauses = true };
+        using var decoder = new OpusVoiceCodec();
+        var random = new Random(3);
+        int pauses = 0;
+        for (int i = 0; i < 400; i++)
+        {
+            // Two seconds of voice, then a quiet room.
+            var frame = i < 200 ? Voice(i) : Enumerable.Range(0, 480).Select(_ => (short)random.Next(-30, 31)).ToArray();
+            byte[] packet = encoder.EncodeFramed(frame, (ushort)i, 0);
+            if (OpusVoiceCodec.IsPause(packet)) { if (i < 200) throw new Exception("Speech was taken for a pause."); pauses++; }
+            var output = decoder.Decode(packet);
+            if (output.Length != 480 || i > 260 && output.Max(Math.Abs) > 2000) throw new Exception("A pause was not quiet.");
+        }
+        if (pauses < 150) throw new Exception($"Only {pauses} of 200 quiet frames were skipped.");
+        Console.WriteLine($"[TEST 8] Pauses: {pauses} of 200 quiet frames need no packet; none during speech. PASSED");
+    }
+
+    /// <summary>Voiced sound with a moving pitch, syllables and some breath: Opus does not take pure harmonics for a voice.</summary>
+    internal static short[] Voice(int frame)
+    {
+        var samples = new short[480];
+        var breath = new Random(frame);
+        for (int i = 0; i < samples.Length; i++)
+        {
+            double time = (frame * 480 + i) / 48000.0, pitch = 2 * Math.PI * 140 * time + 3 * Math.Sin(time * 5), sum = 0;
+            for (int h = 1; h <= 20; h++) sum += Math.Sin(pitch * h) / h * (1 + Math.Sin(time * 9 + h));
+            sum += (breath.NextDouble() - 0.5) * 0.8;
+            samples[i] = (short)((0.25 + 0.75 * Math.Pow(Math.Sin(time * 6.7), 2)) * 3500 * sum);
+        }
+        return samples;
     }
 
     private static short[] GenerateSineWave(double frequencyHz, int sampleRate, int sampleCount)

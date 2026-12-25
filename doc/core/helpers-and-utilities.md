@@ -11,7 +11,7 @@
 | [`MsQuicTuner`](../../QuicPunch/Helpers/MsQuicTuner.cs) | `Helpers/MsQuicTuner.cs` | Native MsQuic tuner: BBR configuration before the handshake, DSCP QoS voice/video tagging, microsecond stats. |
 | [`IQuicDatagramChannel`](../../QuicPunch/Helpers/IQuicDatagramChannel.cs) | `Helpers/IQuicDatagramChannel.cs` | RFC 9221 datagram contract. `MsQuicBridgeDatagramChannel` implements it for WAN and `TorEmulatedDatagramChannel` for Tor. |
 | [`RotatingFileLogger`](../../QuicPunch/Helpers/RotatingFileLogger.cs) | `Helpers/RotatingFileLogger.cs` | Asynchronous channel-backed file logger with flush barriers, 50MB limits, daily rolling, and Zstandard archiving. |
-| [`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) | `Helpers/OpusVoiceCodec.cs` | Concentus pure C# Opus 48kHz encoder/decoder with adaptive bitrate and in-band Forward Error Correction (FEC). |
+| [`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) | `Helpers/OpusVoiceCodec.cs` | Voice packets over native Opus 1.6 (`NativeOpus.cs`), with adaptive bitrate, speech summaries (DRED) and pauses. |
 | [`CertManager`](../../QuicPunch/Helpers/CertManager.cs) | `Helpers/CertManager.cs` | Ciclo de vida de la identidad (`QPID`), delegación post-cuántica y claves Nostr secp256k1. |
 | [`HandshakeManager`](../../QuicPunch/Helpers/HandshakeManager.cs) | `Helpers/HandshakeManager.cs` | Asynchronous task completion tracking for protocol requests. |
 | [`IpRateLimiter`](../../QuicPunch/Helpers/IpRateLimiter.cs) | `Helpers/IpRateLimiter.cs` | Per-IP sliding time window (1-sec window) rate limiter with bounded dictionary capacity. |
@@ -45,11 +45,12 @@
 
 ## Opus Audio Compression (`OpusVoiceCodec`)
 
-[`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) provides real-time voice compression using Concentus (pure C# RFC 6716 Opus implementation):
+[`OpusVoiceCodec`](../../QuicPunch/Helpers/OpusVoiceCodec.cs) provides real-time voice compression using libopus 1.6.1, linked into the `qp_transport` native bridge. [`NativeOpus`](../../QuicPunch/Helpers/NativeOpus.cs) holds the bindings, which screen audio also uses:
 - **48 kHz VoIP Processing**: Captures and renders at 48,000 Hz, 16-bit mono.
-- **Bandwidth Reduction**: Yields 80-90% data reduction compared to raw PCM audio (~64 kbps vs 768 kbps).
-- **Forward Error Correction (FEC)**: Encodes redundant voice packets in-band (`UseInbandFEC = true`), allowing the decoder to reconstruct dropped audio frames even with 10% packet loss.
-- **Packet Loss Concealment (PLC)**: Interpolates waveform smoothing when consecutive datagrams are lost.
+- **Bandwidth Reduction**: Yields 80-90% data reduction compared to raw PCM audio (96 kbps by default vs 768 kbps).
+- **Speech summaries (DRED)**: `Summaries` adds to each packet a compact description of the previous 120 ms, about 34 kbps more. The receiver rebuilds lost frames from the next packet that arrives. `WithoutSummary` removes it without encoding again.
+- **Pauses (DTX)**: with `Pauses`, a quiet microphone returns 1-2 byte packets that `IsPause` recognizes and need not be sent.
+- **Packet Loss Concealment (PLC)**: a neural model continues the voice when nothing describes the missing frame.
 
 ---
 

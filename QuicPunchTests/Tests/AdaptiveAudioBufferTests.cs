@@ -32,7 +32,7 @@ public static class AdaptiveAudioBufferTests
         var routeChange = Simulate(20_000, t => t >= 4000 ? 40 : 0);
         Assert(routeChange.Final.TargetMs == 10 && routeChange.Final.BufferedMs < 35, "Stable route latency was mistaken for permanent jitter");
         var loss = Simulate(12_000, _ => 0, t => t > 1000 && t % 970 == 0);
-        Assert(loss.Final.ConcealedPackets > 0 && loss.Final.FecAttempts > 0, "Loss trace did not exercise PLC/FEC");
+        Assert(loss.Final.ConcealedPackets > 0, "Loss trace did not exercise concealment");
         var drift = Simulate(180_000, _ => 0, clockDrift: 1.0002);
         Assert(drift.Final.ConcealedPackets == 0 && drift.Final.BufferedMs < 35 && drift.Final.HistorySamples <= 6001,
             "Clock drift accumulated latency or exhausted playback");
@@ -165,14 +165,14 @@ public static class AdaptiveAudioBufferTests
         using var context = new PeerAudioContext(() => now);
         context.Enqueue(Packet(0, 0)); context.Enqueue(Packet(2, 20)); context.Enqueue(Packet(3, 30));
         for (int i = 0; i < 8; i++) { now = 20 + i * 10; Assert(context.ReadFrame().Length == 480, "Missing output during loss"); }
-        Assert(context.Statistics.FecAttempts >= 1, "Available next packet was not used for FEC");
+        Assert(context.Statistics.ConcealedPackets >= 1, "The missing packet was not concealed");
         for (int i = 0; i < 30; i++) { now += 10; context.ReadFrame(); }
         Assert(context.ReadFrame().All(v => v == 0), "PLC must stop after a long interruption");
         now += 2500;
         context.Enqueue(Packet(60000, 1000)); context.Enqueue(Packet(60001, 1010));
         now += 30;
         Assert(context.ReadFrame().Any(v => v != 0), "Talk spurt restart did not recover");
-        Console.WriteLine("PASSED deadline PLC/FEC, bounded concealment and restart after silence");
+        Console.WriteLine("PASSED deadline concealment, bounded concealment and restart after silence");
     }
 
     private static void TestHistoryExpiry()
