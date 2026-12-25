@@ -49,7 +49,7 @@ internal static partial class EgressTests
     // Programas externos: los que usan la red piden permiso con OutsideTorGate; los demás solo cambian este equipo.
     private static readonly HashSet<string> AllowedProcesses = new(StringComparer.Ordinal)
     {
-        "QuicPunch/Audio/PulseAudioBackend.cs", "QuicPunch/Tor/TorRuntimeManager.cs",
+        "QuicPunch/Audio/PulseAudioBackend.cs", "QuicPunch/Audio/PulseEchoCancel.cs", "QuicPunch/Tor/TorRuntimeManager.cs",
         "QuicPunch.Vpn/VpnCommand.cs", "QuicPunch.Vpn/Windows/WindowsVpnAdapter.cs",
         "QuicNet/DesktopAppPlatform.cs", "QuicNet/DesktopUpdateIdle.cs", "QuicNet/DesktopWindowManager.cs", "QuicNet/ElevatedStartup.cs",
         "QuicNet/Program.cs", "QuicNet/TemporaryDesktopSession.cs", "QuicNet/WindowsAutoUpdate.cs", "QuicNet/WindowsFirewallDiagnostics.cs",
