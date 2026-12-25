@@ -31,6 +31,7 @@ internal sealed record StatusApiModuleMessage9(bool enabled, bool desiredEnabled
 internal sealed record StatusApiModuleMessage10(bool desiredEnabled, bool isStarted, int port, string lastError);
 internal sealed record StatusApiModuleMessage11(bool desiredEnabled, bool isStarted, string onionAddress, int bootstrapProgress, string bootstrapStatus, string activeTransport, string transportMode, int virtualPort, int socksPort, string lastError)
 {
+    public bool downloadRequired { get; init; }
     public bool bridgesAvailable { get; init; } = true;
 }
 internal sealed record StatusApiModuleMessage14(global::QuicNet.Serialization.StatusApiModuleMessage15 chat, global::QuicNet.Serialization.StatusApiModuleMessage15 voice, global::QuicNet.Serialization.StatusApiModuleMessage15 clipboard);

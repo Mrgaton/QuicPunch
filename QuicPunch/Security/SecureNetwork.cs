@@ -41,10 +41,10 @@ public static partial class SecureNetwork
     // QuicNet.ReleaseTools enlaza este archivo sin él y siempre sale directamente.
     private static volatile Func<Tunnel?>? egress;
 
-    // direct solo es para lo imprescindible antes de que Tor exista (descargar el propio Tor).
-    internal static SocketsHttpHandler CreateHandler(bool redirect = false, bool direct = false) => CreateHandler(null, redirect, direct);
 
-    private static SocketsHttpHandler CreateHandler(Func<Uri, Tunnel>? route, bool redirect, bool direct = false)
+    internal static SocketsHttpHandler CreateHandler(bool redirect = false) => CreateHandler(null, redirect);
+
+    private static SocketsHttpHandler CreateHandler(Func<Uri, Tunnel>? route, bool redirect)
     {
         var handler = NewHandler();
         handler.AllowAutoRedirect = redirect;
@@ -54,7 +54,7 @@ public static partial class SecureNetwork
             var uri = context.InitialRequestMessage.RequestUri!;
             if (uri.Scheme is not ("https" or "wss") && !uri.IsLoopback)
                 throw new HttpRequestException("Public connections require TLS.");
-            var tunnel = route?.Invoke(uri) ?? (direct || uri.IsLoopback ? null : egress?.Invoke());
+            var tunnel = route?.Invoke(uri) ?? (uri.IsLoopback ? null : egress?.Invoke());
             if (tunnel != null && endpoint.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase))
                 return await tunnel([endpoint.Host], endpoint.Port, token).ConfigureAwait(false);
             var addresses = await ResolveCoreAsync(endpoint.Host, tunnel, token).ConfigureAwait(false);
@@ -95,8 +95,8 @@ public static partial class SecureNetwork
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
+            OnDirectConnection(socket, addresses);
             await socket.ConnectAsync(addresses, port, token).ConfigureAwait(false);
-            Track(socket);
             return new NetworkStream(socket, ownsSocket: true);
         }
         catch
@@ -106,28 +106,9 @@ public static partial class SecureNetwork
         }
     }
 
-    // Las conexiones directas quedan en los pools; hay que cerrarlas al pasar a solo Tor.
-    private static readonly List<WeakReference<Socket>> directSockets = [];
-
-    private static void Track(Socket socket)
-    {
-        if (socket.RemoteEndPoint is IPEndPoint endpoint && IPAddress.IsLoopback(endpoint.Address)) return;
-        lock (directSockets)
-        {
-            directSockets.RemoveAll(entry => !entry.TryGetTarget(out var open) || !open.Connected);
-            directSockets.Add(new(socket));
-        }
-    }
-
-    internal static void DropDirectConnections()
-    {
-        lock (directSockets)
-        {
-            foreach (var entry in directSockets)
-                if (entry.TryGetTarget(out var socket)) socket.Dispose();
-            directSockets.Clear();
-        }
-    }
+    // Implementado en SecureNetwork.Egress: anota el socket para cerrarlo al pasar a solo Tor y lo rechaza si ese
+    // modo ya está activo. QuicNet.ReleaseTools no lo enlaza y la llamada desaparece.
+    static partial void OnDirectConnection(Socket socket, IPAddress[] addresses);
 
     private static HttpClient CreateClient(Resolver resolver, Tunnel? tunnel)
     {

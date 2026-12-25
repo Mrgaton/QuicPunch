@@ -66,8 +66,8 @@ internal static class EndpointAddressCodec
 
     internal static UdpClient CreateUdpClient()
     {
-        if (!Socket.OSSupportsIPv6) return new UdpClient(AddressFamily.InterNetwork);
-        var client = new UdpClient(AddressFamily.InterNetworkV6);
+        if (!Socket.OSSupportsIPv6) return SecureNetwork.OpenUdp(AddressFamily.InterNetwork);
+        var client = SecureNetwork.OpenUdp(AddressFamily.InterNetworkV6);
         client.Client.DualMode = true;
         return client;
     }

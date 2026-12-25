@@ -129,7 +129,7 @@ internal sealed class SpeechModelStore
         catch (OperationCanceledException) when (download.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or TimeoutException)
         {
-            error = "No se pudo descargar el modelo. Comprueba la conexión; al reintentar seguirá por donde iba.";
+            error = QuicPunch.SecureNetwork.EgressProblem ?? "No se pudo descargar el modelo. Comprueba la conexión; al reintentar seguirá por donde iba.";
         }
         catch (InvalidDataException ex) { error = ex.Message; }
         catch (UnauthorizedAccessException) { error = "QuicNet no puede escribir en tu carpeta de datos."; }

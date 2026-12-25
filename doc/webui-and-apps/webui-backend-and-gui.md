@@ -60,6 +60,9 @@ The node administration dashboard organizes runtime identity and network service
   - Body: `{ "port": 443 }` (optional virtual port)
 - **`POST /api/tor-stop`**: Gracefully stops Tor hidden services and closes active Tor connections.
 - **`POST /api/tor-newnym`**: Requests new Tor circuits from the Tor control port (`SIGNAL NEWNYM`).
+- **`POST /api/tor-download`**: Accepts the direct download of Tor and starts it again. Needed when `status.tor.downloadRequired` is true.
+- **`POST /api/external/open`**: Opens an `http`, `https` or `mailto` link in the system browser. Body: `{ "url": "..." }`
+  - With Tor enabled, this route, `tor-download`, opening a received file and running an installer answer 409 with `outsideTor: { ticket, waitMs, kind, target }`. Send the same request again with `outsideTor: "<ticket>"` after `waitMs`. A ticket works once and only for that action.
 - **`POST /api/tor-connect`**: Connects directly to a remote `.onion` address.
   - Body: `{ "onion": "<v3-address>", "port": 443 }`
 - **`POST /api/discovery`**: Toggles Nostr signaling plane independently for WAN or Tor.

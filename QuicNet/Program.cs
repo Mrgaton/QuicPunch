@@ -147,8 +147,10 @@ internal static class Program
         var preferencesStore = AppPreferencesStore.OpenForApp(QuicPunch.QuicPunch.AppDataPath);
         if (temporary)
             preferencesStore.Update(p => p.RouterPortMappingMode = QuicPunch.Discovery.PortMapping.RouterPortMappingMode.Disabled);
-        Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
+        // El nodo solo aplica su modo al terminar de crearse; hasta entonces nada puede salir directamente.
+        using var egressHold = preferences.OnboardingCompleted && preferences.WanEnabled ? null : QuicPunch.SecureNetwork.HoldEgress();
+        Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         if (startup && (!preferences.OnboardingCompleted || !preferences.StartWithSystem)) return;
         if (managed && !preferences.ElevatedStartup) return;
         if (!temporary) TryRegisterProtocolHandler();
@@ -164,6 +166,7 @@ internal static class Program
         {
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled
         };
+        egressHold?.Dispose();
         qcc.PortMappingMode = preferences.RouterPortMappingMode;
         if (temporary)
             qcc.DefaultTorRuntimeOptions = new()
@@ -217,6 +220,7 @@ internal static class Program
             executablePath: OperatingSystem.IsLinux() ? Environment.ProcessPath : null,
             userInstaller: WindowsAutoUpdate.CanInstallForUser ? WindowsAutoUpdate.InstallForUserAsync : null);
         webUi.Updates = updater;
+        webUi.ExternalOpener = DesktopWindowManager.OpenExternal;
         webUi.Start();
         string initialRoute = WebUiServer.InvitationRoute(invitation);
         using var appPlatform = temporary ? null : new DesktopAppPlatform(qcc.NodeAppDataPath, cts);

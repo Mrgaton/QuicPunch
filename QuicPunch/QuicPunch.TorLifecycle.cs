@@ -43,6 +43,7 @@ namespace QuicPunch
                 if (IsTorStarted)
                     return;
                 TorLastError = null;
+                TorDownloadRequired = false;
                 await StartTorCoreAsync(virtualPort, options, existingTorManager, cancellationToken, startupCancellation, transportMode).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (start.IsCancellationRequested || LifecycleToken.IsCancellationRequested)
@@ -54,6 +55,7 @@ namespace QuicPunch
             {
                 await StopTorCoreAsync().ConfigureAwait(false);
                 TorLastError = ex.Message;
+                TorDownloadRequired = ex is TorDownloadRequiredException;
                 TorBootstrapStatus = $"Failed: {ex.Message}";
                 throw;
             }
@@ -64,6 +66,15 @@ namespace QuicPunch
         }
 
         public TorRuntimeOptions? DefaultTorRuntimeOptions { get; set; }
+
+        /// <summary>Set once the user accepts that downloading Tor needs a direct connection. It lasts until QuicNet closes.</summary>
+        public bool AllowTorDownload { get; set; }
+        public bool TorDownloadRequired { get; private set; }
+
+        /// <summary>What to tell the user when something needs Tor and it is not ready.</summary>
+        internal string TorUnavailableReason => !string.IsNullOrEmpty(TorLastError) ? "Tor no pudo iniciarse: " + TorLastError
+            : TorManager != null || _torLifecycleLock.CurrentCount == 0 ? $"Tor todavía está conectando ({TorBootstrapProgress} %). Espera a que termine e inténtalo de nuevo."
+            : "Tor no está iniciado. Actívalo en Ajustes → Conexión y Tor.";
 
         private async Task StartTorCoreAsync(int virtualPort, TorRuntimeOptions? options, TorManager? existingTorManager,
             CancellationToken cancellationToken, CancellationToken startupCancellation, TorTransportMode? transportMode)
@@ -114,6 +125,7 @@ namespace QuicPunch
                 var runtimeOptions = options != null
                     ? new TorRuntimeOptions
                     {
+                        AllowDownload = AllowTorDownload || options.AllowDownload,
                         ExecutablePath = options.ExecutablePath,
                         DataDirectory = options.DataDirectory ?? Path.Combine(NodeAppDataPath, "TorData"),
                         InstallDirectory = options.InstallDirectory,
@@ -129,6 +141,7 @@ namespace QuicPunch
                     }
                     : new TorRuntimeOptions
                     {
+                        AllowDownload = AllowTorDownload,
                         DataDirectory = Path.Combine(NodeAppDataPath, "TorData"),
                         TransportMode = transportMode ?? TorTransportMode.AutoCascade
                     };

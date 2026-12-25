@@ -64,6 +64,12 @@ internal sealed partial class VoiceApiModule
                 return true;
             }
             var server = WebUiServer.Instance;
+            // WinGet descarga por su cuenta. El paquete de Linux lo descarga QuicNet, así que ya va por Tor.
+            if (path.EndsWith("/install", StringComparison.Ordinal) && !LinuxFfmpegPackage.IsSupported && server != null)
+            {
+                using var doc = await WebUiContext.ReadJsonAsync(req, path, allowEmpty: true).ConfigureAwait(false);
+                if (!await server.OutsideTor.ConfirmAsync(resp, doc.RootElement, "install", "ffmpeg").ConfigureAwait(false)) return true;
+            }
             var token = server?.Lifetime ?? CancellationToken.None;
             FfmpegInstallResult result;
             if (path.EndsWith("/choose", StringComparison.Ordinal))

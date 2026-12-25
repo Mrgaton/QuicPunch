@@ -556,6 +556,8 @@ public sealed class NativeQuicConnectionFactory :
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        bool local = options.RemoteEndPoint is IPEndPoint { Address: var target } && IPAddress.IsLoopback(target);
+        if (!local) SecureNetwork.EnsureDirectAllowed();
         Helpers.MsQuicTuner.EnsureOptimalConfiguration();
 
         System.Net.Quic.QuicConnection connection =
@@ -563,6 +565,8 @@ public sealed class NativeQuicConnectionFactory :
                 .ConnectAsync(options, cancellationToken)
                 .ConfigureAwait(false);
 
-        return new NativeConnectionTransport(connection);
+        var transport = new NativeConnectionTransport(connection);
+        if (!local) SecureNetwork.GuardDirect(transport, static item => _ = item.DisposeAsync().AsTask());
+        return transport;
     }
 }

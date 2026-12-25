@@ -140,7 +140,7 @@ internal partial class QuicPunchConnection
             token.ThrowIfCancellationRequested();
             for (int i = 0; i < MaxBirthdaySockets; i++)
             {
-                var socket = new UdpClient(targets[0].AddressFamily);
+                var socket = SecureNetwork.OpenUdp(targets[0].AddressFamily, loopback: targets.All(target => IPAddress.IsLoopback(target.Address)));
                 try
                 {
                     QuicPunch.ConfigureUdpSocket(socket);

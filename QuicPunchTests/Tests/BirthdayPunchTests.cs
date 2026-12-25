@@ -79,6 +79,7 @@ internal static class BirthdayPunchTests
             easy.CurrentPeer.ActiveEndPoint = null;
             easy.CurrentPeer.Addresses = [stun];
             await TestMappingFastPath(hard);
+            easy.WanEnabled = true; // Un solo nodo sin WAN impide las conexiones directas de todo el proceso.
             await TestRestartHandshake(hard, easy);
             await TestLastSocketAndHandoff(hard, easy, IPAddress.Loopback);
             if (Socket.OSSupportsIPv6)

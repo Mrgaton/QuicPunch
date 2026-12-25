@@ -99,7 +99,7 @@ internal sealed class StatusApiModule
         var wan = new global::QuicNet.Serialization.StatusApiModuleMessage10(prefs.WanEnabled, _qcc.IsWanStarted, _qcc.LocalDiscoveryPort, _qcc.WanLastError ?? "");
 
         var tor = new global::QuicNet.Serialization.StatusApiModuleMessage11(prefs.TorEnabled, _qcc.IsTorStarted, _qcc.TorOnionAddress ?? "", _qcc.TorBootstrapProgress, _qcc.TorBootstrapStatus, _qcc.TorActiveTransport.ToString(), prefs.TorTransportMode, _qcc.TorHub?.VirtualPort ?? prefs.TorVirtualPort, _qcc.TorManager?.SocksPort ?? 0, _qcc.TorLastError ?? "")
-        { bridgesAvailable = _peerModule.TorBridgesAvailable };
+        { bridgesAvailable = _peerModule.TorBridgesAvailable, downloadRequired = _qcc.TorDownloadRequired };
 
         var apps = new global::QuicNet.Serialization.StatusApiModuleMessage14(new global::QuicNet.Serialization.StatusApiModuleMessage15(ChatHandler.ActiveChats.Count, _chatHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(VoiceCallHandler.ActiveCalls.Count, _voiceHandler.ProtocolId.ToString()), new global::QuicNet.Serialization.StatusApiModuleMessage15(_peerModule.ClipboardItems.Count, ""));
 

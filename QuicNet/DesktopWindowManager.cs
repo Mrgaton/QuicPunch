@@ -35,13 +35,31 @@ public static class DesktopWindowManager
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_init_check")]
     private static extern int GtkInitCheck(nint argc, nint argv);
 
+    /// <summary>Opens the interface of this device. External addresses go through <see cref="OpenExternal"/> after the user's confirmation.</summary>
     internal static void OpenBrowser(string url)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var local) || local.Scheme != Uri.UriSchemeHttp || !local.IsLoopback)
+            throw new ArgumentException("La dirección no es de la interfaz local.", nameof(url));
         Console.WriteLine($"[WebUI] QuicNet en el navegador: {new Uri(url).GetLeftPart(UriPartial.Path)}");
         try { using var browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             Console.Error.WriteLine("[WebUI] No se pudo abrir el navegador predeterminado: " + ex.Message);
+        }
+    }
+
+    // Solo lo llama /api/external/open, que con Tor activado exige antes el aviso.
+    internal static void OpenExternal(Uri address)
+    {
+        address = WebUi.OutsideTorGate.ParseExternal(address.AbsoluteUri);
+        // Como administrador, el explorador lo abre con los permisos normales del usuario.
+        var start = OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess
+            ? new ProcessStartInfo("explorer.exe") { ArgumentList = { address.AbsoluteUri } }
+            : new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true };
+        try { using var opened = Process.Start(start); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            throw new IOException("No se pudo abrir la aplicación predeterminada: " + ex.Message, ex);
         }
     }
 
@@ -65,6 +83,7 @@ public static class DesktopWindowManager
                     // La interfaz tiene sus propios menús (context-menu.js); el del navegador solo sale con Mayús + clic derecho.
                     .SetContextMenuEnabled(true)
                     .SetUseOsDefaultSize(false);
+                WebEngineIsolation.Apply(window);
                 if (temporary) window.SetTemporaryFilesPath(Path.Combine(nodeAppDataPath, "webview"));
                 if (OperatingSystem.IsWindows())
                     window.SetZoom(115);

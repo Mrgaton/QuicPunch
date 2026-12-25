@@ -251,8 +251,8 @@
         showHelp(progressMessage());
         let result;
         try {
-          result = await QP.api(api + '/install', {method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({component, confirmed:true})});
+          result = await QuicNetExternal.post(api + '/install', {component, confirmed:true}) ||
+            {success:false, message:'No se ha instalado nada.'};
         } catch (error) {
           result = {success:false, message:error.details?.message || error.message};
         }

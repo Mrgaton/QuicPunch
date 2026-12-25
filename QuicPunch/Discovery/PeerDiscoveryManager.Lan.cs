@@ -153,7 +153,7 @@ public sealed partial class PeerDiscoveryManager
         UdpClient? receiver = null;
         try
         {
-            receiver = new UdpClient(family);
+            receiver = SecureNetwork.OpenUdp(family, loopback: paths.All(path => IPAddress.IsLoopback(path.Address)));
             _context.ConfigureUdpSocket(receiver);
             bool v6 = family == AddressFamily.InterNetworkV6;
             if (v6) receiver.Client.DualMode = false;
@@ -233,7 +233,7 @@ public sealed partial class PeerDiscoveryManager
             if (v6 ? sockets.IPv6 == null : sockets.IPv4 == null) continue;
             try
             {
-                using var sender = new UdpClient(new IPEndPoint(path.Address, 0));
+                using var sender = SecureNetwork.OpenUdp(new IPEndPoint(path.Address, 0));
                 var level = v6 ? SocketOptionLevel.IPv6 : SocketOptionLevel.IP;
                 if (!v6) sender.EnableBroadcast = true;
 

@@ -60,7 +60,7 @@ internal static class WindowsVirtualDeviceInstaller
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { return new(false, "La instalación ha tardado demasiado. Comprueba los dispositivos antes de reintentar."); }
         catch (HttpRequestException)
-        { return new(false, "No se pudo descargar VB-CABLE desde VB-Audio. Comprueba la conexión e inténtalo de nuevo."); }
+        { return new(false, QuicPunch.SecureNetwork.EgressProblem ?? "No se pudo descargar VB-CABLE desde VB-Audio. Comprueba la conexión e inténtalo de nuevo."); }
         catch (InvalidDataException)
         { return new(false, "El paquete de VB-CABLE no coincide con la versión verificada. No se ha ejecutado."); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)

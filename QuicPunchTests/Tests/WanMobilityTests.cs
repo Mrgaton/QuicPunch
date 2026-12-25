@@ -354,6 +354,7 @@ internal static class WanMobilityTests
         await using var client = CreateNode(Path.Combine(root, "ready-client"));
         server.WanEnabled = false;
         await server.StartAsync(deadline.Token);
+        server.WanEnabled = true; // La prueba pone su propio socket.
         using var control = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));
         server.udp = control;
         using var alternate = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, 0));

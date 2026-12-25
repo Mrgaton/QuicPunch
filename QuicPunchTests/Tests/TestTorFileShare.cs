@@ -35,7 +35,7 @@ namespace QuicPunchTests.Tests;
 
                 Console.WriteLine("\n[Node A] Initializing Node A...");
                 nodeA = new QuicPunch.QuicPunch(ctsA.Token, poolId, null, 0, dirA) {
-                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false,
+                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false, AllowTorDownload = true,
                     PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
                 await nodeA.StartAsync(ctsA.Token);
 
@@ -52,7 +52,7 @@ namespace QuicPunchTests.Tests;
 
                 Console.WriteLine("\n[Node B] Initializing Node B...");
                 nodeB = new QuicPunch.QuicPunch(ctsB.Token, poolId, null, 0, dirB) {
-                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false,
+                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false, AllowTorDownload = true,
                     PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
                 await nodeB.StartAsync(ctsB.Token);
 
@@ -171,7 +171,7 @@ namespace QuicPunchTests.Tests;
                 byte[] pinnedIdentity = torA.CertHash.ToArray();
                 await nodeA.DisposeAsync();
                 nodeA = new QuicPunch.QuicPunch(ctsA.Token, poolId, null, 0, dirA) {
-                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false,
+                    WanEnabled = false, EnableUpnp = false, RunNostrMailbox = false, AllowTorDownload = true,
                     PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
                 await nodeA.StartAsync(ctsA.Token);
                 await nodeA.StartTorAsync(portA, cancellationToken: ctsA.Token);

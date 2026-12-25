@@ -81,7 +81,7 @@ internal static class LinuxFfmpegPackage
         }
         catch (HttpRequestException)
         {
-            return new(false, "No se pudo descargar FFmpeg. Comprueba la conexión y vuelve a intentarlo.");
+            return new(false, QuicPunch.SecureNetwork.EgressProblem ?? "No se pudo descargar FFmpeg. Comprueba la conexión y vuelve a intentarlo.");
         }
         catch (UnauthorizedAccessException)
         {

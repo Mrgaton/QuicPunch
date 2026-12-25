@@ -2,6 +2,8 @@
 #nullable enable
 namespace QuicNet.Serialization;
 
+internal sealed record OutsideTorWarning(string ticket, int waitMs, string kind, string target);
+internal sealed record OutsideTorRequired(bool success, string error, OutsideTorWarning outsideTor);
 internal sealed record WebUiServerMessage2(bool success, string error);
 internal sealed record WebUiServerMessage3(bool success, string message);
 internal sealed record WebUiServerMessage4(bool success);

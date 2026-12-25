@@ -129,7 +129,7 @@
     renderCaptureSetup();
     try {
       if (action) {
-        await QP.api('/api/voice/ffmpeg/' + (action === 'choose' ? 'choose' : 'install'), { method: 'POST' });
+        if (!await QuicNetExternal.post('/api/voice/ffmpeg/' + (action === 'choose' ? 'choose' : 'install'))) return;
         captureSetupBusy = 'Comprobando FFmpeg y los codificadores…';
         renderCaptureSetup();
       }

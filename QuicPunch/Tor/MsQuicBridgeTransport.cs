@@ -97,15 +97,20 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
     public void Listen(ushort port)
     {
         int status;
+        // Con el certificado de Tor (ámbito 2), la biblioteca nativa solo escucha en este equipo.
+        if (_device?.Scope != 2) SecureNetwork.GuardDirect(this, CloseDirect);
         lock (_nativeGate) status = MsQuicBridgeNative.Listen(Context, port);
         if (status != 0) throw new IOException($"MsQuic listener failed: 0x{status:X8}.");
     }
+
+    private static void CloseDirect(MsQuicBridgeTransport transport) => _ = transport.DisposeAsync().AsTask();
 
     public void Connect(IPEndPoint remote, ushort localPort)
     {
         int status;
         // Normalize mapped IPv4 before selecting the native socket family.
         IPAddress address = remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4() : remote.Address;
+        if (!IPAddress.IsLoopback(address)) SecureNetwork.GuardDirect(this, CloseDirect);
         lock (_nativeGate)
             status = address.IsIPv6LinkLocal
                 ? MsQuicBridgeNative.ConnectScoped(Context, address.GetAddressBytes(), (uint)address.ScopeId, (ushort)remote.Port, localPort, _targetHost)

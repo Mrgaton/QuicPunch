@@ -268,6 +268,13 @@ The answer goes back to that source, `ActiveEndPoint` does not change, and its a
 as a `PeerReflexive` candidate. Everything else is still ignored and recorded as `reject.route`; in particular, a first contact must be
 verified by discovery at that address. Test: `--test-fast-connection`.
 
+### Tor-only mode
+
+Nothing on this page runs with the direct connection disabled. `SecureNetwork` refuses every non-loopback socket, listener and QUIC
+connection with `DirectTrafficBlockedException`, and switching to Tor-only closes the ones already open. The restriction covers the whole
+process, so in tests one node with `WanEnabled = false` also stops the direct traffic of the others. See
+[Tor-only egress](../tor/tor-subsystem.md#modo-solo-tor-salida-obligatoria).
+
 ---
 
 ## Diagnóstico: «¿Por qué no conecta?»

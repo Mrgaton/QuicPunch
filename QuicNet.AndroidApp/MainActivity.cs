@@ -318,6 +318,19 @@ public partial class MainActivity : Activity
         _webStartup.Visibility = Android.Views.ViewStates.Visible;
     }
 
+    // Solo lo llama /api/external/open, que con Tor activado exige antes el aviso.
+    internal static void OpenExternal(Uri address)
+    {
+        address = QuicNet.WebUi.OutsideTorGate.ParseExternal(address.AbsoluteUri);
+        if (Foreground is not { IsFinishing: false, IsDestroyed: false } activity)
+            throw new InvalidOperationException("Abre QuicNet para ver el enlace.");
+        activity.RunOnUiThread(() =>
+        {
+            try { activity.StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(address.AbsoluteUri))); }
+            catch (ActivityNotFoundException) { Toast.MakeText(activity, "No hay ninguna aplicación para abrir este enlace.", ToastLength.Long)?.Show(); }
+        });
+    }
+
     private bool IsWebUiUrl(string? url) => _loadedWebOrigin is { } origin &&
         ReferenceEquals(origin, AndroidConnectionService.WebUiOrigin) &&
         url?.StartsWith(origin.AbsoluteUri, StringComparison.Ordinal) == true;
@@ -373,6 +386,23 @@ public partial class MainActivity : Activity
     private sealed class MobileWebViewClient(MainActivity activity) : WebViewClient
     {
         private bool _navigationFailed;
+
+        // La vista solo muestra la interfaz local. Lo demás se ofrece en el aviso de external-links.js, que abre el navegador.
+        public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request)
+        {
+            string? url = request?.Url?.ToString();
+            if (activity.IsWebUiUrl(url)) return false;
+            if (url != null && request!.HasGesture && view == activity._webView)
+                view!.EvaluateJavascript("window.QuicNetExternal?.open(\"" + System.Text.Encodings.Web.JavaScriptEncoder.Default.Encode(url) + "\")", null);
+            return true;
+        }
+
+        public override WebResourceResponse? ShouldInterceptRequest(WebView? view, IWebResourceRequest? request)
+        {
+            var url = request?.Url;
+            return url?.Scheme is not ("http" or "https" or "ws" or "wss" or "ftp") || url.Host == "127.0.0.1" ? null
+                : new WebResourceResponse("text/plain", "utf-8", 403, "Blocked", new Dictionary<string, string>(), new MemoryStream());
+        }
 
         public override void OnPageStarted(WebView? view, string? url, Android.Graphics.Bitmap? favicon)
         {

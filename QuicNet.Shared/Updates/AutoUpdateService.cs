@@ -46,8 +46,10 @@ public sealed class AutoUpdateService : IDisposable
     }
     private void ReportUpdateError(Exception error)
     {
+        string? torProblem = error is HttpRequestException ? QuicPunch.SecureNetwork.EgressProblem : null;
         string kind = error switch
         {
+            _ when torProblem != null => "tor",
             InvalidDataException or CryptographicException or JsonException => "verification",
             UnauthorizedAccessException => "permission",
             HttpRequestException or OperationCanceledException => "network",
@@ -56,7 +58,7 @@ public sealed class AutoUpdateService : IDisposable
         };
         if (kind == "verification") _readyPath = null;
         Set(s => s with { Stage = "error", ErrorKind = kind, Message = error is OperationCanceledException
-            ? "El servidor no respondió a tiempo." : error.Message });
+            ? "El servidor no respondió a tiempo." : torProblem ?? error.Message });
     }
 
     public string? ReadyPath => _readyPath;

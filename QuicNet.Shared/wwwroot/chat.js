@@ -2185,11 +2185,7 @@ function createFileCardDom(offer, item) {
     actions.dataset.opening = 'true';
     openError.textContent = '';
     try {
-      await QP.api('/api/chat/open-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ peerId: selectedPeerId, fileId, openFolder })
-      });
+      await QuicNetExternal.post('/api/chat/open-file', { peerId: selectedPeerId, fileId, openFolder });
     } catch (error) {
       openError.textContent = error.message === 'File not found on disk.'
         ? 'No se encontró el archivo en este dispositivo.' : error.message;
@@ -2843,8 +2839,6 @@ function showLightbox(src, name) {
   if (dl) {
     dl.href = src;
     dl.download = (name || 'foto').replace(/[\\/:*?"<>|]/g, '_');
-    dl.target = /^https?:$/.test(dl.protocol) && dl.origin !== location.origin ? '_blank' : '';
-    dl.rel = 'noopener';
   }
   document.getElementById('lightboxStatus').textContent = '';
   box.classList.remove('hidden');

@@ -28,7 +28,8 @@ public static class PreciseTime
             var ntpData = new byte[48];
             ntpData[0] = 0x1B;
 
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            using var client = SecureNetwork.OpenUdp(AddressFamily.InterNetwork);
+            var socket = client.Client;
             socket.ReceiveTimeout = 3000;
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var addresses = await SecureNetwork.ResolveAsync("pool.ntp.org", cts.Token).ConfigureAwait(false);

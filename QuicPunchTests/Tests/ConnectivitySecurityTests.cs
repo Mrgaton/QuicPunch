@@ -26,6 +26,7 @@ internal static class ConnectivitySecurityTests
         node.StunServerEndpoints = [];
         node.Discovery.NostrRelays = [];
         await node.StartAsync();
+        node.WanEnabled = true; // Arranca sin WAN; las pruebas la inician cuando la necesitan.
         return node;
     }
 

@@ -97,6 +97,18 @@ internal sealed partial class PeerApiModule
             return true;
         }
 
+        // Tor no puede descargarse por Tor: el aviso sale siempre, también con la conexión directa activada.
+        if (path == "/api/tor-download" && req.HttpMethod == "POST")
+        {
+            using var doc = await WebUiContext.ReadJsonAsync(req, path, allowEmpty: true).ConfigureAwait(false);
+            if (WebUiServer.Instance is not { } server ||
+                !await server.OutsideTor.ConfirmAsync(resp, doc.RootElement, "tor-download", "https://archive.torproject.org/", always: true).ConfigureAwait(false)) return true;
+            _qcc.AllowTorDownload = true;
+            var (accepted, _) = _connectionModes.SetTorTransport(static () => { }, _cts.Token);
+            await WebUiContext.WriteJsonAsync(resp, accepted, 202).ConfigureAwait(false);
+            return true;
+        }
+
         if (path is "/api/wan-start" or "/api/wan-stop" or "/api/tor-start" or "/api/tor-stop" && req.HttpMethod == "POST")
         {
             using var doc = await WebUiContext.ReadJsonAsync(req, path, allowEmpty: true).ConfigureAwait(false);
@@ -114,7 +126,7 @@ internal sealed partial class PeerApiModule
             string onion = doc.RootElement.GetProperty("onion").GetString()?.Trim() ?? "";
             int port = doc.RootElement.TryGetProperty("port", out var portEl) ? portEl.GetInt32() : 443;
             if (onion.Length == 0) throw new InvalidDataException("Onion address is required.");
-            if (!_qcc.IsTorStarted) throw new InvalidOperationException("Tor is not running.");
+            if (!_qcc.IsTorStarted) throw new InvalidOperationException(_qcc.TorUnavailableReason);
             if (onion.Contains(':'))
             {
                 string[] parts = onion.Split(':', 2);
@@ -129,7 +141,7 @@ internal sealed partial class PeerApiModule
 
         if (path == "/api/tor-newnym" && req.HttpMethod == "POST")
         {
-            if (_qcc.TorManager == null) throw new InvalidOperationException("Tor is not running.");
+            if (_qcc.TorManager == null) throw new InvalidOperationException(_qcc.TorUnavailableReason);
             await _qcc.TorManager.RequestNewCircuitsAsync(_cts.Token).ConfigureAwait(false);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(true)).ConfigureAwait(false);
             return true;

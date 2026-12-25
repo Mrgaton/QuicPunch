@@ -134,7 +134,7 @@ namespace QuicPunch
                 try
                 {
                     if (!IsTorStarted)
-                        throw new InvalidOperationException("Cannot connect to Tor token: Tor service is not started. Start Tor first.");
+                        throw new InvalidOperationException(TorUnavailableReason);
                     if (string.IsNullOrWhiteSpace(peer.OnionAddress))
                         throw new InvalidDataException("Falta la dirección onion del contacto.");
                     await ConnectTorAsync(peer.OnionAddress, peer.PortArray is [var port, ..] ? port : 443, cancellationToken, peer).ConfigureAwait(false);

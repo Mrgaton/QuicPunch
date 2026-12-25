@@ -4,6 +4,7 @@
 
 - **Importante: identidad nueva, hay que volver a añadir los contactos.** QuicNet usa ahora identidades poscuánticas, incompatibles con las anteriores. Actualiza los dos equipos y añadid de nuevo el contacto. Se copian el nombre, la foto y los ajustes del perfil; las identidades, los contactos y las conversaciones se quedan en el perfil anterior.
 - **Mensajes.** Nuevo diseño de la conversación, con emojis Twemoji y selector completo con categorías, recientes, búsqueda y tono de piel. El clip abre un menú para elegir fotos y vídeos, cámara, audio, archivo o nota de voz, y enviar es un botón con icono.
+- **Solo Tor.** Con la conexión directa desactivada, QuicNet ya no envía nada fuera de Tor, tampoco durante el arranque ni al cambiar de modo. Con Tor activado, abrir un enlace, un archivo recibido o un instalador muestra antes un aviso con cuenta atrás, y descargar Tor requiere tu permiso.
 - **Voz a texto.** El micrófono de la barra de escritura dicta el mensaje y cada nota de voz se puede transcribir. Todo se procesa en el equipo, con la gráfica cuando es compatible, tras una descarga única y opcional de 237 MB.
 - **Menús contextuales.** El clic derecho, o una pulsación larga en el móvil, ofrece acciones propias en Contactos, Mensajes, Llamadas, Ajustes y herramientas en lugar del menú del navegador.
 - **Android.** «Fotos y vídeos» abre la galería del sistema y «Hacer una foto», la cámara.

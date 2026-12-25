@@ -180,12 +180,10 @@ public sealed class NatPmpPortMapper : IPortMapper
         int expectedMinLen,
         CancellationToken ct)
     {
-        using var client = new UdpClient(AddressFamily.InterNetwork);
+        using var client = SecureNetwork.OpenRouterUdp(new IPEndPoint(gateway, NatPmpPort));
         client.Client.ReceiveTimeout = 600;
         client.Client.SendTimeout = 600;
 
-        var targetEp = new IPEndPoint(gateway, NatPmpPort);
-        client.Connect(targetEp);
         await client.SendAsync(request, ct).ConfigureAwait(false);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

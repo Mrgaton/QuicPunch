@@ -118,6 +118,7 @@ internal static class AutomaticContactReconnectTests
         store.AddOrUpdate(optOutSigner.CurrentPeer, autoConnect: false, save: true, nostrPubKey: optOutSigner.CertManager.NostrPublicKeyHex);
         store.RecordConnection(optOutSigner.CurrentPeer.CertHash, IPAddress.Loopback, DateTime.UtcNow.AddHours(-1));
 
+        signer.WanEnabled = optOutSigner.WanEnabled = node.WanEnabled = true;
         await node.StartWanAsync(cancellationToken: deadline.Token);
         await Wait(() => recent.Received.Count >= 4, deadline.Token);
         long[] first = recent.Received.ToArray();
@@ -233,9 +234,11 @@ internal static class AutomaticContactReconnectTests
         count = recent.Received.Count;
         await Task.Delay(600, deadline.Token);
         Check(recent.Received.Count == count, "WAN stop cancels every persistent probe");
+        signer.WanEnabled = optOutSigner.WanEnabled = node.WanEnabled = true;
         await node.StartWanAsync(cancellationToken: deadline.Token);
         await Wait(() => recent.Received.Count > count, deadline.Token);
         await node.StopAsync();
+        node.WanEnabled = false;
         await node.StartAsync(deadline.Token);
         Check(!node.IsAutomaticContactEligible(node.PeerStore!.SavedPeers.Single(x => x.CertHash.AsSpan().SequenceEqual(unansweredHash))),
             "restart clears announcement-only eligibility for old unanswered contacts");

@@ -340,7 +340,7 @@ namespace QuicPunch
             {
                 if (tor)
                 {
-                    if (!IsTorStarted) throw new InvalidOperationException("Tor no está iniciado.");
+                    if (!IsTorStarted) throw new InvalidOperationException(TorUnavailableReason);
                     var target = !string.IsNullOrWhiteSpace(peer.OnionAddress) ? peer : known;
                     if (string.IsNullOrWhiteSpace(target.OnionAddress))
                         throw new IOException("Falta la dirección onion del contacto.");

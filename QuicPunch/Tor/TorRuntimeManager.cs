@@ -42,7 +42,6 @@ public sealed class TorRuntimeManager : IAsyncDisposable
     private const long MaxBundleBytes = 128L * 1024 * 1024;
     private const int MaxLogLines = 300;
 
-    private static readonly HttpClient Http = CreateHttpClient();
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
 
     private readonly TorRuntimeOptions _options;
@@ -154,6 +153,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
             string staging = Path.Combine(parent, ".tor-staging-" + Guid.NewGuid().ToString("N"));
             string archive = Path.Combine(parent, ".tor-download-" + Guid.NewGuid().ToString("N") + ".tar.gz");
 
+            if (!_options.AllowDownload) throw new TorDownloadRequiredException();
             try
             {
                 await DownloadVerifiedAsync(bundle, archive, cancellationToken).ConfigureAwait(false);
@@ -673,7 +673,8 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         string destination,
         CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await Http
+        using HttpClient http = CreateDownloadClient();
+        using HttpResponseMessage response = await http
             .GetAsync(bundle.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -1185,10 +1186,11 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         return Path.Combine(basePath, "QuicPunch", "TorData");
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateDownloadClient()
     {
-        // Sin Tor instalado no hay por dónde descargarlo: es la única salida que ignora el modo solo Tor.
-        var handler = SecureNetwork.CreateHandler(redirect: true, direct: true);
+        // Sin Tor instalado no hay por dónde descargarlo. Es la única salida directa posible en modo solo Tor,
+        // con el permiso del usuario y solo para este cliente, que se cierra al acabar la descarga.
+        var handler = SecureNetwork.CreateTorDownloadHandler();
         var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(5)
@@ -1265,8 +1267,15 @@ public sealed class TorSocksException : IOException
     public byte ReplyCode { get; }
 }
 
+/// <summary>Tor is missing and the user has not accepted yet the direct connection that downloads it.</summary>
+public sealed class TorDownloadRequiredException() : InvalidOperationException(
+    "Tor no está instalado en este equipo. Para descargarlo de archive.torproject.org hace falta una conexión directa: acéptala en la ventana de QuicNet.");
+
 public sealed class TorRuntimeOptions
 {
+    /// <summary>The user knows that downloading Tor uses a direct connection. Without it a missing Tor is only reported.</summary>
+    public bool AllowDownload { get; init; }
+
     public string? ExecutablePath { get; init; }
 
     public string? InstallDirectory { get; init; }

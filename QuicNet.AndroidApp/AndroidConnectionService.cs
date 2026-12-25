@@ -256,8 +256,10 @@ public sealed class AndroidConnectionService : Service
         Directory.CreateDirectory(appDataDir);
         profile.ImportUser();
         var preferencesStore = AppPreferencesStore.OpenForApp(appDataDir);
-        QuicNet.Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
         AppPreferences preferences = preferencesStore.Snapshot();
+        // El nodo solo aplica su modo al terminar de crearse; hasta entonces nada puede salir directamente.
+        using var egressHold = preferences.OnboardingCompleted && preferences.WanEnabled ? null : global::QuicPunch.SecureNetwork.HoldEgress();
+        QuicNet.Diagnostics.CoreErrorReporter.UsePreferences(preferencesStore);
 
         _cts = new CancellationTokenSource();
         _chatHandler = new ChatHandler();
@@ -276,6 +278,7 @@ public sealed class AndroidConnectionService : Service
                 CustomBridges = ReadTorBridges()
             }
         };
+        egressHold?.Dispose();
         _qcc.PortMappingMode = preferences.RouterPortMappingMode;
         _qcc.Discovery.NostrRelayKeepAliveInterval = TimeSpan.FromSeconds(30);
         _qcc.NatCoordinator.Clock = new AndroidElapsedRealtime();
@@ -351,6 +354,7 @@ public sealed class AndroidConnectionService : Service
         )
         {
             ProbePingHandler = MainActivity.NativePing,
+            ExternalOpener = MainActivity.OpenExternal,
             AppPlatform = new AndroidAppPlatform(this),
             ChatFiles = new AndroidChatFileOpener(),
             DiskDocuments = new AndroidDiskDocuments(this),

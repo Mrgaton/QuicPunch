@@ -32,7 +32,8 @@
 | [`UpnpTests`](../../QuicPunchTests/Tests/UpnpTests.cs) | `Tests/UpnpTests.cs` | `--test-upnp` | UPnP IGD SSDP M-SEARCH discovery, XML root description parsing, and SOAP port mapping. |
 | [`PortOpenerTests`](../../QuicPunchTests/Tests/PortOpenerTests.cs) | `Tests/PortOpenerTests.cs` | `--test-port-openers` | Cascaded port mapping coordinator: PCP (RFC 6887) -> NAT-PMP (RFC 6886) -> UPnP IGD. |
 | [`OpusCodecTests`](../../QuicPunchTests/Tests/OpusCodecTests.cs) | `Tests/OpusCodecTests.cs` | `--test-opus` | Concentus pure C# Opus 48kHz encoding/decoding, bitrate compression ratio, and in-band FEC loss concealment. |
-| [`TestTorFileShare`](../../QuicPunchTests/Tests/TestTorFileShare.cs) | `Tests/TestTorFileShare.cs` | `--test-tor` | End-to-end multi-peer file transfer over Tor v3 hidden services. |
+| [`TestTorFileShare`](../../QuicPunchTests/Tests/TestTorFileShare.cs) | `Tests/TestTorFileShare.cs` | `--test-tor` | End-to-end multi-peer file transfer over Tor v3 hidden services. Downloads Tor. |
+| [`EgressTests`](../../QuicPunchTests/Tests/EgressTests.cs) | `Tests/EgressTests*.cs` | `--test-egress` | Tor-only egress: real sockets closed on the switch, the switch race, outside-Tor permissions, and a source scan that rejects unreviewed sockets, `HttpClient`, `Dns` and `Ping`. |
 
 ---
 

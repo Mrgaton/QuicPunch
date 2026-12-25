@@ -20,6 +20,17 @@
     if (watchRoot) watchRoot.dataset.connectionMode = document.documentElement.dataset.connectionMode ?? 'wan';
   }
 
+  // Tor falta en este equipo: se pregunta una vez por cada intento de activarlo.
+  let torDownloadAsked = null;
+  async function askTorDownload(attempt) {
+    if (torDownloadAsked === attempt) return;
+    torDownloadAsked = attempt;
+    try {
+      const receipt = await QuicNetExternal.post('/api/tor-download');
+      if (receipt) { accepted = receipt; render(); }
+    } catch (error) { QP.toast(error.message, 'error'); }
+  }
+
   function render(next = snapshot) {
     if (!next) return;
     if (next.connectionMode?.id > (snapshot?.connectionMode?.id ?? 0)) requestError = '';
@@ -31,6 +42,7 @@
     const wanted = working ? transition.target : mode(enabled(next.wan, wan), enabled(next.tor, tor));
     const actual = actualMode(next);
     const ready = !working && wanted === actual;
+    if (!working && next.tor?.downloadRequired && ['tor', 'both'].includes(wanted)) void askTorDownload(transition?.id ?? 0);
     renderLocalNetworkPermission(next.localNetworkPermission, enabled(next.wan, wan));
     renderDirectNetwork(next.directNetwork);
     renderDirectNetworkSummary(next, wan);

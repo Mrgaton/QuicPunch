@@ -217,6 +217,9 @@ internal sealed partial class ChatApiModule
                 filePath = Path.GetFullPath(filePath);
                 fileName ??= Path.GetFileName(filePath);
                 mime ??= GetMimeFromExtension(Path.GetExtension(fileName));
+                // Un documento puede cargar contenido de Internet al abrirse, y esa conexión no pasa por Tor.
+                if (!openFolder && WebUiServer.Instance is { } server &&
+                    !await server.OutsideTor.ConfirmAsync(resp, doc.RootElement, "file", fileId + "\n" + fileName).ConfigureAwait(false)) return true;
                 if (FileOpener != null)
                 {
                     if (openFolder) throw new NotSupportedException("En este dispositivo, abre el archivo con una aplicación compatible.");

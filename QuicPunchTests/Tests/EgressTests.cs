@@ -10,7 +10,7 @@ using QP = QuicPunch.QuicPunch;
 namespace QuicPunchTests.Tests;
 
 // Solo Tor: ninguna petición puede salir directamente. No toca ninguna red externa.
-internal static class EgressTests
+internal static partial class EgressTests
 {
     private static void Check(bool condition, string message)
     {
@@ -64,6 +64,13 @@ internal static class EgressTests
 
         await TestRefusalAsync(deadline.Token);
         await TestNodeAsync();
+        await TestGuardAsync(deadline.Token);
+        await TestTransitionAsync(deadline.Token);
+        await TestRaceAsync();
+        await TestTorDownloadAsync(deadline.Token);
+        TestOutsideTorGate();
+        await TestExternalOpenAsync(deadline.Token);
+        TestSources();
     }
 
     private static async Task TestRefusalAsync(CancellationToken token)

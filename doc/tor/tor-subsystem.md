@@ -62,11 +62,32 @@ sequenceDiagram
 
 ## Modo solo Tor: salida obligatoria
 
-Con la WAN desactivada, ninguna petición de la aplicación sale directamente. `QuicPunch.WanEnabled = false` registra el nodo en [`SecureNetwork.Egress`](../../QuicPunch/Tor/SecureNetwork.Egress.cs):
+Con la WAN desactivada, nada de la aplicación sale directamente. `QuicPunch.WanEnabled = false` registra el nodo en [`SecureNetwork.Egress`](../../QuicPunch/Tor/SecureNetwork.Egress.cs), y la restricción vale para todo el proceso:
 
 - HTTPS, WebSocket y la resolución DoH de `SecureNetwork` pasan por el puerto SOCKS de Tor.
 - Mientras Tor no está listo, las peticiones fallan; no hay salida alternativa. Lo mismo con WAN y Tor desactivados.
 - La hora no usa NTP (UDP): sale de las cabeceras HTTPS a través de Tor.
-- Las conexiones directas que siguieran abiertas se cierran al activar la restricción.
+- Tor no transporta UDP: STUN, LAN, UPnP, NAT-PMP, PCP, sondas, escuchas y conexiones QUIC directas no se envían. Los pings entre equipos van por el canal Tor.
+- Las conexiones, escuchas y sockets directos que siguieran abiertos se cierran al activar la restricción. Solo se conceden dos segundos para retirar los puertos abiertos en el router, dentro de la red local.
+- Antes de leer los ajustes la restricción ya está puesta (`HoldEgress`), así que un arranque en solo Tor no envía nada mientras decide.
 
-Excepción: la descarga del propio Tor, que solo ocurre si el paquete no lo trae, sale directamente. Los instaladores externos (`winget`, gestores de paquetes) y los enlaces que abre el navegador no pasan por aquí.
+Todo socket que no sea de loopback se crea con `SecureNetwork.OpenUdp` o pasa por `GuardDirect` o `EnsureDirectAllowed`, que lanzan `DirectTrafficBlockedException` en solo Tor. Un recurso se anota antes de comprobar el modo, para que un cambio simultáneo no lo deje abierto. `EgressTests.Sources.cs` recorre el código y falla si aparece un socket, `HttpClient`, `Dns` o `Ping` nuevo sin revisar.
+
+### Lo que puede salir fuera de Tor, con permiso
+
+Con Tor activado, también junto a la conexión directa, estas acciones muestran un aviso cuyo botón de aceptar tarda tres segundos en activarse:
+
+- abrir un enlace externo en el navegador (los `.onion` solo se pueden copiar);
+- abrir un archivo recibido con otra aplicación, porque puede cargar contenido de Internet;
+- instalar programas con `winget` o un instalador;
+- descargar el propio Tor si el paquete no lo trae. Esta avisa siempre: `TorRuntimeOptions.AllowDownload` es `false` por defecto, y sin permiso Tor termina con `TorDownloadRequiredException` y un motivo visible. La excepción es de su propio cliente (`SecureNetwork.CreateTorDownloadHandler`): solo llega a `torproject.org`, con su consulta DNS cifrada aparte, y se cierra al acabar. El resto del proceso sigue bloqueado mientras tanto.
+
+[`external-links.js`](../../QuicNet.Shared/wwwroot/external-links.js) intercepta clics, teclado, `window.open` y navegaciones en un único sitio. La defensa está en el servidor: [`OutsideTorGate`](../../QuicNet.Shared/WebUi/OutsideTorGate.cs) responde 409 con un permiso de un solo uso, ligado a esa acción y válido solo pasados los tres segundos.
+
+### Motor web
+
+[`WebEngineIsolation`](../../QuicNet/WebEngineIsolation.cs) deja a WebView2 y WebKitGTK sin salida: un proxy que nadie atiende para todo lo que no sea `127.0.0.1`, sin resolución de nombres ni UDP de WebRTC. En Android, `MobileWebViewClient` rechaza cualquier petición ajena a la interfaz, y Safe Browsing y las métricas del WebView están desactivados.
+
+QuicNet no controla los procesos propios de WebView2 Runtime (actualizador e informes de fallos), los servicios del sistema, ni la interfaz abierta en un navegador normal con `--browser`.
+
+Pruebas: `--test-egress`, `OutsideTorBrowserTests` y `scripts/test-tor-only-net.sh`, que cuenta los paquetes de la aplicación real en una red aislada.

@@ -536,7 +536,7 @@ internal sealed partial class PeerApiModule
                 if (tor ? !_qcc.IsTorStarted : !_qcc.IsWanStarted)
                 {
                     await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ConnectionTokenTransportError(false,
-                        tor ? "Este código utiliza Tor. Activa Tor para conectar." : "Este código utiliza WAN. Activa la conexión directa para conectar.", tor ? "tor" : "wan"), 409).ConfigureAwait(false);
+                        tor ? _preferences.Snapshot().TorEnabled ? "Este código utiliza Tor. " + _qcc.TorUnavailableReason : "Este código utiliza Tor. Activa Tor para conectar." : "Este código utiliza WAN. Activa la conexión directa para conectar.", tor ? "tor" : "wan"), 409).ConfigureAwait(false);
                     return true;
                 }
             }

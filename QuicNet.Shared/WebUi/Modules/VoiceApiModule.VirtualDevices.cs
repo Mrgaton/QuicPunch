@@ -69,6 +69,8 @@ internal sealed partial class VoiceApiModule
                     !json.TryGetProperty("component", out var component) || component.ValueKind != JsonValueKind.String ||
                     component.GetString() is not ("obs" or "ffmpeg" or "vbcable"))
                     throw new InvalidDataException("Confirma el componente que quieres instalar.");
+                if (WebUiServer.Instance is { } server &&
+                    !await server.OutsideTor.ConfirmAsync(resp, json, "install", component.GetString()!).ConfigureAwait(false)) return true;
                 var result = await WindowsVirtualDeviceInstaller.InstallAsync(component.GetString()!,
                     WebUiServer.Instance?.Lifetime ?? CancellationToken.None).ConfigureAwait(false);
                 await WebUiContext.WriteJsonAsync(resp, result);

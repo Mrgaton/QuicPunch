@@ -50,6 +50,23 @@ dialog:not(.chat-lightbox) h2, .modal-head h2 {
 .confirmation-dialog > h2 { margin: 0; }
 .confirmation-dialog > p { margin: 10px 0 0; }
 
+.outside-tor-dialog > .outside-tor-host {
+  color: var(--text-strong, var(--text));
+  font-size: 16px;
+  font-weight: 600;
+}
+.outside-tor-dialog > .outside-tor-url {
+  max-height: 30dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 12px/1.5 var(--mono, ui-monospace, monospace);
+  user-select: text;
+}
+.outside-tor-dialog .btn[disabled] { font-variant-numeric: tabular-nums; }
+
 .dialog-actions, .modal-foot {
   display: flex;
   flex-wrap: wrap;

@@ -840,6 +840,8 @@ namespace QuicPunch
         public static async Task<string> RunAndroidNativeSelfTestAsync(PqIdentity identity, CancellationToken cancellationToken = default)
         {
             if (!OperatingSystem.IsAndroid()) throw new PlatformNotSupportedException();
+            // La prueba escucha en todas las interfaces.
+            if (!SecureNetwork.DirectDatagramsAllowed) return "Omitida: QuicNet solo usa Tor.";
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             int port = Random.Shared.Next(40000, 50000);

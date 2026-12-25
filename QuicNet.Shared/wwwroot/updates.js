@@ -6,6 +6,7 @@
   const failureTitles = {
     verification:'No se pudo verificar la actualización',
     permission:'Faltan permisos para actualizar',
+    tor:'Tor todavía no está listo',
     network:'No se pudo conectar con el servidor',
     download:'No se pudo completar la descarga'
   };
@@ -13,6 +14,7 @@
   // and keep the original under technical details.
   const failureAdvice = {
     verification:() => 'No se ha instalado nada y conservas la versión actual. Vuelve a buscar la actualización.',
+    tor:automatic => 'QuicNet solo usa Tor y todavía no ha conectado.' + (automatic ? ' Volverá a intentarlo automáticamente.' : ' Espera a que conecte y vuelve a intentarlo.'),
     network:automatic => 'Comprueba tu conexión o prueba con otra red.' + (automatic ? ' QuicNet volverá a intentarlo automáticamente.' : ''),
     download:() => 'Comprueba tu conexión y vuelve a intentarlo.'
   };

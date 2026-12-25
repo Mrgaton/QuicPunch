@@ -84,10 +84,7 @@ public partial class QuicPunch
     private static IPAddress? SelectSource(IPEndPoint remote)
     {
         if (IPAddress.IsLoopback(remote.Address) || remote.Address.IsIPv6LinkLocal) return null;
-        // A connected UDP socket without a send asks the OS for its current route.
-        using var probe=new Socket(remote.AddressFamily,SocketType.Dgram,ProtocolType.Udp);
-        probe.Connect(remote);
-        return (probe.LocalEndPoint as IPEndPoint)?.Address is { } source && !IsTunnel(source) ? source : null;
+        return SecureNetwork.LocalAddressToward(remote) is { } source && !IsTunnel(source) ? source : null;
     }
 
     // Desktop hosts get no VPN flag from the system. Following a default route into a tunnel

@@ -30,7 +30,7 @@ public sealed class UpnpPortMapper : IPortMapper
         "urn:schemas-upnp-org:device:InternetGatewayDevice:1"
     };
 
-    private readonly HttpClient _http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3) };
+    private readonly HttpClient _http = new(SecureNetwork.CreateRouterHandler()) { Timeout = TimeSpan.FromSeconds(3) };
     private int _disposed;
     private bool _adoptedGateway;
     // The router understood the last request and refused it: looking for it again would not help.
@@ -104,7 +104,7 @@ public sealed class UpnpPortMapper : IPortMapper
 
         try
         {
-            using var udp = new UdpClient();
+            using var udp = SecureNetwork.OpenUdp(AddressFamily.InterNetwork);
             udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
 
@@ -343,6 +343,7 @@ public sealed class UpnpPortMapper : IPortMapper
             "</s:Envelope>";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, ControlUrl);
+        SecureNetwork.MarkRouterRequest(request);
         request.Headers.Add("SOAPAction", $"\"{ServiceType}#{action}\"");
         request.Content = new StringContent(soapEnvelope, Encoding.UTF8, "text/xml");
 
@@ -409,12 +410,7 @@ public sealed class UpnpPortMapper : IPortMapper
     {
         try
         {
-            using var s = new Socket(gatewayIp.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            s.Connect(new IPEndPoint(gatewayIp, 80));
-            if (s.LocalEndPoint is IPEndPoint lep)
-            {
-                return lep.Address;
-            }
+            if (SecureNetwork.LocalAddressToward(new IPEndPoint(gatewayIp, 80)) is { } local) return local;
         }
         catch (Exception swallowed) { QuicPunchLog.Recovered("UPnP local address toward the gateway not found", swallowed); }
 

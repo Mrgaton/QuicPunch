@@ -2,6 +2,7 @@
 using System.Text.Json.Serialization;
 namespace QuicNet.Serialization;
 
+[JsonSerializable(typeof(global::QuicNet.Serialization.OutsideTorRequired))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.WebUiServerMessage10))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.WebUiServerMessage2))]
 [JsonSerializable(typeof(global::QuicNet.Serialization.WebUiServerMessage3))]

@@ -207,12 +207,10 @@ public sealed class PcpPortMapper : IPortMapper
         int expectedMinLen,
         CancellationToken ct)
     {
-        using var client = new UdpClient(gateway.AddressFamily);
+        using var client = SecureNetwork.OpenRouterUdp(new IPEndPoint(gateway, PcpPort));
         client.Client.ReceiveTimeout = 600;
         client.Client.SendTimeout = 600;
 
-        var targetEp = new IPEndPoint(gateway, PcpPort);
-        client.Connect(targetEp);
         await client.SendAsync(request, ct).ConfigureAwait(false);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -270,12 +268,7 @@ public sealed class PcpPortMapper : IPortMapper
         if (gateway == null) return null;
         try
         {
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, 0);
-            socket.Connect(gateway, 5351);
-            if (socket.LocalEndPoint is IPEndPoint ep)
-            {
-                return ep.Address;
-            }
+            return SecureNetwork.LocalAddressToward(new IPEndPoint(gateway, PcpPort));
         }
         catch (Exception swallowed) { QuicPunchLog.Recovered("PCP local address toward the gateway not found", swallowed); }
         return null;

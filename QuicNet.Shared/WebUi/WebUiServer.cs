@@ -84,6 +84,9 @@ public sealed partial class WebUiServer
 
     public NodeCapabilities Capabilities { get; set; }
     public Func<string, ushort, string, string>? ProbePingHandler { get; set; }
+    /// <summary>Opens a web or mail address with the application chosen in the system, outside Tor.</summary>
+    public Action<Uri>? ExternalOpener { get; set; }
+    internal OutsideTorGate OutsideTor { get; private set; } = new(static () => true);
     private QuicNet.Updates.AutoUpdateService? _updates;
     public QuicNet.Updates.AutoUpdateService? Updates
     {
@@ -175,6 +178,7 @@ public sealed partial class WebUiServer
         string? previousVersion = null)
     {
         _qcc = qcc;
+        OutsideTor = new(() => preferences.Snapshot().TorEnabled || qcc.IsTorStarted);
         _chatHandler = chatHandler;
         _voiceHandler = voiceHandler;
         _speedTestHandler = speedTestHandler;
@@ -269,7 +273,7 @@ public sealed partial class WebUiServer
         catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Diagnostics.CoreErrorReporter.Report("Inicio automático de Tor", ex);
+            if (_qcc?.TorDownloadRequired != true) Diagnostics.CoreErrorReporter.Report("Inicio automático de Tor", ex);
             LogEvent($"[TOR] Automatic startup failed: {ex.Message}");
         }
     }
@@ -592,10 +596,27 @@ public sealed partial class WebUiServer
                 string host = doc.RootElement.TryGetProperty("host", out var hEl) ? hEl.GetString() ?? "" : "";
                 int pingPort = doc.RootElement.TryGetProperty("port", out var pEl) ? pEl.GetInt32() : 0;
                 string fingerprint = doc.RootElement.TryGetProperty("fingerprint", out var fEl) ? fEl.GetString() ?? "" : "";
-                string message = ProbePingHandler != null && pingPort is > 0 and <= 65535 && fingerprint.Length == 64
+                string message = !SecureNetwork.DirectDatagramsAllowed
+                    ? "Las conexiones directas están desactivadas: QuicNet solo usa Tor."
+                    : ProbePingHandler != null && pingPort is > 0 and <= 65535 && fingerprint.Length == 64
                     ? ProbePingHandler(host, (ushort)pingPort, fingerprint)
                     : "Probe ping handler not configured or invalid parameters.";
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage3(true, message)).ConfigureAwait(false);
+                return;
+            }
+
+            if (path == "/api/external/open" && req.HttpMethod == "POST")
+            {
+                using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                var uri = OutsideTorGate.ParseExternal(doc.RootElement.TryGetProperty("url", out var link) && link.ValueKind == JsonValueKind.String ? link.GetString() : null);
+                if (!req.IsLocal || ExternalOpener is not { } open)
+                {
+                    await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "No se puede abrir el enlace desde aquí. Cópialo y ábrelo en tu navegador."), 501).ConfigureAwait(false);
+                    return;
+                }
+                if (!await OutsideTor.ConfirmAsync(resp, doc.RootElement, "link", uri.AbsoluteUri).ConfigureAwait(false)) return;
+                open(uri);
+                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage4(true)).ConfigureAwait(false);
                 return;
             }
 
@@ -882,11 +903,13 @@ public sealed partial class WebUiServer
     {
         resp.Headers["X-Content-Type-Options"] = "nosniff";
         resp.Headers["Referrer-Policy"] = "no-referrer";
+        // Un enlace recibido no debe provocar ni una consulta DNS hasta que el usuario lo abra.
+        resp.Headers["X-DNS-Prefetch-Control"] = "off";
         resp.Headers["Cache-Control"] = "no-store";
         // Página aislada: permite que el reconocimiento de voz use varios hilos cuando no hay GPU.
         resp.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
         resp.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
-        resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+        resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
     }
 
     private bool IsAllowedOrigin(HttpListenerRequest req)
