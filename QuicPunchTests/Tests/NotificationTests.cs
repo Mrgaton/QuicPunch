@@ -16,6 +16,8 @@ internal static class NotificationTests
     [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostWindowMessage(nint window, uint message, nuint wparam, nint lparam);
+    [DllImport("user32.dll", EntryPoint = "RegisterWindowMessageW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint RegisterWindowMessage(string name);
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     private sealed class Platform : IAppPlatform
@@ -198,6 +200,11 @@ internal static class NotificationTests
                 Check(PostWindowMessage(tray.WindowHandle, trayCallback, 1, balloonUserClick), "Could not post the tray activation");
                 Check(await opened.Task.WaitAsync(TimeSpan.FromSeconds(3)) == target,
                     "A Windows notification click must pass the in-app route to the window opener");
+                Check(PostWindowMessage(tray.WindowHandle, RegisterWindowMessage("TaskbarCreated"), 0, 0), "Could not announce a new taskbar");
+                opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Check(PostWindowMessage(tray.WindowHandle, trayCallback, 1, balloonUserClick), "Could not post the second tray activation");
+                Check(await opened.Task.WaitAsync(TimeSpan.FromSeconds(3)) == target && tray.IsReady,
+                    "The tray icon must survive a taskbar restart");
             }
             var store = new AppPreferencesStore(Path.Combine(directory, "ui-settings.json"));
             string original = Path.Combine(directory, "original.exe"), managed = Path.Combine(directory, "QuicNet.exe");

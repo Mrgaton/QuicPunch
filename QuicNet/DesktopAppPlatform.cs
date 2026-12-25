@@ -174,6 +174,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
 internal sealed class WindowsNotificationIcon : IDisposable
 {
     private const uint Callback = 0x8001;
+    private const nuint RetryTimer = 1;
     private const uint ImageIcon = 1, LoadFromFile = 0x0010;
     private readonly Action<string?> _open;
     private readonly Action _exit;
@@ -184,6 +185,7 @@ internal sealed class WindowsNotificationIcon : IDisposable
     private readonly object _gate = new();
     private readonly ManualResetEventSlim _ready = new();
     private readonly Thread _thread;
+    private uint _taskbarCreated;
     internal bool IsReady { get; private set; }
     internal nint WindowHandle => _window;
     public WindowsNotificationIcon(string appDataPath, Action<string?> open, Action exit)
@@ -201,12 +203,16 @@ internal sealed class WindowsNotificationIcon : IDisposable
                 icon = LoadImage(0, iconPath, ImageIcon, 16, 16, LoadFromFile);
             var cls = new WindowClass { Size = (uint)Marshal.SizeOf<WindowClass>(), Procedure = Marshal.GetFunctionPointerForDelegate(_procedure), Name = "QuicNet.Notifications", Instance = GetModuleHandle(null) };
             RegisterClassEx(ref cls);
+            // The taskbar announces itself when it appears, also after Explorer restarts.
+            _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
             _window = CreateWindowEx(0, cls.Name, "QuicNet", 0, 0, 0, 0, 0, 0, 0, cls.Instance, 0);
             lock (_gate)
             {
                 _data = new() { Size = (uint)Marshal.SizeOf<IconData>(), Window = _window, Id = 1, Flags = 7, Callback = Callback, Icon = icon != 0 ? icon : LoadIcon(0, 32512), Tip = "QuicNet · doble clic para abrir · clic derecho para salir", Info = "", Title = "" };
-                IsReady = _window != 0 && ShellNotify(0, ref _data);
             }
+            // An elevated process must explicitly accept this message from Explorer.
+            if (_window != 0) ChangeWindowMessageFilterEx(_window, _taskbarCreated, 1, 0);
+            AddIcon();
             _ready.Set();
             while (GetMessage(out var message, 0, 0, 0) > 0) { TranslateMessage(ref message); DispatchMessage(ref message); }
         }
@@ -246,9 +252,23 @@ internal sealed class WindowsNotificationIcon : IDisposable
             }
             catch { }
         }
+        // At logon the taskbar may not be ready yet: without the icon there are no notifications to click.
+        if ((message == _taskbarCreated && _taskbarCreated != 0) || (message == 0x0113 && wparam == RetryTimer)) AddIcon();
         if (message == 0x0010) { DestroyWindow(window); return 0; }
         if (message == 0x0002) { PostQuitMessage(0); return 0; }
         return DefWindowProc(window, message, wparam, lparam);
+    }
+    private void AddIcon()
+    {
+        lock (_gate)
+        {
+            if (_window == 0) return;
+            _data.Flags = 7;
+            // NIM_MODIFY first: a slow taskbar can report failure for an icon it did add.
+            IsReady = ShellNotify(1, ref _data) || ShellNotify(0, ref _data);
+            if (IsReady) KillTimer(_window, RetryTimer);
+            else SetTimer(_window, RetryTimer, 3000, 0);
+        }
     }
     public void Notify(string title, string message, string target)
     {
@@ -267,6 +287,10 @@ internal sealed class WindowsNotificationIcon : IDisposable
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct Message { public nint Window; public uint Id; public nuint Wparam; public nint Lparam; public uint Time; public Point Point; public uint Private; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct IconData { public uint Size; public nint Window; public uint Id, Flags, Callback; public nint Icon; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip; public uint State, StateMask; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Info; public uint Timeout; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Title; public uint InfoFlags; public Guid Guid; public nint BalloonIcon; }
+    [DllImport("user32.dll", EntryPoint = "RegisterWindowMessageW", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool ChangeWindowMessageFilterEx(nint window, uint message, uint action, nint status);
+    [DllImport("user32.dll")] private static extern nuint SetTimer(nint window, nuint id, uint milliseconds, nint callback);
+    [DllImport("user32.dll")] private static extern bool KillTimer(nint window, nuint id);
     [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconW", CharSet = CharSet.Unicode)] private static extern bool ShellNotify(uint action, ref IconData data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClassEx(ref WindowClass cls);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);

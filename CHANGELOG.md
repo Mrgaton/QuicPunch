@@ -21,6 +21,7 @@
 - **Redes que bloquean.** Si no puedes conectar, Contactos dice por qué: portal de acceso, proxy, inspección TLS, DNS cifrado bloqueado, hora incorrecta, sin internet o UDP bloqueado. También explica qué puedes hacer y permite comprobarlo otra vez.
 - **Arranque.** Si Windows tiene reservados los puertos cercanos al habitual, la interfaz se abre en otro puerto libre.
 - **Sin DNS cifrado.** Si la red no deja llegar a ningún servidor de DNS cifrado, QuicNet prueba las direcciones que lleva incluidas para el descubrimiento, el buzón y las actualizaciones hasta que una responde. No sirve si la red bloquea los servidores por su nombre.
+- **Windows, avisos al arrancar con el equipo.** El icono de la bandeja, del que dependen los avisos, se vuelve a crear si la barra de tareas aún no estaba lista o si el Explorador se reinicia. Al pulsar un aviso, la ventana se restaura en primer plano y conserva el estado maximizado, también si arrancó minimizada.
 
 ## 1.2.5 (Build 36)
 

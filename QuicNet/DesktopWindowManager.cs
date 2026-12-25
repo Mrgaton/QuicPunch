@@ -29,6 +29,36 @@ public static class DesktopWindowManager
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetForegroundWindow(nint window);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement { public uint Length, Flags, ShowCommand; public int MinX, MinY, MaxX, MaxY, Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool SetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll", EntryPoint = "ShowWindow")] private static extern bool ShowNativeWindow(nint window, int command);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+
+    /// <summary>Shows the window in front after a notification, the tray icon or a second launch.</summary>
+    private static void BringToFront(nint window)
+    {
+        // SW_RESTORE keeps a maximized window maximized; SW_NORMAL would shrink it.
+        if (IsIconic(window)) ShowNativeWindow(window, 9);
+        if (SetForegroundWindow(window)) return;
+        // Windows may deny the focus. Passing through topmost still leaves the window above the others.
+        const uint keepPlace = 0x0001 | 0x0002 | 0x0010; // no size, no move, no activate
+        SetWindowPos(window, -1, 0, 0, 0, 0, keepPlace);
+        SetWindowPos(window, -2, 0, 0, 0, 0, keepPlace);
+    }
+
+    // A window that starts minimized has not been maximized yet: apply it on its first restore.
+    private static void RestoreMaximizedLater(nint window)
+    {
+        var placement = new WindowPlacement { Length = (uint)Marshal.SizeOf<WindowPlacement>() };
+        if (!GetWindowPlacement(window, ref placement)) return;
+        placement.Flags |= 0x0002; // WPF_RESTORETOMAXIMIZED
+        placement.ShowCommand = 7; // stay minimized without taking the focus
+        SetWindowPlacement(window, ref placement);
+    }
+
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
 
@@ -127,14 +157,15 @@ public static class DesktopWindowManager
                     registerOpen?.Invoke(route => window.Invoke(() =>
                     {
                         if (cts.IsCancellationRequested) return;
-                        window.SetMinimized(false);
-                        if (OperatingSystem.IsWindows()) SetForegroundWindow(window.WindowHandle);
+                        if (OperatingSystem.IsWindows()) BringToFront(window.WindowHandle);
+                        else window.SetMinimized(false);
                         if (route == null) return;
                         pendingRoute = route;
                         NavigateToNotice();
                     }));
                     if (OperatingSystem.IsWindows())
                     {
+                        if (startMinimized && state.IsMaximized) RestoreMaximizedLater(window.WindowHandle);
                         QuicNet.Video.NativeVideoRuntime.Instance.Attach(new WindowsVideoHost(window));
                         if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = new DesktopSessionClipboard(window, window.WindowHandle);
                     }
