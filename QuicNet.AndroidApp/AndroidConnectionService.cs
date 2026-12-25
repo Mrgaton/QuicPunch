@@ -23,8 +23,10 @@ public sealed class AndroidConnectionService : Service
     private const string StopAction = "org.quicpunch.androidprobe.STOP";
     private const string StopDevicesAction = "org.quicpunch.androidprobe.STOP_DEVICES";
     private const int DevicesNotice = 5073;
-    private bool _started, _microphoneAllowed;
+    // A node that is closing still owns the port and the database, so the next service waits for it.
+    private static readonly SemaphoreSlim NodeSlot = new(1, 1);
     private static int _crashLogReady;
+    private bool _started, _starting, _destroyed, _microphoneAllowed;
     private WebUiServer? _server;
     private QuicNet.Updates.AutoUpdateService? _updater;
     private AndroidDeviceIdle? _deviceIdle;
@@ -186,7 +188,7 @@ public sealed class AndroidConnectionService : Service
         {
             if (Guid.TryParse(intent.GetStringExtra("session"), out var session))
                 try { _voiceCallHandler?.VirtualDevices.Respond(session, "stop"); } catch (ArgumentException) { }
-            if (!_started) StopSelf();
+            if (!_started && !_starting) StopSelf();
             return RestartMode();
         }
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
@@ -225,13 +227,10 @@ public sealed class AndroidConnectionService : Service
             if (_microphoneAllowed && OperatingSystem.IsAndroidVersionAtLeast(30))
                 serviceType |= ForegroundService.TypeMicrophone;
             StartForeground(5071, notification, serviceType);
-            if (!_started)
+            if (!_started && !_starting)
             {
-                InitializeNode();
-                WebUiOrigin = new Uri(_server?.ListeningUrl ?? throw new IOException("El servidor local de QuicNet no pudo iniciarse."));
-                WebUiSessionCookie = _server.SessionCookie;
-                _started = true;
-                WebUiChanged?.Invoke();
+                _starting = true;
+                _ = Task.Run(StartAsync);
             }
             return RestartMode();
         }
@@ -245,7 +244,42 @@ public sealed class AndroidConnectionService : Service
         return StartCommandResult.NotSticky;
     }
 
-    private StartCommandResult RestartMode() => _started && _preferences?.Snapshot().CanResumeInBackground == true
+    // Opening the identity, the database and the network takes seconds on a slow phone. On the main thread, Android
+    // would report that the app is not responding. Only the outcome returns there, where OnDestroy also runs.
+    private async Task StartAsync()
+    {
+        Exception? failure = null;
+        await NodeSlot.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!Volatile.Read(ref _destroyed))
+            {
+                InitializeNode();
+                if (_server?.ListeningUrl == null) throw new IOException("El servidor local de QuicNet no pudo iniciarse.");
+            }
+        }
+        catch (Exception ex) { failure = ex; }
+        new Android.OS.Handler(Android.OS.Looper.MainLooper!).Post(() =>
+        {
+            _starting = false;
+            if (_destroyed) { ReleaseNode(); return; }
+            _started = true;
+            if (failure == null)
+            {
+                WebUiOrigin = new Uri(_server!.ListeningUrl!);
+                WebUiSessionCookie = _server.SessionCookie;
+            }
+            else
+            {
+                QuicNet.Diagnostics.CoreErrorReporter.Report("Servicio Android", failure);
+                Android.Util.Log.Error("QuicPunch", $"[ANDROID SERVICE] {failure}");
+                StopSelf();
+            }
+            WebUiChanged?.Invoke();
+        });
+    }
+
+    private StartCommandResult RestartMode() => (_preferences?.Snapshot() ?? AndroidAppPlatform.Preferences(this)).CanResumeInBackground
         ? StartCommandResult.Sticky : StartCommandResult.NotSticky;
 
     private void InitializeNode()
@@ -537,6 +571,18 @@ public sealed class AndroidConnectionService : Service
         WebUiSessionCookie = null;
         if (wasReady) WebUiChanged?.Invoke();
         StopService(new Intent(this, typeof(AndroidScreenCaptureService)));
+        ((NotificationManager)GetSystemService(NotificationService)!).Cancel(DevicesNotice);
+        Volatile.Write(ref _destroyed, true);
+        // A start still in progress releases what it opened as soon as it ends.
+        if (_started) ReleaseNode();
+        StopForeground(StopForegroundFlags.Remove);
+        base.OnDestroy();
+    }
+
+    /// <summary>Detaches from Android here, on the main thread, and closes the node outside it.</summary>
+    private void ReleaseNode()
+    {
+        _started = false;
         _cts?.Cancel();
         MainActivity.VisibilityChanged -= UpdateMulticastLock;
         MainActivity.LocalNetworkPermissionChanged -= UpdateLocalNetworkAccess;
@@ -547,7 +593,8 @@ public sealed class AndroidConnectionService : Service
             _multicastLock?.Dispose();
             _multicastLock = null;
         }
-        if (_deviceIdle != null) UnregisterReceiver(_deviceIdle);
+        // Android already removes the receivers of a service that was destroyed while starting.
+        if (_deviceIdle != null) try { UnregisterReceiver(_deviceIdle); } catch (Java.Lang.IllegalArgumentException) { }
         lock (_networkObserverGate)
         {
             if (_networkObserver != null) try { _connectivity?.UnregisterNetworkCallback(_networkObserver); } catch { }
@@ -558,17 +605,27 @@ public sealed class AndroidConnectionService : Service
             _lanLinkObserver = null;
         }
         if (_voiceCallHandler != null) _voiceCallHandler.VirtualDevices.Changed -= UpdateDeviceNotice;
-        ((NotificationManager)GetSystemService(NotificationService)!).Cancel(DevicesNotice);
-        _voiceCallHandler?.Dispose();
-        _speedTestHandler?.Dispose();
-        _server?.Stop();
-        if (_watch != null) _ = DisposeWatchAsync(_watch);
-        _watchPicker?.Dispose();
-        _qcc?.Dispose();
-        _updater?.Dispose();
-        _cts?.Dispose();
-        StopForeground(StopForegroundFlags.Remove);
-        base.OnDestroy();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                Close("calls", () => _voiceCallHandler?.Dispose());
+                Close("speed test", () => _speedTestHandler?.Dispose());
+                Close("web server", () => _server?.Stop());
+                if (_watch != null) await DisposeWatchAsync(_watch).ConfigureAwait(false);
+                Close("file picker", () => _watchPicker?.Dispose());
+                Close("node", () => _qcc?.Dispose());
+                Close("updater", () => _updater?.Dispose());
+                Close("lifetime", () => _cts?.Dispose());
+            }
+            finally { NodeSlot.Release(); }
+        });
+    }
+
+    private static void Close(string part, Action close)
+    {
+        try { close(); }
+        catch (Exception ex) { Android.Util.Log.Warn("QuicPunch", $"[ANDROID SERVICE] Closing the {part} failed: {ex.Message}"); }
     }
 
     private static async Task DisposeWatchAsync(WatchApplication watch)
