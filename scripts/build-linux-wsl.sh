@@ -13,7 +13,6 @@ tar -C "$repo" --exclude=bin --exclude=obj --exclude='.codex-*' --exclude=.git -
   QuicNet QuicNet.Shared QuicNet.Geolocation QuicNet.Routing QuicPunch QuicPunch.Vpn QuicPunch.NativeBuilder QuicPunch.AndroidProbe/native QuicNet.ReleaseTools native/media Release.props QuicPunch.slnx scripts | tar -C "$run/source" -xf -
 # The publisher waits for this before changing files in the repository.
 touch "$output/.sources-copied"
-export QUICNET_NATIVE_BUILD_CACHE="$cache/native-builder"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_CLI_USE_MSBUILD_SERVER=0
 export CoreLogsEnvFile="$repo/.env"
