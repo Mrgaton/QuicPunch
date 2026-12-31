@@ -158,7 +158,7 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
             if (request.QueryString["volume"] is { } value && (!int.TryParse(value, out volume) || volume is < 0 or > 100))
                 throw new InvalidDataException("El volumen debe estar entre 0 y 100.");
             byte[] wave = request.QueryString["tone"] is { } tone
-                ? NotificationAudio.Wave(tone, volume) : NotificationAudio.Ringtone(volume);
+                ? NotificationAudio.Wave(tone, volume, "messages") : NotificationAudio.Ringtone(volume);
             response.ContentType = "audio/wav"; response.ContentLength64 = wave.Length;
             response.Headers["Cache-Control"] = "no-store";
             await response.OutputStream.WriteAsync(wave); return true;

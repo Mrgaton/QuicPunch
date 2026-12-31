@@ -140,7 +140,7 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
         }
         if (!notice.Sound || Volatile.Read(ref _ringtonePlaying) != 0) return;
         Directory.CreateDirectory(_sounds);
-        string audio = Path.Combine(_sounds, $"v2-{notice.Category}-{notice.Tone}-{notice.Volume}.wav");
+        string audio = Path.Combine(_sounds, $"v4-{notice.Category}-{notice.Tone}-{notice.Volume}.wav");
         if (!File.Exists(audio)) await File.WriteAllBytesAsync(audio, NotificationAudio.Wave(notice.Tone, notice.Volume, notice.Category), ct);
         if (OperatingSystem.IsWindows() && !PlaySound(audio, 0, 0x00020003))
             throw new IOException("Windows no pudo reproducir el aviso.");
@@ -149,9 +149,9 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
     }
     public async Task PlayRingtoneAsync(int volume, CancellationToken ct)
     {
-        await PlayCallSoundAsync($"ring-v2-{volume}.wav", () => NotificationAudio.Ringtone(volume), 1300, ct);
+        await PlayCallSoundAsync($"ring-v4-{volume}.wav", () => NotificationAudio.Ringtone(volume), NotificationAudio.RingtoneDurationMs, ct);
     }
-    public Task PlayOutgoingCallToneAsync(CancellationToken ct) => PlayCallSoundAsync("outgoing-v2.wav",
+    public Task PlayOutgoingCallToneAsync(CancellationToken ct) => PlayCallSoundAsync("outgoing-v4.wav",
         NotificationAudio.OutgoingCallTone, NotificationAudio.OutgoingCallToneDurationMs, ct);
 
     private async Task PlayCallSoundAsync(string filename, Func<byte[]> wave, int durationMs, CancellationToken ct)

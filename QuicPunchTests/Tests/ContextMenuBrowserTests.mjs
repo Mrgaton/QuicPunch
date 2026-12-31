@@ -69,8 +69,8 @@ try {
 
   // Settings
   await page.goto(url + 'settings.html?section=notifications'); await page.waitForFunction(() => !document.getElementById('appBehaviorFields').disabled);
-  await right(page.locator('.set-row:has(#noticeTone)'), 'Suave', 'Campana', 'Digital');
-  await item('Campana').click(); assert.equal(await page.locator('#noticeTone').inputValue(), 'bell');
+  await right(page.locator('.set-row:has(#noticeTone)'), 'Uno por tipo de aviso', 'Siempre Rhea', 'Siempre Carme');
+  await item('Siempre Rhea').click(); assert.equal(await page.locator('#noticeTone').inputValue(), 'bell');
   const preview = page.locator('.set-row:has(#noticePreview)'), was = await page.locator('#noticePreview').isChecked();
   await right(preview); await item(was ? 'Desactivar' : 'Activar').click();
   assert.equal(await page.locator('#noticePreview').isChecked(), !was);

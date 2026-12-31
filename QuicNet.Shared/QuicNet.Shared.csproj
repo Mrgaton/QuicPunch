@@ -18,6 +18,7 @@
     <EmbeddedResource Include="Watch\wwwroot\**" />
     <EmbeddedResource Include="../native/media/NOTICE.txt" LogicalName="QuicNet.NativeVideo.NOTICE.txt" />
     <EmbeddedResource Include="../native/media/licenses/*.txt" Link="NativeVideoLicenses/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Notifications/Sounds/*" LogicalName="QuicNet.Sounds.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Video/Probes.json" LogicalName="QuicNet.NativeVideo.Probes.json" />
     <EmbeddedResource Include="../native/virtual-screen/*" LogicalName="QuicNet.VirtualScreen.%(Filename)%(Extension)" Condition="'$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))" />
     <None Include="runtimes/win-x64/native/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))" />

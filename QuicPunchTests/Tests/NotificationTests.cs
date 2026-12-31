@@ -172,7 +172,7 @@ internal static partial class NotificationTests
             "Notification categories must have distinct audible signals");
         foreach (string category in new[] { "messages", "files", "screen", "system", "calls" })
         {
-            var resource = File.ReadAllBytes(Path.Combine("QuicNet.AndroidApp", "Resources", "raw", "notice_" + category + ".wav"));
+            var resource = File.ReadAllBytes(Path.Combine("QuicNet.Shared", "Notifications", "Sounds", category + ".wav"));
             var expected = category == "calls" ? NotificationAudio.Ringtone(100) : NotificationAudio.Wave("soft", 100, category);
             Check(resource.Length == expected.Length && resource.AsSpan(0, 44).SequenceEqual(expected.AsSpan(0, 44)), "Android sound resource header differs: " + category);
             for (int offset = 44; offset < expected.Length; offset += 2)
@@ -181,9 +181,14 @@ internal static partial class NotificationTests
         Check(NotificationAudio.Ringtone(0).AsSpan(44).ToArray().All(b => b == 0), "Zero-volume ringtone contains audio");
         var ring = NotificationAudio.Ringtone(100);
         Check(BitConverter.ToInt32(ring, 40) == ring.Length - 44 && ring.Length > NotificationAudio.Wave("soft", 100).Length * 3, "Ringtone WAV duration/header invalid");
-        double Energy(byte[] wave, double from, double to) => Enumerable.Range((int)(from * 22050), (int)((to - from) * 22050))
-            .Average(i => Math.Abs((int)BitConverter.ToInt16(wave, 44 + i * 2)));
-        Check(Energy(ring, 0.05, 0.4) > 4000 && Energy(ring, 0.5, 0.6) == 0 && Energy(ring, 0.72, 1.08) > 4000, "Ringtone must contain two clear pulses with a silent gap");
+        Check(NotificationAudio.RingtoneDurationMs is > 3000 and < 15000 && NotificationAudio.OutgoingCallToneDurationMs is > 500 and < 5000,
+            "The players wait for the duration of these sounds");
+        foreach (var sound in signals.Append(ring).Append(NotificationAudio.OutgoingCallTone()).Append(NotificationAudio.Wave("bell", 100)).Append(NotificationAudio.Wave("digital", 100)))
+        {
+            Check(BitConverter.ToInt32(sound, 24) * 2 == BitConverter.ToInt32(sound, 28) && BitConverter.ToInt32(sound, 40) == sound.Length - 44, "A sound is not plain 16-bit mono audio");
+            int loudest = Enumerable.Range(0, (sound.Length - 44) / 2).Max(i => Math.Abs((int)BitConverter.ToInt16(sound, 44 + i * 2)));
+            Check(loudest is > 5000 and < 32000, "A sound clips or cannot be heard");
+        }
         string directory = Path.Combine(Path.GetTempPath(), "qp-notifications-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -543,6 +548,11 @@ internal static partial class NotificationTests
         store.Update(p => p.Notifications.Contacts.Clear());
         await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 1, "Unmuting pending call did not resume ringing");
         notifications.Presence("ringer-test", true);
+        await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 1, "Opening QuicNet silenced the call");
+        await Task.Delay(100);
+        count = platform.RingCount;
+        for (int beat = 0; beat < 5; beat++) { notifications.Presence("ringer-test", true); await Task.Delay(30); }
+        Check(platform.RingCount == count && platform.ActiveRings == 1, "The presence of the page started the melody again");
         store.Update(p => p.Notifications.WhileFocused = false);
         await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 0, "Focus suppression did not stop ringtone");
         notifications.Presence("ringer-test", false);

@@ -1,0 +1,15 @@
+Sonidos de Android Open Source Project, con licencia Apache 2.0 (LICENSE.txt).
+Copyright The Android Open Source Project.
+Origen: https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/data/sounds
+(notifications/material/ogg y ringtones/material/ogg, versiones de 48 kHz).
+
+calls.wav     Umbriel    llamada entrante
+outgoing.wav  Ariel      tono al llamar
+messages.wav  Tethys     mensajes
+files.wav     Elara      archivos
+screen.wav    Io         pantalla y vídeo
+system.wav    Titan      sistema
+rhea.wav      Rhea       un solo sonido para todo
+carme.wav     Carme      un solo sonido para todo
+
+Cambios: convertidos de Ogg Vorbis a WAV mono de 16 bits y 32 kHz, con el volumen igualado.

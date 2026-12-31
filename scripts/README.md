@@ -59,7 +59,6 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 
 | Script | Uso |
 | --- | --- |
-| `generate-notification-sounds.py` | Sonidos de aviso de Android |
 | `generate-native-video-probes.py` | Muestras para comprobar los decodificadores |
 
 ## Pruebas con requisitos especiales

@@ -209,7 +209,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         {
             if (vibrator?.HasVibrator == true)
             {
-                var effect = Android.OS.VibrationEffect.CreateWaveform([0, 300, 180, 300], -1)!;
+                var effect = Android.OS.VibrationEffect.CreateWaveform([0, 300, 180, 300, 1220], 0)!; // Until the melody ends.
                 if (OperatingSystem.IsAndroidVersionAtLeast(33))
                     vibrator.Vibrate(effect, new Android.OS.VibrationAttributes.Builder()!.SetUsage((int)Android.OS.VibrationAttributesUsageType.Ringtone)!.Build()!);
                 else
@@ -217,8 +217,8 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
                     vibrator.Vibrate(effect, new AudioAttributes.Builder()!.SetUsage(AudioUsageKind.NotificationRingtone)!.Build()!);
 #pragma warning restore CA1422
             }
-            if (!status.SoundEnabled) { await Task.Delay(1300, ct); return; }
-            string path = Path.Combine(context.CacheDir!.AbsolutePath, $"ring-v1-{volume}.wav");
+            if (!status.SoundEnabled) { await Task.Delay(NotificationAudio.RingtoneDurationMs, ct); return; }
+            string path = Path.Combine(context.CacheDir!.AbsolutePath, $"ring-v3-{volume}.wav");
             if (!File.Exists(path)) await File.WriteAllBytesAsync(path, NotificationAudio.Ringtone(volume), ct);
             await PlayAsync(path, channel.Sound, volume, AudioUsageKind.NotificationRingtone, ct);
         }
@@ -226,7 +226,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
     }
     public async Task PlayOutgoingCallToneAsync(CancellationToken ct)
     {
-        string path = Path.Combine(context.CacheDir!.AbsolutePath, "outgoing-v1.wav");
+        string path = Path.Combine(context.CacheDir!.AbsolutePath, "outgoing-v3.wav");
         if (!File.Exists(path)) await File.WriteAllBytesAsync(path, NotificationAudio.OutgoingCallTone(), CancellationToken.None);
         await PlayAsync(path, null, 100, AudioUsageKind.AssistanceSonification, ct);
     }
@@ -273,7 +273,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
             return; // Android owns background audio/vibration, including DND and channel settings.
         }
         if (!notice.Sound || !GetNotificationStatus(notice.Category).SoundEnabled) return;
-        string path = Path.Combine(context.CacheDir!.AbsolutePath, $"notification-v2-{notice.Category}-{notice.Tone}-{notice.Volume}.wav");
+        string path = Path.Combine(context.CacheDir!.AbsolutePath, $"notification-v4-{notice.Category}-{notice.Tone}-{notice.Volume}.wav");
         if (!File.Exists(path)) await File.WriteAllBytesAsync(path, NotificationAudio.Wave(notice.Tone, notice.Volume, notice.Category), ct);
         await PlayAsync(path, channel.Sound, notice.Volume, AudioUsageKind.Notification, ct);
     }
@@ -289,7 +289,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         player.Completion += (_, _) => done.TrySetResult();
         player.Error += (_, args) => { args.Handled = true; done.TrySetException(new IOException("Android no pudo reproducir el aviso.")); };
         ct.ThrowIfCancellationRequested(); player.Start();
-        try { await done.Task.WaitAsync(TimeSpan.FromSeconds(5), ct); } finally { player.Stop(); }
+        try { await done.Task.WaitAsync(TimeSpan.FromSeconds(15), ct); } finally { player.Stop(); }
     }
 }
 

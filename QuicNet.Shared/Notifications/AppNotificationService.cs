@@ -77,6 +77,7 @@ internal sealed partial class AppNotificationService : IDisposable
     private readonly Task _worker;
     private readonly Task _ringer;
     private readonly SemaphoreSlim _ringChanged = new(0, 1);
+    private bool _ringFocused;
     private readonly SemaphoreSlim _callSound = new(1, 1);
     private readonly object _outgoingGate = new();
     private CancellationTokenSource? _outgoingTone;
@@ -166,6 +167,7 @@ internal sealed partial class AppNotificationService : IDisposable
     {
         var settings = _preferences.Snapshot().Notifications;
         bool focused = IsFocused();
+        Volatile.Write(ref _ringFocused, focused);
         await ShowRingingCallsAsync(settings, focused).ConfigureAwait(false);
         var notice = _ringingCalls.Values.Select(call => Decide(settings, "calls", "", "", "/call.html", call.Hash,
             focused, DateTimeOffset.Now, "")).FirstOrDefault(value => value?.Sound == true);
@@ -174,7 +176,7 @@ internal sealed partial class AppNotificationService : IDisposable
             await _callSound.WaitAsync(ct).ConfigureAwait(false);
             try { await platform.PlayRingtoneAsync(notice.Volume, ct).ConfigureAwait(false); }
             finally { _callSound.Release(); }
-            await Task.Delay(2000, ct);
+            await Task.Delay(500, ct); // The melody already ends in silence.
         }
         else await Task.Delay(500, ct);
     }
@@ -182,6 +184,7 @@ internal sealed partial class AppNotificationService : IDisposable
     internal void Presence(string client, bool focused, Guid? chatPeerId = null, long? sequence = null)
     {
         if (client.Length > 64) return;
+        bool ringAgain;
         lock (_presenceGate)
         {
             var now = DateTimeOffset.UtcNow;
@@ -199,8 +202,10 @@ internal sealed partial class AppNotificationService : IDisposable
                 _lastChatOpen[peerId] = (++_chatOpenVersion, now);
                 DismissChat(peerId);
             }
+            // The page repeats its presence every few seconds. Only a real change may start the melody again.
+            ringAgain = IsFocused(now) != Volatile.Read(ref _ringFocused);
         }
-        RingChanged();
+        if (ringAgain) RingChanged();
     }
 
     internal void ClearChatPresence()
