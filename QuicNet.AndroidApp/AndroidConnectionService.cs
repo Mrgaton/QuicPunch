@@ -321,6 +321,7 @@ public sealed partial class AndroidConnectionService : Service
             node.UplinksNeeded += uplinks.SetNeeded;
         }
         _qcc.PortMappingMode = preferences.RouterPortMappingMode;
+        _qcc.SetAggregateMobileData(preferences.LargeTransfersOverMobileData);
         _qcc.Discovery.NostrRelayKeepAliveInterval = TimeSpan.FromSeconds(30);
         _qcc.NatCoordinator.Clock = new AndroidElapsedRealtime();
         if (GetSystemService(PowerService) is Android.OS.PowerManager power)

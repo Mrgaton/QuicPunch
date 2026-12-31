@@ -45,6 +45,7 @@
     if (!working && next.tor?.downloadRequired && ['tor', 'both'].includes(wanted)) void askTorDownload(transition?.id ?? 0);
     renderLocalNetworkPermission(next.localNetworkPermission, enabled(next.wan, wan));
     renderDirectNetwork(next.directNetwork);
+    renderMobileData(next.directNetwork);
     renderDirectNetworkSummary(next, wan);
     renderTorTransport(next.tor);
     const invitations = document.getElementById('localInvitationCodes');
@@ -178,6 +179,26 @@
     if (message.textContent !== text) message.textContent = text;
     document.getElementById('requestLocalNetworkPermission').hidden = permission.granted || !permission.canRequest;
     document.getElementById('openLocalNetworkPermissionSettings').hidden = permission.granted || !permission.canOpenSettings;
+  }
+
+  let savingMobileData = false;
+  function renderMobileData(network) {
+    const toggle = document.getElementById('mobileDataLargeTransfers');
+    if (!toggle || !network || savingMobileData) return;
+    toggle.checked = !!network.largeTransfersOverMobileData;
+    toggle.disabled = false;
+  }
+  async function saveMobileData(event) {
+    const toggle = event.target;
+    savingMobileData = toggle.disabled = true;
+    try {
+      await QP.api('/api/wan/mobile-data', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({largeTransfers: toggle.checked})});
+      await QP.getStatus(true);
+    } catch (error) { QP.toast(error.message, 'error'); }
+    finally {
+      savingMobileData = false;
+      renderMobileData(QP.state.status?.directNetwork);
+    }
   }
 
   function renderDirectNetwork(state) {
@@ -418,6 +439,7 @@
       try { localStorage.setItem('qp_firewall_notice', document.getElementById('firewallAlert').dataset.networks); } catch { }
       document.getElementById('firewallAlert').classList.add('hidden');
     });
+    document.getElementById('mobileDataLargeTransfers')?.addEventListener('change', saveMobileData);
     document.getElementById('wanConnectionDetails')?.addEventListener('toggle', event => {
       if (event.target.open) void loadLocalInvitations();
     });

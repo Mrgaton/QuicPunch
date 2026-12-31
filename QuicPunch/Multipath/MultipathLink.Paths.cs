@@ -34,6 +34,7 @@ internal sealed partial class MultipathLink
         /// <summary>Whether each side lets large transfers use this network, and which one of the peer it is.</summary>
         internal bool Shares, RemoteShares;
         internal int RemoteNetwork = -1;
+        internal ulong DescribedBy;
         internal long SplitAt, NoGainUntil;
         internal Outgoing? Out;
         internal Incoming? In;
@@ -264,8 +265,9 @@ internal sealed partial class MultipathLink
                 Switch(alternative, "silent", now);
                 LosePath(active, now);
             }
-            else if (now - active.LastPing >= 500)
+            else if (now - active.LastPing >= (now - _suspectSince < 1000 ? Math.Max(30, active.Rtt / 4) : 500))
             {
+                // Several questions: a full network loses some, and it must not look like one that is gone.
                 Ping(active, now);
                 LookForNetworks(now);
             }

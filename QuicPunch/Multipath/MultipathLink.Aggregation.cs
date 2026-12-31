@@ -130,10 +130,12 @@ internal sealed partial class MultipathLink
         double usual = Quickest(_active);
         List<NetworkPath> pool = [];
         foreach (var path in _paths.Where(path => path != _active && path.Usable && path.RemoteNetwork >= 0 && path.BrokenAt == 0 && !path.Waiting &&
-            path.Shares && path.RemoteShares && path.Rtt > 0 && path.Trouble(now) < 1.2 && now >= path.NoGainUntil).OrderBy(path => path.Delay))
+            path.Shares && path.RemoteShares && path.Rtt > 0 && path.Trouble(now) < 1.2 && now >= path.NoGainUntil).OrderBy(path => Overlap(path, _active)).ThenBy(path => path.Delay))
         {
             if (pool.Count >= MaxPool - 1) break;
-            if (SameNetworks(path, _active) || pool.Any(other => SameNetworks(path, other))) continue;
+            // With several networks on both sides, a path whose two ends are already busy adds nothing.
+            var busy = pool.Append(_active);
+            if (busy.Any(other => other.Uplink == path.Uplink) && busy.Any(other => other.RemoteNetwork == path.RemoteNetwork)) continue;
             // Every packet waits for the slowest path. With very different delays QUIC would send less, not more;
             // and in a call that wait would be heard.
             double delay = Quickest(path);
@@ -151,7 +153,7 @@ internal sealed partial class MultipathLink
         lock (_sentGate) foreach (var path in pool.Append(_active)) path.Out ??= new Outgoing();
         Volatile.Write(ref _pool, [.. pool]);
 
-        static bool SameNetworks(NetworkPath a, NetworkPath b) => a.Uplink == b.Uplink && a.RemoteNetwork == b.RemoteNetwork;
+        static int Overlap(NetworkPath a, NetworkPath b) => (a.Uplink == b.Uplink ? 1 : 0) + (a.RemoteNetwork == b.RemoteNetwork ? 1 : 0);
         static double Quickest(NetworkPath path) => path.Out is { MinRtt: > 0 } flow ? Math.Min(flow.MinRtt, path.Rtt) : path.Rtt;
     }
 
@@ -299,7 +301,7 @@ internal sealed partial class MultipathLink
 
     private bool HasRoom(int length)
     {
-        if (_suspect) return true;
+        if (_suspect || Volatile.Read(ref _pool).Length == 0) return true;
         lock (_sentGate)
         {
             long ticks = Stopwatch.GetTimestamp();

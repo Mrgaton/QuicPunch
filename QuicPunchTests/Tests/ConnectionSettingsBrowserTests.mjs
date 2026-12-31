@@ -78,6 +78,17 @@ try {
   await page.locator('#discardPortBtn').click();
   assert.equal(await page.locator('#listenerPortInput').inputValue(),'60000');
   await page.locator('#wanConnectionDetails summary').click();
+  const mobileData = page.getByRole('switch', {name:/Sumar los datos móviles/});
+  assert.equal(await mobileData.isChecked(),false,'Large files must not spend mobile data by default');
+  await page.route('**/api/wan/mobile-data', route=>route.fulfill({status:503,json:{error:'No se pudo guardar'}}), {times:1});
+  await mobileData.click();
+  await page.waitForFunction(()=>!document.getElementById('mobileDataLargeTransfers').disabled);
+  assert.equal(await mobileData.isChecked(),false,'A failed change must not look saved');
+  await mobileData.click();
+  await page.waitForFunction(()=>QP.state.status.directNetwork.largeTransfersOverMobileData && !document.getElementById('mobileDataLargeTransfers').disabled);
+  assert.equal(await mobileData.isChecked(),true);
+  await mobileData.click();
+  await page.waitForFunction(()=>!QP.state.status.directNetwork.largeTransfersOverMobileData);
   await page.getByRole('button', {name:'Puertos del router'}).press('Enter');
   assert.equal(await page.locator('#routerPortsTitle').evaluate(title => title === document.activeElement),true);
   const mapping = page.locator('#routerPortsState');

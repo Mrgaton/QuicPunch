@@ -9,4 +9,4 @@ public sealed record HostFirewallProfile(string name, string enabled, string def
         (appRule == "None" && defaultInboundAction != "Allow"));
 }
 internal sealed record DirectNetworkStatus(bool lanListening, int lanPort, string? mappingProtocol, bool canCheckFirewall,
-    RouterPortMappingStatus routerPorts);
+    RouterPortMappingStatus routerPorts, bool largeTransfersOverMobileData);

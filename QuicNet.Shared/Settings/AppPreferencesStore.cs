@@ -154,6 +154,7 @@ internal sealed class AppPreferencesStore
         TorDiscoveryChoiceMade = value.TorDiscoveryChoiceMade,
         WanEnabled = value.WanEnabled,
         RouterPortMappingMode = value.RouterPortMappingMode,
+        LargeTransfersOverMobileData = value.LargeTransfersOverMobileData,
         VoiceBitrate = value.VoiceBitrate,
         EchoCancellation = value.EchoCancellation,
         ScreenAudioBitrate = value.ScreenAudioBitrate,
@@ -246,6 +247,8 @@ internal sealed class AppPreferences
     public RedundancyMode ScreenAudioRedundancy { get; set; } = RedundancyMode.auto;
     public RedundancyMode VideoRedundancy { get; set; } = RedundancyMode.auto;
     public RouterPortMappingMode RouterPortMappingMode { get; set; }
+    /// <summary>Off, mobile data stays connected as a spare and a large file leaves it alone while another network works.</summary>
+    public bool LargeTransfersOverMobileData { get; set; }
     public bool? SendErrorReports { get; set; }
     public int ErrorReportingNoticeVersion { get; set; }
     public string? ErrorReportingEndpoint { get; set; }

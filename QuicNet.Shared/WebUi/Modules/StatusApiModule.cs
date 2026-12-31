@@ -193,7 +193,7 @@ internal sealed class StatusApiModule
             localNetworkPermission = _notifications.Platform?.GetLocalNetworkPermissionStatus(),
             directNetwork = new(_qcc.Discovery.IsLanDiscoveryListening, _qcc.Discovery.LanDiscoveryPort,
                 _qcc.ActivePortMappingProtocol, _notifications.Platform?.SupportsFirewallDiagnostics == true,
-                _qcc.GetRouterPortMappingStatus())
+                _qcc.GetRouterPortMappingStatus(), _qcc.PeerTransport.AggregateMobileData)
         };
     }
 

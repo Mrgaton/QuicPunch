@@ -417,6 +417,20 @@ internal static class WebUiStatusTests
                 "The default mode must preserve automatic discovery and report an inactive WAN without leases.");
         }
 
+        const string mobile = "api/wan/mobile-data";
+        async Task<bool> SharesAsync()
+        {
+            using var status = await GetAsync(client, "api/status", token);
+            return status.RootElement.GetProperty("directNetwork").GetProperty("largeTransfersOverMobileData").GetBoolean();
+        }
+        Check(!await SharesAsync() && await PostAsync(mobile, """{"largeTransfers":true}""", authorized: false) == HttpStatusCode.Forbidden &&
+            await PostAsync(mobile, """{"largeTransfers":"yes"}""") == HttpStatusCode.BadRequest &&
+            !fixture.ReloadPreferences().LargeTransfersOverMobileData, "Large files must leave mobile data alone until its owner allows it.");
+        Check(await PostAsync(mobile, """{"largeTransfers":true}""") == HttpStatusCode.NoContent && await SharesAsync() &&
+            fixture.ReloadPreferences().LargeTransfersOverMobileData, "Allowing mobile data for large files must apply and persist.");
+        Check(await PostAsync(mobile, """{"largeTransfers":false}""") == HttpStatusCode.NoContent && !await SharesAsync() &&
+            !fixture.ReloadPreferences().LargeTransfersOverMobileData, "Withdrawing mobile data must apply and persist.");
+
         Check(await PostAsync(route, """{"mode":"pcp"}""", authorized: false) == HttpStatusCode.Forbidden &&
             await PostAsync(route + "/retry", "{}", authorized: false) == HttpStatusCode.Forbidden &&
             await PostAsync(route, """{"mode":"custom"}""") == HttpStatusCode.BadRequest &&

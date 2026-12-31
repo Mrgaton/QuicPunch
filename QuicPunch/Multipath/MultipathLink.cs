@@ -13,7 +13,7 @@ namespace QuicPunch.Multipath;
 internal sealed record MultipathHost(Func<IReadOnlyList<NetworkUplink>> Uplinks, Func<IReadOnlyList<IPEndPoint>> StunServers,
     Func<int, CancellationToken, Task<IPEndPoint?>>? MapPort = null, Func<IPEndPoint, IPEndPoint>? Translate = null,
     Func<bool>? Busy = null, bool Mirror = true,
-    bool Aggregate = true, bool AggregateMobileData = false, Func<bool>? Realtime = null);
+    bool Aggregate = true, Func<bool>? AggregateMobileData = null, Func<bool>? Realtime = null);
 
 internal sealed partial class MultipathLink : IAsyncDisposable
 {

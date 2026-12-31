@@ -176,6 +176,7 @@ internal static class Program
         };
         egressHold?.Dispose();
         qcc.PortMappingMode = preferences.RouterPortMappingMode;
+        qcc.SetAggregateMobileData(preferences.LargeTransfersOverMobileData);
         if (temporary)
             qcc.DefaultTorRuntimeOptions = new()
             {

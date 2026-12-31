@@ -27,7 +27,7 @@ public partial class QuicPunch
 
     internal MultipathHost PathHost() => new(() => _vpn ? [] : NetworkUplinks(), () => StunServerEndpoints, MapPathAsync, TranslateWanTarget,
         () => PeerTransport.IdleHeartbeatInterval is not { } idle || idle() == TimeSpan.Zero || !_activeProtocolSessions.IsEmpty,
-        PeerTransport.MirrorLightTraffic, PeerTransport.AggregateNetworks, PeerTransport.AggregateMobileData,
+        PeerTransport.MirrorLightTraffic, PeerTransport.AggregateNetworks, () => PeerTransport.AggregateMobileData,
         () => _activeProtocolSessions.Keys.Any(key => ProtocolHandlers.TryGetValue(key.ProtocolId, out var handler) &&
             handler.StreamPriority == (ushort)Helpers.QuicStreamPriority.Critical));
 
@@ -40,6 +40,15 @@ public partial class QuicPunch
     {
         foreach (var mux in _peerMultiplexers.Values)
             if (!mux.IsDisposed) mux.PhysicalConnection.BridgeTransport?.Paths?.Refresh();
+    }
+
+    /// <summary>Allows or stops large transfers over the mobile data of this device, also in the connections already open.</summary>
+    public void SetAggregateMobileData(bool allowed)
+    {
+        if (PeerTransport.AggregateMobileData == allowed) return;
+        PeerTransport = PeerTransport with { AggregateMobileData = allowed };
+        foreach (var mux in _peerMultiplexers.Values)
+            if (!mux.IsDisposed) mux.PhysicalConnection.BridgeTransport?.Paths?.SharingChanged();
     }
 
     private void TrackLink(Multiplexer.QuicPeerMultiplexer mux)

@@ -41,7 +41,7 @@ internal sealed partial class MultipathLink
         return Seal(body);
     }
 
-    private bool CanShare(Uplink uplink) => !uplink.Metered || _host.AggregateMobileData;
+    private bool CanShare(Uplink uplink) => !uplink.Metered || _host.AggregateMobileData?.Invoke() == true;
 
     private byte[] SealReport(PathReport report)
     {
@@ -119,8 +119,10 @@ internal sealed partial class MultipathLink
             path ??= AddPath(uplink, remote, verified: false);
             if (path == null) return;
             path.LastReceived = now;
-            path.RemoteMetered = message.Metered;
-            (path.Shares, path.RemoteShares, path.RemoteNetwork) = (CanShare(uplink), message.Shares, message.Network);
+            path.Shares = CanShare(uplink);
+            // One that arrives late must not bring back a permission that was withdrawn.
+            if (message.Sequence > path.DescribedBy)
+                (path.DescribedBy, path.RemoteMetered, path.RemoteShares, path.RemoteNetwork) = (message.Sequence, message.Metered, message.Shares, message.Network);
             if (path == _active) Volatile.Write(ref _awaitingSince, 0);
             if (message.Echo != 0 && path.TakeChallenge(message.Echo, out double rtt, out int version))
             {
@@ -144,6 +146,20 @@ internal sealed partial class MultipathLink
                 _peerActiveSequence = message.Sequence;
                 FollowPeer(path, now);
             }
+            if (_sleeping) Wake();
+        }
+    }
+
+    /// <summary>The owner allowed or stopped large transfers over mobile data. The peer must know it now, since it also sends.</summary>
+    internal void SharingChanged()
+    {
+        lock (_gate)
+        {
+            if (_stop.IsCancellationRequested || !_activated) return;
+            long now = Environment.TickCount64;
+            foreach (var path in _paths) path.Shares = CanShare(path.Uplink);
+            if (_pool.Any(path => !path.Shares)) Volatile.Write(ref _pool, [.. _pool.Where(path => path.Shares)]);
+            foreach (var path in _paths) if (path.Usable) Ping(path, now); // Without an answer it is asked again.
             if (_sleeping) Wake();
         }
     }

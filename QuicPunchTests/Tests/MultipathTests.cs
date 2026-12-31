@@ -21,6 +21,7 @@ internal static class MultipathTests
         Fixtures.LoopbackOnlyNetwork.Configure();
         if (Array.IndexOf(args, "--lab") is >= 0 and var lab) { await RunLabAsync(args[lab + 1], args[lab + 2]); return; }
         if (args.Contains("--throughput")) { await MeasureAsync(); return; }
+        if (args.Contains("--load")) { await TestSharedLoadAsync(); await TestBothSidesAsync(); return; }
         TestAnnouncement();
         foreach (bool phoneListens in new[] { false, true })
         {
@@ -30,6 +31,7 @@ internal static class MultipathTests
         }
         await TestUnstableAsync();
         await TestSharedLoadAsync();
+        await TestBothSidesAsync();
         await TestNetworkGoneAsync();
         await TestAddressChangeAsync();
         await TestEverythingLostAsync();
@@ -65,8 +67,8 @@ internal static class MultipathTests
         internal MultipathLink Link = null!;
         internal QuicConnection Connection = null!;
         internal readonly string Name = name;
-        internal bool ShareMobileData;
-        internal MultipathHost Host => new(() => Uplinks, () => [], AggregateMobileData: ShareMobileData);
+        internal volatile bool ShareMobileData;
+        internal MultipathHost Host => new(() => Uplinks, () => [], AggregateMobileData: () => ShareMobileData);
     }
 
     private static NetworkUplink Net(string id, bool metered = false, bool isDefault = false) =>
@@ -145,9 +147,10 @@ internal static class MultipathTests
         private readonly int _size, _pause;
 
         /// <param name="light">Like a call: 200 bytes every 20 ms. Otherwise 1.6 MB per second.</param>
-        internal Traffic(QuicConnection client, QuicConnection server, CancellationToken token, bool light = false)
+        /// <param name="heavy">As much as the network takes, up to 4 MB per second or more.</param>
+        internal Traffic(QuicConnection client, QuicConnection server, CancellationToken token, bool light = false, bool heavy = false)
         {
-            (_size, _pause) = light ? (200, 20) : (8192, 5);
+            (_size, _pause) = light ? (200, 20) : heavy ? (65536, 1) : (8192, 5);
             _tasks = Start(client, server, token).Result;
         }
 
@@ -332,6 +335,65 @@ internal static class MultipathTests
             await read;
             Check(received > 1 << 20 && !pair.Client.IsTransportClosed, $"{received / 1e6:F0} MB arrive complete and in order");
         }
+    }
+
+    // Two phones: each has Wi-Fi and mobile data. Permission can change during the transfer, and both can lose a network.
+    private static async Task TestBothSidesAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var pair = await Pair.CreateAsync(false, deadline.Token);
+        pair.Computer.Uplinks = [Net("cable", isDefault: true), Net("lte2", metered: true)];
+        pair.Computer.Link.Refresh();
+        await Until(() => pair.Phone.Link.UsablePaths.Length == 4 && pair.Computer.Link.UsablePaths.Length == 4, "two devices with two networks each verify the four combinations", deadline.Token);
+        string? cut = null;
+        int phoneMobile = 0, computerMobile = 0;
+        // Wi-Fi is full at 1500 packets per second.
+        double tokens = 100;
+        long at = Stopwatch.GetTimestamp();
+        var gate = new object();
+        pair.Phone.Link.Blackout = uplink =>
+        {
+            if (uplink == Volatile.Read(ref cut)) return true;
+            if (uplink == Lte) { Interlocked.Increment(ref phoneMobile); return false; }
+            lock (gate)
+            {
+                long now = Stopwatch.GetTimestamp();
+                tokens = Math.Min(100, tokens + (now - at) * 1500d / Stopwatch.Frequency);
+                at = now;
+                if (tokens < 1) return true;
+                tokens--;
+                return false;
+            }
+        };
+        pair.Computer.Link.Blackout = uplink => { if (uplink == "lte2") Interlocked.Increment(ref computerMobile); return false; };
+        var traffic = new Traffic(pair.Client, pair.Listener, deadline.Token, heavy: true);
+        await Task.Delay(3000, deadline.Token);
+        int before = Volatile.Read(ref phoneMobile);
+        Check(before < 600, $"with permission from nobody the load stays on Wi-Fi ({before} packets over mobile data)");
+        void Allow(bool allowed)
+        {
+            pair.Phone.ShareMobileData = pair.Computer.ShareMobileData = allowed;
+            pair.Phone.Link.SharingChanged();
+            pair.Computer.Link.SharingChanged();
+        }
+        Allow(true);
+        await Task.Delay(3000, deadline.Token);
+        int during = Volatile.Read(ref phoneMobile) - before;
+        Check(during > 1000, $"allowing it takes effect on the open connection ({during} packets)");
+        Allow(false);
+        await Task.Delay(500, deadline.Token);
+        int mark = Volatile.Read(ref phoneMobile);
+        await Task.Delay(2500, deadline.Token);
+        int after = Volatile.Read(ref phoneMobile) - mark;
+        Check(after < 600, $"and so does withdrawing it ({after} packets)");
+        traffic.TakeGap();
+        Volatile.Write(ref cut, Main);
+        await Until(() => pair.Phone.Link.ActiveUplink == Lte, "without Wi-Fi the spare mobile data takes everything", deadline.Token);
+        await Task.Delay(1000, deadline.Token);
+        long gap = traffic.TakeGap();
+        Check(gap < 700, $"the transfer stops for {gap} ms");
+        await traffic.FinishAsync();
+        Check(!pair.Client.IsTransportClosed, "and the connection is the same");
     }
 
     // At the edge of the coverage: Wi-Fi answers most of the time, but it goes silent every moment.

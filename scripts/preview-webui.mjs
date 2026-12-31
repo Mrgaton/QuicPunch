@@ -38,7 +38,7 @@ function refreshRouterPorts() {
     { protocol: 'NAT-PMP (RFC 6886)', outcome: 'failed', timestamp }
   );
   state.directNetwork = {
-    lanListening: wan, lanPort: 5555, mappingProtocol: mapped ? method : null, canCheckFirewall: firewallPreview,
+    lanListening: wan, lanPort: 5555, mappingProtocol: mapped ? method : null, canCheckFirewall: firewallPreview, largeTransfersOverMobileData: state.directNetwork?.largeTransfersOverMobileData ?? false,
     routerPorts: {
       mode: routerPortMode,
       state: disabled ? 'disabled' : !wan ? 'wan-off' : mapped ? 'mapped' : 'unavailable',
@@ -138,6 +138,12 @@ const server=http.createServer(async(req,res)=>{
     return json({required:false,saved:true,reportingDestination:'https://gato.ovh/logs/post',privacyVersion:1,
       sendErrorReports:state.preferences.SendErrorReports,reportsPending:state.preferences.SendErrorReports===null,
       wanDiscoveryPending:wanPrivacyPending,torDiscoveryPending:false,soloTor:!state.preferences.WanEnabled&&!!state.tor.desiredEnabled});
+  }
+  if (path === '/api/wan/mobile-data' && req.method === 'POST') {
+    state.directNetwork.largeTransfersOverMobileData = body.largeTransfers === true;
+    broadcast();
+    res.writeHead(204);
+    return res.end();
   }
   if ((path === '/api/wan/router-ports' || path === '/api/wan/router-ports/retry') && req.method === 'POST') {
     if (path.endsWith('/retry')) routerPortRetrySucceeded = true;

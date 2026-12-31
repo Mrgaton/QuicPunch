@@ -49,6 +49,20 @@ internal sealed partial class PeerApiModule
             return true;
         }
 
+        if (path == "/api/wan/mobile-data" && req.HttpMethod == "POST")
+        {
+            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+            if (body.RootElement.ValueKind != JsonValueKind.Object || !body.RootElement.TryGetProperty("largeTransfers", out var value) ||
+                value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Indica si los archivos grandes pueden usar los datos móviles.");
+            bool allowed = value.GetBoolean();
+            _preferences.Update(p => p.LargeTransfersOverMobileData = allowed);
+            _qcc.SetAggregateMobileData(allowed);
+            WebUiServer.BroadcastStatusUpdate();
+            resp.StatusCode = 204;
+            return true;
+        }
+
         if (path == "/api/discovery" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);

@@ -41,7 +41,9 @@ Está en [`MultipathLink.Aggregation.cs`](../../QuicPunch/Multipath/MultipathLin
 - El receptor informa cada 10 ms de lo que llega por cada camino. Con eso se estima cuánto admite cada uno. Lo que no cabe en ninguno espera en el enlace, no en la cola del router.
 - La segunda red no se usa si su retardo supera el triple del de la principal más 30 ms, ni si aporta menos del 8 %. En una llamada se exige una diferencia de 20 ms como mucho, porque cada paquete espera al camino más lento.
 - Si una de las dos calla, lo que llevaba se reenvía por la otra.
-- **Los datos móviles no se usan para sumar** salvo que el equipo que los paga active `PeerTransportOptions.AggregateMobileData`. Un archivo grande agotaría muchas tarifas. `AggregateNetworks = false` desactiva la suma por completo.
+- **Los datos móviles no se usan para sumar** salvo que su dueño active Ajustes → Conexión → «Sumar los datos móviles en archivos grandes» (`PeerTransportOptions.AggregateMobileData`). Desactivado, siguen conectados y comprobados como reserva, y un archivo solo va por ellos si no queda otra red. El cambio se aplica también a las conexiones abiertas (`SetAggregateMobileData`). Si los dos equipos tienen datos móviles, cada uno decide sobre los suyos. `AggregateNetworks = false` desactiva la suma por completo.
+
+Con varias redes en los dos extremos se comprueban todas las combinaciones, por ejemplo cuatro si cada uno tiene Wi‑Fi y datos móviles. Al sumar se eligen primero las que no comparten red con la principal, y se descartan las que usan dos redes ya ocupadas.
 
 Medido en Linux con interfaces reales y velocidad limitada, una subida de 30 segundos:
 
