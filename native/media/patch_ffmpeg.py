@@ -1,20 +1,23 @@
-"""Reproducible MediaCodec selection and low-latency DXGI polling patches.
+"""Reproducible MediaCodec selection, low-latency DXGI polling and NVENC rate patches.
 
 FFmpeg n8.1.3 exposes codec_name for encoders but not decoders. Selecting the
 component explicitly prevents a software MediaCodec from being labelled hardware.
 """
 import pathlib
+import subprocess
 import sys
 
 root = pathlib.Path(sys.argv[1])
+texts = {}
+
 def replace(file, old, new):
-    path = root / file
-    text = path.read_text()
-    if new in text:
-        return
-    if text.count(old) != 1:
+    # Always start from the pinned commit, so a cached tree with older patches gives the same result.
+    if file not in texts:
+        texts[file] = subprocess.run(['git', '-C', str(root), 'show', 'HEAD:' + file], check=True, capture_output=True).stdout.decode() \
+            if (root / '.git').exists() else (root / file).read_text()
+    if texts[file].count(old) != 1:
         raise RuntimeError(f"Unexpected pinned FFmpeg source: {file}")
-    path.write_text(text.replace(old, new))
+    texts[file] = texts[file].replace(old, new)
 
 replace('libavcodec/mediacodecdec.c', '    int delay_flush;\n', '    int delay_flush;\n    char *component_name;\n')
 replace('libavcodec/mediacodecdec.c', '    s->ctx->delay_flush = s->delay_flush;', '    s->ctx->component_name = s->component_name;\n    s->ctx->delay_flush = s->delay_flush;')
@@ -101,3 +104,18 @@ replace('libavfilter/vsrc_ddagrab.c', '                                         
 replace('libavfilter/vsrc_ddagrab.c', '        dda->time_timeout,\n        &frame_info,', '        dda->application_paced && !need_frame ? 0 : dda->time_timeout,\n        &frame_info,')
 replace('libavfilter/vsrc_ddagrab.c', '    int64_t now, delay;', '    int64_t now = av_gettime_relative(), delay;')
 replace('libavfilter/vsrc_ddagrab.c', '    time_frame += TIMER_RES64;\n    for (;;) {', '    time_frame += TIMER_RES64;\n    while (!dda->application_paced) {')
+
+# With a single monitor, waiting for its next change beats polling on a free-running grid: the picture is encoded
+# as soon as it exists instead of half a frame later on average.
+replace('libavfilter/vsrc_ddagrab.c', '    int        application_paced;', '    int        application_paced;\n    int        paced_timeout;')
+replace('libavfilter/vsrc_ddagrab.c', '    { "application_paced", "let the caller pace desktop polling", OFFSET(application_paced), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },', '    { "application_paced", "let the caller pace desktop polling", OFFSET(application_paced), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },\n    { "paced_timeout", "milliseconds a paced poll waits for a change", OFFSET(paced_timeout), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 1000, FLAGS },')
+replace('libavfilter/vsrc_ddagrab.c', '        dda->application_paced && !need_frame ? 0 : dda->time_timeout,\n        &frame_info,', '        dda->application_paced && !need_frame ? dda->paced_timeout : dda->time_timeout,\n        &frame_info,')
+
+# The live rate follows the network. FFmpeg restarts NVENC with an IDR on every change, which sends the largest
+# possible frame exactly when the connection is full. NVENC applies a new rate without either.
+replace('libavcodec/nvenc.c', '            params.resetEncoder = 1;\n            params.forceIDR = 1;\n\n            needs_encode_config = 1;', '            needs_encode_config = 1;')
+
+for file, text in texts.items():
+    path = root / file
+    if path.read_text() != text:
+        path.write_text(text)

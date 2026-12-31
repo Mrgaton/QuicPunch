@@ -16,7 +16,7 @@ cp "$repo/native/media/"*.cpp "$repo/native/media/linux_screencast.c" "$repo/nat
 cp -r "$repo/native/media/licenses" "$destination/native/media/"
 cat > "$destination/README.txt" <<'EOF'
 Extract ffmpeg.tar, dav1d.tar and nv-codec-headers.tar for the complete pinned upstream source trees.
-native/media/patch_ffmpeg.py contains the Android decoder and Windows DXGI polling patches.
+native/media/patch_ffmpeg.py contains the Android decoder, Windows DXGI polling and NVENC rate change patches.
 scripts/build-native-media.sh documents the complete cross-compilation commands,
 versions, dependency selection and platform flags. It also verifies source commits.
 Run that script from the repository root for win-x64, android-arm64 or linux-x64.
@@ -27,6 +27,7 @@ outside the application. NOTICE.txt explains replacement of the shared
 libraries in distributed applications. No publication keys are included or needed
 to build the libraries.
 EOF
-tar -czf "$destination/native-media-source.tar.gz" -C "$destination" \
+# Fixed order, dates and owners: the same sources always give the same bytes.
+tar --sort=name --mtime='2000-01-01 00:00Z' --owner=0 --group=0 --numeric-owner -czf "$destination/native-media-source.tar.gz" -C "$destination" \
     README.txt ffmpeg.tar dav1d.tar nv-codec-headers.tar scripts native
 mv -f -- "$destination/native-media-source.tar.gz" "$artifacts/native-media-source.tar.gz"

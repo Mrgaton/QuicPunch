@@ -43,6 +43,8 @@ struct Source {
     AVFilterGraph* graph = avfilter_graph_alloc();
     AVFilterContext* sink = nullptr;
     AVFrame* frame = av_frame_alloc();
+    const uint8_t* texture = nullptr;
+    const uint8_t* slice = nullptr;
     RECT destination{};
     ~Source() { av_frame_free(&frame); avfilter_graph_free(&graph); }
 };
@@ -60,8 +62,8 @@ struct Encoder {
     std::vector<std::unique_ptr<Source>> sources;
     FrameTimings timings{};
     int64_t origin = 0, last_pts = -1, next_key = 0, key_interval = 0;
-    int64_t next_capture = 0;
-    int previous_rate = 0;
+    int64_t next_capture = 0, last_capture = 0;
+    int previous_rate = 0, previous_buffer = 0;
     HANDLE timer = nullptr;
     int width = 0, height = 0;
 
@@ -78,7 +80,7 @@ struct Encoder {
         return static_cast<AVD3D11VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(device->data)->hwctx);
     }
 
-    int open_source(const DisplayRegion& region, const RECT& desktop, int fps, IDXGIAdapter* adapter) {
+    int open_source(const DisplayRegion& region, const RECT& desktop, int fps, IDXGIAdapter* adapter, bool alone) {
         ComPtr<IDXGIOutput> output;
         DXGI_OUTPUT_DESC desc{};
         if (FAILED(adapter->EnumOutputs(region.index, output.GetAddressOf())) || FAILED(output->GetDesc(&desc)) ||
@@ -97,7 +99,7 @@ struct Encoder {
         capture->hw_device_ctx = av_buffer_ref(device);
         if (!capture->hw_device_ctx) return fail("reference D3D11 device", AVERROR(ENOMEM));
         std::string args = "output_idx=" + std::to_string(region.index) + ":framerate=" + std::to_string(fps) +
-            ":draw_mouse=1:output_fmt=bgra:dup_frames=1:application_paced=1";
+            ":draw_mouse=1:output_fmt=bgra:dup_frames=1:application_paced=1:paced_timeout=" + (alone ? "4" : "0");
         int status = avfilter_init_str(capture, args.c_str());
         if (status >= 0) status = avfilter_graph_create_filter(&source->sink, avfilter_get_by_name("buffersink"), "textures", nullptr, nullptr, source->graph);
         if (status >= 0) status = avfilter_link(capture, 0, source->sink, 0);
@@ -144,7 +146,7 @@ struct Encoder {
                 input_height = std::max(input_height, display.height);
             }
             auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            for (int i = 0; i < count && status >= 0; ++i) status = open_source(displays[i], desktop, fps, adapter.Get());
+            for (int i = 0; i < count && status >= 0; ++i) status = open_source(displays[i], desktop, fps, adapter.Get(), count == 1);
             if (previous) SetThreadDpiAwarenessContext(previous);
             if (status < 0) return status;
         }
@@ -208,10 +210,13 @@ struct Encoder {
         codec->color_trc = AVCOL_TRC_BT709;
         codec->bit_rate = codec->rc_max_rate = bitrate;
         codec->rc_buffer_size = std::max<int64_t>(bitrate / fps, int64_t(bitrate) * buffer_ms / 1000);
-        codec->gop_size = std::max(1, fps * gop_ms / 1000);
+        previous_buffer = buffer_ms;
+        // Zero sends key frames only when somebody asks for one. A periodic one is worse than the still image it
+        // replaces, so the picture would blur and sharpen again at every interval.
+        codec->gop_size = gop_ms ? std::max(1, fps * gop_ms / 1000) : fps * 36000;
         codec->max_b_frames = 0;
         codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        key_interval = gop_ms * 1000LL;
+        key_interval = gop_ms ? gop_ms * 1000LL : INT64_MAX / 2;
         AVDictionary* options = nullptr;
         av_dict_set(&options, "preset", preset, 0);
         av_dict_set(&options, "profile", codec_id == 1 ? "high" : "main", 0);
@@ -273,33 +278,72 @@ struct Encoder {
         return size;
     }
 
-    int read(uint8_t* buffer, int capacity, int64_t* pts, int* key, bool force_key, int target_bitrate, int target_fps, int buffer_ms) {
-        timings = {};
-        int rate = std::clamp(target_fps, 5, codec->framerate.num);
-        int64_t interval = 1000000 / rate;
+    void sleep_until(int64_t when) {
+        auto remaining = when - av_gettime_relative();
+        if (remaining <= 0) return;
+        LARGE_INTEGER due;
+        due.QuadPart = -remaining * 10;
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
+        else av_usleep(static_cast<unsigned>(remaining));
+    }
+
+    // Several monitors have no common refresh, so all of them are polled on the same grid.
+    int capture_grid(int64_t interval) {
         auto now = av_gettime_relative();
-        if (rate != previous_rate || next_capture < now - interval) next_capture = now;
-        previous_rate = rate;
-        if (auto remaining = next_capture - now; remaining > 0) {
-            LARGE_INTEGER due;
-            due.QuadPart = -remaining * 10;
-            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
-            else av_usleep(static_cast<unsigned>(remaining));
-        }
+        if (next_capture < now - interval || next_capture > now + interval) next_capture = now;
+        sleep_until(next_capture);
         next_capture += interval;
         auto start = av_gettime_relative();
         for (auto& source : sources) {
             av_frame_unref(source->frame);
             int status = av_buffersink_get_frame(source->sink, source->frame);
-            if (status == AVERROR(EAGAIN)) return 0;
-            if (status < 0) return fail("read desktop texture", status);
+            if (status < 0) return status;
         }
         timings.capture_us = av_gettime_relative() - start;
+        return 0;
+    }
+
+    // One monitor is captured when it changes. A still picture is repeated a little below the requested rate, late
+    // enough for a monitor that refreshes slightly slower than that never to get a repetition before its next picture.
+    int capture_change(int64_t interval) {
+        auto& source = *sources[0];
+        if (next_capture > av_gettime_relative() + interval) next_capture = 0;
+        sleep_until(next_capture);
+        for (;;) {
+            auto start = av_gettime_relative();
+            av_frame_unref(source.frame);
+            int status = av_buffersink_get_frame(source.sink, source.frame);
+            if (status < 0) return status;
+            auto now = av_gettime_relative();
+            // ddagrab repeats a picture by referencing the same texture again.
+            bool changed = source.frame->data[0] != source.texture || source.frame->data[1] != source.slice;
+            if (!changed && now - last_capture < interval * 11 / 10) continue;
+            source.texture = source.frame->data[0];
+            source.slice = source.frame->data[1];
+            last_capture = now;
+            timings.capture_us = now - start;
+            // The average never exceeds the requested rate, but one picture may come early to follow the monitor.
+            if (changed) next_capture = std::max(next_capture + interval * 97 / 100, now + interval * 3 / 4);
+            return 0;
+        }
+    }
+
+    int read(uint8_t* buffer, int capacity, int64_t* pts, int* key, bool force_key, int target_bitrate, int target_fps, int buffer_ms) {
+        timings = {};
+        int rate = std::clamp(target_fps, 5, codec->framerate.num);
+        int64_t interval = 1000000 / rate;
+        if (rate != previous_rate) next_capture = 0;
+        previous_rate = rate;
+        int captured = sources.size() == 1 ? capture_change(interval) : capture_grid(interval);
+        if (captured == AVERROR(EAGAIN)) return 0;
+        if (captured < 0) return fail("read desktop texture", captured);
         timings.captured = 1;
-        start = av_gettime_relative();
-        if (target_bitrate >= 500000 && target_bitrate <= 100000000 && target_bitrate != codec->bit_rate) {
+        auto start = av_gettime_relative();
+        buffer_ms = std::clamp(buffer_ms, 16, 250);
+        if (target_bitrate >= 500000 && target_bitrate <= 100000000 && (target_bitrate != codec->bit_rate || buffer_ms != previous_buffer)) {
             codec->bit_rate = codec->rc_max_rate = target_bitrate;
-            codec->rc_buffer_size = std::max<int64_t>(target_bitrate / rate, int64_t(target_bitrate) * buffer_ms / 1000);
+            codec->rc_buffer_size = std::max<int64_t>(target_bitrate / codec->framerate.num, int64_t(target_bitrate) * buffer_ms / 1000);
+            previous_buffer = buffer_ms;
         }
         int status = compose();
         timings.compose_us = av_gettime_relative() - start;
@@ -327,7 +371,7 @@ API void* qpv_screen_open(const DisplayRegion* displays, int count, int codec_id
     int fps, int bitrate, int gop_ms, int buffer_ms, const char* preset, int vbr, int quality) {
     if (count < 0 || count > 16 || (count && !displays) || (codec_id != 1 && codec_id != 5) || !preset ||
         width < 128 || width > 7680 || height < 128 || height > 4320 || ((width | height) & 1) ||
-        fps < 5 || fps > 144 || bitrate < 500000 || bitrate > 100000000 || gop_ms < 250 || gop_ms > 5000 || buffer_ms < 16 || buffer_ms > 250) {
+        fps < 5 || fps > 144 || bitrate < 500000 || bitrate > 100000000 || (gop_ms && gop_ms < 250) || gop_ms > 5000 || buffer_ms < 16 || buffer_ms > 250) {
         fail("screen encoder settings", AVERROR(EINVAL));
         return nullptr;
     }
