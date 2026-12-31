@@ -39,13 +39,22 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     public string Description => DesktopIntegration.IsDevelopmentBuild
         ? "El inicio automático no está disponible en compilaciones de desarrollo."
         : OperatingSystem.IsWindows()
-        ? "Inicio al iniciar sesión. Al cerrar, la ventana se minimiza si activas segundo plano. Icono de QuicNet: abrir o salir."
+        ? "Inicio al iniciar sesión. Con segundo plano activo, cerrar la ventana libera su memoria y QuicNet sigue en la bandeja. Haz clic derecho en su icono para ver mensajes, llamadas y No molestar."
         : "Inicio al iniciar sesión. En Linux las notificaciones requieren notify-send; el sonido usa paplay o aplay.";
     public DesktopAppPlatform(string directory, CancellationTokenSource lifetime)
     {
         _sounds = Path.Combine(directory, "notification-sounds");
         if (OperatingSystem.IsWindows())
             _icon = new(directory, route => _ = OpenWindowAsync(route, lifetime.Token), () => lifetime.Cancel());
+    }
+    /// <summary>A window that outlives the interface, for system calls that need an owner.</summary>
+    internal nint TrayWindow => _icon?.WindowHandle ?? 0;
+    /// <summary>Until this is called the tray menu only opens and closes the application.</summary>
+    internal void SetTrayMenu(Func<TrayItem[]> menu, Func<bool> torColors)
+    {
+        if (_icon == null) return;
+        _icon.TorColors = torColors;
+        _icon.Menu = menu;
     }
     internal void SetWindowOpener(Action<string?> open) => _windowOpener.TrySetResult(open);
     internal void Open(string? route) => _ = OpenWindowAsync(route, CancellationToken.None);
@@ -171,7 +180,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
 }
 
 /// <summary>A native tray icon and message loop, without a Windows-only UI framework.</summary>
-internal sealed class WindowsNotificationIcon : IDisposable
+internal sealed partial class WindowsNotificationIcon : IDisposable
 {
     private const uint Callback = 0x8001;
     private const nuint RetryTimer = 1;
@@ -190,7 +199,7 @@ internal sealed class WindowsNotificationIcon : IDisposable
     internal nint WindowHandle => _window;
     public WindowsNotificationIcon(string appDataPath, Action<string?> open, Action exit)
     {
-        _open = open; _exit = exit; _procedure = Handle;
+        _open = open; _exit = exit; _procedure = Handle; _menuCreated = MenuCreated; _menuProcedure = HandleMenuWindow;
         _thread = new Thread(() => Run(appDataPath)) { IsBackground = true, Name = "QuicNet notifications" }; _thread.Start();
         _ready.Wait(TimeSpan.FromSeconds(3));
     }
@@ -208,7 +217,7 @@ internal sealed class WindowsNotificationIcon : IDisposable
             _window = CreateWindowEx(0, cls.Name, "QuicNet", 0, 0, 0, 0, 0, 0, 0, cls.Instance, 0);
             lock (_gate)
             {
-                _data = new() { Size = (uint)Marshal.SizeOf<IconData>(), Window = _window, Id = 1, Flags = 7, Callback = Callback, Icon = icon != 0 ? icon : LoadIcon(0, 32512), Tip = "QuicNet · doble clic para abrir · clic derecho para salir", Info = "", Title = "" };
+                _data = new() { Size = (uint)Marshal.SizeOf<IconData>(), Window = _window, Id = 1, Flags = 7, Callback = Callback, Icon = icon != 0 ? icon : LoadIcon(0, 32512), Tip = "QuicNet · doble clic para abrir · clic derecho para más opciones", Info = "", Title = "" };
             }
             // An elevated process must explicitly accept this message from Explorer.
             if (_window != 0) ChangeWindowMessageFilterEx(_window, _taskbarCreated, 1, 0);
@@ -237,21 +246,12 @@ internal sealed class WindowsNotificationIcon : IDisposable
             {
                 if ((uint)lparam == 0x0203) _open(null);
                 if ((uint)lparam == 0x0405) _open(Volatile.Read(ref _target)); // NIN_BALLOONUSERCLICK
-                if ((uint)lparam == 0x0205)
-                {
-                    var menu = CreatePopupMenu();
-                    try
-                    {
-                        AppendMenu(menu, 0, 1, "Abrir QuicNet"); AppendMenu(menu, 0, 2, "Salir de QuicNet");
-                        GetCursorPos(out var point); DesktopWindowManager.SetForegroundWindow(window);
-                        int selection = TrackPopupMenu(menu, 0x0100, point.X, point.Y, 0, window, 0);
-                        if (selection == 1) _open(null); else if (selection == 2) _exit();
-                    }
-                    finally { DestroyMenu(menu); }
-                }
+                if ((uint)lparam == 0x0205) ShowMenu(window);
             }
-            catch { }
+            catch (Exception ex) { WebUi.WebUiServer.LogEvent("[TRAY] " + ex.Message); }
         }
+        try { if (HandleMenuDrawing(message, lparam)) return 1; }
+        catch (Exception ex) { QuicPunch.QuicPunchLog.Recovered("Tray menu not drawn", ex); }
         // At logon the taskbar may not be ready yet: without the icon there are no notifications to click.
         if ((message == _taskbarCreated && _taskbarCreated != 0) || (message == 0x0113 && wparam == RetryTimer)) AddIcon();
         if (message == 0x0010) { DestroyWindow(window); return 0; }
@@ -306,9 +306,4 @@ internal sealed class WindowsNotificationIcon : IDisposable
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint msg, nuint w, nint l);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(nint window);
     [DllImport("user32.dll")] private static extern void PostQuitMessage(int code);
-    [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(nint menu, uint flags, nuint id, string text);
-    [DllImport("user32.dll")] private static extern int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint window, nint rect);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
 }

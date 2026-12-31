@@ -4,8 +4,12 @@ using QuicNet.Video;
 
 namespace QuicNet;
 
-internal sealed class DesktopSessionClipboard(PhotinoWindow window, nint owner) : IRemoteSessionClipboard
+internal sealed class DesktopSessionClipboard(PhotinoWindow? window, nint owner) : IRemoteSessionClipboard
 {
+    // Sin ventana (segundo plano en Windows) el portapapeles se usa desde cualquier hilo.
+    private volatile PhotinoWindow? _window = window;
+    internal void Detach() => _window = null;
+
     public Task<string?> ReadAsync() => OnWindowAsync(() => OperatingSystem.IsWindows() ? ReadWindows() : ReadGtk());
 
     public Task<bool> WriteAsync(string text, Func<bool> permitted) => OnWindowAsync(() =>
@@ -13,8 +17,9 @@ internal sealed class DesktopSessionClipboard(PhotinoWindow window, nint owner) 
 
     private Task<T> OnWindowAsync<T>(Func<T> work) => Task.Run(() =>
     {
+        if (_window is not { } target) return work();
         T result = default!;
-        window.Invoke(() => result = work());
+        target.Invoke(() => result = work());
         return result;
     });
 

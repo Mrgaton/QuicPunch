@@ -1064,6 +1064,7 @@ namespace QuicPunchTests.Tests;
                     throw new Exception("Canceling the photo picker did not leave the download unchanged.");
                 server.DiskDocuments = null;
                 await TestVpnZoneApiAsync(client, port, csrf);
+                await TrayMenuTests.CheckServerAsync(server, preferences, voiceHandler);
                 // Cancel a queued outgoing attempt before a logical QUIC session exists.
                 var peerModule = typeof(WebUiServer).GetField("_peerModule", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
                 var cancellations = (System.Collections.Concurrent.ConcurrentDictionary<Guid, CancellationTokenSource>)peerModule.GetType()

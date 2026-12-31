@@ -65,6 +65,7 @@ internal static class WindowsAutoUpdate
                 target, package, artifact.Sha256 + "." + artifact.Sha3_384, artifact.Size.ToString(CultureInfo.InvariantCulture), current })
                 start.ArgumentList.Add(argument);
             if (Environment.GetCommandLineArgs().Contains("--browser", StringComparer.Ordinal)) start.ArgumentList.Add("--browser");
+            else if (automatic && DesktopWindowManager.InBackground) start.ArgumentList.Add("--background");
             using var installer = Process.Start(start) ?? throw new IOException("No se pudo iniciar el instalador.");
             _ = Task.Run(async () =>
             {
@@ -96,6 +97,7 @@ internal static class WindowsAutoUpdate
     public static async Task<int> ApplyAsync(string[] args)
     {
         if (args.Length is < 7 or > 9) return 2;
+        bool background = args.Length == 9 && args[8] == "--background";
         string target = Path.GetFullPath(args[3]), package = Path.GetFullPath(args[4]);
         string original = args.Length >= 8 ? Path.GetFullPath(args[7]) : target;
         bool migrate = target != original;
@@ -136,6 +138,7 @@ internal static class WindowsAutoUpdate
             start.ArgumentList.Add("--update-health");
             start.ArgumentList.Add(health);
             if (browser) start.ArgumentList.Add("--browser");
+            if (background) start.ArgumentList.Add("--background");
             using var child = Process.Start(start) ?? throw new IOException("No se pudo reiniciar QuicNet.");
             var deadline = DateTime.UtcNow.AddSeconds(90);
             while (!File.Exists(health) && !child.HasExited && DateTime.UtcNow < deadline) await Task.Delay(500);
@@ -176,6 +179,7 @@ internal static class WindowsAutoUpdate
                 {
                     var restart = new ProcessStartInfo(original) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(original)! };
                     if (browser) restart.ArgumentList.Add("--browser");
+                    if (background) restart.ArgumentList.Add("--background");
                     using var process = Process.Start(restart);
                 }
             }

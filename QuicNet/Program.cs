@@ -130,6 +130,9 @@ internal static class Program
         Console.SetOut(TextWriter.Null);
         Console.SetError(TextWriter.Null);
 #endif
+        // An update applied by itself while the window was out of the way reopens it the same way.
+        bool background = args.Contains("--background", StringComparer.Ordinal);
+        if (background) args = args.Where(arg => arg != "--background").ToArray();
         bool startup = args.FirstOrDefault() == "--startup";
         if (startup) args = [];
 
@@ -199,6 +202,11 @@ internal static class Program
 
         var chatHandler = new ChatHandler();
         if (!temporary && OperatingSystem.IsWindows()) QuicNet.Video.WindowsAudioDefaults.Recover();
+        if (OperatingSystem.IsWindows())
+        {
+            try { QuicNet.Video.DisplayScaleGuard.Shared.Recover(); }
+            catch (Exception ex) { QuicPunch.QuicPunchLog.Info("[SCREEN SCALE] " + ex.Message); }
+        }
         using var voiceCallHandler = new VoiceCallHandler(qcc);
         if (!temporary && OperatingSystem.IsWindows()) voiceCallHandler.ConfirmVirtualScreen = WindowsVirtualScreenDialog.AskAsync;
         using var speedTestHandler = new SpeedTestHandler();
@@ -242,12 +250,19 @@ internal static class Program
             if (appPlatform != null) appPlatform.Open(route == "/" ? null : route);
             else DesktopWindowManager.OpenBrowser(webUi.CreateLaunchUrl(route));
         };
+        if (appPlatform != null)
+        {
+            var trayActions = new DesktopTrayActions(webUi, appPlatform.Open, cts.Cancel);
+            appPlatform.SetTrayMenu(() => DesktopTrayMenu.Build(webUi.ReadTrayState(), trayActions, DateTimeOffset.Now),
+                () => qcc.IsTorStarted && !qcc.IsWanStarted);
+        }
         RunningInstance.Publish(instanceUrl, webUi.Url, webUi.AccessKey);
         updater?.Start(cts.Token, startupUpdate: updateHealth == null);
         if (updateHealth != null && updater != null) webUi.ArmUpdateStartup(() =>
         {
             File.WriteAllText(updateHealth, "ready");
             updater.ReportDesktopStartup();
+            DesktopWindowManager.ReleaseHiddenWindow();
         });
         if (browserMode)
         {
@@ -257,9 +272,11 @@ internal static class Program
         else
         {
             DesktopWindowManager.ShowWindow(webUi.CreateLaunchUrl, qcc.NodeAppDataPath, cts, watchWeb,
-                () => !temporary && preferencesStore.Snapshot().RunInBackground, startup && preferences.RunInBackground,
+                () => !temporary && preferencesStore.Snapshot().RunInBackground, background || startup && preferences.RunInBackground,
                 appPlatform == null ? null : appPlatform.SetWindowOpener,
-                setFfmpegPicker: picker => webUi.FfmpegExecutablePicker = picker, temporary: temporary);
+                setFfmpegPicker: picker => webUi.FfmpegExecutablePicker = picker, temporary: temporary,
+                // Tras una actualización la página tiene que cargar para confirmar que la versión nueva arranca.
+                loadWhenHidden: updateHealth != null, backgroundWindow: () => appPlatform?.TrayWindow ?? 0);
             if (invitation != null) appPlatform?.Open(initialRoute);
         }
 

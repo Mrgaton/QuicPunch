@@ -41,6 +41,7 @@ internal static class Program
         new("--test-output", _ => TestOutputTests.RunAsync()),
         new("--test-virtual-disk", _ => VirtualDiskTests.RunAsync()),
         new("--test-notifications", _ => NotificationTests.RunAsync()),
+        new("--test-tray-menu", _ => TrayMenuTests.RunAsync()),
         new("--test-onboarding", _ => OnboardingTests.RunAsync(), SupportsLoopback: true),
         new("--test-geolocation", _ => GeolocationTests.RunAsync(), SupportsLoopback: true),
         new("--test-updates", _ => AutoUpdateTests.RunAsync()),
