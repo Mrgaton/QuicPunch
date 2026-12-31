@@ -132,6 +132,23 @@ body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
 }
 .header-network-status { order: 3; flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .header-network-status[data-error=true] { color: var(--danger); }
+/* It belongs to the top of the page, so the tools, the panes and their heights make room for it. */
+.connection-notice {
+  display: flex; align-items: center; gap: 12px; min-height: 48px;
+  padding: 5px max(var(--workspace-gutter), env(safe-area-inset-right)) 5px max(var(--workspace-gutter), env(safe-area-inset-left));
+  border-bottom: 1px solid color-mix(in oklch, var(--warn) 30%, transparent);
+  background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg); color: var(--text); font-size: 13px;
+}
+.platform-android body:not([data-page=dashboard]) .connection-notice { padding-top: max(5px, env(safe-area-inset-top)); }
+[data-offline] .platform-android .conversation-head { padding-top: 8px; }
+.connection-notice p { min-width: 0; margin: 0; line-height: 1.4; }
+.connection-notice strong { margin-inline-end: 6px; color: var(--warn); font-weight: 650; }
+.connection-notice .btn { flex-shrink: 0; margin-inline-start: 6px; }
+.connection-notice-spinner { flex: none; width: 16px; height: 16px; border: 2px solid color-mix(in oklch, var(--warn) 30%, transparent); border-top-color: var(--warn); border-radius: 50%; animation: connection-retry 1s linear infinite; }
+@keyframes connection-retry { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .connection-notice-spinner { animation: none; } }
+@media (max-width: 680px) { .connection-notice .btn { margin-inline-start: auto; } }
+[data-offline] .header-network-status { display: none; }
 .workspace-top > .update-notice-mobile {
   margin: 0 max(var(--workspace-gutter), env(safe-area-inset-right)) 6px max(var(--workspace-gutter), env(safe-area-inset-left));
 }

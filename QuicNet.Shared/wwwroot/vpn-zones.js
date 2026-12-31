@@ -412,13 +412,15 @@
     const address = input('Reservar IP (opcional)', 'input', {spellcheck: false, placeholder: 'Asignación automática'});
     modal(`Invitar a ${zone.name}`, 'Generar invitación', [contact.field, address.field], async () => {
       const result = await change('invite', {id: zone.id, revision: zone.revision, identity: contact.control.value, address: address.control.value.trim()});
-      return () => { render(); showInvitation(result.code); };
+      const name = contact.control.selectedOptions[0].textContent;
+      return () => { render(); showInvitation(result.code, result.delivering ? name : ''); };
     });
   }
 
-  function showInvitation(value) {
-    const code = input('Código para compartir con el dispositivo invitado', 'textarea', {readOnly: true, value});
-    modal('Invitación preparada', 'Copiar invitación', [code.field], async () => {
+  function showInvitation(value, delivering) {
+    const sent = delivering ? [QP.el('p', '', `Se la hemos enviado a ${delivering}. Entrará sola o tendrá que aceptarla, según sus permisos. Te avisaremos de la respuesta.`)] : [];
+    const code = input(delivering ? 'Código, por si no le llega' : 'Código para compartir con el dispositivo invitado', 'textarea', {readOnly: true, value});
+    modal(delivering ? 'Invitación enviada' : 'Invitación preparada', 'Copiar invitación', [...sent, code.field], async () => {
       try { await navigator.clipboard.writeText(value); }
       catch { code.control.select(); throw new Error('Selecciona el código y cópialo manualmente.'); }
       return () => QP.toast('Invitación copiada');

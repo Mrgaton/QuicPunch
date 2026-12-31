@@ -108,7 +108,6 @@ html:has(dialog.privacy-overlay[open], dialog.tor-discovery-warning[open]) { ove
 
 /* Let the video room consume the space left by navigation and live banners. */
 body[data-page=watch] { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-body[data-page=watch] > .connection-notice,
 body[data-page=watch] > .incoming-call-banner { flex-shrink: 0; }
 body[data-page=watch] #spaContainer,
 body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; }
@@ -197,6 +196,4 @@ body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex:
 
 /* Live contact measurements update without rebuilding action buttons. */
 .contact-card-signals { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); margin: 10px 0; }
-.contact-location { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; overflow-wrap:anywhere; min-width:0; }
-.country-flag { display:inline-block; flex:0 0 24px; width:24px; height:18px; object-fit:contain; border-radius:2px; box-shadow:0 0 0 1px var(--line); }
 

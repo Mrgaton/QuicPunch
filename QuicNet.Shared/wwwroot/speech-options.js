@@ -96,14 +96,12 @@ globalThis.SpeechOptions = (() => {
     });
 
     const names = SpeechText.qualityNames;
-    const quality = select(Object.entries(names), SpeechText.status?.quality || SpeechText.recommended());
+    const quality = select(Object.entries(names), SpeechText.status?.target || SpeechText.recommended);
     const modelState = help(''), progress = QP.el('progress'), use = QP.button('', 'primary', () => SpeechText.install(quality.value));
     const stop = QP.button('Cancelar descarga', '', () => SpeechText.cancel());
     progress.max = 1; progress.setAttribute('aria-label', 'Descarga del modelo de voz');
     const modelActions = QP.el('div', 'speech-actions'); modelActions.append(use, stop);
-    // Hasta que se elija otra cosa, el selector muestra la calidad instalada o la que se está descargando.
-    let picked = false;
-    quality.addEventListener('change', () => { picked = true; show(); });
+    quality.addEventListener('change', show);
 
     const device = select([['auto', 'Tarjeta gráfica, si se puede'], ['cpu', 'Solo procesador']], current.device);
     device.addEventListener('change', () => { SpeechText.setOption('device', device.value); load(); });
@@ -126,7 +124,7 @@ globalThis.SpeechOptions = (() => {
 
     box.append(head,
       field('speechLanguage', 'Idioma que hablas', language,
-        help('El modelo reconoce el idioma solo. Al elegir uno no escribirá letras de otros alfabetos.')),
+        help('Parakeet detecta el idioma por el audio. Este ajuste limita las letras que puede escribir. Para orientar frases cortas, graba una frase de ejemplo en el idioma que vas a usar.')),
       sample,
       field('speechQuality', 'Modelo', quality, modelState, progress, modelActions),
       field('speechDevice', 'Dónde se ejecuta', device, deviceState),
@@ -147,7 +145,6 @@ globalThis.SpeechOptions = (() => {
       }
       if (!status) { modelState.textContent = 'Consultando…'; progress.hidden = use.hidden = stop.hidden = true; return; }
       if (status.downloading) quality.value = status.target;
-      else if (!picked && status.installed) quality.value = status.quality;
       const chosen = status.qualities?.find(entry => entry.id === quality.value);
       const active = status.installed && status.quality === quality.value;
       quality.disabled = status.downloading;
@@ -157,7 +154,9 @@ globalThis.SpeechOptions = (() => {
       use.textContent = chosen?.installed ? 'Usar este modelo' : `Descargar ${SpeechText.megabytes(chosen?.size ?? status.total)}`;
       modelState.classList.toggle('is-error', !!status.error);
       modelState.textContent = status.error || (status.downloading ? `Descargando ${SpeechText.megabytes(status.received)} de ${SpeechText.megabytes(status.total)}`
-        : active ? 'En uso.' : quality.value === 'light' ? 'Ocupa menos memoria; recomendado en el móvil.' : 'Se equivoca menos; recomendado en el ordenador.');
+        : active ? 'En uso.' : quality.value === 'light' ? 'Ocupa menos memoria.'
+        : status.quality === 'light' ? 'Ahora usas Ligero. Cambia a Completo para mejorar la precisión.'
+        : 'Recomendado para mejorar la precisión.');
       deviceState.textContent = failure || (!status.installed ? 'Primero descarga el modelo.' : testing ? 'Cargando el modelo…'
         : SpeechText.engine === 'webgpu' ? 'Ahora usa la tarjeta gráfica.'
         : SpeechText.engine ? (SpeechText.problem ? `Ahora usa el procesador. ${SpeechText.problem}` : 'Ahora usa el procesador.')

@@ -41,6 +41,11 @@
       text: 'Se abrirá con otra aplicación, que no usa Tor. Un documento puede cargar contenido de Internet al abrirse y revelar tu dirección IP real a quien lo preparó.',
       confirm: 'Abrir fuera de Tor'
     }),
+    share: () => ({
+      title: '¿Compartir tu código fuera de Tor?', host: 'Código QR de invitación',
+      text: 'La aplicación que elijas no usa Tor. El servicio que lo envíe podrá relacionar este código con tu cuenta y tu dirección IP real.',
+      confirm: 'Compartir fuera de Tor'
+    }),
     install: ({target}) => ({
       title: '¿Instalar fuera de Tor?', host: installers[target] || target,
       text: 'El instalador es otro programa y se conecta a Internet sin pasar por Tor. Los servidores de descarga verán tu dirección IP real.',

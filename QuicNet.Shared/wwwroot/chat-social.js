@@ -70,12 +70,13 @@
     if (peerId!==current()) return;
     let target=[...$('messages').querySelectorAll('[data-message-id]')].find(row=>row.dataset.messageId===messageId);
     if (!target) {
+      const generation=bridge.generation(peerId);
       try {
         const response=await QP.api(`/api/chat/message?peerId=${encodeURIComponent(peerId)}&msgId=${encodeURIComponent(messageId)}`);
-        if (current()!==peerId) return;
+        if (current()!==peerId || generation!==bridge.generation(peerId)) return;
         bridge.merge([response.message]); bridge.render();
         target=[...$('messages').querySelectorAll('[data-message-id]')].find(row=>row.dataset.messageId===messageId);
-      } catch { QP.toast('Este mensaje ya no está disponible.', 'warn'); return; }
+      } catch { if (generation===bridge.generation(peerId)) QP.toast('Este mensaje ya no está disponible.', 'warn'); return; }
     }
     if (!target) return;
     const box=$('messages'), rect=target.getBoundingClientRect(), viewport=box.getBoundingClientRect();
@@ -85,7 +86,7 @@
   function decorate(item, body) {
     const data=decode(item.message), peerId=item.peerId;
     if (data.replyTo) {
-      const target=(bridge?.status()?.chatMessages || []).find(m=>m.peerId===peerId&&m.msgId===data.replyTo.msgId);
+      const target=bridge?.message(peerId,data.replyTo.msgId);
       const quote=QP.button('', 'message-quote',()=>jump(peerId,data.replyTo.msgId));
       quote.append(QP.el('strong','',target ? target.isMe?'Tú':target.sender : 'Mensaje citado'),QP.el('span','',data.replyTo.excerpt));
       quote.setAttribute('aria-label','Ir al mensaje citado'); body.querySelector('.message').prepend(quote);
@@ -190,6 +191,12 @@
     for (const event of ['chat_social_changed','chat_sync','chat_message_deleted','chat_cleared','chat_expired']) QP.on(event,data=>{
       if (event==='chat_message_deleted'&&replies.get(data.peerId)?.msgId===data.msgId) {replies.delete(data.peerId);renderBars();}
       const peerId=data?.peerId || current();
+      if(event==='chat_cleared'){
+        clearTimeout(syncTimers.get(peerId));syncTimers.delete(peerId);
+        snapshots.delete(peerId);replies.delete(peerId);revisions.set(peerId,(revisions.get(peerId)||0)+1);
+        if(peerId===current())renderBars();
+      }
+      if(peerId!==current())return;
       if(event==='chat_sync'){clearTimeout(syncTimers.get(peerId));syncTimers.set(peerId,setTimeout(()=>{syncTimers.delete(peerId);void refresh(peerId);},150));}
       else void refresh(peerId);
     });

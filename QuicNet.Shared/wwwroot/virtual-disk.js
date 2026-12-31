@@ -439,11 +439,11 @@
     $('diskByResource').setAttribute('aria-pressed', String(!byPerson));
     $('diskByPerson').setAttribute('aria-pressed', String(byPerson));
     const contact = filteredContact();
-    const isAdmin = contact?.profile === 'administrator';
     $('diskAutomaticPanel').hidden = !byPerson || !!peer || !contact;
-    $('diskAutomatic').disabled = locked || automaticPending || isAdmin;
-    if (!automaticPending) $('diskAutomatic').checked = isAdmin || !!contact?.automaticPermissions?.includes('virtual-disk');
-    $('diskAutomaticHelp').textContent = isAdmin ? 'Ya puede conectar por su perfil de administrador.' : 'Se aplican los permisos de cada recurso.';
+    if (contact && automatic.certHash !== contact.certHash) void loadAutomatic(contact.certHash);
+    $('diskAutomatic').disabled = locked || automaticPending || !automatic.effect;
+    if (!automaticPending) $('diskAutomatic').checked = automatic.effect === 'allow';
+    $('diskAutomaticHelp').textContent = automatic.effect === 'deny' ? 'Ahora no puede conectar: lo tienes denegado en sus permisos.' : 'Se aplican los permisos de cada recurso.';
     $('diskPickFolder').hidden = incoming || !android();
     $('diskUploadLabel').hidden = !canWrite() || locked;
     $('diskFolderUploadLabel').hidden = !canWrite() || locked || android() || depositing();
@@ -693,6 +693,18 @@
       status(operation === 'deposit-inbox' ? 'Recepción activada ' + (expiresUtc ? 'durante ' : '') + duration.toLowerCase() + '. El contacto puede depositar archivos en esta carpeta.' : 'Carpeta de envío lista. Elige los archivos que quieres compartir.');
     } finally { busy = false; controls(); }
   }
+  // Lo que el contacto elegido tiene en «Abrir tus carpetas compartidas».
+  let automatic = {};
+  async function loadAutomatic(certHash) {
+    automatic = {certHash};
+    try {
+      const data = await QP.permissions.post('/api/permissions/contact', {certHash});
+      if (automatic.certHash !== certHash) return;
+      automatic = {certHash, effect: data.items.find(item => item.id === 'disk.connect')?.effect};
+      controls();
+    } catch { /* El interruptor queda desactivado hasta volver a elegir el contacto. */ }
+  }
+
   function init() {
     contacts(QP.state.status); controls();
     $('diskShareToggle').addEventListener('click', () => showSharing($('diskQuickPanel').hidden));
@@ -707,8 +719,8 @@
       $('diskPersonFilter').disabled = true;
       controls();
       try {
-        await QP.api('/api/peer/automatic-permission', {method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({certHash:contact.certHash,permission:'virtual-disk',allowed})});
+        if (!await QP.permissions.changeContact(contact, {action:'rule',capability:'disk.connect',effect:allowed ? 'allow' : 'ask'})) return;
+        await loadAutomatic(contact.certHash);
         await QP.getStatus(true);
         status(allowed ? 'El contacto puede conectar sin confirmación.' : 'Las nuevas conexiones del contacto requieren confirmación.');
       } finally {

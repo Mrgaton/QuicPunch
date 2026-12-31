@@ -26,6 +26,7 @@ globalThis.SpeechText = (() => {
       pause:30, denoise:true, punctuation:true, ...saved};
   }
   function setOption(name, value) {
+    if (name === 'language' && value !== options().language) recent = null;
     chosen = {...options(), [name]:value};
     try { localStorage.setItem(optionsKey, JSON.stringify(chosen)); } catch { /* The choice then lasts until closing. */ }
     if (name === 'device') stopWorker();
@@ -58,7 +59,7 @@ globalThis.SpeechText = (() => {
 
   // ---- Modelo ----
   const notify = () => { for (const listener of listeners) listener(status); };
-  const recommended = () => /Android/i.test(navigator.userAgent) || window.__qp_is_android ? 'light' : 'full';
+  const recommended = 'full';
   const sizeOf = quality => status?.qualities?.find(entry => entry.id === quality)?.size ?? status?.total ?? 0;
   function apply(value) {
     const previous = status;
@@ -79,7 +80,7 @@ globalThis.SpeechText = (() => {
   }
   const post = action => QP.api('/api/speech/' + action, {method:'POST'}).then(apply);
   const attempt = action => post(action).catch(error => QP.toast(error.message, 'warn'));
-  const install = quality => attempt('install?quality=' + encodeURIComponent(quality || status?.quality || recommended()));
+  const install = (quality = recommended) => attempt('install?quality=' + encodeURIComponent(quality));
 
   // ---- Modelo en memoria ----
   function stopWorker(message = 'El reconocimiento de voz se detuvo.') {
@@ -109,7 +110,9 @@ globalThis.SpeechText = (() => {
         else if (data.type === 'result') { jobs.delete(data.id); job?.resolve(data.text); rest(); }
         else if (data.type === 'error') {
           console.warn('Voz a texto:', data.message);
-          if (data.id === undefined) fail('No se pudo cargar el modelo de voz. Puede que falte memoria: cierra otras aplicaciones y vuelve a intentarlo.');
+          if (data.id === undefined) fail(status?.quality === 'full'
+            ? 'No se pudo cargar el modelo completo. Si falta memoria, elige Ligero en las opciones de Voz a texto.'
+            : 'No se pudo cargar el modelo de voz. Puede que falte memoria: cierra otras aplicaciones y vuelve a intentarlo.');
           else { jobs.delete(data.id); job?.reject(new Error('No se pudo transcribir el audio.')); rest(); }
         }
       };
@@ -143,7 +146,7 @@ globalThis.SpeechText = (() => {
       const detail = QP.el('p', 'speech-dialog-detail'), bar = QP.el('progress'), actions = QP.el('div', 'dialog-actions');
       bar.max = 1; bar.setAttribute('aria-label', 'Descarga del modelo de voz');
       const later = QP.button('Ahora no', '', () => dialog.close());
-      const main = QP.button('Descargar', 'primary', () => install(recommended()));
+      const main = QP.button('Descargar', 'primary', () => install(recommended));
       const more = QP.button('Opciones', 'ghost', () => { dialog.close(); globalThis.SpeechOptions?.open(); });
       const stop = QP.button('Cancelar descarga', '', () => attempt('cancel'));
       actions.append(more, later, stop, main);
@@ -155,7 +158,7 @@ globalThis.SpeechText = (() => {
         more.hidden = status.downloading;
         bar.value = status.received / status.total;
         later.textContent = status.downloading ? 'Seguir en segundo plano' : 'Ahora no';
-        const size = sizeOf(recommended());
+        const size = sizeOf(recommended);
         main.textContent = status.error ? 'Reintentar' : `Descargar ${megabytes(size)}`;
         detail.classList.toggle('is-error', !!status.error);
         detail.textContent = status.error || (status.downloading ? `Descargando ${megabytes(status.received)} de ${megabytes(status.total)}`
@@ -240,8 +243,10 @@ globalThis.SpeechText = (() => {
   function showSettings() {
     if (!$('speechSettings') || !status) return;
     $('speechState').textContent = status.error || (status.downloading ? `Descargando ${megabytes(status.received)} de ${megabytes(status.total)}`
-      : status.installed ? `Listo para usar sin conexión. Modelo ${status.quality === 'light' ? 'ligero' : 'completo'}.`
-      : `Dicta mensajes y transcribe notas de voz sin enviar el audio a ningún servidor. Descarga única de ${megabytes(sizeOf(recommended()))}.`);
+      : status.installed ? status.quality === 'light'
+        ? 'Listo para usar sin conexión. Modelo ligero. Puedes elegir Completo en Configurar para mejorar la precisión.'
+        : 'Listo para usar sin conexión. Modelo completo.'
+      : `Dicta mensajes y transcribe notas de voz sin enviar el audio a ningún servidor. Descarga única de ${megabytes(sizeOf(recommended))}.`);
     $('speechState').classList.toggle('is-error', !!status.error);
     $('speechDownload').hidden = status.installed || status.downloading;
     $('speechDownload').textContent = status.error ? 'Reintentar' : 'Descargar';

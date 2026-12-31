@@ -550,6 +550,12 @@
     reconnectTimer = setTimeout(() => { reconnectTimer = null; initWebSocket(); }, Math.min(10000, 500 * 2 ** Math.min(reconnectAttempt++, 5)));
   }
 
+  /** Tries now instead of waiting for the next automatic attempt. */
+  function reconnect() {
+    clearTimeout(reconnectTimer); reconnectTimer = null;
+    initWebSocket();
+  }
+
   document.addEventListener('visibilitychange', () => {
     statusVersion++;
     if (document.hidden) {
@@ -562,7 +568,7 @@
     } else if (isConnected) {
       requestSync();
     } else {
-      clearTimeout(reconnectTimer); reconnectTimer = null; initWebSocket();
+      reconnect();
     }
   });
 
@@ -673,10 +679,12 @@
       if (body.trim()) data = JSON.parse(body);
     } catch (cause) {
       const error = new Error('La aplicación devolvió una respuesta JSON no válida.', { cause });
+      error.status = response.status;
       reportError(error, 'Respuesta API ' + path.split('?')[0]); throw error;
     }
     if (!response.ok || data?.success === false) {
       const error = new Error(data?.error || `No se pudo completar la solicitud (${response.status}).`);
+      error.status = response.status;
       error.details = data;
       reportError(error, 'API ' + path.split('?')[0]); throw error;
     }
@@ -888,7 +896,7 @@
   window.QP = {
     api, el, clear, canonicalId, shortId, initials, paintAvatar, fmtBytes, peerMeta, peerInConnectionMode, trusted, findPeer,
     button, closeButton, toast, copy, setText, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
-    sendBinary, navigate, requestSync, getStatus, wsRequest, reportError, state,
+    sendBinary, navigate, requestSync, reconnect, getStatus, wsRequest, reportError, state,
     get capabilities() { return capabilities; },
     get currentPage() { return currentPage; },
     get isWsConnected() { return isConnected; }

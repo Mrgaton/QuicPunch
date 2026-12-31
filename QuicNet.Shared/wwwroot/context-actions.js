@@ -51,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ---- Inicio ----
   register('.contact-card, #homeContactDetail', element => QP.contactActions(element.dataset.contactKey), 'Contacto');
   register('.contact-quick-actions .btn', () => []);
+  register('#settings-contacts [data-contact-key]', row => QP.contactActions(row.dataset.contactKey), 'Contacto');
   register('#view-dashboard', () => {
     const choices = (select, label, icon) => ({label, icon, items:() => [...select.options].map(option => ({label:option.textContent, radio:true, checked:option.selected,
       action:() => { select.value = option.value; select.dispatchEvent(new Event('change', {bubbles:true})); }}))});

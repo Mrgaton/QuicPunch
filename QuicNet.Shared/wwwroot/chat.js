@@ -52,6 +52,14 @@ const fileActionRequests = new Map();
 const attachmentUploads = new Map();
 let preparingAttachments = 0;
 const messagePages = new Map(); // peerId -> { loaded, nextBefore, loading, loadError }
+const conversations = new Map(); // peerId -> { byId, items, nextExpiry }
+const chatPreviews = new Map(); // summaries never enter the full message cache
+const previewRequests = new Map();
+const historyGenerations = new Map();
+const syncTimers = new Map();
+const historyGeneration = peerId => historyGenerations.get(peerId) || 0;
+const chatMessage = (peerId, id) => conversations.get(peerId)?.byId.get(id);
+const conversationItems = peerId => conversations.get(peerId)?.items || [];
 const pendingSubmissions = new Map();
 const deletedChatMessages = new Set();
 let typingTimeout = null;
@@ -96,7 +104,7 @@ function closeConversation(peerId) {
   if (!peer) return;
   const closedAt = Math.max(Date.now(), Number(chatStatus?.chatActivity?.[peer.id]) || 0);
   if (!saveClosedConversations({...closedConversations, [chatAliasKey(peer)]: closedAt})) return;
-  unreadChatMessages.delete(peer.id);
+  clearChatUnread(peer.id);
   if (peerId === selectedPeerId) { selectChatPeer(''); QP.backToChatList(); }
   renderChat();
   QP.toast('Conversación cerrada. Puedes recuperarla en Nueva conversación. El historial se conserva.');
@@ -170,7 +178,7 @@ function restoreChatAnchor(anchor, box = document.getElementById('messages')) {
 function updateChatUnreadBadges() {
   const list = document.getElementById('chatPeers');
   if (list) for (const row of list.children) {
-    const count = unreadChatMessages.get(row.dataset.peerId)?.size || 0;
+    const count = chatUnreadCount(row.dataset.peerId);
     let badge = row.querySelector('.chat-unread-count');
     if (!count) { badge?.remove(); continue; }
     if (!badge) { badge = QP.el('span', 'chat-unread-count'); row.append(badge); }
@@ -179,7 +187,7 @@ function updateChatUnreadBadges() {
   }
   const visibleIds = new Set(chatTrustedPeers(chatStatus).map(peer => peer.id));
   if (chatStatus?.chatTransport?.nostrEnabled) visibleIds.add('global');
-  const total = [...unreadChatMessages].reduce((sum, [id, ids]) => sum + (visibleIds.has(id) ? ids.size : 0), 0);
+  const total = [...visibleIds].reduce((sum, id) => sum + chatUnreadCount(id), 0);
   const nav = document.querySelector('.nav-link[data-page="chat"]');
   if (!nav) return;
   const label = nav.querySelector('.nav-label').textContent;
@@ -197,8 +205,14 @@ function updateChatUnreadBadges() {
   } else badge?.remove();
 }
 
+function chatUnreadCount(peerId) {
+  return (unreadChatMessages.get(peerId)?.size || 0) + (chatPreviews.get(peerId)?.unreadCount || 0);
+}
+
 function clearChatUnread(peerId) {
-  if (unreadChatMessages.delete(peerId)) {
+  const summary = chatPreviews.get(peerId);
+  if (unreadChatMessages.delete(peerId) || summary?.unreadCount) {
+    if (summary) summary.unreadCount = 0;
     QP.setText('chatNewMessageAnnouncement', ''); updateChatUnreadBadges();
   }
 }
@@ -211,7 +225,7 @@ function markChatRead() {
 
 async function sendVisibleChatReadReceipts(peerId) {
   if (pendingChatReadReceipts.has(peerId)) return;
-  const unread = new Set((chatStatus?.chatMessages || []).filter(item =>
+  const unread = new Set(conversationItems(peerId).filter(item =>
     item.peerId === peerId && !item.isMe && !item.isRead && (!item.expiresAtUnixMs || item.expiresAtUnixMs > Date.now())
   ).map(item => item.msgId));
   const box = document.getElementById('messages');
@@ -254,7 +268,7 @@ function updateChatReadingUi() {
     return;
   }
   const anchor = captureChatAnchor(box);
-  const message = chatStatus?.chatMessages?.find(item => item.peerId === selectedPeerId && item.msgId === anchor?.id);
+  const message = chatMessage(selectedPeerId, anchor?.id);
   const date = messageDate(message);
   label.classList.toggle('hidden', !date);
   if (date) label.textContent = chatDayLabel(date);
@@ -566,21 +580,32 @@ async function setDisappearingDuration(seconds) {
 }
 
 function removeExpiredMessages(ids = null, peerId = null) {
-  if (!Array.isArray(chatStatus?.chatMessages)) return;
   // Older servers only sent message IDs. Local expiry times remain unambiguous.
   const idSet = peerId && Array.isArray(ids) ? new Set(ids) : null;
   const now = Date.now();
-  const before = chatStatus.chatMessages.length;
-  chatStatus.chatMessages = chatStatus.chatMessages.filter(message =>
-    !((message.peerId === peerId && idSet?.has(message.msgId)) || (message.expiresAtUnixMs && message.expiresAtUnixMs <= now)));
-  if (chatStatus.chatMessages.length !== before) {
-    const remaining = new Set(chatStatus.chatMessages.map(message => `${message.peerId}:${message.msgId}`));
-    for (const [peerId, ids] of unreadChatMessages) {
-      for (const id of ids) if (!remaining.has(`${peerId}:${id}`)) ids.delete(id);
-      if (!ids.size) unreadChatMessages.delete(peerId);
-    }
-    renderChat();
+  let changed = false;
+  const expired = m => (m.peerId === peerId && idSet?.has(m.msgId)) || (m.expiresAtUnixMs && m.expiresAtUnixMs <= now);
+  for (const [id, page] of conversations) {
+    if (page.nextExpiry > now && id !== peerId) continue;
+    page.nextExpiry = Infinity;
+    page.items = page.items.filter(m => {
+      if (!expired(m)) {
+        page.nextExpiry = Math.min(page.nextExpiry, m.expiresAtUnixMs || Infinity);
+        return true;
+      }
+      page.byId.delete(m.msgId);
+      unreadChatMessages.get(id)?.delete(m.msgId);
+      changed = true;
+      return false;
+    });
+    if (!unreadChatMessages.get(id)?.size) unreadChatMessages.delete(id);
   }
+  for (const [id, summary] of chatPreviews) if (summary && expired(summary)) {
+    chatPreviews.delete(id);
+    queuePreviews([id]);
+    changed = true;
+  }
+  if (changed) renderChat();
 }
 
 
@@ -850,12 +875,12 @@ function configureChatImage(img, src, name) {
 }
 
 function latestConversationMessages() {
-  const latest = new Map();
-  for (const message of chatStatus?.chatMessages || []) {
-    if (message.expiresAtUnixMs && message.expiresAtUnixMs <= Date.now()) continue;
-    const previous = latest.get(message.peerId);
-    if (!previous || (message.timestampMs || 0) >= (previous.timestampMs || 0)) latest.set(message.peerId, message);
+  const latest = new Map(chatPreviews);
+  for (const [id, page] of conversations) {
+    const message = page.items.at(-1), previous = latest.get(id);
+    if (message && (!previous || compareChatMessages(message, previous) >= 0)) latest.set(id, message);
   }
+  for (const [id, m] of latest) if (!m || (m.expiresAtUnixMs && m.expiresAtUnixMs <= Date.now())) latest.delete(id);
   return latest;
 }
 
@@ -1087,7 +1112,8 @@ document.addEventListener('DOMContentLoaded', () => {
   QP.on('chat_cleared', onRealtimeChatCleared);
   QP.on('chat_message_deleted', onRealtimeMessageDeleted);
   QP.on('chat_expired', data => removeExpiredMessages(data?.msgIds, data?.peerId));
-  QP.on('chat_sync', () => refreshChat(true));
+  QP.on('chat_sync', data => scheduleHistoryRefresh(data?.peerId));
+  QP.on('chat_sync_done', data => scheduleHistoryRefresh(data?.peerId, true));
   QP.on('peer_connected', () => refreshChat());
   QP.on('peer_disconnected', () => refreshChat());
   QP.on('peer_available', () => refreshChat());
@@ -1115,7 +1141,7 @@ document.addEventListener('DOMContentLoaded', () => {
     else closeLightbox();
   });
 
-  if (typeof ChatSocial !== 'undefined') ChatSocial.configure({peer:()=>selectedPeerId,status:()=>chatStatus,merge:mergeHistory,render:()=>{lastRenderedFingerprint='';renderChatMessagesOnly();}});
+  if (typeof ChatSocial !== 'undefined') ChatSocial.configure({peer:()=>selectedPeerId,status:()=>chatStatus,message:chatMessage,generation:historyGeneration,merge:mergeHistory,render:()=>{lastRenderedFingerprint='';renderChatMessagesOnly();}});
   refreshChat();
   const everySecond = () => { tickConnecting(); removeExpiredMessages(); };
   setInterval(() => { if (!document.hidden) everySecond(); }, 1000);
@@ -1147,24 +1173,18 @@ function notifyTyping() {
 function onRealtimeMessage(msg) {
   if (!msg) return;
   if (deletedChatMessages.has(`${msg.peerId}:${msg.msgId}`)) return;
-  if (!chatStatus) chatStatus = { chatMessages: [] };
-  if (!Array.isArray(chatStatus.chatMessages)) chatStatus.chatMessages = [];
-
-  const existing = chatStatus.chatMessages.find(m => m.peerId === msg.peerId && m.msgId === msg.msgId);
-  const latestTimestamp = Math.max(0, ...chatStatus.chatMessages.filter(item => item.peerId === msg.peerId).map(item => Number(item.timestampMs) || 0));
+  const existing = chatMessage(msg.peerId, msg.msgId);
+  const latestTimestamp = Math.max(conversationItems(msg.peerId).at(-1)?.timestampMs || 0, chatPreviews.get(msg.peerId)?.timestampMs || 0);
   if (!existing) {
     msg.timestampMs ||= Date.now();
-    chatStatus.chatMessages.push(msg);
-    if (!msg.isMe && msg.timestampMs >= latestTimestamp && !(selectedPeerId === msg.peerId && chatConversationVisible() && followChatLatest)) {
+    if (!msg.isMe && !msg.isRead && chatPreviews.get(msg.peerId)?.msgId !== msg.msgId &&
+        msg.timestampMs >= latestTimestamp && !(selectedPeerId === msg.peerId && chatConversationVisible() && followChatLatest)) {
       const unread = unreadChatMessages.get(msg.peerId) || new Set();
       unread.add(msg.msgId); unreadChatMessages.set(msg.peerId, unread);
       if (selectedPeerId === msg.peerId) QP.setText('chatNewMessageAnnouncement', `${unread.size} mensaje${unread.size === 1 ? '' : 's'} nuevo${unread.size === 1 ? '' : 's'} en esta conversación.`);
     }
-  } else {
-    if (existing.isMe && (existing.isConfirmed || existing.deliveryState === 'sent')) { msg.deliveryState = 'sent'; msg.isConfirmed = existing.isConfirmed || msg.isConfirmed; }
-    if (existing.isRead) msg.isRead = true;
-    Object.assign(existing, msg);
   }
+  mergeHistory([msg]);
 
   if (!msg.isMe) remoteTyping.delete(msg.peerId);
 
@@ -1173,9 +1193,9 @@ function onRealtimeMessage(msg) {
 }
 
 function onRealtimeAck(ack) {
-  if (!ack?.peerId || !ack.msgId || !chatStatus?.chatMessages) return;
-  const target = chatStatus.chatMessages.find(m => m.isMe && m.peerId === ack.peerId && m.msgId === ack.msgId);
-  if (target) {
+  if (!ack?.peerId || !ack.msgId) return;
+  const target = chatMessage(ack.peerId, ack.msgId);
+  if (target?.isMe) {
     target.isConfirmed = true;
     target.deliveryState = 'sent';
     if (selectedPeerId === ack.peerId) renderChatMessagesOnly();
@@ -1184,10 +1204,12 @@ function onRealtimeAck(ack) {
 
 function applyChatReadReceipts(data) {
   if (!data?.peerId || !Array.isArray(data.msgIds)) return;
+  if (chatPreviews.get(data.peerId)?.unreadCount) queuePreviews([data.peerId], true);
   const ids = new Set(data.msgIds);
   let changed = false;
-  for (const item of chatStatus?.chatMessages || []) {
-    if (item.peerId !== data.peerId || item.isRead || !ids.has(item.msgId)) continue;
+  for (const id of ids) {
+    const item = chatMessage(data.peerId, id);
+    if (!item || item.isRead) continue;
     item.isRead = true;
     if (item.isMe) { item.isConfirmed = true; item.deliveryState = 'sent'; changed = true; }
   }
@@ -1285,11 +1307,17 @@ function onRealtimeFileSent(data) {
 }
 
 function onRealtimeChatCleared(data) {
-  if (!data || !chatStatus?.chatMessages) return;
-  chatStatus.chatMessages = chatStatus.chatMessages.filter(m => m.peerId !== data.peerId);
-  if (chatStatus.chatActivity) delete chatStatus.chatActivity[data.peerId];
+  if (!data?.peerId) return;
   messagePages.delete(data.peerId);
+  historyGenerations.set(data.peerId, historyGeneration(data.peerId) + 1);
+  conversations.delete(data.peerId);
+  chatPreviews.delete(data.peerId);
+  previewRequests.delete(data.peerId);
+  clearTimeout(syncTimers.get(data.peerId));
+  syncTimers.delete(data.peerId);
+  if (chatStatus?.chatActivity) delete chatStatus.chatActivity[data.peerId];
   unreadChatMessages.delete(data.peerId);
+  if (!chatStatus) return;
   if (selectedPeerId === data.peerId) {
     const allPeers = chatTrustedPeers(chatStatus);
     const peer = allPeers.find(p => p.id === selectedPeerId);
@@ -1304,7 +1332,12 @@ function onRealtimeMessageDeleted(data) {
   const unread = unreadChatMessages.get(data.peerId);
   unread?.delete(data.msgId);
   if (unread && !unread.size) unreadChatMessages.delete(data.peerId);
-  if (chatStatus?.chatMessages) chatStatus.chatMessages = chatStatus.chatMessages.filter(message => message.peerId !== data.peerId || message.msgId !== data.msgId);
+  const page = conversations.get(data.peerId);
+  if (page?.byId.delete(data.msgId)) page.items = page.items.filter(message => message.msgId !== data.msgId);
+  if (!messagePages.get(data.peerId)?.loaded) {
+    chatPreviews.delete(data.peerId);
+    queuePreviews([data.peerId], true);
+  }
   if (pendingSubmissions.get(data.peerId)?.msgId === data.msgId) pendingSubmissions.delete(data.peerId);
   renderChat();
 }
@@ -1400,35 +1433,92 @@ function messageTools(item, row) {
   return tools;
 }
 
+// SQLite BINARY compares UTF-8 bytes. Unicode scalar order also handles non-BMP IDs.
+function compareChatMessages(a, b) {
+  const delta = (a.timestampMs || 0) - (b.timestampMs || 0);
+  if (delta || a.msgId === b.msgId) return delta;
+  const left = String(a.msgId), right = String(b.msgId);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const code = left.codePointAt(i), other = right.codePointAt(i);
+    if (code !== other) return code - other;
+    if (code > 0xffff) i++;
+  }
+  return left.length - right.length;
+}
+
 function mergeHistory(messages) {
-  if (!chatStatus) chatStatus = {};
-  if (!Array.isArray(chatStatus.chatMessages)) chatStatus.chatMessages = [];
-  const known = new Map(chatStatus.chatMessages.map(m => [`${m.peerId}:${m.msgId}`, m]));
+  chatStatus ||= {};
+  const batches = new Map();
   for (const item of messages) {
     if (deletedChatMessages.has(`${item.peerId}:${item.msgId}`)) continue;
-    const key = `${item.peerId}:${item.msgId}`;
-    const previous = known.get(key);
+    let page = conversations.get(item.peerId);
+    if (!page) {
+      page = { byId: new Map(), items: [], nextExpiry: Infinity };
+      conversations.set(item.peerId, page);
+    }
+    let batch = batches.get(page);
+    if (!batch) batches.set(page, batch = { additions: [], moved: new Set() });
+    const previous = page.byId.get(item.msgId);
+    page.nextExpiry = Math.min(page.nextExpiry, item.expiresAtUnixMs || Infinity);
     if (previous) {
+      if (item.timestampMs != null && item.timestampMs !== previous.timestampMs) batch.moved.add(previous);
       if (previous.isMe && (previous.isConfirmed || previous.deliveryState === 'sent')) { item.deliveryState = 'sent'; item.isConfirmed = previous.isConfirmed || item.isConfirmed; }
       if (previous.isRead) item.isRead = true;
       Object.assign(previous, item);
+    } else {
+      page.byId.set(item.msgId, item);
+      batch.additions.push(item);
     }
-    else { chatStatus.chatMessages.push(item); known.set(key, item); }
   }
-  chatStatus.chatMessages.sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0) || String(a.msgId).localeCompare(String(b.msgId)));
+  for (const [page, {additions, moved}] of batches) {
+    if (moved.size) page.items = page.items.filter(item => {
+      if (!moved.has(item)) return true;
+      additions.push(item);
+      return false;
+    });
+    if (!additions.length) continue;
+    additions.sort(compareChatMessages);
+    const old = page.items;
+    if (!old.length || compareChatMessages(old.at(-1), additions[0]) < 0) {
+      for (const item of additions) old.push(item);
+      continue;
+    }
+    const merged = [];
+    let i = 0, j = 0;
+    while (i < old.length && j < additions.length)
+      merged.push(compareChatMessages(old[i], additions[j]) <= 0 ? old[i++] : additions[j++]);
+    page.items = merged.concat(old.slice(i), additions.slice(j));
+  }
 }
 
-async function loadConversation(peerId, force = false) {
+function finishHistoryLoad(peerId, state) {
+  if (messagePages.get(peerId) !== state) return;
+  state.loading = false;
+  if (state.reload) {
+    state.reload = false;
+    void loadConversation(peerId, true);
+  }
+}
+
+function loadConversation(peerId, force = false) {
   if (!peerId) return;
   const state = messagePages.get(peerId) || { loaded: false, nextBefore: null, loading: false };
-  if (state.loading || (state.loaded && !force)) return;
+  if (state.loading) { if (force) state.reload = true; return state.request; }
+  if (state.loaded && !force && !state.dirty) return;
   state.loading = true;
+  state.dirty = false;
   state.loadError = false;
   messagePages.set(peerId, state);
+  state.request = fetchConversation(peerId, state);
+  return state.request;
+}
+
+async function fetchConversation(peerId, state) {
   if (!state.loaded && selectedPeerId === peerId) renderChatMessagesOnly();
   try {
     const transfersBefore = new Map(fileTransfers);
     const page = await QP.api(`/api/chat/messages?peerId=${encodeURIComponent(peerId)}&limit=50`);
+    if (messagePages.get(peerId) !== state) return;
     for (const download of page.downloads || []) {
       const key = fileTransferKey(download.fileId, peerId);
       if (fileTransfers.get(key) === transfersBefore.get(key)) {
@@ -1445,8 +1535,14 @@ async function loadConversation(peerId, force = false) {
         updateFileCardDom(upload.fileId, peerId);
       }
     }
+    // A long recovery can put a whole new page ahead of our previous cursor.
+    const overlaps = page.messages?.some(m => chatMessage(peerId, m.msgId));
     mergeHistory(page.messages || []);
-    if (!state.loaded) state.nextBefore = page.nextBefore || null;
+    if (!state.dirty) {
+      chatPreviews.delete(peerId);
+      previewRequests.delete(peerId);
+    }
+    if (!state.loaded || !overlaps) state.nextBefore = page.nextBefore || null;
     state.loaded = true;
     // History arrives separately for each contact. Batch background previews.
     if (peerId === selectedPeerId) renderChat();
@@ -1455,11 +1551,13 @@ async function loadConversation(peerId, force = false) {
       renderChat();
     });
   } catch (error) {
+    if (messagePages.get(peerId) !== state) return;
     state.loadError = !state.loaded;
+    state.dirty = true;
     console.warn('Could not load local chat history:', error);
     if (state.loadError && selectedPeerId === peerId) renderChatMessagesOnly();
   } finally {
-    state.loading = false;
+    finishHistoryLoad(peerId, state);
   }
 }
 
@@ -1470,6 +1568,7 @@ async function loadOlderMessages(peerId) {
   state.loading = true;
   try {
     const page = await QP.api(`/api/chat/messages?peerId=${encodeURIComponent(peerId)}&limit=50&before=${encodeURIComponent(state.nextBefore)}`);
+    if (messagePages.get(peerId) !== state) return;
     mergeHistory(page.messages || []);
     state.nextBefore = page.nextBefore || null;
     if (selectedPeerId === peerId) {
@@ -1478,10 +1577,88 @@ async function loadOlderMessages(peerId) {
       if (peer) renderMessages(peer, false, true);
     }
   } catch (error) {
+    if (messagePages.get(peerId) !== state) return;
     console.warn('Could not load older chat messages:', error);
   } finally {
-    state.loading = false;
+    finishHistoryLoad(peerId, state);
   }
+}
+
+function scheduleHistoryRefresh(peerId, done = false) {
+  if (!peerId || (done && !syncTimers.has(peerId))) return;
+  clearTimeout(syncTimers.get(peerId));
+  const refresh = () => {
+    syncTimers.delete(peerId);
+    const state = messagePages.get(peerId);
+    if (selectedPeerId === peerId) void loadConversation(peerId, true);
+    else {
+      if (state) state.dirty = true;
+      queuePreviews([peerId], true);
+    }
+  };
+  if (done) refresh();
+  else syncTimers.set(peerId, setTimeout(refresh, 150));
+}
+
+let activePreviewBatches = 0;
+const pendingPreviews = new Set();
+function queuePreviews(ids, force = false) {
+  for (const id of ids) {
+    const state = messagePages.get(id);
+    if (id === selectedPeerId || (state?.loaded && !state.dirty)) continue;
+    if (!force && (chatPreviews.has(id) || previewRequests.has(id))) continue;
+    previewRequests.set(id, {});
+    pendingPreviews.add(id);
+  }
+  pumpPreviews();
+}
+
+function pumpPreviews() {
+  while (activePreviewBatches < 4 && pendingPreviews.size) {
+    const batch = new Map();
+    for (const id of pendingPreviews) {
+      pendingPreviews.delete(id);
+      if (previewRequests.has(id)) batch.set(id, previewRequests.get(id));
+      if (batch.size === 50) break;
+    }
+    if (!batch.size) continue;
+    activePreviewBatches++;
+    void fetchPreviews(batch).finally(() => {
+      activePreviewBatches--;
+      for (const [id, request] of batch) if (previewRequests.get(id) === request) previewRequests.delete(id);
+      pumpPreviews();
+    });
+  }
+}
+
+async function fetchPreviews(batch) {
+  const accept = (id, message) => {
+    const state = messagePages.get(id);
+    if (previewRequests.get(id) !== batch.get(id) || (state?.loaded && !state.dirty)) return;
+    if (message && (message.peerId !== id || deletedChatMessages.has(`${id}:${message.msgId}`))) return;
+    if (message?.unreadCount) message.unreadCount = id === 'global' ? 0 :
+      Math.max(0, message.unreadCount - (unreadChatMessages.get(id)?.size || 0));
+    chatPreviews.set(id, message || null);
+  };
+  try {
+    const response = await QP.api('/api/chat/previews?peers=' + [...batch.keys()].map(encodeURIComponent).join(','));
+    const byPeer = new Map(response.messages.map(m => [m.peerId, m]));
+    for (const id of batch.keys()) accept(id, byPeer.get(id));
+  } catch (error) {
+    // Older servers only expose the per-contact API. Each worker stays sequential.
+    if (error.status !== 404 && error.status !== 405) return;
+    for (const [id, request] of batch) {
+      if (previewRequests.get(id) !== request) continue;
+      try {
+        const page = await QP.api(`/api/chat/messages?peerId=${encodeURIComponent(id)}&limit=1`);
+        accept(id, page.messages.at(-1));
+      } catch { break; }
+    }
+  }
+  if (!historyRenderFrame) historyRenderFrame = requestAnimationFrame(() => {
+    historyRenderFrame = 0;
+    renderChat();
+  });
 }
 
 async function refreshChat(forceHistory = false) {
@@ -1490,9 +1667,8 @@ async function refreshChat(forceHistory = false) {
     applyChatStatus(status);
     const ids = chatTrustedPeers(chatStatus).map(peer => peer.id);
     if (status.chatTransport?.nostrEnabled || selectedPeerId === 'global') ids.push('global');
-    const selected = ids.indexOf(selectedPeerId);
-    if (selected > 0) ids.unshift(...ids.splice(selected, 1));
-    await Promise.allSettled(ids.map(id => loadConversation(id, forceHistory && id === selectedPeerId)));
+    if (ids.includes(selectedPeerId)) await loadConversation(selectedPeerId, forceHistory);
+    queuePreviews(ids, forceHistory);
   } catch(e) {
     QP.toast(e.message, 'error');
   }
@@ -1514,7 +1690,7 @@ function applyChatStatus(status) {
         : (retentionDurations[peerId] ?? 0) === saved.seconds) confirmedHistorySaves.delete(peerId);
     }
   }
-  chatStatus = { ...status, chatMessages: chatStatus?.chatMessages || [] };
+  chatStatus = { ...status };
   const selected = [...(status.peers || []), ...(status.savedPeers || [])].find(peer => peer.id === selectedPeerId);
   if (selected && !QP.peerInConnectionMode(selected, status)) {
     selectChatPeer('');
@@ -1809,7 +1985,7 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     return;
   }
 
-  let items = (chatStatus?.chatMessages || []).filter(m =>
+  let items = conversationItems(peer.id).filter(m =>
     m.peerId === peer.id && (!m.expiresAtUnixMs || m.expiresAtUnixMs > Date.now()));
   if (inChatSearchQuery) {
     items = items.filter(m => {
@@ -1818,7 +1994,7 @@ function renderMessages(peer, forceScroll = false, preserveScroll = false) {
     });
   }
   const badge = document.getElementById('chatSearchCount');
-  const history = messagePages.get(peer.id);
+  const history = messagePages.get(peer.id) || (historyGeneration(peer.id) ? {loaded:true} : null);
   const scope = history?.nextBefore || !history?.loaded ? ' en mensajes cargados' : '';
   if (badge) badge.textContent = inChatSearchQuery ? `${items.length} coincidencia${items.length === 1 ? '' : 's'}${scope}` : '';
   const isLoading = !items.length && !history?.loaded && !history?.loadError;
@@ -2419,7 +2595,7 @@ async function sendChatMessage(payload, peerId = selectedPeerId) {
       }
       const response = await QP.api('/api/chat/outbox', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(submission)});
       // WS may already carry a newer delivery state than the HTTP response.
-      if (response.message && !chatStatus.chatMessages?.some(item => item.peerId === peerId && item.msgId === response.message.msgId)) onRealtimeMessage(response.message);
+      if (response.message && !chatMessage(peerId, response.message.msgId)) onRealtimeMessage(response.message);
       pendingSubmissions.delete(peerId);
       if (typeof ChatSocial !== 'undefined') ChatSocial.sent(peerId,replyTo);
       maybeConnectSelectedChat();
@@ -2670,6 +2846,7 @@ function clearConversation(peerId) {
 
 async function confirmClearConversation() {
   const peerId = clearConversationPeerId;
+  const generation = historyGeneration(peerId);
   if (!peerId) return;
   const confirmButton = document.getElementById('chatClearConfirmBtn');
   const cancelButton = document.getElementById('chatClearCancelBtn');
@@ -2681,7 +2858,7 @@ async function confirmClearConversation() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ peerId })
     });
-    onRealtimeChatCleared({ peerId });
+    if (generation === historyGeneration(peerId)) onRealtimeChatCleared({ peerId });
     document.getElementById('chatClearDialog').close();
     QP.toast('Historial eliminado de este dispositivo');
   } catch (e) {

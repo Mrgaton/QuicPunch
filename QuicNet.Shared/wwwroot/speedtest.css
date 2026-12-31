@@ -180,7 +180,8 @@ dialog.speed-report[open] {
 @media (max-width: 680px) {
   .speed-layout { gap: 12px; }
   .speed-layout > .section { padding: 16px; }
-  .speed-setup-fields { gap: 12px; }
+  /* Two selects side by side cut their own values. */
+  .speed-setup-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .speed-rates { gap: 12px; margin-top: 20px; }
   .speed-rate-unit { display: block; font-size: 13px; line-height: 1.3; }
   .speed-rate-value[data-measured=false] { font-size: 1.25rem; }

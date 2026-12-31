@@ -71,6 +71,14 @@
   .direct-composer .textarea { height:44px; min-height:44px; padding-block:11px; }
   .chat-message-entry { padding:1px 2px; }
   .chat-reply-bar, .chat-mention-suggestions, .dictation-bar { margin-inline-end:0; }
+  /* Two rows on a phone: what is happening above, two full-size buttons below. */
+  .dictation-bar { flex-wrap:wrap; row-gap:4px; padding:10px; }
+  .dictation-bar::before { content:''; order:1; flex-basis:100%; }
+  .dictation-bar .voice-level { flex:0 0 56px; }
+  .dictation-status { font-size:14px; }
+  .dictation-bar progress { order:1; flex-basis:100%; }
+  .dictation-bar .btn { order:2; flex:1 1 0; min-height:44px; font-size:14px; }
+  .dictation-bar .btn.ghost { background:var(--surface-3); }
   .chat-reply-bar .btn { width:44px; height:44px; margin-block:-4px; }
   .voice-recording-label { display:none; }
 }
