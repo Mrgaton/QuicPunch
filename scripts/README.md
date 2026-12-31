@@ -10,8 +10,9 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `restore-native-stamp.ps1` | Evita recompilar MsQuic/OpenSSL (20 min o más) si los binarios coinciden con su registro. Lo llama `QuicPunch.csproj` |
 | `test-web.mjs` | Suites JavaScript y de Chromium |
 | `commit-topics.mjs` | Repartir muchos cambios en commits por tema sin leer el diff entero: `digest` los resume, `apply plan --verify` compila cada commit antes de mover la rama y `baseline <ref> -- <orden>` dice si un fallo ya estaba. La cabecera explica el formato del plan |
-| `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono. `--call[=personas]`, `--sharing` y `--receiving` abren una llamada; `--chat`, una conversación con contenido de todo tipo; `--firewall` simula un firewall que bloquea la aplicación; `--network-problems`, una red que no deja conectar; `--admins`, administradores con y sin verificación en dos pasos; `--speech=<carpeta>` sirve el modelo de voz real en lugar de simular su descarga |
+| `preview-webui.mjs` | Interfaz con datos de ejemplo, sin red ni micrófono. `--call[=personas]`, `--sharing` y `--receiving` abren una llamada; `--chat`, una conversación con contenido de todo tipo; `--firewall` simula un firewall que bloquea la aplicación; `--network-problems`, una red que no deja conectar; `--admins`, administradores con y sin verificación en dos pasos; `--requests`, solicitudes de contactos que se pueden recordar; `--speech=<carpeta>` sirve el modelo de voz real en lugar de simular su descarga |
 | `preview-call.mjs` | Datos de la llamada de ejemplo. Lo usa `preview-webui.mjs` |
+| `preview-permissions.mjs` | Permisos de ejemplo, con el catálogo leído del código. Los usa `preview-webui.mjs` |
 | `preview-chat.mjs` | Conversación de ejemplo. La usa `preview-webui.mjs --chat` |
 | `preview-speech.mjs` | Descarga simulada de Voz a texto. La usa `preview-webui.mjs` |
 | `check-development-guide.mjs` | Enlaces, mapa de desarrollo, AGENTS.md, raíz e índice de scripts |
@@ -22,14 +23,15 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 
 | Script | Uso |
 | --- | --- |
-| `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. [Guía](../doc/deployment/auto-updates.md) |
+| `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. Comprueban lo publicado al terminar; `-Resume` acaba un intento con los paquetes ya preparados. [Guía](../doc/deployment/auto-updates.md) |
 | `publish-updates.ps1`, `publish-updates.sh`, `publish-prepared-updates.ps1` | Preparar, firmar y copiar al CDN |
 | `pack-warp.ps1` | Crear en `bin/packages` los paquetes NuGet de WARP, sin publicarlos. [Guía](../doc/core/cloudflare-warp.md) |
 | `publish-relay-image.ps1` | Construir la imagen del relé público y subirla a ghcr.io. Necesita Docker y `gh` con permiso `write:packages`. [Guía](../QuicNet.Relay/README.md) |
 | `ReleaseToolchain.psm1` | Comprueba SDK, CDN, WSL, Android y espacio antes de compilar |
-| `ReleaseProgress.psm1` | Fases, tiempos, progreso de la subida y `.artifacts/release-status.json` |
+| `ReleaseProgress.psm1` | Fases, tiempos, subida al CDN en paralelo y verificada, y `.artifacts/release-status.json` |
 | `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
-| `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado y las evidencias de una candidata |
+| `ReleaseFinish.psm1` | Reanudar una publicación y resumir lo publicado |
+| `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado (`-Quick` sin descargar los paquetes) y las evidencias de una candidata |
 | `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1` | Módulos que usan los anteriores |
 | `download-page/`, `download-crypto/` | Página de descargas y su verificador de firmas |
 
@@ -39,6 +41,7 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | --- | --- |
 | `build-desktop-release.ps1` | Ejecutable Native AOT de Windows o Linux |
 | `build-linux-wsl.ps1`, `build-linux-wsl.sh` | Lo mismo para Linux, desde Windows con WSL |
+| `build-native-wsl.sh` | MsQuic y su puente para Linux y Android, desde WSL, instalados en el repositorio |
 | `build-native-media.sh` | Visor de vídeo y asistente de captura de Wayland |
 | `build-linux-ffmpeg.sh` | FFmpeg estático incluido en Linux |
 | `package-native-media-source.sh` | Fuentes que exige la licencia de FFmpeg |
@@ -56,8 +59,6 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 
 | Script | Uso |
 | --- | --- |
-| `prepare-geolocation.py`, `import-iptrust-geolocation.py`, `build-locality-catalog.py` | Catálogo local de ubicación por IP. [Guía](../QuicNet.Geolocation/README.md) |
-| `vendor-country-flags.mjs` | Banderas |
 | `generate-notification-sounds.py` | Sonidos de aviso de Android |
 | `generate-native-video-probes.py` | Muestras para comprobar los decodificadores |
 
@@ -66,10 +67,11 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | Script | Requisito |
 | --- | --- |
 | `test-lan-link.sh`, `test-nat64-lab.sh`, `test-quic-migration.sh` | Linux o WSL con root, en espacios de red aislados |
+| `test-multipath.sh` | Linux o WSL sin root. Corta la Wi‑Fi de un «móvil» con dos redes y comprueba que la conexión sigue por la otra. Con `QP_LAB_TRANSFER=both` o `one` mide una subida con dos redes o con una. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-nat-lab.sh` | Linux o WSL sin root. Conecta dos nodos a través de NAT reales, con un filtro opcional que bloquea QUIC |
 | `test-restricted-net.sh` | Linux o WSL sin root. Simula redes que bloquean (portal cautivo, inspección TLS, proxies, DNS cifrado…) y comprueba que QuicNet dice la causa. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-relay-net.sh` | Linux o WSL sin root, con el módulo `tcp_bbr` cargado. Mide el QUIC de QuicNet a través del relé con pérdidas. Con `QUICNET_RELAY` usa un relé publicado. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-relay-hosting.sh` | Docker, en Linux o Git Bash. Prueba en contenedores desechables el certificado, el puerto, la instalación, la actualización y Compose del relé |
 | `test-tor-only-net.sh` | Linux o WSL sin root. Cuenta los paquetes que QuicNet envía fuera del equipo en modo solo Tor |
 | `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |
-| `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs`, `commit-topics.test.mjs` | Prueban los propios scripts con carpetas temporales |
+| `test-cdn-discovery.ps1`, `test-prepared-publisher.ps1`, `test-release-finish.ps1`, `test-clean-project.ps1`, `check-candidate.test.mjs`, `commit-topics.test.mjs` | Prueban los propios scripts con carpetas temporales |

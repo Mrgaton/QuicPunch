@@ -8,12 +8,13 @@ import { resolve, extname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createCallPreview } from './preview-call.mjs';
 import { chatPreview } from './preview-chat.mjs';
+import { previewPermissions } from './preview-permissions.mjs';
 const root = fileURLToPath(new URL('../QuicNet.Shared/wwwroot/', import.meta.url));
 const watchRoot = fileURLToPath(new URL('../QuicNet.Shared/Watch/wwwroot/', import.meta.url));
 const port = Number(process.argv.find(a => a.startsWith('--port='))?.split('=')[1] ?? 5099);
 const interactive = process.argv.includes('--interactive');
 const caps = { platform: 'desktop', capabilities: Object.fromEntries(['peers','chat','voice','vpn','speedtest','watch','virtualDevices'].map(k => [k,{available:true}])) };
-const people = ['Ana · Portátil', 'Mi ordenador', 'Dispositivo nuevo'].map((name,i) => ({id:`00000000-0000-0000-0000-00000000000${i+1}`,name,certHash:Buffer.alloc(32,i+1).toString('base64'),canonicalId:`aabbccdd0000000${i}`,isTrusted:i<2,isSaved:i<2,isQuicConnected:i===0,connectionState:i===0?'connected':'available',networkType:'Wan',addresses:['192.0.2.'+(i+1)],ports:[5000],endpoint:'192.0.2.1:5000',lastSeenSecondsAgo:1,unresponsiveSeconds:1,ping:i===0?24:null,hasCipher:true,automaticPermissions:[]}));
+const people = ['Ana · Portátil', 'Mi ordenador', 'Dispositivo nuevo'].map((name,i) => ({id:`00000000-0000-0000-0000-00000000000${i+1}`,name,certHash:Buffer.alloc(32,i+1).toString('base64'),canonicalId:`aabbccdd0000000${i}`,isTrusted:i<2,isSaved:i<2,isQuicConnected:i===0,connectionState:i===0?'connected':'available',networkType:'Wan',addresses:['192.0.2.'+(i+1)],ports:[5000],endpoint:'192.0.2.1:5000',lastSeenSecondsAgo:1,unresponsiveSeconds:1,ping:i===0?24:null,hasCipher:true}));
 let state={node:{id:'00000000-0000-0000-0000-000000000100',name:'Mi portátil · Vista de prueba',certHash:'A7'.repeat(32),torCertHash:'B8'.repeat(32),torName:'Mi perfil Tor',wanToken:'PREVIEW-INVITATION-NOT-A-REAL-TOKEN',torToken:'',listenerPort:5000,networkType:'Cone'},wan:{isStarted:true,running:true,enabled:true,desiredEnabled:true},tor:{running:false,enabled:false},discovery:{running:true,enabled:true,desiredEnabled:true,connectedRelays:2,relayCount:2},preferences:{WanEnabled:true},peers:process.argv.includes('--empty')?[]:people,savedPeers:process.argv.includes('--empty')?[]:people.slice(0,2),discoveredPeers:[],activeInterrogations:[],pendingPetitions:[],activeChats:[],activeVoiceCalls:[],notifications:[],logs:[],quicTelemetry:[],chatMessages:[],disappearingMessages:{},apps:{chat:{active:0},voice:{active:0}},stun:{publicAddresses:[],localAddresses:[],ports:[],exactMappings:[],serverCount:0}};
 let failFirstTorMode = process.argv.includes('--mode-fail-first-tor');
 let routerPortMode = 'automatic';
@@ -100,12 +101,12 @@ function sendLiveStatus(socket){
 const speech=previewSpeech(process.argv.find(arg=>arg.startsWith('--speech='))?.slice(9));
 function broadcast(){statusRevision++;for(const socket of sockets)sendLiveStatus(socket);}
 async function html(file,base){let content=await readFile(resolve(base,file),'utf8');const matches=[...content.matchAll(/<!--\s*@include\s+([^\s]+)\s*-->/g)];for(const match of matches)content=content.replace(match[0],await html(match[1],base));return content;}
-// --admins: un administrador sin verificación, otro con ella y un contacto que pide código.
+// --admins: un administrador al que se le quitó el código, otro con él y un contacto que pide código.
 // El código 000000 se rechaza; cualquier otro de 6 cifras vale.
-if(process.argv.includes('--admins')&&!process.argv.includes('--empty')){
-  people[0].profile='administrator';
-  Object.assign(people[1],{profile:'administrator',verification:{configured:true,durationMinutes:60,recoveryCodesLeft:8,activeUntilUtc:null}});
-}
+const permissions=previewPermissions(people,()=>broadcast(),process.argv.includes('--admins')&&!process.argv.includes('--empty'));
+if(process.argv.includes('--requests'))state.pendingPetitions=[
+  {requestId:'req-vpn',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'VPN invitation',notify:true,capability:'vpn',canRemember:true,detail:'Unirte a «Casa» (10.77.0.0/24). Tu IP sería 10.77.0.3.'},
+  {requestId:'req-speed',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'SpeedTest',notify:true,capability:'speedtest',canRemember:true}];
 let remoteAdminUntil=0;
 const adminContact=certHash=>people.find(p=>p.certHash===certHash);
 const server=http.createServer(async(req,res)=>{
@@ -179,6 +180,17 @@ const server=http.createServer(async(req,res)=>{
       previewPreferences.notifications.doNotDisturb=body.doNotDisturb;broadcast();
     }
     return json(state.presence);
+  }
+  if(path==='/api/app/feedback'){
+    if(req.method==='POST'){res.writeHead(202);return res.end();}
+    const minutes=count=>Date.now()-count*60000;
+    return json({limit:5,errors:!interactive?[]:[
+      {id:'preview-web',source:'web',title:'[/index.html] API /api/voice/screen-share: No se pudo iniciar la captura.',at:minutes(3),count:4,
+        text:'[/index.html] API /api/voice/screen-share: No se pudo iniciar la captura.\n  > Error: No se pudo iniciar la captura.\n  >     at api (http://127.0.0.1/app.js:687:21)\n  >     at async startScreen (http://127.0.0.1/voice.js:1204:5)'},
+      {id:'preview-app',source:'app',title:'Transporte: SocketException (NetworkUnreachable, native 10051)',at:minutes(41),count:1,
+        text:'Transporte: SocketException (NetworkUnreachable, native 10051)\n   at System.Net.Sockets.Socket.SendTo(ReadOnlySpan`1 buffer, SocketFlags socketFlags, SocketAddress socketAddress)\n   at QuicPunch.QuicPunch.SendProbeAsync(CancellationToken token)'},
+      {id:'preview-crash',source:'crash',title:'QuicNet 1.2.23 (54): System.NullReferenceException',at:minutes(1500),count:1,
+        text:'QuicNet 1.2.23 (54): System.NullReferenceException\n   at QuicNet.WindowsNotificationIcon.ShowMenu()\n   at QuicNet.WindowsNotificationIcon.WindowProcedure(IntPtr window, UInt32 message)'}]});
   }
   if(interactive&&path==='/api/notifications/test')return json({sent:false,message:'Vista de demostración: no se envían notificaciones al sistema.',reason:'preview'});
   if(path==='/api/diagnostics/network'&&req.method==='POST'){state.wan.problems=(state.wan.problems||[]).slice(1);return json(state.wan.problems);}
@@ -262,6 +274,15 @@ const server=http.createServer(async(req,res)=>{
     setTimeout(()=>{state.activeChats=[{peerId:body.peerId}];broadcast();},500);
     return json({success:true});
   }
+  if(path==='/api/chat/previews'){
+    const ids=new Set(url.searchParams.get('peers')?.split(','));
+    const latest=new Map();
+    for(const m of state.chatMessages)if(ids.has(m.peerId)&&(!m.expiresAtUnixMs||m.expiresAtUnixMs>Date.now())){
+      const last=latest.get(m.peerId);
+      if(!last||m.timestampMs>=last.timestampMs)latest.set(m.peerId,m);
+    }
+    return json({messages:[...latest.values()],nextBefore:null});
+  }
   if(path==='/api/chat/messages')return json({messages:state.chatMessages.filter(m=>m.peerId===url.searchParams.get('peerId')),nextBefore:null});
   if(path==='/api/chat/read'&&req.method==='POST'){
     for(const message of state.chatMessages)
@@ -311,22 +332,24 @@ const server=http.createServer(async(req,res)=>{
     state.chatMessages.push(message);for(const socket of sockets)send(socket,{type:'chat_msg',data:message});
     return json({success:true,msgId:message.msgId});
   }
-  if(path==='/api/peer/profile'&&req.method==='POST'){
-    const peer=adminContact(body.certHash);if(!peer)return json({success:false,error:'Contacto no disponible'},404);
-    peer.profile=body.profile;delete peer.verification;broadcast();return json({success:true});
-  }
+  if(permissions.handle(path,req.method,body,json))return;
   if(path.startsWith('/api/admin-2fa/')&&req.method==='POST'){
     const peer=adminContact(body.certHash),action=path.slice('/api/admin-2fa/'.length);
     if(!peer)return json({success:false,error:'Contacto no disponible'},404);
-    if(action==='setup')return json({success:true,secret:'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',device:'Mi portátil',account:peer.name,
-      uri:'otpauth://totp/QuicNet%20%28Mi%20port%C3%A1til%29:'+encodeURIComponent(peer.name)+'?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=QuicNet%20%28Mi%20port%C3%A1til%29'});
+    if(action==='setup'){
+      const own=(body.secret||'').replace(/[\s-]/g,'').toUpperCase(),secret=own||'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+      if(!/^[A-Z2-7]{16,64}$/.test(secret))return json({success:false,error:`La clave es demasiado corta: tiene ${secret.length} caracteres y necesita al menos 16.`},400);
+      return json({success:true,secret,device:'Mi portátil',account:peer.name,
+        uri:'otpauth://totp/QuicNet%20%28Mi%20port%C3%A1til%29:'+encodeURIComponent(peer.name)+'?secret='+secret+'&issuer=QuicNet%20%28Mi%20port%C3%A1til%29'});
+    }
     if(action==='close'){if(peer.verification)peer.verification.activeUntilUtc=null;broadcast();return json({success:true});}
     if(body.code==='000000')return json({success:false,error:'El código no es correcto. Comprueba la hora de los dos dispositivos.'},403);
     if(action==='confirm'){
-      peer.profile='administrator';peer.verification={configured:true,durationMinutes:body.minutes,recoveryCodesLeft:8,activeUntilUtc:null};broadcast();
+      peer.verification={configured:true,durationMinutes:body.minutes,recoveryCodesLeft:8,activeUntilUtc:null,scope:body.scope||'address'};permissions.waive(peer,false);
       return json({success:true,recoveryCodes:['K7Q2M-9TRXA','PF4HD-2NWCE','Z8VBL-6JYQS','3GTMA-RX5KD','HW9CF-4PNEB','QD2JX-7LMVG','5SYRT-KA8HZ','NB6EW-3CQFP']});
     }
-    delete peer.verification;broadcast();return json({success:true});
+    if(action==='configure'){Object.assign(peer.verification,{durationMinutes:body.minutes,scope:body.scope});broadcast();return json({success:true});}
+    delete peer.verification;permissions.waive(peer,body.waive===true);return json({success:true});
   }
   if(path==='/api/admin-access'&&req.method==='POST'){
     const protectedPeer=process.argv.includes('--admins')&&body.peerId===people[0].id;

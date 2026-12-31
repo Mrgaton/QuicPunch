@@ -5,7 +5,7 @@ import {resolve, basename} from 'node:path';
 
 export function previewSpeech(folder) {
   const sizes = {full:696_395_000, light:430_395_000};
-  const status = {installed:!!folder, downloading:false, received:0, total:sizes.light, error:'', model:'Parakeet Ultra 0.6B v3', revision:'preview', files:[],
+  const status = {installed:!!folder, downloading:false, received:0, total:folder ? sizes.light : sizes.full, error:'', model:'Parakeet Ultra 0.6B v3', revision:'preview', files:[],
     quality:folder ? 'light' : '', target:'', qualities:Object.entries(sizes).map(([id, size]) => ({id, size, installed:!!folder && id === 'light'}))};
   const downloaded = id => status.qualities.find(entry => entry.id === id);
   let timer;
@@ -21,7 +21,7 @@ export function previewSpeech(folder) {
     }
     if (method !== 'POST' || !path.startsWith('/api/speech/')) return false;
     if (path.endsWith('/install') && !status.downloading) {
-      const quality = sizes[query?.get('quality')] ? query.get('quality') : status.quality || 'light';
+      const quality = sizes[query?.get('quality')] ? query.get('quality') : status.quality || 'full';
       status.error = '';
       if (downloaded(quality).installed) use(quality);
       else {

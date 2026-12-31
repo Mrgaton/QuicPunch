@@ -6,6 +6,8 @@ QuicNet tiene una sola red privada: las **zonas**. La VPN anterior (LAN automát
 
 Cada zona es una subred IPv4 privada con su propietario y hasta 128 dispositivos; este equipo admite 32 zonas. La pertenencia y las direcciones las firma el propietario ([`SignedVpnZone`](../../QuicNet.Shared/Vpn/SignedVpnZone.cs)) con una vigencia máxima de siete días que se renueva sola mientras su aplicación está en marcha. La invitación (`qzone1.…`) va dirigida a un dispositivo concreto, y aceptarla no convierte a los demás miembros en contactos ni les da acceso a otras aplicaciones.
 
+Al generar la invitación para un contacto conectado, también se le entrega ([`VpnInvitationHandler`](../../QuicNet.Shared/Vpn/VpnInvitationHandler.cs)). El permiso `vpn` que tenga en su equipo quien invita decide: con Permitir entra en la zona solo, con Preguntar aparece una petición con el nombre de la zona y con Denegar se descarta. El código se puede seguir enviando a mano, y es la única vía si el otro equipo tiene una versión anterior. [Permisos](permissions.md).
+
 | Perfil | Comportamiento |
 | --- | --- |
 | Juegos | Admite broadcast y multicast dentro de la zona, para el descubrimiento de partidas. |

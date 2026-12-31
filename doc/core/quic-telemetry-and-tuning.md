@@ -16,7 +16,7 @@ The default policy configures BBR, pacing, ECN, PMTU discovery, migration and da
 
 ## XDP datapath
 
-Windows x64 requests XDP for QUIC streams and RFC 9221 datagrams. Linux and Android use their OS UDP datapaths. The bridge sets `QUIC_PARAM_GLOBAL_SETTINGS.XdpEnabled` before the first listener binds and sets the client policy before startup. MsQuic uses its socket path if the driver, permissions, adapter or route cannot use XDP. See the [pinned upstream XDP documentation](https://github.com/microsoft/msquic/blob/d9c912419f6e80f2ace5e8aa64ac2fd7fd831e9d/docs/XDP.md).
+Windows x64 requests XDP for QUIC streams and RFC 9221 datagrams. Linux and Android use their OS UDP datapaths. The bridge sets `QUIC_PARAM_GLOBAL_SETTINGS.XdpEnabled` before the first listener binds and sets the client policy before startup. MsQuic uses its socket path if the driver, permissions, adapter or route cannot use XDP. See the [pinned upstream XDP documentation](https://github.com/microsoft/msquic/blob/26aef1155cc92466bd1d9e462343737dc1dcb36a/docs/XDP.md).
 
 The following command installs the pinned production runtime 1.4.0 from an Administrator PowerShell 7 session.
 

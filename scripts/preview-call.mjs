@@ -24,9 +24,9 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
       screenShareAllowed: true, screenEncoderCodecMask: 58, screenDecoderCodecMask: receivers[index].decoderMask,
       screenDecoderHardwarePreferenceMask: receivers[index].hardwareMask, screenCapabilitiesReceived: true, startedAtUnixMs: started,
       screenAudioSupported: index !== 1,
-      network: [{ rttMs: 24, lossPercent: 0, redundancySupported: true, voiceCopies: 0, screenAudioCopies: 0, videoParity: 0 },
-        { rttMs: 96, lossPercent: 3.4, redundancySupported: true, voiceCopies: 2, screenAudioCopies: 2, videoParity: 0, videoPause: 'queue', rebuiltVideo: 37 },
-        { rttMs: 41, lossPercent: 0.2, redundancySupported: false, voiceCopies: 0, screenAudioCopies: 0, videoParity: 0 }][index]
+      network: [{ rttMs: 24, lossPercent: 0, redundancySupported: true, voiceProtection: 0, screenAudioCopies: 0, videoParity: 0 },
+        { rttMs: 96, lossPercent: 3.4, redundancySupported: true, voiceProtection: 2, screenAudioCopies: 2, videoParity: 0, videoPause: 'queue', rebuiltVideo: 37 },
+        { rttMs: 41, lossPercent: 0.2, redundancySupported: false, voiceProtection: 0, screenAudioCopies: 0, videoParity: 0 }][index]
     }))
   };
   const displays = [{ Id: 'main', Name: 'DELL U2723QE', Width: 2560, Height: 1440, RefreshRate: 144, X: 0, Y: 0, Primary: true },
@@ -103,7 +103,15 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
         }
         case '/api/voice/codec-settings': if (post) voiceBitrate = body.bitrate;
           state.opusBitrate = state.requestedOpusBitrate = voiceBitrate; return { success: true, bitrate: voiceBitrate, requestedBitrate: voiceBitrate };
-        case '/api/voice/redundancy': if (post) redundancy = { ...redundancy, ...body }; return { success: true, ...redundancy };
+        case '/api/voice/redundancy': if (post) {
+          redundancy = { ...redundancy, ...body };
+          // Like the program: a fixed level is used at once with everyone who admits it.
+          const fields = { voice: 'voiceProtection', screenAudio: 'screenAudioCopies', video: 'videoParity' };
+          for (const [media, mode] of Object.entries(body))
+            for (const { network } of state.activeCalls) if (network.redundancySupported && mode !== 'auto')
+              network[fields[media]] = { off: 0, medium: 1, high: 2 }[mode];
+        }
+        return { success: true, ...redundancy };
         case '/api/voice/media-capabilities': return capabilities();
         case '/api/voice/cameras': return [{ id: 'camera:1', name: 'Cámara integrada' }, { id: 'camera:2', name: 'Cámara USB' }];
         case '/api/voice/native-video': return { local: decoders([1, 5, 3]), streams: [], output: state.nativeEncoder,
@@ -119,6 +127,14 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
         case '/api/voice/screen-share/native-start': return start(body);
         case '/api/voice/screen-share/stop':
           Object.assign(state, { isScreenSharing: false, isNativeScreenSharing: false, nativeEncoder: null, nativeSettings: null }); return { success: true };
+        case '/api/voice/screen-share/receive': {
+          const index = state.activeCalls.findIndex(item => item.peerId === body.peerId), item = state.activeCalls[index];
+          if (!item) return { success: false };
+          Object.assign(item, { receiveVideo: body.enabled, isRemoteScreenSharing: body.enabled,
+            remoteVideo: body.enabled ? { ...tile(index), streamId: 'watched-again' } : null, unwatchedVideo: body.enabled ? null : 'screen' });
+          notify('voice_state', state);
+          return { success: true, remoteSupported: true };
+        }
         case '/api/voice/screen-share/peer-toggle': {
           const call = state.activeCalls.find(item => item.peerId === body.peerId); if (call) call.screenShareAllowed = body.allowed; return { success: true };
         }

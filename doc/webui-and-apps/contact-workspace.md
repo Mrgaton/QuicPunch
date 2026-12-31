@@ -2,6 +2,10 @@
 
 La pantalla Inicio muestra una lista compacta, agrupada en conectados, conectando, disponibles y sin conexión. Dentro de cada grupo se ordena por último uso; cuando falta ese dato se usa la última conexión y después el nombre. Agenda (todos, guardados o identidades sin verificar) y estado de conexión son filtros independientes dentro de una barra compacta. Las alternativas de ordenación se conservan localmente. Las invitaciones se comparten o introducen en un diálogo; los servicios WAN/Tor y los códigos avanzados están en Ajustes → Conexión y Tor.
 
+## Sin conexión con la aplicación
+
+El aviso `#connectionNotice` va dentro de `.workspace-top`, así que su altura cuenta en `--workspace-top-height` y las páginas a pantalla completa le dejan sitio. Aparece tras 1,2 segundos sin conexión, para no mover la página en los cortes breves, y mientras se ve la raíz lleva `data-offline`. «Reintentar» llama a `QP.reconnect()`, que no espera al siguiente intento automático. Si los contactos no han llegado a cargarse, los contadores se ocultan: un 0 sería falso. Lo comprueba `ConnectionLossBrowserTests.mjs`.
+
 ## Modos de conexión
 
 Inicio expone WAN, Solo Tor y Ambas. El controlador de modos comparte una exclusión mutua con los controles individuales de Ajustes. Persiste la intención antes de parar servicios, detiene primero el transporte excluido y después activa el solicitado. Un fallo de Tor no restablece WAN automáticamente. Detener un servicio cancela sus negociaciones y cierra también los multiplexores y sesiones existentes; los contactos guardados no pueden reabrir ese transporte mientras siga apagado.
@@ -24,13 +28,15 @@ Al abrir una conexión Tor, los mensajes de negociación intercambian el certifi
 
 `NotificationTests` comprueba valores iniciales, migración, persistencia y el contrato HTTP de aceptación. `TorDiscoveryPrivacyBrowserTests.mjs` comprueba el aviso previo a la solicitud, aceptación sin premarcar, cancelación/Escape, nueva aceptación al reactivar, rechazo del servidor, desactivación, ámbito WAN y diálogos en ventanas de 320 a 1280 píxeles. Las pruebas usan datos ficticios sin iniciar conexiones Tor reales.
 
-## Historial y localidad
+## Historial y latencia
 
 `PeerStore` guarda `LastConnectedUtc`, `LastKnownIp`, `LastUsedUtc` y `UsageCount` como propiedades adicionales compatibles con las agendas existentes. Los registros antiguos no inventan una fecha de conexión. Una conexión autenticada registra su fecha y dirección; guardar un contacto que ya está conectado también registra esa información. Los cambios de IP observados en un transporte conectado se recogen en el bucle de mantenimiento.
 
 El uso cuenta periodos de actividad de un minuto al enviar mensajes o completar conexiones de aplicación, evitando escribir en disco por cada mensaje. Los anuncios, pings y refrescos de la interfaz no incrementan ese contador.
 
-La localidad aproximada aparece junto al nombre y se consulta en la base GeoIP local. En los contactos desconectados se usa la última IP observada, indicada en el texto de ayuda de la localidad. Si aún no existe esa observación se pueden consultar las direcciones guardadas o anunciadas. Junto al estado aparece el último uso o, si corresponde, la última conexión. Las conexiones Tor mantienen su localidad oculta y evitan guardar la IP del relay como ubicación.
+Junto al estado aparece el último uso o, si corresponde, la última conexión. Las conexiones Tor no guardan la IP del relay como dirección del contacto.
+
+La ficha muestra el RTT de QUIC cuando hay una medición. Tras perder el túnel, la última medición reciente aparece como «Último ping». No se envían sondeos para obtenerla.
 
 ## Descubrimiento recíproco
 
@@ -64,18 +70,17 @@ Compilación aislada para no reemplazar los binarios de una aplicación abierta:
 dotnet build QuicPunchTests/QuicPunchTests.csproj --no-restore -c CodexValidation -m:1 /nodeReuse:false /p:UseSharedCompilation=false
 ```
 
-Pruebas de historial, descubrimiento firmado con un relay WebSocket local, transporte nativo y geolocalización:
+Pruebas de historial, descubrimiento firmado con un relay WebSocket local, y transporte nativo:
 
 ```powershell
 dotnet QuicPunchTests/bin/CodexValidation/net11.0/QuicPunchTests.dll --test-contact-history --loopback-only
 dotnet QuicPunchTests/bin/CodexValidation/net11.0/QuicPunchTests.dll --test-discovery-presence --loopback-only
 dotnet QuicPunchTests/bin/CodexValidation/net11.0/QuicPunchTests.dll --test-automatic-transport --loopback-only
-dotnet QuicPunchTests/bin/CodexValidation/net11.0/QuicPunchTests.dll --test-geolocation --loopback-only
 ```
 
 El aislamiento de estas suites sustituye relays y catálogos STUN por destinos loopback, usa el reloj del sistema y bloquea HTTP externo mediante un proxy loopback. Las pruebas de transporte desactivan broadcast LAN. No se modifican los valores de producción ni se abre la agenda del usuario.
 
-Las pruebas `ContactHomeBrowserTests.mjs`, `ContactReviewBrowserTests.mjs` y `ContactSignalsBrowserTests.mjs` usan la vista previa con datos ficticios: ordenación persistente, filtros independientes, foco, errores, copia manual cuando falla el portapapeles, ubicación histórica, privacidad Tor y ventanas de 320 a 2560 píxeles. No miden el tiempo de conexión entre redes reales ni permiten garantizar conexiones instantáneas bajo cualquier NAT.
+Las pruebas `ContactHomeBrowserTests.mjs`, `ContactReviewBrowserTests.mjs` y `ContactSignalsBrowserTests.mjs` usan la vista previa con datos ficticios: ordenación persistente, filtros independientes, foco, errores, copia manual cuando falla el portapapeles, privacidad Tor y ventanas de 320 a 2560 píxeles. No miden el tiempo de conexión entre redes reales ni permiten garantizar conexiones instantáneas bajo cualquier NAT.
 
 
 Las suites adicionales `--test-connection-modes` (sin red) y `ConnectionModesBrowserTests.mjs` verifican exclusividad, serialización de cambios, fallo de Tor sin restauración WAN, paleta por estado real, activación explícita desde un token, agrupación y orden por último uso. `--test-automatic-transport --loopback-only` verifica también el cierre de una conexión nativa al detener WAN y la ausencia de reapertura automática. Las pruebas usan servicios simulados para el arranque de Tor; no realizan una conexión a la red Tor pública.

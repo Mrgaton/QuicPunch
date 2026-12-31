@@ -17,6 +17,16 @@ CoreServer queues reports and feedback in memory for Discord and returns `202 Ac
 
 **Ajustes → Enviar comentarios** uses the same endpoint and private configuration. Windows, Linux, and Android share the `feedback` channel. Each message includes the installed version and build, platform and architecture, whether the installed build is Beta, the selected update channel, and whether a newer build is known. An unverified update status is reported explicitly. When Tor is enabled, manual feedback requires Tor for both the submission and its proof-of-work retry. Manual feedback works independently of automatic error reports.
 
+### Attached errors
+
+The user can attach up to five recent errors. The attachment is off by default, and the form shows the exact text of each trace before it is sent.
+
+- [RecentErrorLog](../../QuicNet.Shared/Diagnostics/RecentErrorLog.cs) keeps the last 12 distinct errors in memory, whether or not automatic reports are enabled. Repeats only increase a counter. It takes the same entries as the automatic reports: backend exceptions without their messages, and web errors. Web warnings and backend errors without an exception are left out.
+- The last crash of a previous session comes from `last-crash.txt` if it is less than 14 days old. Only the version, the exception types and the frames are used, never the messages.
+- On top of the redaction of the automatic reports, it hides IP addresses other than loopback, onion addresses, invitations, GUIDs, fingerprints and keys. Names of contacts inside an interface message are not recognized, so the user has to review the text.
+- `GET /api/app/feedback` returns the errors. `POST /api/app/feedback` accepts their identifiers in `errors`, never a text. An identifier is the hash of the trace, so a trace that has changed or expired returns 409 instead of sending something the user has not seen.
+- Each trace is limited to 4 KB because CoreServer accepts 32 KB per publication. It splits them into Discord messages of 2,000 characters.
+
 ## Pending
 
 Document centralized diagnostics in the privacy notice, including the data sent, its purpose, the destination, retention, and available controls. Review privacy requirements before expanding collection to performance diagnostics.

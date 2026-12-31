@@ -2,11 +2,22 @@
 
 En Ajustes, «Inicio y segundo plano» y «Notificaciones» aplican y guardan cada cambio automáticamente en `ui-settings.json`, sin botón de guardar. Inicio y segundo plano están activados por defecto en instalaciones nuevas; se respetan los valores guardados, incluidos los desactivados. Windows sincroniza el registro de inicio con la preferencia al abrir la aplicación. «Probar notificación» espera a que se apliquen los cambios y utiliza las mismas reglas que un aviso real.
 
-Ajustes abre «Mi perfil» y separa Apariencia, Notificaciones, Inicio y segundo plano, Actualizaciones, Conexión y Tor, Contactos y permisos y Diagnóstico de red. En escritorio utiliza un menú lateral con flechas arriba/abajo e Inicio/Fin; en móvil, un selector de categorías. La URL `settings.html?section=notifications` permite enlazar cada apartado y conserva la navegación atrás/adelante. Los controles permanecen montados al cambiar de categoría para conservar ediciones pendientes. Tor y su descubrimiento Nostr están apagados por defecto; las activaciones guardadas se respetan en Windows y Android.
+Ajustes abre «Mi perfil» y separa Apariencia, Notificaciones, Inicio y segundo plano, Actualizaciones, Conexión y Tor, Permisos, Contactos guardados y Diagnóstico de red. En escritorio utiliza un menú lateral con flechas arriba/abajo e Inicio/Fin; en móvil, un selector de categorías. La URL `settings.html?section=notifications` permite enlazar cada apartado y conserva la navegación atrás/adelante. Los controles permanecen montados al cambiar de categoría para conservar ediciones pendientes. Tor y su descubrimiento Nostr están apagados por defecto; las activaciones guardadas se respetan en Windows y Android.
 
 La interfaz mantiene los controles disponibles durante el guardado y serializa las peticiones para que los cambios rápidos no se sobrescriban. El volumen agrupa movimientos durante 150 ms. Un fallo conserva la elección en pantalla, muestra el error y permite reintentar; no indica que se haya aplicado. Las tarjetas se adaptan al ancho y las reglas por función y contacto mantienen columnas alineadas.
 
-En escritorio, solo Debug abre la consola interactiva. Las distribuciones conservan los registros de la aplicación y los comandos de diagnóstico. Con «Continuar en segundo plano», QuicNet arranca minimizado y evita abrir el navegador si falla la ventana nativa. En Windows, el icono de la bandeja permite abrir la aplicación o salir. Las compilaciones de desarrollo y las sesiones temporales quedan fuera del registro de inicio.
+En escritorio, solo Debug abre la consola interactiva. Las distribuciones conservan los registros de la aplicación y los comandos de diagnóstico. Con «Continuar en segundo plano», QuicNet arranca sin molestar y evita abrir el navegador si falla la ventana nativa. En Windows no crea la ventana hasta que se abre, y al cerrarla la destruye y libera el proceso de WebView2; las conexiones y las llamadas siguen, pero el vídeo entrante no se decodifica hasta volver a abrir. La excepción es el primer arranque tras actualizar, que carga la página minimizada para confirmar la versión y después la cierra. El icono de la bandeja abre la aplicación con doble clic y tiene un [menú con el clic derecho](#menú-de-la-bandeja-en-windows). En Linux, sin icono en la bandeja, la ventana se minimiza. Las compilaciones de desarrollo y las sesiones temporales quedan fuera del registro de inicio.
+
+## Menú de la bandeja en Windows
+
+El menú se monta en cada clic con lo que esté pasando, y sirve con la ventana cerrada:
+
+- **Llamadas.** Contestar o rechazar una entrante, cancelar una saliente y, durante la llamada, silenciar el micrófono, dejar de oírla, dejar de compartir la pantalla o la cámara y colgar. Van las primeras y solo aparecen cuando hacen falta.
+- **Mensajes y contactos.** Conversaciones con mensajes sin leer y contactos conectados, para escribirles o llamarlos. Llamar abre la ventana en Llamadas, donde se ve si contestan.
+- **No molestar.** 30 minutos, 1 hora, 4 horas, hasta las 8:00 o sin límite. Con el modo activo, la misma opción lo quita.
+- **Actualizaciones.** Si hay una versión nueva, la instala y reinicia. Con una llamada en curso abre Ajustes → Actualizaciones, que pregunta antes de colgar.
+
+Hasta terminar la configuración inicial solo ofrece abrir y salir. `DesktopTrayMenu` decide el contenido, `WebUiServer.Tray.cs` lee el estado y ejecuta las acciones con las mismas funciones que la interfaz, y `TrayMenuTheme` lo dibuja con la paleta de `theme.css` (la de Tor cuando es la única red). El menú sigue siendo el de Windows, con su teclado y su texto para lectores de pantalla; con el contraste alto activado conserva el aspecto del sistema. Si cambian la paleta o los iconos de la interfaz, actualiza `TrayMenuTheme.cs` y `TrayMenuIcons.cs`. Lo comprueba `--test-tray-menu`.
 
 ## Inicio con permisos adicionales
 

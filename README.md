@@ -78,7 +78,6 @@ class EchoProtocol : QuicPunch.QuicPunch.IProtocolHandler
 | [`QuicNet.Shared/`](QuicNet.Shared) | App logic shared by all platforms, and its web interface in `wwwroot/` |
 | [`QuicNet/`](QuicNet) | Windows and Linux app |
 | [`QuicNet.AndroidApp/`](QuicNet.AndroidApp) | Android app and the native QUIC bridge |
-| [`QuicNet.Geolocation/`](QuicNet.Geolocation) | Offline IP location catalogue |
 | [`QuicNet.Relay/`](QuicNet.Relay), [`QuicNet.Relay.Protocol/`](QuicNet.Relay.Protocol) | Self-hosted public relay ([how to run one](QuicNet.Relay/README.md)) and its client. Not used by the app yet ([design and status](doc/architecture/public-relay.md)) |
 | [`native/`](native) | Native video code |
 | [`QuicPunch.NativeBuilder/`](QuicPunch.NativeBuilder), [`QuicNet.ReleaseTools/`](QuicNet.ReleaseTools) | MsQuic build and release signing |
@@ -108,4 +107,4 @@ On Linux, run `bash scripts/build-native-media.sh linux-x64` first to build the 
 
 ## License
 
-[GNU General Public License v3](LICENSE.txt). Third-party notices for the video components are in [native/media/NOTICE.txt](native/media/NOTICE.txt).
+[GNU General Public License v3](LICENSE.txt). Third-party notices for the video components are in [native/media/NOTICE.txt](native/media/NOTICE.txt). The virtual screen on Windows uses [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), under the [MIT license](native/virtual-screen/LICENSE.txt).

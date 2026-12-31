@@ -60,6 +60,8 @@ On Android, screen-off time starts the idle schedule at 1.5 seconds between requ
 
 A periodic reply that reports a changed public IP compared with the last measurement of the same STUN server and address family schedules a refresh burst. These refresh bursts are spaced at least five seconds apart. Port-only remaps stay in the periodic sample stream.
 
+After eight probes without any answer (no internet, or UDP blocked) the interval grows from 3 to 30 seconds, and forced catalog refreshes go from every 30 seconds up to every 10 minutes. An answer or a network change restores the normal pace.
+
 NAT classification uses a FIFO of up to 40 burst responses and a separate FIFO of up to 40 periodic responses. Observations expire 40 seconds after receipt, extended during prolonged idle to the probe interval plus five seconds if that is longer. This gives a sleeping node time to receive the next reply before dropping its last mapping. Rebinding or a network-change notification also invalidates the previous path's observations and pending transactions. Tunnel candidate gathering below uses the tunnel's own UDP socket and mappings.
 
 ### 1. Candidate Gathering in [`SimpleStunClient.GatherCandidatesAsync`](../../QuicPunch/Discovery/SimpleStunClient.cs)
