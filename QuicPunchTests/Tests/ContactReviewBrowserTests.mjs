@@ -23,8 +23,8 @@ try {
   const reviewNotice = page.locator('#untrustedAlert');
   const reviewNoticeTitle = page.locator('#untrustedAlertTitle');
   const newContact = page.locator('#homeContacts .contact-card').filter({hasText:'Dispositivo nuevo'});
-  await page.locator('#homeContactCount').filter({hasText:'3'}).waitFor();
-  assert.equal(await newContact.count(), 1);
+  await page.locator('#homeContactCount').filter({hasText:'2'}).waitFor();
+  assert.equal(await newContact.count(), 0, 'Unauthorized contacts must never appear under Todos');
   assert.equal(await page.locator('#homeReviewCount').textContent(),'1');
   await review.click();
   await newContact.waitFor();
@@ -32,7 +32,7 @@ try {
   assert.equal(await newContact.evaluate(card => card.classList.contains('needs-review')), true);
   assert.equal(await page.locator('#homeContactDetail').getByRole('button', {name:'No confiar: Dispositivo nuevo'}).isVisible(), true);
   await all.click();
-  assert.equal(await newContact.count(), 1);
+  assert.equal(await newContact.count(), 0);
 
   await page.evaluate(() => QP.navigate('/settings.html?section=contacts'));
   await page.locator('#savedPeersBody .saved-contact').first().waitFor();
@@ -42,15 +42,15 @@ try {
 
   eligible = true;
   await page.evaluate(async () => { await refreshDashboard(); });
-  await page.locator('#homeContactCount').filter({hasText:'3'}).waitFor();
+  await page.locator('#homeContactCount').filter({hasText:'2'}).waitFor();
   assert.equal(await page.locator('.connection-overview').count(), 0);
   assert.deepEqual(await page.locator('[data-contact-filter]').evaluateAll(nodes => nodes.map(n => n.dataset.contactFilter)), ['all','saved','review']);
-  assert.equal(await newContact.count(), 1);
-  assert.equal(await page.locator('#homeAllFilterCount').textContent(), '3');
+  assert.equal(await newContact.count(), 0);
+  assert.equal(await page.locator('#homeAllFilterCount').textContent(), '2');
   assert.equal(await page.locator('#homeReviewCount').textContent(), '1');
   assert.equal(await page.locator('#untrustedNavCount').textContent(), '1');
   await page.locator('#contactSearch').fill('Dispositivo nuevo');
-  assert.equal(await newContact.count(), 1);
+  assert.equal(await newContact.count(), 0, 'Searching Todos must not surface unauthorized contacts');
   await page.locator('#contactSearch').clear();
   await page.locator('#openUntrustedBtn').press('Enter');
   assert.equal(await review.getAttribute('aria-pressed'), 'true');
@@ -81,12 +81,12 @@ try {
   assert.equal(await reviewNotice.isVisible(), true);
   await page.getByRole('button', {name:'No confiar: Dispositivo nuevo',exact:true}).click();
   await reviewNotice.waitFor({state:'hidden'});
-  assert.equal(await page.locator('#homeContacts .contact-card').count(), 0);
-  await all.click();
   assert.match(await page.locator('#homeContacts').textContent(), /Sin confianza · revisado/);
+  await all.click();
+  assert.equal(await newContact.count(), 0, 'A declined contact stays out of Todos');
   assert.equal(await review.evaluate(node => node.classList.contains('needs-attention')), false);
   assert.equal(await page.locator('#untrustedAlert').isVisible(), false);
-  await page.reload(); await page.locator('#homeContactCount').filter({hasText:'3'}).waitFor();
+  await page.reload(); await page.locator('#homeContactCount').filter({hasText:'2'}).waitFor();
   if(!await page.locator('.contact-options').evaluate(e=>e.open)) await page.locator('.contact-options > summary').click();
   await page.locator('#contactConnectionFilter').selectOption('all'); await review.click();
   assert.equal(await reviewNotice.isVisible(), false, 'Reload revived a reviewed contact');
@@ -105,10 +105,10 @@ try {
   assert.equal(await page.locator('#homeContacts .needs-review').count(), 1);
   assert.match(await page.locator('#homeContacts').textContent(), /Otra identidad/);
   await all.click();
-  assert.equal(await newContact.count(), 1);
-  assert.match(await page.locator('#homeContacts').textContent(), /Otra identidad/);
-  assert.equal(await page.locator('#homeAllFilterCount').textContent(), '5');
-  assert.equal(await page.locator('#homeConnectedFilterCount').textContent(), 'Conectados (2)');
+  assert.equal(await newContact.count(), 0);
+  assert.doesNotMatch(await page.locator('#homeContacts').textContent(), /Otra identidad/);
+  assert.equal(await page.locator('#homeAllFilterCount').textContent(), '3');
+  assert.equal(await page.locator('#homeConnectedFilterCount').textContent(), 'Conectados (1)');
   await page.locator('#contactConnectionFilter').selectOption('connecting');
   assert.equal(await page.locator('#homeContacts .contact-card').count(), 2);
   assert.match(await page.locator('#homeContacts').textContent(), /Mi ordenador/);
@@ -125,8 +125,6 @@ try {
   });
   if(!await page.locator('.contact-options').evaluate(e=>e.open)) await page.locator('.contact-options > summary').click();
   await page.locator('#contactConnectionFilter').selectOption('all'); await review.click();
-  assert.equal(await page.locator('#homeContacts .contact-card').count(), 0);
-  await all.click();
   await newContact.locator('.contact-select').click();
   await page.getByRole('button',{name:'Revisar contacto: Dispositivo nuevo'}).waitFor();
   assert.match(await page.locator('#homeContacts').textContent(), /Sin confianza · revisado/);
@@ -135,7 +133,7 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Home overflows on phones');
   await page.screenshot({path:'.artifacts/contact-review-mobile.png',fullPage:true});
   // Acceptance is directly available in Por revisar, with duplicate decisions blocked in flight.
-  await page.reload(); await page.locator('#homeContactCount').filter({hasText:'3'}).waitFor(); await all.click();
+  await page.reload(); await page.locator('#homeContactCount').filter({hasText:'2'}).waitFor(); await review.click();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Direct review actions overflow on phones');
   await page.screenshot({path:'.artifacts/contact-review-direct-mobile.png',fullPage:true});
   let finishTrust, decisions = [];
@@ -157,6 +155,18 @@ try {
   await newContact.waitFor();
   assert.equal(await page.locator('#homeAllFilterCount').textContent(), '3');
   assert.equal(await page.getByRole('button', {name:'Confiar en este contacto: Dispositivo nuevo',exact:true}).count(), 0);
+  // Anyone can mint identities: hundreds of strangers must leave Todos untouched.
+  await page.evaluate(() => {
+    const status = structuredClone(QP.state.status);
+    status.discoveredPeers = Array.from({length:500}, (_, index) => ({id:'stranger-' + index, name:'Desconocido ' + index,
+      certHash:btoa(('stranger-' + index).padEnd(32, '_')), isTrusted:false, isSaved:false, isQuicConnected:false, networkType:'Wan',
+      discoveryAvailableUntilUtc:new Date(Date.now() + 60000).toISOString()}));
+    QP.emit('status_updated', status);
+  });
+  assert.equal(await page.locator('#homeAllFilterCount').textContent(), '3');
+  assert.equal(await page.locator('#homeContacts .contact-card').count(), 3);
+  assert.doesNotMatch(await page.locator('#homeContacts').textContent(), /Desconocido/);
+  assert.equal(await page.locator('#homeReviewCount').textContent(), '0', 'A bare announcement is not a pending decision');
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('PASS home contacts: direct accept/decline, duplicate decision blocking, independent filters, pending attention, optional identity review, save failure/retry, reload, stable identity and mobile layout');
 } finally { await closeBrowserFixture(browser, server); }

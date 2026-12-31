@@ -53,18 +53,19 @@ try {
     if (width > 320) await page.screenshot({path: `.artifacts/agenda-descubrimiento-${width}.png`});
   }
   await page.setViewportSize({width: 1280, height: 900});
+  assert.equal(await card('Nuevo').count(), 0, 'An unauthorized announcement must not appear under Todos');
   await page.locator('[data-contact-filter="review"]').click();
-  assert.equal(await card('Nuevo').count(), 0, 'An announcement alone cannot authorize an identity decision');
-  await page.locator('[data-contact-filter="all"]').click();
+  assert.equal(await card('Nuevo').getByRole('button', {name: /^(Revisar|Confiar)/}).count(), 0,
+    'An announcement alone cannot authorize an identity decision');
   assert.equal(await groupFor('Nuevo'), 'available');
   assert.equal(await card('Nuevo').locator('.ci-avatar').getAttribute('data-user-presence'), 'discovered');
   assert.equal(await card('Nuevo').getByText('Anuncio reciente', {exact: true}).isVisible(), true);
   await page.locator('[data-contact-filter="all"]').click();
   assert.equal(await page.locator('#homeConnectedFilterCount').textContent(), 'Conectados (1)');
-  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (2)');
+  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (1)');
   await page.locator('.contact-options > summary').click();
   await page.selectOption('#contactConnectionFilter', 'available');
-  assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Nuevo'), hash('Reciente')]);
+  assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Reciente')]);
   await page.selectOption('#contactConnectionFilter', 'disconnected');
   assert.deepEqual(await page.locator('.contact-card').evaluateAll(cards => cards.map(card => card.dataset.contactKey)), [hash('Antiguo')]);
   await page.selectOption('#contactConnectionFilter', 'all');
@@ -75,7 +76,7 @@ try {
   await card('Reciente').locator('.ci-avatar[data-user-presence="offline"]').waitFor();
   assert.equal(await groupFor('Reciente'), 'disconnected');
   assert.equal(await card('Reciente').locator('.contact-discovery-signal').count(), 0);
-  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (1)');
+  assert.equal(await page.locator('#homeAvailableFilterCount').textContent(), 'Detectados (0)');
   await page.evaluate(() => {
     availabilityFixture.discoveredPeers[0].discoveryAvailableUntilUtc = new Date(Date.now() + 1000).toISOString();
     availabilityFixture.activeInterrogations.push({id: 'attempt', certHash: availabilityFixture.discoveredPeers[0].certHash});

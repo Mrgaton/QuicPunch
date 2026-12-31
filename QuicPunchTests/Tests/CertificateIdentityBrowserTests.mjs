@@ -30,10 +30,10 @@ try {
     pushIdentity();
   }, hashes);
   const card = index => page.locator(`#homeContacts [data-contact-key="${hashes[index]}"]`);
-  const waitMarks = (count = 6) => page.waitForFunction(count => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === count, count);
+  const waitMarks = (count = 5) => page.waitForFunction(count => document.querySelectorAll('#homeContacts .identity-mark[data-identity-state=ready]').length === count, count);
   const all = page.locator('[data-contact-filter=all]');
   const review = page.locator('[data-contact-filter=review]');
-  await page.waitForFunction(()=>document.querySelectorAll('#homeContacts .ci[data-identity-state=ready]').length===6);
+  await page.waitForFunction(()=>document.querySelectorAll('#homeContacts .ci[data-identity-state=ready]').length===5);
   await card(0).locator('.contact-select').click();
   assert.equal(await page.locator('#homeContactDetail').getAttribute('data-contact-key'), hashes[0]);
   await page.locator('.contact-detail-profile.identity-mark').click();

@@ -91,9 +91,11 @@
     return button;
   }
 
+  // Cualquiera puede crear miles de identidades: «Todos» solo enseña las autorizadas y la búsqueda
+  // que el usuario tiene en curso. Las demás se ven únicamente en «Por revisar».
   function matchesContactFilter(p, selected = filter) {
     if (selected === 'saved') return !!p.isSaved;
-    return selected !== 'review' || needsReview(p);
+    return belongsInReview(p) === (selected === 'review');
   }
 
   const contactState = p => p.connectionPaused ? 'disconnected' : p.isQuicConnected ? 'connected' : p.connectionState === 'connecting'
@@ -403,7 +405,8 @@
     const time = p => Date.parse((sort === 'recent' ? null : p.lastUsedUtc) || p.lastConnectedUtc || '') || 0;
     list.sort((a, b) => group(a) - group(b) || (sort === 'usage' ? (b.usageCount || 0) - (a.usageCount || 0) || time(b) - time(a) : ['activity','recent'].includes(sort) ? time(b) - time(a) : 0) || String(a.name || '').localeCompare(String(b.name || ''), 'es') || String(a.certHash || a.id).localeCompare(String(b.certHash || b.id)));
     // Ignore rapidly changing telemetry: keep focus and card position stable during live updates.
-    const hasContacts = all.length > 0;
+    // Desconocidos sin autorizar no cuentan como contactos propios.
+    const hasContacts = all.some(p => p.isSaved || matchesContactFilter(p, 'all'));
     const split = splitContacts.matches;
     if (!list.some(p => (p.certHash || p.id) === selectedContact)) selectedContact = list[0]?.certHash || list[0]?.id || null;
     if (!list.some(p => p.isTrusted && (p.certHash || p.id) === expandedContact)) expandedContact = null;
