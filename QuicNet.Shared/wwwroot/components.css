@@ -741,45 +741,83 @@ body[data-page="chat"] { background: #0b1018; }
   transform: scale(0.97);
 }
 
-/* Incoming Call Alert */
+/* Incoming call: a card over whatever is on the screen. Below 680 px it takes the width of the phone. */
 .incoming-call-banner {
-  position: sticky;
-  top: 0;
-  z-index: 1000;
-  background: linear-gradient(90deg, #161b22, #1f2937);
-  border-bottom: 2px solid #238636;
-  padding: 10px 18px;
+  position: fixed;
+  inset: calc(var(--workspace-top-height, 0px) + 16px) 20px auto auto;
+  z-index: 10001;
+  box-sizing: border-box;
+  width: 344px;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 48px #0008;
+  animation: incomingCallIn .22s ease-out;
+}
+.incoming-call-sub {
   display: flex;
   align-items: center;
-  gap: 14px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  animation: slideDown 0.25s ease-out;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.incoming-call-sub::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #35c781;
+  animation: incomingCallRing 1.6s ease-out infinite;
+}
+#incomingCallIdentity { max-width: 100%; }
+#incomingCallIdentity .ci { --ci-avatar-size: 52px; --ci-height: 56px; --ci-text-size: 17px; --ci-gap: 14px; }
+#incomingCallIdentity .ci-avatar { font-size: 18px; }
+.incoming-call-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+.incoming-call-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #c52d3e;
+  color: #fff;
+  font: 600 14px/1.2 var(--font);
+  cursor: pointer;
+}
+.incoming-call-choice.is-answer { background: #087d49; }
+.incoming-call-choice:hover { filter: brightness(1.12); }
+.incoming-call-choice:focus-visible { outline: 2px solid var(--text-strong); outline-offset: 2px; }
+.incoming-call-choice .ui-icon { width: 20px; height: 20px; }
+@media (max-width: 680px) {
+  .incoming-call-banner {
+    inset: max(12px, env(safe-area-inset-top)) 12px auto;
+    width: auto;
+  }
+  .incoming-call-choice { min-height: 52px; }
+}
+@keyframes incomingCallIn {
+  from { opacity: 0; transform: translateY(-12px); }
+}
+@keyframes incomingCallRing {
+  from { box-shadow: 0 0 0 0 #35c78199; }
+  to { box-shadow: 0 0 0 9px #35c78100; }
 }
 @keyframes slideDown {
   from { opacity: 0; transform: translateY(-100%); }
   to { opacity: 1; transform: translateY(0); }
-}
-@keyframes ringPulse {
-  0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(46, 160, 67, 0.7); }
-  70% { transform: scale(1.1); box-shadow: 0 0 0 8px rgba(46, 160, 67, 0); }
-  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(46, 160, 67, 0); }
-}
-.incoming-call-info {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-}
-.incoming-call-info strong {
-  font-size: 14px;
-  color: #58a6ff;
-}
-.incoming-call-sub {
-  font-size: 11px;
-  color: var(--muted);
-}
-.incoming-call-actions {
-  display: flex;
-  gap: 8px;
 }
 
 /* Screen Sharing & Multi-Stream Grid Styles */

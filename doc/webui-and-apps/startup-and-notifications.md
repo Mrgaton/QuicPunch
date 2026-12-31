@@ -32,6 +32,27 @@ Completa la configuración inicial, activa el inicio automático y el segundo pl
 
 Android limita el [uso del micrófono desde servicios iniciados en segundo plano](https://developer.android.com/develop/background-work/services/fgs/service-types). Se solicita al abrir la app; no se intenta eludir esa restricción.
 
+### Contestar una llamada
+
+La notificación de una llamada entrante tiene los botones Contestar y Colgar:
+
+- **Móvil en uso.** Aparece sobre la aplicación que tengas abierta. Contestar abre QuicNet y pide el micrófono si hace falta.
+- **Móvil bloqueado o con la pantalla apagada.** Android enciende la pantalla y abre `IncomingCallActivity`, que muestra quién llama. Con el micrófono ya permitido se contesta sin desbloquear; si no, primero pide el desbloqueo. Después la misma pantalla sirve para colgar o abrir QuicNet.
+- **Durante la llamada.** La notificación permanente del servicio pasa a «En llamada», con el contacto, la duración, Silenciar y Colgar. Al terminar vuelve a «QuicNet activo».
+
+Android 12 y posteriores [rechazan una notificación con diseño de llamada](https://developer.android.com/develop/ui/views/notifications/call-style) que no venga de un servicio en primer plano ni tenga pantalla completa, por eso la aplicación declara `USE_FULL_SCREEN_INTENT`. Desde Android 14 la persona puede retirar ese permiso: la llamada sigue llegando como notificación y Ajustes → Notificaciones lo indica. Si el sistema rechaza el diseño de llamada, se usan los mismos botones en una notificación normal.
+
+La pantalla de llamada muestra el nombre aunque el bloqueo oculte el contenido de las notificaciones. Para que no se vea, desactiva la vista previa en Ajustes → Notificaciones.
+
+## Reglas de los avisos
+
+- **Uno por asunto.** `AppNotice.Tag` indica de qué trata el aviso; el siguiente con la misma etiqueta sustituye al anterior y no repite el sonido durante 30 segundos (3 en un chat). El vídeo de cada contacto tiene la suya.
+- **Un vídeo que se reinicia no es una noticia.** Girar el móvil, cambiar de códec o de pantalla y recuperar la llamada vuelven a empezar la transmisión, pero `VideoNews` solo avisa del primer inicio. Tampoco avisa de lo que has pedido tú.
+- **Se retira lo que ya no es cierto.** Al terminar el vídeo, la solicitud o la llamada, `Withdraw` quita su notificación del sistema y descarta la que aún esperaba en la cola.
+- **Sin copias.** Con QuicNet delante, el aviso se ve dentro y el sistema solo añade el sonido.
+- **Las llamadas siguen a la persona.** Dentro de QuicNet hay una tarjeta en cualquier página, también sobre un vídeo a pantalla completa. Si sales mientras suena, pasa al sistema: notificación en Android, ventana propia en Windows (`WindowsCallWindow`) y aviso con botones en Linux si `notify-send` los admite. En Windows, un juego o una presentación a pantalla completa deja solo el aviso normal.
+- **Llamada perdida.** Si nadie contesta queda un aviso sin sonido, que desaparece al volver a hablar con ese contacto.
+
 Las notificaciones de mensajes, llamadas entrantes, archivos descargados, pantalla compartida y avisos del sistema pasan por `AppNotificationService`. Las reglas se aplican en C#, por lo que siguen funcionando sin una web abierta. Los mensajes duplicados no repiten avisos; la cola nativa está limitada y descarta avisos antiguos.
 
 Las llamadas que requieren aceptación reproducen un doble tono de 1,3 segundos, seguido de una pausa de 2 segundos, hasta responder, rechazar, cancelar o caducar. Un único reproductor nativo atiende las solicitudes pendientes, sin duplicar el timbre por pestaña ni repetir ventanas del sistema. El volumen y las reglas de llamadas, contacto, foco, horario y «No molestar» se vuelven a comprobar; cambiar un ajuste interrumpe el tono en curso. Las llamadas aceptadas automáticamente conservan el aviso breve. Windows usa WAV/WinMM, Linux `paplay`/`aplay` y Android MediaPlayer con uso de tono de llamada y los controles del sistema.
@@ -40,7 +61,7 @@ Se puede configurar: activación global, avisos del sistema, avisos dentro de la
 
 La API local aplica la protección CSRF a las acciones de guardado, presencia, prueba de notificaciones y apertura de los ajustes de batería. El estado de foco caduca si el cliente desaparece. Los cambios del host y la persistencia se validan. Si falla el registro de inicio, se conserva la preferencia anterior.
 
-La verificación incluye `--test-notifications`, `--test-webui-security`, `--test-aot-json`, pruebas web y `AppBehaviorBrowserTests.mjs`. La compilación de escritorio usa la configuración `Test` para evitar los binarios `Debug` bloqueados por una instancia abierta. Se compilaron los APK Debug ARM64 y x64 con el SDK Android 37 y JDK 25. Quedan pendientes las pruebas de reinicio y recepción de avisos en un teléfono físico.
+La verificación incluye `--test-notifications`, `--test-webui-security`, `--test-aot-json`, pruebas web y `AppBehaviorBrowserTests.mjs`. La compilación de escritorio usa la configuración `Test` para evitar los binarios `Debug` bloqueados por una instancia abierta. `IncomingCallCardBrowserTests.mjs` cubre la tarjeta de llamada. Se compilaron los APK Debug ARM64 y x64 con el SDK Android 37 y JDK 25. Quedan pendientes las pruebas de reinicio y recepción de avisos en un teléfono físico, incluida la pantalla de llamada sobre el bloqueo y la notificación «En llamada».
 
 ## Consumo de QuicNet en Android
 

@@ -19,11 +19,18 @@ public partial class MainActivity
 
             // Permission results can arrive just before the activity resumes.
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            if (await WaitForForegroundAsync(timeout.Token) != this || call.Tcs.Task.IsCompleted ||
-                ((KeyguardManager)GetSystemService(KeyguardService)!).IsKeyguardLocked) return;
+            if (await WaitForForegroundAsync(timeout.Token) != this || call.Tcs.Task.IsCompleted) return;
 
-            StartNodeService();
-            WebUiServer.TryRespondToCall(call, accept: true);
+            var keyguard = (KeyguardManager)GetSystemService(KeyguardService)!;
+            if (keyguard.IsKeyguardLocked) keyguard.RequestDismissKeyguard(this, new IncomingCallActivity.Unlocked(Accept));
+            else Accept();
+
+            void Accept()
+            {
+                StartNodeService();
+                if (!WebUiServer.TryRespondToCall(call, accept: true))
+                    Toast.MakeText(this, "La llamada ya ha terminado.", ToastLength.Short)?.Show();
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

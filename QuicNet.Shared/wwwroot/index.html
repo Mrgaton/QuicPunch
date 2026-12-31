@@ -203,16 +203,13 @@
     <button id="remoteInputAccept" class="btn accent" type="button">Permitir control</button>
   </div>
 </dialog>
-<!-- Global Incoming Call Alert Banner -->
-<div id="incomingCallBanner" class="incoming-call-banner hidden">
-  <div class="incoming-call-pulse"></div>
-  <div class="incoming-call-info">
-    <div id="incomingCallIdentity"><strong id="incomingCallPeerName">Contacto</strong></div>
-    <span class="incoming-call-sub">Llamada entrante</span>
-  </div>
+<!-- Incoming call. As a popover it stays above a full screen video. -->
+<div id="incomingCallBanner" class="incoming-call-banner hidden" popover="manual" role="alertdialog" aria-labelledby="incomingCallPeerName" aria-describedby="incomingCallText">
+  <p class="incoming-call-sub" id="incomingCallText">Llamada entrante</p>
+  <div id="incomingCallIdentity"><strong id="incomingCallPeerName">Contacto</strong></div>
   <div class="incoming-call-actions">
-    <button class="btn sm green" id="acceptIncomingCallBtn" type="button" title="Aceptar y abrir llamada"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-phone"/></svg>Contestar</button>
-    <button class="btn sm danger" id="declineIncomingCallBtn" type="button" title="Rechazar llamada"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-hangup"/></svg>Rechazar</button>
+    <button class="incoming-call-choice" id="declineIncomingCallBtn" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-hangup"/></svg>Rechazar</button>
+    <button class="incoming-call-choice is-answer" id="acceptIncomingCallBtn" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-phone"/></svg>Contestar</button>
   </div>
 </div>
 

@@ -48,13 +48,15 @@
     else opener.removeAttribute('aria-description');
   }
 
-  function add({id, type, category, message, timestamp}) {
+  function add({id, type, category, message, timestamp, tag}) {
     if (typeof message !== 'string' || !message.trim() || (id && (history.has(id) || dismissed.has(id)))) return false;
+    // The latest about the same thing is the one that counts.
+    if (tag) for (const [key, entry] of history) if (entry.tag === tag) history.delete(key);
     const key = id || sequence + 1;
     const date = Date.parse(timestamp);
     const kind = String(type).toLowerCase() === 'error' ? 'error' : 'notice';
     history.set(key, {
-      key, kind, message: message.slice(0, 2048),
+      key, kind, tag, message: message.slice(0, 2048),
       icon: kind === 'error' ? 'error' : type === 'warn' || type === 'warning' ? 'warning' : category,
       timestamp: Number.isFinite(date) ? date : Date.now(),
       sequence: ++sequence

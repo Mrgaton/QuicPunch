@@ -2,6 +2,9 @@
 <resources>
     <color name="call_answer">#087D49</color>
     <color name="call_decline">#C52D3E</color>
+    <color name="call_background">#101116</color>
+    <color name="call_neutral">#2C3240</color>
+    <color name="call_muted">#B4BAC8</color>
 
     <style name="CallButton">
         <item name="android:layout_width">48dp</item>
@@ -22,5 +25,32 @@
         <item name="android:textSize">14sp</item>
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>
+    </style>
+
+    <style name="CallRoundButton">
+        <item name="android:layout_width">72dp</item>
+        <item name="android:layout_height">72dp</item>
+        <item name="android:background">@drawable/call_round</item>
+        <item name="android:foreground">?android:attr/selectableItemBackgroundBorderless</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="android:padding">20dp</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+
+    <style name="CallChoice">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:gravity">center_horizontal</item>
+    </style>
+
+    <style name="CallChoiceLabel">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:textColor">#FFFFFFFF</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:importantForAccessibility">no</item>
     </style>
 </resources>

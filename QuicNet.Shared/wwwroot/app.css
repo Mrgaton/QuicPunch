@@ -108,7 +108,6 @@ html:has(dialog.privacy-overlay[open], dialog.tor-discovery-warning[open]) { ove
 
 /* Let the video room consume the space left by navigation and live banners. */
 body[data-page=watch] { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-body[data-page=watch] > .incoming-call-banner { flex-shrink: 0; }
 body[data-page=watch] #spaContainer,
 body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; }
 #watchFrame { min-height: 0; }

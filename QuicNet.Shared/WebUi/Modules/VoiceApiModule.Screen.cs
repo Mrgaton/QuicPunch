@@ -324,8 +324,11 @@ internal sealed partial class VoiceApiModule
             (!options.TargetPeerId.HasValue || VoiceCallHandler.ActiveCalls.ContainsKey(options.TargetPeerId.Value));
         if (!Wanted()) return;
         WebUiServer.Instance?.Notifications?.Publish("screen", "Pantalla en pausa",
-            "Android deja de compartir al bloquear el teléfono. Abre QuicNet para continuar.", "/call.html");
-        if (await capture.WaitForReturnAsync(Wanted).ConfigureAwait(false))
+            "Android deja de compartir al bloquear el teléfono. Abre QuicNet para continuar.", "/call.html", tag: PausedTag);
+        bool returned;
+        try { returned = await capture.WaitForReturnAsync(Wanted).ConfigureAwait(false); }
+        finally { WebUiServer.Instance?.Notifications?.Withdraw(PausedTag); }
+        if (returned)
             await StartPlatformCaptureAsync(capture, options, owner).ConfigureAwait(false);
     }
 
@@ -360,10 +363,14 @@ internal sealed partial class VoiceApiModule
         }
         WebUiServer.Instance?.Notifications?.Publish("screen", "Solicitud de pantalla",
             $"Abre QuicNet y autoriza la captura de pantalla solicitada por {peer.Name ?? "el otro dispositivo"}.",
-            "/call.html", Convert.ToHexString(peer.CertHash));
+            "/call.html", Convert.ToHexString(peer.CertHash), tag: RequestTag + peer.Id);
         _hub.Broadcast("screen_platform_consent", new global::QuicNet.Serialization.VoiceApiModuleMessage3(peer.Id.ToString(), peer.Name));
-        await StartPlatformCaptureAsync(capture, options with { Source = forControl ? "remote-desktop" : "desktop" },
-            peer, ct).ConfigureAwait(false);
+        try
+        {
+            await StartPlatformCaptureAsync(capture, options with { Source = forControl ? "remote-desktop" : "desktop" },
+                peer, ct).ConfigureAwait(false);
+        }
+        finally { WebUiServer.Instance?.Notifications?.Withdraw(RequestTag + peer.Id); }
     }
 
     // A change to the running capture keeps who it is for and who asked for it.

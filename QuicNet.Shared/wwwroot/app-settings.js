@@ -477,9 +477,12 @@
       const category = notice.Category || notice.category;
       const chatPeerId = notice.ChatPeerId || notice.chatPeerId;
       if (chatPeerId && chatPeerId === activeChat) return;
-      const label = {messages:'Abrir conversación',calls:'Ver llamada',files:'Ver archivo',screen:'Ver pantalla'}[category] || 'Abrir';
+      const tag = notice.Tag || notice.tag || '';
+      // In the call, the video itself is the news.
+      if (tag.startsWith('video:') && QP.currentPage === 'voice') return;
+      const label = (notice.Call || notice.call) === 'missed' ? 'Ver llamadas' : {messages:'Abrir conversación',calls:'Ver llamada',files:'Ver archivo',screen:'Ver pantalla'}[category] || 'Abrir';
       QP.toast((notice.Title || notice.title) + ': ' + (notice.Message || notice.message), category === 'error' ? 'error' : '',
-        {label, href:notice.Url || notice.url, chatPeerId, category, noticeId:notice.Id || notice.id || ''});
+        {label, href:notice.Url || notice.url, chatPeerId, category, tag, noticeId:notice.Id || notice.id || ''});
     });
     const updatePresence = () => presence();
     QP.on('view_changed', updatePresence);

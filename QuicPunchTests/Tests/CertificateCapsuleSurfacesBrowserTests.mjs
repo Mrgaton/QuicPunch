@@ -56,7 +56,8 @@ try {
   await caller.click();await page.locator('dialog.identity-dialog').waitFor();
   assert.equal((await page.locator('.identity-fingerprint').textContent()).replaceAll(' ',''),'01'.repeat(32));
   await page.keyboard.press('Escape');
-  assert.equal(await caller.evaluate(node=>node===document.activeElement),true);
+  // The card leaves the closed dialog before it recovers the focus.
+  await page.waitForFunction(()=>document.activeElement===document.querySelector('#incomingCallIdentity .ci'),null,{timeout:2000});
 
   // Photos, renames, presence and realtime rerenders preserve the visual descriptor and DOM/media.
   await header.locator('img').waitFor();
@@ -125,6 +126,8 @@ try {
   await page.evaluate(()=>window.scrollTo(0,0));
   await page.screenshot({path:'.artifacts/identity/chat-call-mobile.png',animations:'disabled'});
   await page.evaluate(()=>{QP.navigate('dashboard');pushCapsuleFixture();});
+  // A call has its own card; any other request is answered from Inicio.
+  await page.evaluate(()=>{Object.assign(capsuleFixture.pendingPetitions[0],{requestId:'late-chat',protocolName:'Chat'});pushCapsuleFixture();});
   await page.locator('#requestsList .ci[data-identity-state=ready]').waitFor();
   assert.equal(await signature(page.locator('#requestsList .ci')),changed,'Pending request panel uses the same capsule');
   assert.deepEqual(errors,[]);

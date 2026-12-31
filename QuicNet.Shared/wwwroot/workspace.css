@@ -85,7 +85,6 @@ body[data-page=dashboard] .workspace-top > .topbar { display: flex; }
   .platform-android .workspace:not(.voice-workspace,.chat-workspace) { padding-top:max(24px,env(safe-area-inset-top)); }
 }
 body:not([data-page=dashboard]) #view-dashboard { display: none; }
-body > .incoming-call-banner { top: var(--workspace-top-height, 0px); }
 .app-location > a { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; color: var(--text-strong); font-weight: 650; }
 .app-location-icon { display: none; flex-shrink: 0; }
 @media(min-width:681px) { .app-location { display:none; } }
@@ -213,7 +212,6 @@ select.select {
 .data-table td { border-color: var(--line); }
 .data-table tbody tr:hover { background: var(--surface-2); }
 .summary-item, .kpi-card { border-radius: 14px; background: var(--surface); border-color: var(--line); }
-.incoming-call-banner { border-radius: 12px; }
 #watchFrame { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
 .toast { border-radius: 12px; box-shadow: var(--shadow-md); }
 

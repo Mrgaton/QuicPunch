@@ -8,6 +8,10 @@ public sealed record AppNotice(string Id, string Category, string Title, string 
     bool Popup, bool Sound, int Volume, string Tone)
 {
     public Guid? ChatPeerId { get; init; }
+    /// <summary>What the notice is about. The next one with the same tag takes its place instead of piling up.</summary>
+    public string? Tag { get; init; }
+    /// <summary>"incoming" while a call can be answered, "missed" when nobody answered it, null for everything else.</summary>
+    public string? Call { get; init; }
 }
 internal sealed record NotificationTestResult(bool success, bool sent, string? reason, string message);
 public sealed record NotificationPlatformStatus(bool Enabled, bool SoundEnabled, bool CanOpenSettings, bool SystemControlsSound, string Message,
@@ -47,19 +51,24 @@ public interface IAppPlatform
         Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
     Task<QuicNet.Networking.HostFirewallProfile[]> AllowInFirewallAsync(CancellationToken token) =>
         Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
+    /// <summary>The call with this id is over: its notice goes away, and does not appear if it was still on its way.</summary>
     void DismissNotification(string id) { }
+    /// <summary>What the notice with this tag said is no longer true. A later one with the same tag is shown.</summary>
+    void WithdrawNotification(string tag) { }
+    /// <summary>A call started or ended, or its microphone was muted. It may come several times in a row.</summary>
+    void CallsChanged() { }
     void DismissChatNotifications(Guid peerId) { }
     /// <summary>Ofrece una imagen PNG a las demás aplicaciones del dispositivo.</summary>
     Task ShareImageAsync(byte[] png, string name) => Task.FromException(new NotSupportedException("Guarda la imagen para enviarla desde este sistema."));
     bool IsInBackground => false;
 }
 
-internal sealed class AppNotificationService : IDisposable
+internal sealed partial class AppNotificationService : IDisposable
 {
     private static readonly TimeSpan PresenceTimeout = TimeSpan.FromSeconds(35);
     private static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(10);
     private sealed record ClientPresence(bool Focused, Guid? ChatPeerId, long? Sequence, DateTimeOffset Updated);
-    private sealed record QueuedNotice(AppNotice Notice, string? Hash, DateTimeOffset Created, long ChatOpenVersion);
+    private sealed record QueuedNotice(AppNotice Notice, string? Hash, DateTimeOffset Created, long ChatOpenVersion, bool Seen);
 
     private readonly AppPreferencesStore _preferences;
     private readonly Action<AppNotice> _broadcast;
@@ -67,7 +76,6 @@ internal sealed class AppNotificationService : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _worker;
     private readonly Task _ringer;
-    private readonly ConcurrentDictionary<Guid, string> _ringingCalls = new();
     private readonly SemaphoreSlim _ringChanged = new(0, 1);
     private readonly SemaphoreSlim _callSound = new(1, 1);
     private readonly object _outgoingGate = new();
@@ -133,19 +141,6 @@ internal sealed class AppNotificationService : IDisposable
             (preview || (OutgoingToneEnabled && !_preferences.Snapshot().Notifications.IsQuiet(DateTimeOffset.Now)));
     }
 
-    internal void RingIncomingCall(Guid request, string hash, Task decision)
-    {
-        _ringingCalls[request] = hash;
-        StopOutgoingTone();
-        RingChanged();
-        _ = decision.ContinueWith(completed => {
-            _ringingCalls.TryRemove(request, out _); RingChanged();
-            try { Platform?.DismissNotification(request.ToString("N")); }
-            catch (Exception ex) { ReportFailure("Enviar notificación de llamada", ex); }
-        },
-            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
-
     private async Task RingAsync()
     {
         try
@@ -171,7 +166,8 @@ internal sealed class AppNotificationService : IDisposable
     {
         var settings = _preferences.Snapshot().Notifications;
         bool focused = IsFocused();
-        var notice = _ringingCalls.Values.Select(hash => Decide(settings, "calls", "", "", "/call.html", hash,
+        await ShowRingingCallsAsync(settings, focused).ConfigureAwait(false);
+        var notice = _ringingCalls.Values.Select(call => Decide(settings, "calls", "", "", "/call.html", call.Hash,
             focused, DateTimeOffset.Now, "")).FirstOrDefault(value => value?.Sound == true);
         if (notice != null && Platform is { } platform)
         {
@@ -301,22 +297,29 @@ internal sealed class AppNotificationService : IDisposable
         return new(id, category, settings.Preview ? title : "QuicNet", settings.Preview ? message : "Tienes una nueva notificación.", url,
             feature.Popup && contact.Popup, settings.Sound && feature.Sound && contact.Sound && settings.Volume > 0, settings.Volume, settings.Tone);
     }
+    /// <param name="tag">What the notice is about; see <see cref="AppNotice.Tag"/>. The video of a contact has its own.</param>
     public void Publish(string category, string title, string message, string url = "/", string? certHash = null, string? id = null,
-        bool playSound = true, Guid? chatPeerId = null)
+        bool playSound = true, Guid? chatPeerId = null, string? tag = null, string? call = null)
     {
         var now = DateTimeOffset.UtcNow;
         foreach (var old in _seen.Where(p => now - p.Value > TimeSpan.FromMinutes(2))) _seen.TryRemove(old.Key, out _);
         if (id != null && !_seen.TryAdd(id, now)) return;
+        if (tag == null && chatPeerId == null && category == "screen" && certHash != null) tag = VideoTag(certHash);
         var settings = _preferences.Snapshot().Notifications;
         lock (_presenceGate)
         {
             if (chatPeerId is Guid peerId && IsChatOpen(peerId, now)) return;
-            var notice = Decide(settings, category, title, message, url, certHash, IsFocused(now), now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
+            bool focused = IsFocused(now);
+            var notice = Decide(settings, category, title, message, url, certHash, focused, now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
             if (notice == null) return;
-            notice = notice with { ChatPeerId = chatPeerId, Sound = notice.Sound && playSound };
+            notice = notice with { ChatPeerId = chatPeerId, Tag = tag, Call = call };
+            // Last, so that a notice without sound does not silence the next one.
+            notice = notice with { Sound = notice.Sound && playSound && MaySound(chatPeerId?.ToString() ?? tag, chatPeerId != null, now) };
+            bool seen = settings.InApp && notice.Popup && focused;
             if (settings.InApp && notice.Popup) _broadcast(notice);
-            if ((settings.Desktop && notice.Popup) || notice.Sound)
-                _queue.Writer.TryWrite(new(notice, certHash, now, _chatOpenVersion));
+            // Whoever has QuicNet in front reads it there: a second copy from the system adds nothing.
+            if ((settings.Desktop && notice.Popup && !seen) || notice.Sound)
+                _queue.Writer.TryWrite(new(notice, certHash, now, _chatOpenVersion, seen));
         }
     }
     private async Task RunAsync()
@@ -331,7 +334,7 @@ internal sealed class AppNotificationService : IDisposable
                     lock (_presenceGate)
                     {
                         var now = DateTimeOffset.UtcNow;
-                        if (now - item.Created >= QueueTimeout) continue;
+                        if (now - item.Created >= QueueTimeout || IsWithdrawn(item.Notice.Tag, item.Created)) continue;
                         if (item.Notice.ChatPeerId is Guid peerId &&
                             (IsChatOpen(peerId, now) || _lastChatOpen.GetValueOrDefault(peerId).Version > item.ChatOpenVersion)) continue;
                         var notice = Decide(current, item.Notice.Category, item.Notice.Title, item.Notice.Message, item.Notice.Url,
@@ -339,8 +342,9 @@ internal sealed class AppNotificationService : IDisposable
                         if (notice == null || Platform is not { } platform) continue;
                         delivery = platform.NotifyAsync(notice with
                         {
-                            ChatPeerId = item.Notice.ChatPeerId, Sound = notice.Sound && item.Notice.Sound
-                        }, current.Desktop, _stop.Token);
+                            ChatPeerId = item.Notice.ChatPeerId, Tag = item.Notice.Tag, Call = item.Notice.Call,
+                            Sound = notice.Sound && item.Notice.Sound
+                        }, current.Desktop && !item.Seen, _stop.Token);
                     }
                     await delivery;
                 }

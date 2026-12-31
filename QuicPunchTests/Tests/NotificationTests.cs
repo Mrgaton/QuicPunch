@@ -11,7 +11,7 @@ using QuicNet.WebUi;
 
 namespace QuicPunchTests.Tests;
 
-internal static class NotificationTests
+internal static partial class NotificationTests
 {
     [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -257,6 +257,9 @@ internal static class NotificationTests
             Check(store.Snapshot().Notifications.Volume == 60, "Failed update changed live settings");
             Check(new AppPreferencesStore(Path.Combine(directory, "ui-settings.json")).Snapshot().RunInBackground, "Settings not persisted");
             await TestRingingAsync(store, hash);
+            TestVideoNews();
+            await TestNoticeFlowAsync(store, hash);
+            await TestDesktopCallAsync();
             using var cts = new CancellationTokenSource();
             using var node = new QuicPunch.QuicPunch(appDataPath: directory);
             using var voice = new VoiceCallHandler(node); using var speed = new SpeedTestHandler();
@@ -522,11 +525,11 @@ internal static class NotificationTests
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstId = Guid.NewGuid();
-        notifications.RingIncomingCall(firstId, hash, first.Task);
+        notifications.RingIncomingCall(firstId, "Alice", hash, first.Task);
         await UntilAsync(() => Volatile.Read(ref platform.RingCount) >= 2, "Call did not ring repeatedly");
         platform.HoldRing = true;
         var secondId = Guid.NewGuid();
-        notifications.RingIncomingCall(secondId, new string('B', 64), second.Task);
+        notifications.RingIncomingCall(secondId, "Bob", new string('B', 64), second.Task);
         await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 1, "Second pending call did not preserve ringing");
         store.Update(p => p.Notifications.DoNotDisturb = true);
         await UntilAsync(() => Volatile.Read(ref platform.ActiveRings) == 0, "DND did not cancel playing ringtone");

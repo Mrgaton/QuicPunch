@@ -187,7 +187,8 @@ function renderDashboard(s) {
   renderStun(s.stun || {}, s.node || {});
 
   renderQuicTelemetry(s);
-  renderRequests(s.pendingPetitions || [], s);
+  // A call that rings has its own card on every page.
+  renderRequests((s.pendingPetitions || []).filter(request => request.notify === false || !/voice|call/i.test(request.protocolName || '')), s);
   renderLogs(s.logs || []);
 }
 

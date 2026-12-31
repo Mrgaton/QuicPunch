@@ -237,9 +237,7 @@ internal sealed partial class PeerApiModule
         { Detail = request.Detail, Capability = capability, CanRemember = canRemember };
         if (request.ProtocolId == _voiceHandler.ProtocolId)
         {
-            WebUiServer.Instance?.Notifications?.RingIncomingCall(request.Id, Convert.ToHexString(peer.CertHash), tcs.Task);
-            WebUiServer.Instance?.Notifications?.Publish("calls", peerName, "Llamada entrante", "/call.html",
-                Convert.ToHexString(peer.CertHash), request.Id.ToString("N"), playSound: false);
+            WebUiServer.Instance?.Notifications?.RingIncomingCall(request.Id, peerName, Convert.ToHexString(peer.CertHash), tcs.Task);
         }
         WebUiServer.LogEvent($"[PETITION] {protocolName} request from {peerName}");
         _hub.Broadcast("petition_received", new global::QuicNet.Serialization.PeerApiModuleMessage2(request.Id.ToString(), peerId.ToString(), peerName, request.ProtocolId.ToString(), protocolName, showNotice, request.Detail, capability, canRemember));
@@ -250,6 +248,9 @@ internal sealed partial class PeerApiModule
             if (PendingPetitions.TryRemove(request.Id, out var expired))
             {
                 expired.Tcs.TrySetResult(new HandshakeDecision(false, null, CancellationToken.None));
+                // Nadie contestó, o quien llamaba se cansó de esperar. Al cerrar QuicNet no se ha perdido nada.
+                if (request.ProtocolId == _voiceHandler.ProtocolId && !_cts.IsCancellationRequested)
+                    WebUiServer.Instance?.Notifications?.CallMissed(peerName, Convert.ToHexString(peer.CertHash));
                 WebUiServer.BroadcastStatusUpdate();
             }
         });

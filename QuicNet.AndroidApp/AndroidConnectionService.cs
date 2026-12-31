@@ -10,7 +10,7 @@ using QuicNet.MsQuicProbe.Shared;
 namespace QuicNet.AndroidApp;
 
 [Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice | ForegroundService.TypeMicrophone, Name = InstalledComponents.Prefix + "AndroidConnectionService")]
-public sealed class AndroidConnectionService : Service
+public sealed partial class AndroidConnectionService : Service
 {
     internal static Uri? WebUiOrigin { get; private set; }
     // Other apps can reach the loopback port; only our WebView gets this cookie.
@@ -192,6 +192,11 @@ public sealed class AndroidConnectionService : Service
             if (!_started && !_starting) StopSelf();
             return RestartMode();
         }
+        if (RunCallAction(intent?.Action))
+        {
+            if (!_started && !_starting) StopSelf();
+            return RestartMode();
+        }
         if (intent?.Action == StopAction) { StopSelf(); return StartCommandResult.NotSticky; }
         if (FilesDir?.AbsolutePath is { } dataDirectory)
         {
@@ -215,19 +220,10 @@ public sealed class AndroidConnectionService : Service
                 (_microphoneAllowed || intent?.GetBooleanExtra("allowMicrophone", false) == true);
             var manager = (NotificationManager)GetSystemService(NotificationService)!;
             manager.CreateNotificationChannel(new NotificationChannel(ChannelId, "Conexiones de QuicNet", NotificationImportance.Low));
-            var open = PendingIntent.GetActivity(this, 0, new Intent(this, typeof(MainActivity)), PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
-            var stop = PendingIntent.GetService(this, 1, new Intent(this, typeof(AndroidConnectionService)).SetAction(StopAction), PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
-            var notification = new Notification.Builder(this, ChannelId)
-                .SetContentTitle("QuicNet activo")
-                .SetContentText("Pulsa para abrir QuicNet.")
-                .SetSmallIcon(Resource.Drawable.ic_stat_quicnet)
-                .SetContentIntent(open).SetOngoing(true)
-                .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMenuCloseClearCancel), "Desconectar", stop).Build())
-                .Build();
             var serviceType = ForegroundService.TypeConnectedDevice;
             if (_microphoneAllowed && OperatingSystem.IsAndroidVersionAtLeast(30))
                 serviceType |= ForegroundService.TypeMicrophone;
-            StartForeground(5071, notification, serviceType);
+            ShowInForeground(serviceType);
             if (!_started && !_starting)
             {
                 _starting = true;
@@ -583,6 +579,7 @@ public sealed class AndroidConnectionService : Service
         StopService(new Intent(this, typeof(AndroidScreenCaptureService)));
         ((NotificationManager)GetSystemService(NotificationService)!).Cancel(DevicesNotice);
         Volatile.Write(ref _destroyed, true);
+        ForgetCall();
         // A start still in progress releases what it opened as soon as it ends.
         if (_started) ReleaseNode();
         StopForeground(StopForegroundFlags.Remove);

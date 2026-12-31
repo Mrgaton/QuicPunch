@@ -5,7 +5,7 @@ using QuicNet.Notifications;
 
 namespace QuicNet;
 
-internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
+internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct LastInput { public uint Size; public uint Tick; }
@@ -53,7 +53,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     internal void SetTrayMenu(Func<TrayItem[]> menu, Func<bool> torColors)
     {
         if (_icon == null) return;
-        _icon.TorColors = torColors;
+        _icon.TorColors = _torColors = torColors;
         _icon.Menu = menu;
     }
     internal void SetWindowOpener(Action<string?> open) => _windowOpener.TrySetResult(open);
@@ -131,9 +131,9 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
     }
     public async Task NotifyAsync(AppNotice notice, bool desktop, CancellationToken ct)
     {
-        if (desktop && notice.Popup)
+        if (desktop && notice.Popup && !(notice.Call == "incoming" && await ShowCallAsync(notice, ct)))
         {
-            if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url);
+            if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url, notice.Tag);
             else if (OperatingSystem.IsLinux())
                 if (!await RunAsync("notify-send", ["--app-name=QuicNet", "--hint=boolean:suppress-sound:true", "--expire-time=8000", "--", notice.Title, System.Security.SecurityElement.Escape(notice.Message) ?? ""], ct))
                     WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] notify-send no está disponible o el escritorio ha rechazado el aviso.");
@@ -176,7 +176,7 @@ internal sealed class DesktopAppPlatform : IAppPlatform, IDisposable
         finally { Interlocked.Exchange(ref _ringtonePlaying, 0); }
     }
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern bool PlaySound(string? sound, nint module, uint flags);
-    public void Dispose() => _icon?.Dispose();
+    public void Dispose() { CloseCalls(); _icon?.Dispose(); }
 }
 
 /// <summary>A native tray icon and message loop, without a Windows-only UI framework.</summary>
@@ -189,7 +189,7 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
     private readonly Action _exit;
     private readonly WndProc _procedure;
     private nint _window;
-    private string? _target;
+    private string? _target, _tag;
     private IconData _data;
     private readonly object _gate = new();
     private readonly ManualResetEventSlim _ready = new();
@@ -270,14 +270,26 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
             else SetTimer(_window, RetryTimer, 3000, 0);
         }
     }
-    public void Notify(string title, string message, string target)
+    public void Notify(string title, string message, string target, string? tag = null)
     {
         lock (_gate)
         {
             if (_window == 0) return;
             Volatile.Write(ref _target, target);
+            _tag = tag;
             _data.Flags = 0x10; _data.Info = message[..Math.Min(255, message.Length)];
             _data.Title = title[..Math.Min(63, title.Length)]; _data.InfoFlags = 0x11; // information + no OS sound
+            ShellNotify(1, ref _data);
+        }
+    }
+    /// <summary>Takes away the balloon about something that is over, unless another one has replaced it.</summary>
+    internal void Withdraw(string tag)
+    {
+        lock (_gate)
+        {
+            if (_window == 0 || _tag != tag) return;
+            _tag = null;
+            _data.Flags = 0x10; _data.Info = _data.Title = "";
             ShellNotify(1, ref _data);
         }
     }

@@ -147,7 +147,8 @@ internal sealed partial class ChatApiModule : IDisposable
 
         _chatHandler.OnPeerConnected += peer =>
         {
-            WebUiServer.ClearPeerPetitions(peer.Id);
+            // Solo las del chat: una llamada que está sonando se rechazaría sola.
+            WebUiServer.ClearPeerPetitions(peer.Id, _chatHandler.ProtocolId);
             _hub.Broadcast("peer_connected", new global::QuicNet.Serialization.ChatApiModuleMessage6(peer.Id.ToString(), "chat"));
             _ = FlushOutboxAsync();
         };

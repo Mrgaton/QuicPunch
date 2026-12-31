@@ -223,11 +223,6 @@
 .dm-peer-title-line { flex-wrap:wrap; }
 .dm-peer-name:has(.ci) { overflow:visible; white-space:normal; min-width:0; }
 
-.incoming-call-banner .incoming-call-info { min-width:0; flex:1 1 240px; }
-.incoming-call-actions { flex-wrap:wrap; max-width:100%; }
-.incoming-call-info .incoming-call-sub { display:block; margin-top:6px; }
-.incoming-call-banner:has(.ci) { flex-wrap:wrap; }
-#incomingCallIdentity { max-width:100%; }
 #view-voice .voice-contact-copy .ci { align-self:flex-start; }
 #view-voice .voice-contact-copy .ci .ci-name { font:600 var(--ci-text-size)/1.25 var(--font); white-space:normal; color:var(--ci-ink); }
 @media (pointer:coarse) { .ci.identity-mark[data-size=compact] { min-height:44px; } }

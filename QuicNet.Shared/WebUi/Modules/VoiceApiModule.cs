@@ -63,13 +63,15 @@ internal sealed partial class VoiceApiModule : IDisposable
         _voiceHandler.VirtualDevices.Changed += status =>
         {
             _hub.Broadcast("virtual_devices", status);
+            AnnounceDevices(status.session is { incoming: true } waiting && (waiting.phase == "pending" || waiting.automatic && waiting.phase == "starting") ? waiting.id : null);
             if (status.session is { incoming: true } s && (s.phase == "pending" || s.automatic && s.phase == "starting"))
             {
                 string devices = s.camera && s.microphone ? "la cámara y el micrófono" : s.camera ? "la cámara" : "el micrófono";
                 WebUiServer.Instance?.Notifications?.Publish("screen", "Dispositivos virtuales",
                     s.automatic
                         ? $"Acceso automático de {s.peerName} a {devices}. Abre QuicNet para iniciar la captura o detenerla."
-                        : $"{s.peerName} solicita {devices}. Abre QuicNet para gestionar el acceso.", "/call.html");
+                        : $"{s.peerName} solicita {devices}. Abre QuicNet para gestionar el acceso.", "/call.html",
+                    id: $"devices:{s.id}:{s.phase}", tag: DevicesTag + s.id);
             }
         };
         _voiceHandler.RemoteCursorReceived += item => _hub.Broadcast("remote_input_cursor", item);
@@ -107,7 +109,7 @@ internal sealed partial class VoiceApiModule : IDisposable
             if (_logicalCalls.TryGetValue(peer.Id, out var call))
                 _logicalCalls.TryUpdate(peer.Id, call with { reconnecting = false, peerName = peer.Name }, call);
             WebUiServer.Instance?.Notifications?.StopOutgoingTone();
-            WebUiServer.ClearPeerPetitions(peer.Id);
+            WebUiServer.ClearPeerPetitions(peer.Id, _voiceHandler.ProtocolId);
             CallSignals.Enqueue((peer.Id.ToString(), "call-established"));
             WebUiServer.LogEvent($"[VOICE] Call established with {peer.Name}");
             _hub.Broadcast("voice_signal", new global::QuicNet.Serialization.VoiceApiModuleMessage5(peer.Id.ToString(), "call-established"));
@@ -177,6 +179,7 @@ internal sealed partial class VoiceApiModule : IDisposable
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3(peer.Id.ToString(), peer.Name));
         };
         _voiceHandler.OnUnwatchedVideoChanged += _ => BroadcastVoiceState();
+        WithdrawFinishedNotices();
         _voiceHandler.OnScreenShareRequested += (peer, forControl) =>
         {
             WebUiServer.LogEvent($"[VOICE] {peer.Name} requested local screen sharing.");
@@ -262,6 +265,7 @@ internal sealed partial class VoiceApiModule : IDisposable
 
         var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
         _hub.Broadcast("voice_state", new global::QuicNet.Serialization.VoiceApiModuleMessage11(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray() });
+        WebUiServer.Instance?.AppPlatform?.CallsChanged();
     }
 
     private ScreenEncoderOptions? NativeScreenSettings => _voiceHandler.PlatformScreenProfile != null ? _platformOptions : _voiceHandler.NativeScreenSettings;

@@ -7,10 +7,10 @@ namespace QuicNet;
 /// <summary>Paints the lines of a native menu. Windows keeps the keyboard, the submenus and the screen reader.</summary>
 internal sealed class TrayMenuTheme : IDisposable
 {
-    private sealed record Palette(uint Surface, uint Hover, uint Text, uint Muted, uint Line, uint Border, uint Accent, uint Danger, uint DangerHover);
+    internal sealed record Palette(uint Surface, uint Hover, uint Text, uint Muted, uint Line, uint Border, uint Accent, uint Danger, uint DangerHover);
     // Los valores de theme.css para la conexión directa y para solo Tor.
-    private static readonly Palette Direct = new(0x152840, 0x27415B, 0xF3F8FF, 0xB2C5D9, 0x314A65, 0x657F9B, 0x80D4FF, 0xFFA7B3, 0x3D252F);
-    private static readonly Palette Tor = new(0x261D32, 0x413052, 0xF6F0FC, 0xC4B6D4, 0x493C58, 0x89769D, 0xCFB4EE, 0xFFA7B3, 0x3D252F);
+    internal static readonly Palette Direct = new(0x152840, 0x27415B, 0xF3F8FF, 0xB2C5D9, 0x314A65, 0x657F9B, 0x80D4FF, 0xFFA7B3, 0x3D252F);
+    internal static readonly Palette Tor = new(0x261D32, 0x413052, 0xF6F0FC, 0xC4B6D4, 0x493C58, 0x89769D, 0xCFB4EE, 0xFFA7B3, 0x3D252F);
     private const int RowHeight = 34, HeadingHeight = 30, LineHeight = 11, Inset = 3, Padding = 10, IconSize = 18, Gap = 10, Radius = 7, MinWidth = 208;
 
     private readonly Palette _palette;
@@ -42,7 +42,7 @@ internal sealed class TrayMenuTheme : IDisposable
     private int Px(float value) => (int)MathF.Round(value * _scale);
     private nint Font(int size, int weight) => CreateFont(-Px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
     private nint FontFor(TrayItem item) => item.Heading ? _heading : item.Default ? _strong : _regular;
-    private static uint ColorRef(uint rgb) => (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16 & 0xFF;
+    internal static uint ColorRef(uint rgb) => (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16 & 0xFF;
 
     internal (int Width, int Height) Measure(TrayItem item)
     {
@@ -152,7 +152,7 @@ internal sealed class TrayMenuTheme : IDisposable
         foreach (nint handle in new[] { _regular, _strong, _heading, Background }) DeleteObject(handle);
     }
 
-    private static void FillRounded(nint graphics, float x, float y, float width, float height, float radius, uint color)
+    internal static void FillRounded(nint graphics, float x, float y, float width, float height, float radius, uint color)
     {
         float size = radius * 2;
         // El último píxel queda dentro: GDI+ cuenta desde el centro de cada píxel.
@@ -169,7 +169,7 @@ internal sealed class TrayMenuTheme : IDisposable
         GdipDeletePath(path);
     }
 
-    private static void Stroke(nint graphics, string icon, float x, float y, float size, uint color)
+    internal static void Stroke(nint graphics, string icon, float x, float y, float size, uint color)
     {
         float unit = size / 24f;
         GdipCreatePath(0, out nint path);
@@ -221,7 +221,7 @@ internal sealed class TrayMenuTheme : IDisposable
 
     private static readonly object GraphicsGate = new();
     private static nuint _graphics;
-    private static void EnsureGraphics()
+    internal static void EnsureGraphics()
     {
         lock (GraphicsGate)
         {

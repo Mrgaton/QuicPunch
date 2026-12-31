@@ -792,12 +792,16 @@
   function toast(message, kind = '', action = null) {
     if (kind === 'error' || kind === 'warn' || kind === 'warning') reportError(new Error(message), 'Aviso de interfaz', kind === 'error' ? 'error' : 'warn');
     if (kind === 'error' || kind === 'warn' || kind === 'warning' || action?.noticeId != null) {
-      emit('notice_history', { message, type: kind, id: action?.noticeId, category: action?.category });
+      emit('notice_history', { message, type: kind, id: action?.noticeId, category: action?.category, tag: action?.tag });
     }
     if (kind === 'error') return;
     const node = el('div', `toast ${kind}`.trim());
     node.setAttribute('role', 'status');
     if (action?.chatPeerId) node.dataset.chatPeerId = action.chatPeerId;
+    if (action?.tag) {
+      for (const shown of [...toastHost.children]) if (shown.dataset.tag === action.tag) shown.remove();
+      node.dataset.tag = action.tag;
+    }
     node.appendChild(el('span', '', message));
     if (action?.href) {
       try {

@@ -40,6 +40,11 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
             _dismissed[id] = DateTime.UtcNow; Manager.Cancel(id, 0);
         }
     }
+
+    public void WithdrawNotification(string tag) { lock (_noticeGate) Manager.Cancel(tag, 0); }
+
+    public void CallsChanged() => (context as AndroidConnectionService)?.CallsChanged();
+
     private void PruneDismissed()
     {
         foreach (var old in _dismissed.Where(x => DateTime.UtcNow - x.Value > TimeSpan.FromMinutes(2)).Select(x => x.Key).ToArray()) _dismissed.Remove(old);
@@ -92,6 +97,8 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         string message = canRequest ? "Permite los avisos de Android para recibir mensajes y llamadas de QuicNet fuera de la app." :
             !enabled ? "Android tiene bloqueadas estas notificaciones. Actívalas en los ajustes del sistema." :
             !sound ? "Los avisos están permitidos, pero Android está silenciando el sonido. Revisa el modo silencio, No molestar, el volumen y el canal." :
+            OperatingSystem.IsAndroidVersionAtLeast(34) && !Manager.CanUseFullScreenIntent() ?
+                "Los avisos están permitidos, pero Android no deja que una llamada encienda la pantalla con el móvil bloqueado. Actívalo en «Notificaciones a pantalla completa», en los ajustes de la aplicación." :
             "Android permite estos avisos y su sonido. Puedes cambiar el tono y la vibración de cada categoría en sus ajustes.";
         return new(enabled, sound, true, true, message, canRequest);
     }
@@ -232,7 +239,7 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         if (channel.Importance == NotificationImportance.None) return;
         if (desktop && notice.Popup)
         {
-            string tag = notice.ChatPeerId is Guid peerId ? ChatTag(peerId) : notice.Id;
+            string tag = notice.ChatPeerId is Guid peerId ? ChatTag(peerId) : notice.Tag ?? notice.Id;
             var intent = new Intent(context, typeof(MainActivity)).PutExtra("quicnetRoute", notice.Url).AddFlags(ActivityFlags.SingleTop | ActivityFlags.ClearTop);
             // Each chat keeps its own entry and PendingIntent, even when a new message replaces its preview.
             intent.SetData(Android.Net.Uri.Parse("quicnet://notice/" + Uri.EscapeDataString(tag)));
@@ -241,16 +248,27 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
             var builder = new Notification.Builder(context, selectedChannel).SetContentTitle(notice.Title).SetContentText(notice.Message)
                 .SetVisibility(NotificationVisibility.Private)
                 .SetSmallIcon(Resource.Drawable.ic_stat_quicnet).SetAutoCancel(true).SetContentIntent(open)
-                .SetOnlyAlertOnce(notice.ChatPeerId == null || !notice.Sound).SetTimeoutAfter(notice.Category == "calls" ? 120000 : 0)
-                .SetCategory(notice.Category == "calls" ? Notification.CategoryCall : notice.Category == "messages" ? Notification.CategoryMessage : Notification.CategoryEvent);
-            if (notice.Category != "calls" || !AndroidCallNotification.TryConfigure(context, builder, notice))
+                .SetOnlyAlertOnce(!notice.Sound).SetTimeoutAfter(notice.Call == "incoming" ? 120000 : 0)
+                .SetCategory(notice.Category switch
+                {
+                    "calls" => notice.Call == "missed" && OperatingSystem.IsAndroidVersionAtLeast(31) ? Notification.CategoryMissedCall : Notification.CategoryCall,
+                    "messages" => Notification.CategoryMessage,
+                    _ => Notification.CategoryEvent
+                });
+            if (notice.Call != "incoming" || !AndroidCallNotification.TryConfigure(context, builder, notice))
                 builder.SetStyle(new Notification.BigTextStyle().BigText(notice.Message));
-            var notification = builder.Build();
             lock (_noticeGate)
             {
                 PruneDismissed();
                 if (_dismissed.ContainsKey(notice.Id) || ct.IsCancellationRequested) return;
-                manager.Notify(tag, 0, notification);
+                try { manager.Notify(tag, 0, builder.Build()); }
+                catch (Java.Lang.RuntimeException ex) when (notice.Call == "incoming" && OperatingSystem.IsAndroidVersionAtLeast(31))
+                {
+                    // A call that can be answered matters more than how it looks.
+                    Android.Util.Log.Warn("QuicNet", "[CALL NOTICE] " + ex.Message);
+                    AndroidCallNotification.UsePlainButtons(context, builder, notice);
+                    manager.Notify(tag, 0, builder.Build());
+                }
             }
             return; // Android owns background audio/vibration, including DND and channel settings.
         }

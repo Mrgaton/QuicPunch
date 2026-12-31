@@ -232,7 +232,7 @@ public sealed partial class WebUiServer
         if (_diskModule != null)
             _diskModule.Service.FileReceived += receipt => Notifications.Publish("files", "Archivo recibido",
                 Path.GetFileName(receipt.Path), "/virtual-disk.html?share=" + receipt.ShareId,
-                Convert.ToHexString(Convert.FromBase64String(receipt.Actor)));
+                Convert.ToHexString(Convert.FromBase64String(receipt.Actor)), tag: "disk:" + receipt.ShareId);
         _presence = new(qcc, preferences, () => Notifications.Platform, cts.Token);
         _appSettingsModule = new(_preferences, Notifications, _presence);
         _instance = this;
@@ -241,8 +241,7 @@ public sealed partial class WebUiServer
             // Una llamada que se contesta sola se anuncia siempre, salvo que se haya permitido lo contrario.
             if (protocol == _voiceHandler.ProtocolId && _qcc.IncomingSessionPermission(peer, protocol) == PermissionEffect.Allow &&
                 !_qcc.Allows(peer, PermissionCatalog.VoiceSilent))
-                Notifications.Publish("calls", peer.Name ?? "Llamada", "Llamada entrante", "/call.html", Convert.ToHexString(peer.CertHash),
-                    playSound: true);
+                Notifications.Publish("calls", peer.Name ?? "Llamada", "Llamada entrante", "/call.html", Convert.ToHexString(peer.CertHash));
         };
         _chatModule = new ChatApiModule(_qcc, _chatHandler, _hub,
             downloadsPath: temporary ? Path.Combine(qcc.NodeAppDataPath, "downloads") : null);
