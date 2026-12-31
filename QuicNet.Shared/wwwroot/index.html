@@ -19,13 +19,17 @@
   <script defer src="/notification-history.js"></script>
   <script defer src="/dialogs.js"></script>
   <script defer src="/qr-code.js"></script>
+  <script defer src="/qr-reader.js"></script>
+  <script defer src="/invitation-codes.js"></script>
   <script defer src="/admin-access.js"></script>
+  <script defer src="/permissions.js"></script>
   <script defer src="/presence.js"></script>
   <script defer src="/identity.js"></script>
   <script defer src="/network-telemetry.js"></script>
   <script defer src="/diagnostic-events.js"></script>
   <script defer src="/dashboard.js"></script>
   <script defer src="/tor-discovery-warning.js"></script>
+  <script defer src="/pools.js"></script>
   <script defer src="/chat-markdown.js"></script>
   <script defer src="/chat-drafts.js"></script>
   <script defer src="/chat.js"></script>
@@ -34,6 +38,7 @@
   <script defer src="/speech-options.js"></script>
   <script defer src="/emoji-picker.js"></script>
   <script defer src="/chat-composer.js"></script>
+  <script defer src="/speech-dictation.js"></script>
   <script defer src="/chat-dictation.js"></script>
   <script defer src="/screen-audio-capture.js"></script>
   <script defer src="/screen-audio-playback.js"></script>
@@ -56,11 +61,13 @@
   <script defer src="/voice.js"></script>
   <script defer src="/virtual-devices.js"></script>
   <script defer src="/vpn-zones.js"></script>
+  <link rel="stylesheet" href="/permissions.css">
   <link rel="stylesheet" href="/vpn-zones.css">
   <link rel="stylesheet" href="/virtual-disk.css">
   <script defer src="/connection-modes.js"></script>
   <script defer src="/connection-diagnosis.js"></script>
   <script defer src="/experience.js"></script>
+  <script defer src="/contact-book.js"></script>
   <script defer src="/updates.js"></script>
   <script defer src="/profile.js"></script>
   <script defer src="/app-settings.js"></script>
@@ -93,7 +100,8 @@
   <script src="/router-ports.js" data-view="settings"></script>
 </template>
 <svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><defs>
-  <symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="ui-icon-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2M14 18v2h2M20 18v2h-2"/></symbol>
+<symbol id="ui-icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
   <symbol id="menu-icon-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.5 7.7 12 8.800M8.5 16.300l12-8.8"/></symbol>
   <symbol id="menu-icon-paste" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="8" y="3" width="8" height="4" rx="1.5"/></symbol>
   <symbol id="menu-icon-select" viewBox="0 0 24 24"><path stroke-dasharray="3 2.6" d="M4 4h16v16H4z"/><path d="M8.5 9h7M8.5 12h7M8.5 15h4"/></symbol>
@@ -105,6 +113,7 @@
   <symbol id="menu-icon-read" viewBox="0 0 24 24"><path d="m3 10 9-6 9 6v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3.5 10.5 12 16l8.5-5.5"/></symbol>
   <symbol id="ui-icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="ui-icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+<symbol id="ui-icon-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6l-7-3Zm-3 9 2 2 4-4"/></symbol>
 <symbol id="ui-icon-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4L12 4Zm0 6v4.5m0 2.6v.1"/></symbol>
 <symbol id="ui-icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
   <symbol id="ui-icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10m-8 13a2 2 0 0 0 4 0"/></symbol>
@@ -127,6 +136,16 @@
 </defs></svg>
 <a class="skip-link" href="#spaContainer">Saltar al contenido</a>
 <div class="workspace-top">
+  <section id="remoteInputBanner" class="remote-input-banner" aria-label="Control remoto" hidden>
+    <strong id="remoteInputStatus" role="status"></strong>
+    <div class="remote-input-actions">
+      <button id="remoteInputReview" class="btn sm accent" type="button">Revisar solicitud</button>
+      <button id="remoteInputClipboard" class="btn sm" type="button" hidden>Compartir portapapeles</button>
+      <button id="remoteInputSendClipboard" class="btn sm" type="button" hidden>Enviar texto copiado</button>
+      <button id="remoteInputReceiveClipboard" class="btn sm" type="button" hidden>Copiar texto recibido</button>
+      <button id="remoteInputStop" class="btn sm danger" type="button">Detener control</button>
+    </div>
+  </section>
   <header class="topbar">
     <div class="app-location"><a href="/" aria-label="QuicNet, inicio"><img class="app-location-icon" src="/quicnet-icon.png" width="28" height="28" alt=""><span class="app-location-name">QuicNet</span></a></div>
     <button class="btn mobile-tools-trigger" id="openMobileTools" data-open-tools type="button" aria-haspopup="dialog" aria-controls="mobileToolsDialog">Herramientas</button>
@@ -161,6 +180,11 @@
     </div>
     <p class="header-network-status" id="headerNetworkStatus" role="status">Consultando modo de conexión…</p>
   </header>
+  <div id="connectionNotice" class="connection-notice hidden">
+    <span class="connection-notice-spinner" aria-hidden="true"></span>
+    <p role="status"><strong>QuicNet no responde</strong> <span id="connectionNoticeText"></span></p>
+    <button class="btn sm" id="retryConnectionBtn" type="button">Reintentar</button>
+  </div>
   <div class="update-notice update-notice-mobile" id="mobileUpdateNotice" hidden>
     <span class="update-notice-dot" aria-hidden="true"></span>
     <div class="update-notice-copy"><div role="status" aria-live="polite" aria-atomic="true"><strong id="mobileUpdateTitle">Actualización disponible</strong><span id="mobileUpdateDetail"></span></div>
@@ -169,17 +193,6 @@
     <button class="btn accent" id="mobileUpdateInstall" type="button">Instalar actualización</button>
   </div>
 </div>
-<div id="connectionNotice" class="connection-notice hidden" role="status"><span id="connectionNoticeText">Se ha perdido la conexión con la aplicación. Intentando reconectar…</span><button class="btn sm" id="retryConnectionBtn">Reintentar</button></div>
-<section id="remoteInputBanner" class="remote-input-banner" aria-label="Control remoto" hidden>
-  <strong id="remoteInputStatus" role="status"></strong>
-  <div class="remote-input-actions">
-    <button id="remoteInputReview" class="btn accent" type="button">Revisar solicitud</button>
-    <button id="remoteInputClipboard" class="btn" type="button" hidden>Portapapeles</button>
-    <button id="remoteInputSendClipboard" class="btn" type="button" hidden>Enviar texto copiado</button>
-    <button id="remoteInputReceiveClipboard" class="btn" type="button" hidden>Copiar texto recibido</button>
-    <button id="remoteInputStop" class="btn danger" type="button">Detener control</button>
-  </div>
-</section>
 <dialog id="remoteInputConsent" class="remote-input-consent" aria-labelledby="remoteInputTitle" aria-describedby="remoteInputDetail">
   <h2 id="remoteInputTitle">Permitir control remoto</h2>
   <p id="remoteInputDetail"></p>
@@ -402,7 +415,7 @@
           <div class="set-row set-wide"><span class="set-copy"><strong>Control de bitrate</strong><small id="screenRateControlNote"></small></span><div class="set-segments" role="radiogroup" aria-label="Control de bitrate"><label><input type="radio" name="screenRateControl" value="cbr" data-media="rateControl"><span>Constante</span></label><label><input type="radio" name="screenRateControl" value="vbr" data-media="rateControl"><span>Variable</span></label><label><input type="radio" name="screenRateControl" value="crf" data-media="rateControl"><span>Calidad</span></label></div></div>
           <div class="set-row" id="screenQualityRow" hidden><span class="set-copy"><label for="screenQualityInput">Calidad (CRF)</label><small>Cuanto menor es el número, mejor se ve y más datos gasta.</small></span><div class="set-range"><input type="range" id="screenQualityInput" aria-describedby="screenQualityHint" data-media="quality" min="0" max="10" step="1"><output for="screenQualityInput"></output><small id="screenQualityHint"></small></div></div>
           <div class="set-row" id="screenEffortRow"><span class="set-copy"><label for="screenEffortInput">Complejidad</label><small>Hacia la derecha comprime mejor, a cambio de más trabajo para tu equipo.</small></span><div class="set-range"><input type="range" id="screenEffortInput" aria-describedby="screenEffortHint" data-media="effort" min="0" max="10" step="1"><output for="screenEffortInput"></output><small id="screenEffortHint"></small></div></div>
-          <div class="set-row"><span class="set-copy"><label for="screenGopInput">Fotogramas clave</label><small>Cada cuánto se envía una imagen completa. Más seguido se recupera antes de un corte y gasta más.</small></span><div class="set-range"><input type="range" id="screenGopInput" aria-describedby="screenGopHint" data-media="keyFrameIntervalMs" min="0" max="10" step="1"><output for="screenGopInput"></output><small id="screenGopHint"></small></div></div>
+          <div class="set-row"><span class="set-copy"><label for="screenGopInput">Fotogramas clave</label><small>Cada cuánto se envía una imagen completa. Lo mejor es solo cuando alguien la necesita: a intervalos fijos, la imagen quieta parpadea.</small></span><div class="set-range"><input type="range" id="screenGopInput" aria-describedby="screenGopHint" data-media="keyFrameIntervalMs" min="0" max="10" step="1"><output for="screenGopInput"></output><small id="screenGopHint"></small></div></div>
           <div class="set-row" id="screenBufferRow"><span class="set-copy"><label for="screenBufferInput">Búfer de bitrate</label><small>Margen para las escenas difíciles. Menos búfer da menos retardo; más búfer, imagen más estable.</small></span><div class="set-range"><input type="range" id="screenBufferInput" aria-describedby="screenBufferHint" data-media="bufferMs" min="0" max="10" step="1"><output for="screenBufferInput"></output><small id="screenBufferHint"></small></div></div>
         </div></section>
         <section class="set-group" data-share="own"><h3>Sonido de la pantalla</h3>
@@ -437,14 +450,14 @@
       <section id="mediaConnectionPanel" role="tabpanel" aria-labelledby="mediaConnectionTab" class="hidden">
         <section class="set-group"><h3>Personas</h3>
         <div class="set-list" id="callConnectionPeople" hidden></div>
-        <p class="set-note" id="callConnectionEmpty">Durante una llamada verás aquí el retardo, las pérdidas y la protección que se usa con cada persona.</p></section>
+        <p class="set-note" id="callConnectionEmpty">Durante una llamada verás aquí el retardo y las pérdidas de cada persona, y la protección que se está usando.</p></section>
         <section class="set-group"><h3>Protección contra pérdidas</h3>
+        <p class="set-note">Datos de repuesto que envías para que los demás recuperen lo que se pierda sin esperar a que llegue otra vez.</p>
         <div class="set-list">
-          <div class="set-row set-wide"><span class="set-copy"><strong>Voz</strong><small id="redundancy-voice"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección de la voz"><label><input type="radio" name="redundancyVoice" value="off" data-redundancy="voice"><span>No</span></label><label><input type="radio" name="redundancyVoice" value="auto" data-redundancy="voice"><span>Auto</span></label><label><input type="radio" name="redundancyVoice" value="medium" data-redundancy="voice"><span>Media</span></label><label><input type="radio" name="redundancyVoice" value="high" data-redundancy="voice"><span>Alta</span></label></div></div>
-          <div class="set-row set-wide"><span class="set-copy"><strong>Sonido de la pantalla</strong><small id="redundancy-screenAudio"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del sonido de la pantalla"><label><input type="radio" name="redundancyScreenAudio" value="off" data-redundancy="screenAudio"><span>No</span></label><label><input type="radio" name="redundancyScreenAudio" value="auto" data-redundancy="screenAudio"><span>Auto</span></label><label><input type="radio" name="redundancyScreenAudio" value="medium" data-redundancy="screenAudio"><span>1 copia</span></label><label><input type="radio" name="redundancyScreenAudio" value="high" data-redundancy="screenAudio"><span>2 copias</span></label></div></div>
-          <div class="set-row set-wide"><span class="set-copy"><strong>Vídeo</strong><small id="redundancy-video"></small></span><div class="set-segments" role="radiogroup" aria-label="Protección del vídeo"><label><input type="radio" name="redundancyVideo" value="off" data-redundancy="video"><span>No</span></label><label><input type="radio" name="redundancyVideo" value="auto" data-redundancy="video"><span>Auto</span></label><label><input type="radio" name="redundancyVideo" value="medium" data-redundancy="video"><span>+13 %</span></label><label><input type="radio" name="redundancyVideo" value="high" data-redundancy="video"><span>+25 %</span></label></div></div>
+          <div class="set-row set-wide protection-row"><span class="set-copy"><strong>Voz</strong><span id="protection-voice" role="status"></span></span><div class="set-segments" role="radiogroup" aria-label="Protección de la voz"><label><input type="radio" name="redundancyVoice" value="off" data-redundancy="voice"><span>No<small>sin extra</small></span></label><label><input type="radio" name="redundancyVoice" value="auto" data-redundancy="voice"><span>Auto<small>si hace falta</small></span></label><label title="Rehace cortes de hasta 0,1 s"><input type="radio" name="redundancyVoice" value="medium" data-redundancy="voice"><span>Media<small data-cost="voice-1">+17 kb/s</small></span></label><label title="Aguanta mejor las conexiones muy malas"><input type="radio" name="redundancyVoice" value="high" data-redundancy="voice"><span>Alta<small data-cost="voice-2">+34 kb/s</small></span></label></div><dl class="protection-people" id="protection-voice-people" hidden></dl></div>
+          <div class="set-row set-wide protection-row"><span class="set-copy"><strong>Sonido de la pantalla</strong><span id="protection-screenAudio" role="status"></span></span><div class="set-segments" role="radiogroup" aria-label="Protección del sonido de la pantalla"><label><input type="radio" name="redundancyScreenAudio" value="off" data-redundancy="screenAudio"><span>No<small>sin extra</small></span></label><label><input type="radio" name="redundancyScreenAudio" value="auto" data-redundancy="screenAudio"><span>Auto<small>si hace falta</small></span></label><label title="Aguanta un corte suelto"><input type="radio" name="redundancyScreenAudio" value="medium" data-redundancy="screenAudio"><span>Media<small data-cost="screenAudio-1">+128 kb/s</small></span></label><label title="Aguanta dos cortes seguidos"><input type="radio" name="redundancyScreenAudio" value="high" data-redundancy="screenAudio"><span>Alta<small data-cost="screenAudio-2">+256 kb/s</small></span></label></div><dl class="protection-people" id="protection-screenAudio-people" hidden></dl></div>
+          <div class="set-row set-wide protection-row"><span class="set-copy"><strong>Vídeo</strong><span id="protection-video" role="status"></span></span><div class="set-segments" role="radiogroup" aria-label="Protección del vídeo"><label><input type="radio" name="redundancyVideo" value="off" data-redundancy="video"><span>No<small>sin extra</small></span></label><label><input type="radio" name="redundancyVideo" value="auto" data-redundancy="video"><span>Auto<small>si hace falta</small></span></label><label><input type="radio" name="redundancyVideo" value="medium" data-redundancy="video"><span>Media<small data-cost="video-1">+13 %</small></span></label><label><input type="radio" name="redundancyVideo" value="high" data-redundancy="video"><span>Alta<small data-cost="video-2">+25 %</small></span></label></div><dl class="protection-people" id="protection-video-people" hidden></dl></div>
         </div></section>
-        <p class="set-note">Son datos repetidos que envías para que los demás recuperen lo que se pierde sin esperar a que llegue otra vez. Auto los añade y los quita según las pérdidas de cada persona: arriba ves lo que se está usando ahora.</p>
       </section>
     </div>
     <div class="modal-foot" id="screenApplyBar" hidden>
@@ -457,26 +470,22 @@
 
 <div id="screenNativeCaptureModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="screenNativeCaptureTitle">
   <div class="modal-card set-scope capture-picker">
-    <div class="modal-head"><h2 id="screenNativeCaptureTitle">¿Qué quieres compartir?</h2>
-      <div class="capture-tools"><input class="input" id="screenCaptureSearch" type="search" placeholder="Buscar" aria-label="Buscar pantalla o ventana" autocomplete="off" aria-controls="screenCaptureGallery">
-        <button class="btn ghost" id="screenCaptureRefresh" type="button">Actualizar</button></div></div>
+    <div class="modal-head"><h2 id="screenNativeCaptureTitle">¿Qué quieres compartir?</h2></div>
     <div class="modal-body">
+      <div class="capture-tools">
+        <h3 id="screenCaptureDisplays" hidden>Pantallas</h3>
+        <input class="input" id="screenCaptureSearch" type="search" placeholder="Buscar pantalla o ventana" aria-label="Buscar pantalla o ventana" autocomplete="off" aria-controls="screenCaptureGallery">
+        <button class="btn" id="screenCaptureRefresh" type="button" aria-controls="screenCaptureGallery">Actualizar lista</button>
+      </div>
       <p id="screenCaptureStatus" class="capture-status" role="status"></p>
       <div id="screenCaptureGallery" role="listbox" aria-label="Pantallas y ventanas" tabindex="-1" data-dialog-autofocus></div>
-    </div>
-    <div class="modal-foot" id="screenCaptureQuality">
-      <div class="capture-options">
-        <div class="set-segments" role="radiogroup" aria-label="Prioridad"><label><input type="radio" name="screenCaptureContent" value="auto" data-media="content"><span>Automática</span></label><label><input type="radio" name="screenCaptureContent" value="detail" data-media="content"><span>Nitidez</span></label><label><input type="radio" name="screenCaptureContent" value="motion" data-media="content"><span>Fluidez</span></label><label><input type="radio" name="screenCaptureContent" value="custom" data-media="content"><span>Personalizada</span></label></div>
-        <select class="select" id="screenCaptureResolutionSelect" data-media="resolution" aria-label="Resolución"></select>
-        <select class="select" id="screenCaptureFpsSelect" data-media="fps" aria-label="Fotogramas por segundo"></select>
-        <button class="btn ghost" id="screenCaptureEncodingBtn" type="button">Más ajustes</button>
-      </div>
-      <div class="capture-switches">
-        <label class="capture-switch" id="screenCaptureSound" data-share="own"><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-volume"/></svg><span>Sonido del equipo</span><input type="checkbox" role="switch" data-media="shareAudio"></label>
-        <label class="capture-switch" id="screenCaptureAllowControl" data-share="own"><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-pointer"/></svg><span>Permitir control remoto</span><input type="checkbox" role="switch" data-media="allowControl"></label>
+      <div id="screenCaptureQuality">
         <label class="capture-switch" id="screenCaptureControl" data-share="remote" hidden><svg class="voice-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-pointer"/></svg><span>Pedir también el control</span><input type="checkbox" role="switch" data-media="control"></label>
+        <p data-control-note data-share="remote"></p>
       </div>
-      <div class="capture-summary"><strong data-plan></strong><p data-plan-note role="status"></p><p data-sound-note data-share="own"></p><p data-control-note></p><p id="screenCaptureError" role="alert"></p></div>
+    </div>
+    <div class="modal-foot">
+      <p id="screenCaptureError" role="alert"></p>
       <button class="btn" id="screenNativeCaptureCancel" type="button">Cancelar</button>
       <button class="btn primary" id="screenNativeCaptureStart" type="button" disabled>Compartir</button>
     </div>
@@ -499,22 +508,31 @@
 </div>
 <div class="modal-foot"><button class="btn" id="avatarCropCancel" type="button">Cancelar</button><button class="btn accent" id="avatarCropSave" type="button">Guardar foto</button></div>
 </div></div>
-<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="dialog-head"><h2 id="addContactTitle">Códigos de invitación</h2><button class="btn dialog-close" id="closeAddContact" type="button" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div><div class="invitation-content" id="connectArea">
-<section id="invitationReceive">
-<label class="invitation-label" for="tokenInput">Añadir a alguien</label>
+<dialog id="addContactDialog" class="add-contact-dialog" aria-labelledby="addContactTitle"><div class="dialog-head"><h2 id="addContactTitle">Códigos de invitación</h2><button class="btn dialog-close" id="closeAddContact" type="button" aria-label="Cerrar" autofocus><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div><div class="segmented invitation-views" role="group" aria-label="Qué quieres hacer">
+<button type="button" data-invitation-view="add" aria-pressed="true">Añadir a alguien</button><button type="button" data-invitation-view="own" aria-pressed="false">Mi código</button></div>
+<div class="invitation-content" id="connectArea">
+<section id="invitationReceive" aria-label="Añadir a alguien">
+<div id="invitationForm">
+<label class="invitation-label" for="tokenInput">Código de la otra persona</label>
 <div class="invitation-search"><div class="invitation-field"><input class="input" id="tokenInput" placeholder="Pega aquí su código o enlace" autocomplete="off" spellcheck="false" aria-describedby="connectFeedback"><button class="btn ghost" id="pasteClipboardBtn" type="button">Pegar</button></div><button class="btn primary" id="connectTokenBtn">Buscar contacto</button></div>
+<div class="invitation-actions"><button class="btn" id="scanInvitationBtn" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-qr"/></svg>Escanear QR</button><button class="btn" id="readInvitationImageBtn" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#chat-icon-image"/></svg>Leer imagen</button></div>
 <p class="inline-help">Al encontrarlo podrás comprobar quién es antes de confiar.</p>
+</div>
+<div id="invitationScanner" hidden>
+<div class="invitation-camera"><video id="invitationVideo" muted playsinline aria-label="Imagen de la cámara"></video></div>
+<p id="scannerStatus" class="invitation-scan-status" role="status"></p>
+<div class="invitation-actions"><button class="btn" id="stopInvitationScan" type="button">Cancelar</button></div>
+</div>
+<input id="invitationImage" type="file" accept="image/*" hidden>
 <div class="invitation-result"><span id="connectFeedback" role="status"></span><button class="btn" id="activateTokenTransport" type="button" hidden>Activar transporte y conectar</button><button class="btn" id="reviewInvitation" type="button" hidden>Revisar identidad</button><button class="btn" id="returnFromInvitation" type="button" hidden>Volver al selector</button></div>
 </section>
-<section id="invitationShare" aria-labelledby="shareCodeTitle">
-<h3 class="invitation-label" id="shareCodeTitle">Tu código</h3>
-<div class="own-invitation" data-invitation="wan">
-<label for="ownWanCode"><strong>Directa</strong><small>WAN</small></label><input id="ownWanCode" class="selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación WAN" disabled>Copiar</button>
-</div>
-<div class="own-invitation" data-invitation="tor">
-<label for="ownTorCode"><strong>Tor</strong><small>.onion</small></label><input id="ownTorCode" class="selectable" readonly><button type="button" class="btn" aria-label="Copiar invitación Tor" disabled>Copiar</button>
-</div>
-<p class="inline-help">Dalo solo a quien quieras añadir. El código directo incluye tus direcciones de red.</p>
+<section id="invitationShare" aria-label="Mi código" hidden>
+<div class="segmented own-network" role="group" aria-label="Identidad que quieres compartir">
+<button type="button" data-own-network="wan" aria-pressed="true"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-wan"/></svg>WAN</button><button type="button" data-own-network="tor" aria-pressed="false"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#network-icon-tor"/></svg>Tor</button></div>
+<div class="own-qr" id="ownQr"></div>
+<p class="inline-help" id="ownCodeHelp"></p>
+<div class="invitation-field"><input class="input selectable" id="ownCode" aria-label="Mi código de invitación" readonly><button class="btn ghost" id="copyOwnCode" type="button">Copiar</button></div>
+<div class="invitation-actions"><button class="btn" id="copyOwnQr" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-copy"/></svg>Copiar imagen</button><button class="btn" id="sendOwnQr" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-download"/></svg><span>Guardar</span></button></div>
 <span id="ownCodeFeedback" class="inline-help" role="status"></span>
 </section></div>
 </dialog>

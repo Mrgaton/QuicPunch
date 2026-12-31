@@ -175,8 +175,9 @@
   QP.dismissWorkflowDialog = () => {
     if (QuicMenu.isOpen) { QuicMenu.close(); return true; }
     if (globalThis.EmojiPicker?.isOpen()) { EmojiPicker.close(true); return true; }
+    if (QP.invitationCodes?.stopScan()) return true;
     const current = [...document.querySelectorAll('dialog[open]')].at(-1);
-    if (!current?.matches('.peer-picker,.speed-report,.reaction-details,.speech-dialog')) return false;
+    if (!current?.matches('.add-contact-dialog,.peer-picker,.speed-report,.reaction-details,.speech-dialog')) return false;
     current.close();
     return true;
   };

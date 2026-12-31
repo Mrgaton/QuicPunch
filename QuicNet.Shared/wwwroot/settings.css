@@ -13,8 +13,8 @@
 #view-settings .settings-layout { display: grid; grid-template-columns: 224px minmax(0, 1fr); align-items: start; gap: 48px; }
 #view-settings .settings-content { min-width: 0; }
 #view-settings [data-settings-panel] { min-width: 0; outline-offset: 8px; }
-#view-settings :is(#settings-profile, #settings-media, #appBehaviorForm, #settings-updates, #settings-privacy, #settings-feedback, #settings-connection) { max-width: var(--set-column); }
-#view-settings :is(#settings-contacts, #settings-diagnostics) { max-width: 1240px; }
+#view-settings :is(#settings-profile, #settings-media, #appBehaviorForm, #settings-updates, #settings-privacy, #settings-permissions, #settings-contacts, #settings-feedback, #settings-connection) { max-width: var(--set-column); }
+#view-settings #settings-diagnostics { max-width: 1240px; }
 #view-settings fieldset { min-width: 0; margin: 0; border: 0; }
 #view-settings #appBehaviorFields { padding: 0; }
 
@@ -62,6 +62,11 @@
 :is(#view-settings, .set-scope) .set-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 :is(#view-settings, .set-scope) .set-control { flex: 0 1 240px; width: 240px; }
 :is(#view-settings, .set-scope) .set-form { padding: var(--set-pad); }
+/* Private pools: the field takes the room that its buttons leave. */
+#privatePools form > .set-actions { flex: 0 1 440px; }
+#privatePools form .input { flex: 1 1 140px; width: auto; }
+#poolList:not([hidden]) ~ .set-row { border-top: 1px solid var(--line); }
+#poolFeedback[data-state=error] { color: var(--danger); }
 
 /* Controls */
 :is(#view-settings, .set-scope) .btn { min-height: 40px; padding: 8px 14px; font-size: 13px; line-height: 1.4; white-space: normal; }
@@ -92,13 +97,13 @@
 
 /* Rows that open something share one chevron: right for a link, down for a disclosure. */
 :is(#view-settings, .set-scope) .set-link { border: 0; background: none; font: inherit; font-size: 14px; text-decoration: none; cursor: pointer; transition: background-color .15s; }
-:is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details) > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; color: var(--text-strong); font-size: 14px; font-weight: 600; transition: background-color .15s; }
+:is(#view-settings, .set-scope) :is(.set-more, .notice-contact) > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; color: var(--text-strong); font-size: 14px; font-weight: 600; transition: background-color .15s; }
 :is(#view-settings, .set-scope) summary::-webkit-details-marker { display: none; }
 :is(#view-settings, .set-scope) .set-more > summary { min-height: 56px; padding: 12px var(--set-pad); }
 :is(#view-settings, .set-scope) .set-more > summary > span:first-child { flex: 1; }
 :is(#view-settings, .set-scope) summary .muted { font-size: 13px; font-weight: 400; }
 :is(#view-settings, .set-scope) :is(.set-link, .set-more > summary, .notice-contact > summary):hover { background: var(--surface-2); }
-:is(#view-settings, .set-scope) .set-link::after, :is(#view-settings, .set-scope) :is(.set-more, .saved-connection, .peer-permissions, .notice-contact, .contact-connection-details) > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg) translate(-2px, -2px); transition: transform .18s; }
+:is(#view-settings, .set-scope) .set-link::after, :is(#view-settings, .set-scope) :is(.set-more, .notice-contact) > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg) translate(-2px, -2px); transition: transform .18s; }
 :is(#view-settings, .set-scope) .set-link::after { transform: rotate(-45deg); }
 :is(#view-settings, .set-scope) details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px); }
 :is(#view-settings, .set-scope) .set-more-body { padding: 4px var(--set-pad) var(--set-pad); }
@@ -202,6 +207,22 @@
 
 /* Feedback */
 #view-settings #feedbackMessage { margin-top: 8px; font-size: 14px; }
+#view-settings .feedback-dictation-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#view-settings #feedbackDictate .icon { width: 18px; height: 18px; margin-inline-end: 6px; }
+#view-settings #feedbackDictate[aria-pressed="true"] { color: var(--accent); }
+#view-settings #feedbackSpeechOptions .icon { display: none; }
+#view-settings #feedbackDictation { margin: 8px 0 0; }
+#view-settings .feedback-errors { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; }
+#view-settings #feedbackErrorList { margin: 0; padding: 0; list-style: none; }
+#view-settings #feedbackErrorList > li { padding: 10px var(--set-pad); border-top: 1px solid var(--line); }
+#view-settings #feedbackErrorList label { display: flex; align-items: flex-start; gap: 10px; min-height: 0; cursor: pointer; }
+#view-settings #feedbackErrorList label:has(input:disabled) { cursor: default; color: var(--muted); }
+#view-settings #feedbackErrorList input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; }
+#view-settings #feedbackErrorList label > span { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#view-settings #feedbackErrorList small { display: block; color: var(--muted); font-size: 12px; }
+#view-settings #feedbackErrorList details { margin: 4px 0 0 28px; }
+#view-settings #feedbackErrorList summary { width: fit-content; padding-block: 4px; color: var(--accent); font-size: 13px; cursor: pointer; }
+#view-settings #feedbackErrorList pre { max-height: 240px; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 #view-settings .feedback-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 #view-settings #feedbackCount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 
@@ -218,9 +239,6 @@
 #view-settings .connection-error { min-height: 32px; padding: 4px 0; border: 0; background: none; color: var(--danger); font-size: 13px; text-align: start; text-decoration: underline; text-underline-offset: 3px; }
 #view-settings .short-input { width: 110px; }
 #view-settings .tor-transport-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-block: 12px; }
-#connectionCodeDialog { max-width: min(34rem, calc(100vw - 24px)); }
-#connectionCodeDialog [hidden] { display: none; }
-#view-settings .connection-code-value { max-height: min(160px, 30dvh); margin-block: 16px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 #view-settings .router-ports-controls { display: grid; gap: 8px; }
 #view-settings .router-ports-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 #view-settings .router-ports-actions select { width: auto; min-width: min(100%, 10rem); }
@@ -264,54 +282,49 @@
 #view-settings .connection-footer p { margin: 0; }
 #view-settings .connection-footer strong { color: var(--text); overflow-wrap: anywhere; }
 
-/* Contacts and diagnostics: the same list surface, with tabs on top. */
+/* Saved contacts: one comparable line per person. A phone puts the controls under the name. */
+#view-settings .saved-contacts { margin: 0; padding: 0; list-style: none; }
+#view-settings :is(.saved-contact, .saved-contact-columns) { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 136px 40px; align-items: center; gap: 0 12px; padding-inline: var(--set-pad); }
+#view-settings .saved-contact-columns { padding-block: 10px; color: var(--muted); font-size: 13px; }
+#view-settings .saved-contact-columns > :nth-child(2) { padding-inline-start: 10px; }
+#view-settings .saved-contact-columns > :last-child { text-align: center; }
+#view-settings .saved-contact { min-height: 68px; padding-block: 10px; }
+#view-settings :is(.saved-contact-columns:not([hidden]) + .saved-contacts > :first-child, .saved-contact + .saved-contact, .saved-contacts:not(:empty) ~ .set-row) { border-top: 1px solid var(--line); }
+#view-settings .saved-contact-identity { min-width: 0; }
+#view-settings .saved-contact-identity .ci { --ci-avatar-size: 40px; --ci-text-size: 14px; --ci-gap: 12px; }
+#view-settings .saved-contact > .set-actions { grid-column: 2 / -1; }
+#view-settings .saved-contact .btn.danger-text { color: var(--danger); }
+#view-settings .saved-contact-access { display: flex; align-items: center; justify-self: start; gap: 8px; max-width: 100%; padding-inline: 10px; border-color: transparent; background: none; color: var(--text); font-weight: 500; text-align: start; }
+#view-settings .saved-contact-access:hover { background: var(--surface-2); }
+#view-settings .saved-contact-access:not([data-permissions]) { color: var(--accent); }
+#view-settings .saved-contact-access .icon { flex: none; width: 17px; height: 17px; color: var(--muted); }
+#view-settings .saved-contact-access span { min-width: 0; overflow-wrap: anywhere; }
+#view-settings .saved-contact-auto { display: flex; align-items: center; justify-content: center; min-height: 44px; cursor: pointer; }
+#view-settings .saved-contact-auto > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#view-settings .btn.saved-contact-menu { display: grid; place-items: center; width: 40px; padding: 0; color: var(--muted); }
+#view-settings .saved-contact-menu .icon { width: 20px; height: 20px; }
+#view-settings .saved-contact-guard { grid-column: 1 / -1; padding-block: 8px 4px; }
+#view-settings .saved-contact-guard:empty { display: none; }
+#view-settings .set-group-head .search-field { flex: 0 1 280px; margin: 0; }
+#view-settings #settings-contacts :is(.set-head, .set-group-head) > div:first-child { flex: 1 1 300px; }
+#view-settings #savedPeersEmpty { color: var(--muted); }
+#view-settings #hiddenSavedText { margin: 0; color: var(--muted); font-size: 13px; }
+#view-settings #moreSavedContacts:not([hidden]) { display: block; margin: 16px auto 0; }
+.contact-cleanup-list { max-height: min(360px, 45dvh); margin: 16px 0 0; padding: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; list-style: none; }
+.contact-cleanup-list li + li { border-top: 1px solid var(--line); }
+.contact-cleanup-list label { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px; cursor: pointer; }
+.contact-cleanup-list label:hover { background: var(--surface-2); }
+.contact-cleanup-list input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.contact-cleanup-list span { min-width: 0; overflow-wrap: anywhere; }
+.contact-cleanup-list :is(strong, small) { display: block; font-size: 14px; }
+.contact-cleanup-list small { color: var(--muted); font-size: 13px; }
+
+/* Diagnostics: a list surface with tabs on top. */
 #view-settings .section { margin: 0; border-radius: 14px; }
 #view-settings .subtabs-bar { margin: 14px var(--set-pad) 0; }
-#view-settings .contact-directory-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px var(--set-pad); }
-#view-settings .contact-directory-toolbar > .input { flex: 1 1 150px; width: auto; min-width: 0; }
-#view-settings .contact-directory-toolbar > label { margin-left: 6px; color: var(--muted); font-size: 13px; }
-#view-settings .contact-directory-toolbar > .select { flex: none; width: auto; min-width: 116px; }
-#view-settings :is(.saved-contacts-empty, .saved-results) { margin: 0; padding: 8px var(--set-pad) 20px; color: var(--muted); font-size: 14px; }
-#view-settings .saved-contacts { display: grid; margin: 0; padding: 0; list-style: none; }
-#view-settings .saved-contact { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 24px; min-width: 0; padding: 16px var(--set-pad) 10px; border-top: 1px solid var(--line); }
-#view-settings .saved-contact-header, #view-settings .saved-contact-footer { display: contents; }
-#view-settings .saved-contact-identity { grid-column: 1; grid-row: 1; min-width: 0; }
-#view-settings .saved-contact-identity .ci { --ci-avatar-size: 40px; --ci-text-size: 15px; --ci-gap: 12px; }
-#view-settings .saved-contact-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; grid-column: 2; grid-row: 1; }
-#view-settings .saved-contact-actions .btn.ghost { color: var(--danger); }
-#view-settings .saved-contact-switches { display: flex; flex-wrap: wrap; gap: 0 32px; grid-column: 1 / -1; grid-row: 2; }
-#view-settings .saved-contact-switches .connection-switch-row { flex-direction: row-reverse; gap: 10px; min-height: 44px; color: var(--text); font-size: 13px; }
-#view-settings :is(.saved-connection, .peer-permissions) { grid-column: 1 / -1; min-width: 0; border: 0; }
-#view-settings :is(.saved-connection, .peer-permissions) > summary { justify-content: flex-start; min-height: 40px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
-#view-settings :is(.saved-connection, .peer-permissions) > summary:hover { color: var(--text-strong); }
-#view-settings .saved-contact-facts { display: grid; gap: 6px; padding-bottom: 12px; font-size: 13px; }
-#view-settings .saved-contact-facts h4 { margin: 6px 0 0; color: var(--muted); font-size: 12px; font-weight: 600; }
-#view-settings .saved-addresses { display: grid; margin: 0; padding: 0; list-style: none; }
-#view-settings .saved-addresses li { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 40px; }
-#view-settings .saved-addresses li + li { border-top: 1px solid var(--line); }
-#view-settings .saved-addresses .set-tag { text-align: center; padding-inline: 4px; }
-#view-settings .saved-addresses .mono { overflow-wrap: anywhere; user-select: text; }
-#view-settings .saved-ports { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
-#view-settings .saved-contact > .admin-guard { grid-column: 1 / -1; grid-row: 3; margin-block: 2px 6px; }
-#view-settings .saved-access-note { grid-column: 1 / -1; max-width: 72ch; margin: 0; padding: 0 0 8px; color: var(--muted); font-size: 13px; }
-#view-settings .peer-permission-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 0 20px; padding: 0 0 8px; }
-#view-settings .peer-permission-choice { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border: 0; font-size: 14px; cursor: pointer; }
-#view-settings .peer-permission-choice input { flex: none; margin: 0; }
-#view-settings .peer-permission-choice[hidden] { display: none; }
-#view-settings #moreSavedContacts:not([hidden]) { display: block; margin: 16px auto; }
-#view-settings .contact-connection-details { margin-top: 32px; }
-#view-settings .contact-connection-details > summary { justify-content: flex-start; min-height: 44px; padding: 0; font-size: 15px; }
-#view-settings .contact-connection-panels { display: grid; gap: 16px; margin-top: 4px; }
 #view-settings .section-head { padding: 16px var(--set-pad); }
 #view-settings .section-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 #view-settings .section-head p { margin: 2px 0 0; font-size: 13px; }
-#view-settings .data-table { font-size: 13px; }
-#view-settings .data-table th { padding: 10px var(--set-pad); border-top: 1px solid var(--line); background: none; font-size: 13px; font-weight: 500; letter-spacing: 0; }
-#view-settings .data-table td { padding: 12px var(--set-pad); }
-#view-settings .data-table .peer-sub { font-size: 12px; }
-#view-settings .data-table td > .btn { margin: 2px 4px 2px 0; }
-#view-settings .data-table thead:has(+ tbody .empty-cell) { display: none; }
-#view-settings .data-table .empty-cell { padding: 16px var(--set-pad); font-size: 14px; text-align: left; }
 #view-settings :is(.badge, .peer-attention-count) { font-size: 12px; }
 #view-settings :is(.settings-disclosure, .disclosure-body) { margin: 0; padding: 0; border: 0; background: none; }
 
@@ -326,11 +339,6 @@
   #view-settings .settings-mobile-nav { display: block; flex: 1; max-width: 420px; }
   #view-settings .settings-mobile-nav .select { min-height: 44px; font-size: 16px; }
 }
-@media (min-width: 681px) {
-  /* Wide tables scroll inside their group instead of breaking words. */
-  #view-settings .data-table { min-width: 880px; }
-  #view-settings .data-table .btn { white-space: nowrap; }
-}
 @media (max-width: 680px) {
   #view-settings { --set-pad: 16px; }
   :is(#view-settings, .set-scope) .set-head { margin-bottom: 18px; }
@@ -342,7 +350,7 @@
   :is(#view-settings, .set-scope) .set-row:has(> :is(.set-actions, .set-control, .set-range, .btn, .connection-mode-selector, .set-segments, .profile-network-options, .profile-name-edit)):not(.outgoing-tone-controls) { flex-wrap: wrap; }
   :is(#view-settings, .set-scope) .set-row > .set-copy { flex-basis: 100%; }
   :is(#view-settings, .set-scope) :is(.connection-service, .profile-photo-row) > .set-copy { flex: 1 1 0; }
-  :is(#view-settings, .set-scope) .outgoing-tone-controls > .set-copy, :is(#view-settings, .set-scope) .set-link > .set-copy { flex: 1 1 0; }
+  :is(#view-settings, .set-scope) .set-link > .set-copy { flex: 1 1 0; }
   :is(#view-settings, .set-scope) .set-row > :is(.set-control, .set-range, .connection-mode-selector, .set-segments, .profile-network-options, .profile-name-edit) { flex: 1 1 100%; width: 100%; }
   :is(#view-settings, .set-scope) .set-row:not(.outgoing-tone-controls) > .set-actions { flex: 1 1 100%; justify-content: flex-start; }
   :is(#view-settings, .set-scope) .set-row:not(.outgoing-tone-controls) > .set-actions > .btn { flex: 1 1 auto; }
@@ -353,6 +361,21 @@
   #view-settings .profile-name-edit .set-note { text-align: start; }
   #view-settings .profile-name-edit .btn { flex: 1 1 auto; }
   #view-settings .set-times .input { flex: 1 1 100px; width: auto; }
+  /* The ringtone switch stays beside its text and the sample button goes below. */
+  #view-settings .outgoing-tone-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; }
+  #view-settings .outgoing-tone-controls > .set-actions { display: contents; }
+  #view-settings #outgoingTonePreview { grid-area: 2 / 1; justify-self: start; margin-inline-start: -14px; }
+  #view-settings #outgoingToneEnabled { grid-area: 1 / 2; align-self: center; }
+  /* Dictation is a toolbar under the message; while listening, the dictation bar takes its place. */
+  #view-settings #feedbackForm { display: flex; flex-direction: column; }
+  #view-settings :is(.feedback-dictation-controls, #feedbackDictation) { order: 1; margin: 10px 0 0; }
+  #view-settings :is(.feedback-actions, #feedbackStatus) { order: 2; }
+  #view-settings #feedbackForm:has(#feedbackDictation:not([hidden])) .feedback-dictation-controls { display: none; }
+  #view-settings .feedback-dictation-controls { flex-wrap: nowrap; }
+  #view-settings #feedbackDictate { display: flex; flex: 1; align-items: center; justify-content: center; }
+  #view-settings #feedbackSpeechOptions { display: grid; flex: none; place-items: center; width: 44px; padding: 0; border-color: var(--line-strong); }
+  #view-settings #feedbackSpeechOptions .icon { display: block; width: 20px; height: 20px; }
+  #view-settings #feedbackSpeechOptions span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #view-settings :is(.notice-rule-header, .notice-rule) { grid-template-columns: minmax(0, 1fr) repeat(3, 58px); }
   #view-settings .update-state { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
   #view-settings .update-actions { grid-column: 1 / -1; }
@@ -362,18 +385,22 @@
   #view-settings .port-route { grid-template-columns: minmax(0, 1fr) auto; text-align: start; }
   #view-settings .set-entries .set-tag { display: none; }
   #view-settings .set-head > .btn.ghost { margin-inline: -14px 0; }
-  #view-settings #settings-contacts .subtabs-bar { display: grid; grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #view-settings .contact-directory-toolbar > .input { flex-basis: 100%; }
-  #view-settings .contact-directory-toolbar > label { margin: 0; }
-  #view-settings .contact-directory-toolbar > .btn.primary { flex: 1 1 auto; }
-  #view-settings .data-table td::before { font-family: var(--font); font-size: 13px; }
-  #view-settings .data-table tr { padding-inline: 0; }
-  #view-settings .data-table td { padding: 8px var(--set-pad); }
-  #view-settings .saved-contact { grid-template-columns: minmax(0, 1fr); }
-  #view-settings :is(.saved-contact-identity, .saved-contact-actions, .saved-contact-switches) { grid-column: 1; grid-row: auto; }
-  #view-settings .saved-contact-switches .connection-switch-row { flex-direction: row; width: 100%; font-size: 14px; }
-  #view-settings .saved-contact-actions { justify-content: flex-start; }
-  #view-settings .saved-contact-actions .btn { flex: 1 1 auto; }
+  #view-settings #settings-contacts .set-head > .set-actions { flex: 1 1 100%; flex-direction: row-reverse; justify-content: flex-end; }
+  #view-settings .saved-contact-columns { display: none; }
+  #view-settings .saved-contacts > .saved-contact:first-child { border-top: 0; }
+  /* A long profile takes its own line and sends the switch to the next one. */
+  #view-settings .saved-contact { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+  #view-settings .saved-contact-identity { flex: 1 1 calc(100% - 52px); }
+  #view-settings .btn.saved-contact-menu { width: 44px; }
+  #view-settings :is(.saved-contact-access, .saved-contact-auto, .saved-contact-guard) { order: 1; }
+  #view-settings .saved-contact-access { margin-inline-start: -10px; }
+  #view-settings .saved-contact-auto { flex: 1 0 auto; justify-content: flex-end; gap: 10px; color: var(--muted); font-size: 13px; }
+  #view-settings .saved-contact-guard { flex: 1 1 100%; }
+  #view-settings .saved-contact-auto > span { position: static; width: auto; height: auto; clip-path: none; }
+  #view-settings .saved-contact > .set-actions { flex: 1 1 100%; justify-content: flex-start; }
+  #view-settings .saved-contact > .set-actions .btn { flex: 1 1 auto; }
+  #view-settings .set-group-head .search-field { flex: 1 1 100%; }
+  #view-settings #hiddenSavedToggle { margin: -8px 0 -4px -14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #view-settings *, #view-settings *::before, #view-settings *::after { transition: none !important; }

@@ -1,8 +1,9 @@
-/* Dialog to add a contact by code: find someone above, share your own code below. */
-.add-contact-dialog { --dialog-width: 580px; }
+/* Dialog to add a contact by code: one view finds someone, the other shares a single identity of yours. */
+.add-contact-dialog { --dialog-width: 520px; }
 .add-contact-dialog[open] { display: flex; flex-direction: column; }
-.add-contact-dialog > .dialog-head { flex: none; }
-.invitation-content { display: grid; gap: 24px; min-height: 0; overflow: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 3px; }
+.add-contact-dialog > :is(.dialog-head, .invitation-views) { flex: none; }
+.invitation-views { margin-bottom: 20px; }
+.invitation-content { min-height: 0; overflow: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 3px; }
 .invitation-content > section { min-width: 0; }
 .invitation-label { display: block; margin: 0 0 8px; color: var(--text-strong); font-size: 15px; font-weight: 600; }
 .invitation-content .inline-help { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
@@ -15,15 +16,24 @@
 .invitation-result:not(:has(#connectFeedback:not(:empty), .btn:not([hidden]))) { display: none; }
 #connectFeedback { flex: 1 1 100%; color: var(--text); font-size: 14px; line-height: 1.5; }
 #tokenInput[aria-invalid=true] { border-color: var(--danger); }
-#invitationShare { padding-top: 20px; border-top: 1px solid var(--line); }
-.own-invitation { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 6px 6px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
-.own-invitation + .own-invitation { margin-top: 8px; }
-.own-invitation label { flex: none; width: 60px; }
-.own-invitation strong, .own-invitation small { display: block; }
-.own-invitation strong { color: var(--text-strong); font-size: 14px; }
-.own-invitation small { color: var(--muted); font-size: 12px; }
-.own-invitation input { flex: 1; min-width: 0; padding: 6px 0; border: 0; background: none; color: var(--muted); font: 13px var(--mono); text-overflow: ellipsis; user-select: text; }
-.own-invitation .btn { flex: none; }
+.invitation-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.invitation-actions .btn { min-height: 44px; white-space: nowrap; }
+@media (pointer: coarse) {
+  /* On a phone the camera comes first; pasting a code is the alternative. */
+  #invitationForm:not([hidden]) { display: grid; }
+  #invitationForm > .invitation-actions { order: -1; margin: 0 0 20px; }
+}
+.invitation-camera { position: relative; width: min(100%, 360px, 52dvh); margin-inline: auto; aspect-ratio: 1; overflow: hidden; border-radius: 16px; background: #000; }
+.invitation-camera video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.invitation-camera::after { content: ""; position: absolute; inset: 14%; border: 3px solid #fff; border-radius: 18px; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 35%); }
+.invitation-scan-status { min-height: 1.5em; margin: 12px 0 0; text-align: center; }
+.own-network { width: min(100%, 264px); margin-inline: auto; }
+.own-qr { width: min(100%, 264px, 46dvh); margin: 16px auto 0; aspect-ratio: 1; overflow: hidden; border-radius: 12px; background: #fff; }
+.own-qr svg { display: block; width: 100%; height: 100%; }
+.own-qr.empty { display: grid; place-items: center; padding: 20px; border: 1px dashed var(--line); background: none; color: var(--muted); font-size: 14px; line-height: 1.5; text-align: center; }
+.own-qr p { margin: 0; }
+#ownCodeHelp { margin-block: 12px; text-align: center; }
+#ownCode { color: var(--muted); font: 13px var(--mono); text-overflow: ellipsis; }
 #ownCodeFeedback:not(:empty) { display: block; }
 @media (max-width: 480px) {
   .invitation-search { flex-direction: column; }

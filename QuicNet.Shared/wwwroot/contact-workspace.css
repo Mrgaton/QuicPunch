@@ -3,7 +3,9 @@
 .contact-page-head h1 { display: flex; align-items: baseline; gap: 10px; }
 .contact-count { color: var(--muted-2); font-size: 13px; font-weight: 500; letter-spacing: 0; }
 .contact-page-head .contact-count { font-size: 16px; }
-.home-workspace:has(#homeContacts[aria-busy=true]) :is(.contact-count, .filter-count) { visibility: hidden; }
+/* No figures until there are contacts to count: a 0 would be false. */
+.home-workspace:has(#homeContacts[aria-busy=true]) :is(.contact-count, .filter-count),
+[data-offline] .home-workspace:has(#homeContacts > .empty-state) :is(.contact-count, .filter-count) { visibility: hidden; }
 
 /* Notification history */
 .notification-history { --dialog-width: 520px; --dialog-padding: 0; --history-inset: clamp(16px, 4vw, 24px); }
@@ -93,8 +95,6 @@ dialog.notification-history[open] { display: flex; flex-direction: column; max-h
 .contact-identity-copy { display: grid; gap: 2px; min-width: 0; text-align: start; }
 .contact-identity-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .contact-identity-network { flex: none; padding-inline: 5px; border-radius: 4px; background: color-mix(in srgb, var(--tor-accent) 16%, transparent); color: var(--tor-accent); font-size: 12px; font-weight: 600; line-height: 1.4; }
-.contact-list .contact-location { flex: none; max-width: 40%; font-size: 12px; line-height: 1.2; }
-.contact-list .country-flag { display: block; width: 20px; height: 14px; object-fit: cover; border-radius: 3px; }
 .contact-trust-label, .contact-list .contact-card-signals { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.35; }
 .contact-card.needs-review .contact-trust-label { color: var(--warn); }
 .contact-list .contact-card-signals { display: flex; flex-wrap: wrap; gap: 2px 9px; margin: 0; overflow-wrap: anywhere; }
@@ -175,16 +175,17 @@ dialog.notification-history[open] { display: flex; flex-direction: column; max-h
 @media (min-width: 1040px) {
   .home-workspace {
     display: grid; grid-template: auto auto 1fr auto / minmax(300px, 38fr) minmax(0, 62fr); column-gap: clamp(16px, 2vw, 28px);
-    max-width: none; min-height: calc(100dvh - var(--workspace-top-height, 0px)); padding-inline-end: 0; padding-block-end: 12px;
+    max-width: none; min-height: calc(100dvh - var(--workspace-top-height, 0px)); padding-inline-end: 0;
   }
   .home-workspace .contact-page-head { grid-area: 1 / 1; }
   .home-workspace .capability-pending-banner { grid-column: 1 / -1; }
   .home-workspace #requestsPanel { grid-area: 2 / 1; }
   .home-workspace .contacts-section { grid-area: 3 / 1; }
   .home-workspace .workspace-footer { grid-area: 4 / 1; }
+  /* As tall as the window. The wide negative margin keeps it from stretching the page, which would then scroll. */
   .home-workspace .contact-detail {
     grid-area: 1 / 2 / 5; align-self: start; position: sticky; inset-block-start: 0;
-    block-size: calc(100dvh - var(--workspace-top-height, 0px)); margin-block: -30px -12px; overflow-y: auto; border-inline-start: 1px solid var(--line);
+    block-size: calc(100dvh - var(--workspace-top-height, 0px)); margin-block: -30px -100px; overflow-y: auto; border-inline-start: 1px solid var(--line);
   }
 }
 @media (max-height: 780px) {

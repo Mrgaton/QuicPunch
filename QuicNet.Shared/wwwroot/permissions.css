@@ -1,0 +1,71 @@
+/* Permisos. La misma lista en Ajustes y en la ficha de un contacto: el texto a la izquierda y la decisión a la derecha.
+   El color dice cuánto se concede: nada, lo que se pregunta o se protege, y lo que entra solo. */
+.permission-matrix { display: grid; gap: 28px; container-type: inline-size; }
+.permission-group > h3 { margin: 0 0 10px; color: var(--text-strong); font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.permission-list { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.permission-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 24px; padding: 14px 20px; }
+.permission-row + .permission-row { border-top: 1px solid var(--line); }
+.permission-row[aria-busy=true] .permission-choice { opacity: .6; }
+.permission-copy { min-width: 0; font-size: 13px; line-height: 1.5; }
+.permission-copy strong { color: var(--text-strong); font-size: 14px; font-weight: 600; }
+.permission-row .permission-copy > p { max-width: 62ch; margin: 2px 0 0; color: var(--muted); }
+.permission-row .permission-copy > .permission-warning { color: var(--text); }
+.permission-row[data-risk=high] .permission-copy > .permission-warning { color: var(--warn); }
+.permission-row .permission-copy > p[hidden], .permission-undo[hidden] { display: none; }
+.permission-origin > * + * { margin-inline-start: 8px; }
+.permission-undo { min-height: 0; padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; text-decoration-color: var(--accent-border); text-underline-offset: 3px; cursor: pointer; }
+.permission-undo:hover { text-decoration-color: currentColor; }
+.permission-undo:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.segmented.permission-choice { grid-auto-columns: 92px; }
+.permission-choice > button { font-size: 13px; }
+.permission-choice > button[data-effect=deny][aria-pressed=true] { background: var(--surface-3); color: var(--text-strong); }
+.permission-choice > button[data-effect=allow][aria-pressed=true] { background: var(--ok-soft); color: var(--ok); }
+.permission-row[data-risk=high] .permission-choice > button[data-effect=allow][aria-pressed=true] { background: var(--warn-soft); color: var(--warn); }
+@container (max-width: 700px) {
+  .permission-row { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; }
+  .segmented.permission-choice { grid-auto-columns: minmax(0, 1fr); }
+}
+@container (max-width: 330px) {
+  .segmented.permission-choice:has(> :nth-child(4)) { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Ajustes */
+.permission-profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.permission-profile { display: grid; gap: 2px; min-height: 60px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--muted); font: inherit; font-size: 13px; text-align: start; cursor: pointer; transition: background-color .15s, border-color .15s; }
+.permission-profile strong { color: var(--text-strong); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.permission-profile:hover { background: var(--surface-2); }
+.permission-profile[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+.permission-profile[aria-pressed=true] strong { color: var(--accent); }
+.permission-profile-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin: 14px 0 22px; }
+.permission-profile-bar p { flex: 1 1 320px; max-width: 68ch; margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.permission-fault { margin: 0 0 20px; padding: 12px 16px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--danger); font-size: 14px; }
+
+/* Ficha de un contacto */
+dialog.admin-guard-dialog.contact-permissions { --dialog-width: 860px; }
+.permission-assign { display: grid; grid-template-columns: auto minmax(180px, 280px); align-items: center; gap: 4px 12px; margin: 18px 0 14px; }
+.permission-assign label { color: var(--text-strong); font-size: 14px; font-weight: 600; }
+.contact-permissions .permission-assign > p { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.permission-guard { margin-bottom: 20px; }
+.contact-permissions .permission-list { background: var(--surface-2); border-color: transparent; }
+.contact-permissions > .dialog-actions { position: sticky; bottom: calc(-1 * var(--dialog-padding)); margin-inline: calc(-1 * var(--dialog-padding)); padding: 14px var(--dialog-padding); border-top: 1px solid var(--line); background: var(--surface); }
+.permission-consequence { margin: 14px 0 0; padding: 12px 16px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--text); font-size: 14px; line-height: 1.55; }
+.permission-name { display: grid; gap: 6px; margin-top: 16px; font-size: 13px; font-weight: 600; }
+.permission-source-help { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+/* Solicitudes */
+.petition-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 14px 0; }
+.petition-row + .petition-row { border-top: 1px solid var(--line); }
+.petition-row .peer-copy { flex: 1 1 300px; min-width: 0; }
+.petition-row .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.petition-detail { margin: 4px 0 0; color: var(--text); font-size: 14px; }
+.petition-remember { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.petition-remember .select { width: auto; min-height: 36px; }
+.petition-warning { flex-basis: 100%; margin: 0; color: var(--warn); font-size: 13px; line-height: 1.5; }
+.petition-warning:empty { display: none; }
+@media (max-width: 480px) {
+  .permission-profiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .permission-assign { grid-template-columns: minmax(0, 1fr); }
+  .petition-row .petition-remember { flex: 1 0 100%; }
+  .petition-row .petition-remember .select { flex: 1; }
+  .petition-row .btn { flex: 1; }
+}

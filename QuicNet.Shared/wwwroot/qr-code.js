@@ -1,9 +1,29 @@
-// Código QR para la configuración de dos pasos: modo byte, corrección M y versiones 1 a 10
-// (hasta 213 bytes). El secreto se dibuja aquí mismo; no sale hacia ningún servicio.
+// Generador de códigos QR: modo byte y versiones 1 a 40. Lo usan la verificación en dos pasos y los códigos
+// de invitación. El contenido se dibuja aquí mismo; no sale hacia ningún servicio. qr-reader.js comparte su geometría.
 globalThis.QuicNetQr = (() => {
-  // [palabras totales, corrección por bloque, bloques, centros de los patrones de alineación]
-  const VERSIONS = [null, [26,10,1,[]], [44,16,1,[6,18]], [70,26,1,[6,22]], [100,18,2,[6,26]], [134,24,2,[6,30]],
-    [172,16,4,[6,34]], [196,18,4,[6,22,38]], [242,22,4,[6,24,42]], [292,22,5,[6,26,46]], [346,26,5,[6,28,50]]];
+  // Por nivel: [bits del formato, corrección por bloque de cada versión, bloques de cada versión].
+  const LEVELS = {
+    L: [1, [7,10,15,20,26,18,20,24,30,18,20,24,26,30,22,24,28,30,28,28,28,28,30,30,26,28,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+      [1,1,1,1,1,2,2,2,2,4,4,4,4,4,6,6,6,6,7,8,8,9,9,10,12,12,12,13,14,15,16,17,18,19,19,20,21,22,24,25]],
+    M: [0, [10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28],
+      [1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49]],
+    Q: [3, [13,22,18,26,18,24,18,22,20,24,28,26,24,20,30,24,28,28,26,30,28,30,30,30,30,28,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+      [1,1,2,2,4,4,6,6,8,8,8,10,12,16,12,17,16,18,21,20,23,23,25,27,29,34,34,35,38,40,43,45,48,51,53,56,59,62,65,68]],
+    H: [2, [17,28,22,16,22,28,26,26,24,28,24,28,22,24,24,30,28,28,26,28,30,24,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+      [1,1,2,4,4,4,5,6,8,8,11,11,16,16,18,16,19,21,25,25,25,34,30,32,35,37,40,42,45,48,51,54,57,60,63,66,70,74,77,81]]
+  };
+  // Palabras totales, corrección por bloque y bloques de una versión.
+  function layout(version, level) {
+    const align = version > 1 ? Math.floor(version / 7) + 2 : 0;
+    const modules = (16 * version + 128) * version + 64 - (align && (25 * align - 10) * align - 55) - (version > 6 ? 36 : 0);
+    return {total: modules >> 3, ec: LEVELS[level][1][version - 1], blocks: LEVELS[level][2][version - 1]};
+  }
+  // Centros de los patrones de alineación.
+  function alignment(version) {
+    if (version === 1) return [];
+    const count = Math.floor(version / 7) + 2, step = version === 32 ? 26 : Math.ceil((version * 4 + 4) / (count * 2 - 2)) * 2;
+    return [6, ...Array.from({length: count - 1}, (_, i) => version * 4 + 10 - (count - 2 - i) * step)];
+  }
   const EXP = new Array(512), LOG = new Array(256);
   for (let i = 0, x = 1; i < 255; i++) { EXP[i] = EXP[i + 255] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11d; }
   const multiply = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
@@ -25,7 +45,7 @@ globalThis.QuicNetQr = (() => {
   }
 
   function codewords(bytes, version) {
-    const [total, ec, blocks] = VERSIONS[version];
+    const {total, ec, blocks} = layout(version, 'M');
     const capacity = total - ec * blocks;
     const bits = [];
     const push = (value, length) => { for (let i = length - 1; i >= 0; i--) bits.push(value >>> i & 1); };
@@ -62,7 +82,8 @@ globalThis.QuicNetQr = (() => {
     (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2, (r, c) => r * c % 2 + r * c % 3,
     (r, c) => (r * c % 2 + r * c % 3) % 2, (r, c) => ((r + c) % 2 + r * c % 3) % 2];
 
-  function draw(words, version, mask) {
+  // Las partes fijas del código. `fixed` marca las casillas que no llevan datos.
+  function frame(version, mask = 0) {
     const size = version * 4 + 17;
     const grid = Array.from({length: size}, () => new Array(size).fill(false));
     const fixed = Array.from({length: size}, () => new Array(size).fill(false));
@@ -74,7 +95,7 @@ globalThis.QuicNetQr = (() => {
         const y = row + dy, x = column + dx, ring = Math.max(Math.abs(dx), Math.abs(dy));
         if (y >= 0 && y < size && x >= 0 && x < size) set(y, x, ring !== 2 && ring !== 4);
       }
-    const centers = VERSIONS[version][3], last = centers[centers.length - 1];
+    const centers = alignment(version), last = centers[centers.length - 1];
     for (const row of centers) for (const column of centers) {
       if (row === 6 && (column === 6 || column === last) || row === last && column === 6) continue;
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++)
@@ -96,20 +117,28 @@ globalThis.QuicNetQr = (() => {
         set(b, a, info >>> i & 1); set(a, b, info >>> i & 1);
       }
     }
+    return {grid, fixed};
+  }
 
+  // Recorre las casillas de datos en el orden de la norma.
+  function walk(fixed, visit) {
+    const size = fixed.length;
     let index = 0;
     for (let right = size - 1; right >= 1; right -= 2) {
       if (right === 6) right = 5;
       for (let step = 0; step < size; step++) {
         const row = (right + 1 & 2) === 0 ? size - 1 - step : step;
-        for (const column of [right, right - 1]) {
-          if (fixed[row][column]) continue;
-          const dark = index < words.length * 8 && words[index >>> 3] >>> (7 - (index & 7)) & 1;
-          index++;
-          grid[row][column] = !!dark !== (MASKS[mask](row, column) === 0);
-        }
+        for (const column of [right, right - 1]) if (!fixed[row][column]) visit(row, column, index++);
       }
     }
+  }
+
+  function draw(words, version, mask) {
+    const {grid, fixed} = frame(version, mask);
+    walk(fixed, (row, column, index) => {
+      const dark = index < words.length * 8 && words[index >>> 3] >>> (7 - (index & 7)) & 1;
+      grid[row][column] = !!dark !== (MASKS[mask](row, column) === 0);
+    });
     return grid;
   }
 
@@ -138,8 +167,12 @@ globalThis.QuicNetQr = (() => {
 
   function matrix(text) {
     const bytes = [...new TextEncoder().encode(text)];
-    const version = VERSIONS.findIndex((entry, i) => entry && bytes.length + (i < 10 ? 2 : 3) <= entry[0] - entry[1] * entry[2]);
-    if (version < 0) throw new Error('El texto es demasiado largo para el código QR.');
+    let version = 1;
+    for (; version <= 40; version++) {
+      const {total, ec, blocks} = layout(version, 'M');
+      if (bytes.length + (version < 10 ? 2 : 3) <= total - ec * blocks) break;
+    }
+    if (version > 40) throw new Error('El texto es demasiado largo para el código QR.');
     const words = codewords(bytes, version);
     let best = null, bestScore = Infinity;
     for (let mask = 0; mask < 8; mask++) {
@@ -166,5 +199,18 @@ globalThis.QuicNetQr = (() => {
     return node;
   }
 
-  return {matrix, svg};
+  // Imagen PNG con un pie, lista para copiar o enviar. Módulos grandes: aguanta la compresión de los mensajes.
+  function png(text, caption) {
+    const grid = matrix(text), scale = Math.max(8, Math.ceil(880 / (grid.length + 8))), side = (grid.length + 8) * scale;
+    const canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+    canvas.width = side; canvas.height = side + 72;
+    context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#000';
+    grid.forEach((row, y) => row.forEach((dark, x) => { if (dark) context.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale); }));
+    context.font = '600 34px system-ui, sans-serif'; context.textAlign = 'center';
+    context.fillText(caption, side / 2, side + 24, side - 48);
+    return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('No se pudo crear la imagen.')), 'image/png'));
+  }
+
+  return {matrix, svg, png, layout, alignment, frame, walk, bch, MASKS, LEVELS, EXP, LOG};
 })();

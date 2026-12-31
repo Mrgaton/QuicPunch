@@ -9,12 +9,13 @@
 <button type="button" id="settings-tab-startup" role="tab" data-settings-section="startup" aria-controls="settings-startup" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/></svg>Inicio y segundo plano</button>
 <button type="button" id="settings-tab-updates" role="tab" data-settings-section="updates" aria-controls="settings-updates" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>Actualizaciones</button>
 <button type="button" id="settings-tab-privacy" role="tab" data-settings-section="privacy" aria-controls="settings-privacy" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.6 2.9 8.300 7 10 4.1-1.7 7-5.400 7-10V6l-7-3Z"/></svg>Privacidad</button>
+<button type="button" id="settings-tab-permissions" role="tab" data-settings-section="permissions" aria-controls="settings-permissions" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.200 11.800 8.300-8.300m-3.500 3.500 3 3m-5.500-.5 2 2"/></svg>Permisos</button>
+<button type="button" id="settings-tab-contacts" role="tab" data-settings-section="contacts" aria-controls="settings-contacts" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.800a3.5 3.5 0 0 1 0 6.400m2 3.300a6.5 6.5 0 0 1 3.500 5.500"/></svg>Contactos guardados</button>
 <button type="button" id="settings-tab-feedback" role="tab" data-settings-section="feedback" aria-controls="settings-feedback" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/></svg>Enviar comentarios</button>
 <span class="settings-nav-group" role="presentation">Avanzado</span>
 <button type="button" id="settings-tab-connection" role="tab" data-settings-section="connection" aria-controls="settings-connection" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>Conexión y Tor</button>
-<button type="button" id="settings-tab-contacts" role="tab" data-settings-section="contacts" aria-controls="settings-contacts" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.800a3.5 3.5 0 0 1 0 6.400m2 3.300a6.5 6.5 0 0 1 3.500 5.500"/></svg>Contactos y permisos</button>
 <button type="button" id="settings-tab-diagnostics" role="tab" data-settings-section="diagnostics" aria-controls="settings-diagnostics" aria-selected="false" tabindex="-1"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Diagnóstico de red</button>
-</div><div class="settings-mobile-nav"><label class="sr-only" for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="Tu cuenta"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option><option value="media">Voz y vídeo</option></optgroup><optgroup label="Aplicación"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="Avanzado"><option value="connection">Conexión y Tor</option><option value="contacts">Contactos y permisos</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
+</div><div class="settings-mobile-nav"><label class="sr-only" for="settingsCategory">Categoría de ajustes</label><select class="select" id="settingsCategory"><optgroup label="Tu cuenta"><option value="profile">Mi perfil</option><option value="notifications">Notificaciones</option><option value="media">Voz y vídeo</option></optgroup><optgroup label="Aplicación"><option value="startup">Inicio y segundo plano</option><option value="updates">Actualizaciones</option><option value="privacy">Privacidad</option><option value="permissions">Permisos</option><option value="contacts">Contactos guardados</option><option value="feedback">Enviar comentarios</option></optgroup><optgroup label="Avanzado"><option value="connection">Conexión y Tor</option><option value="diagnostics">Diagnóstico de red</option></optgroup></select></div></aside>
 <div class="settings-content">
 <div id="settings-profile" data-settings-panel="profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0">
 <header class="set-head"><div><h2>Mi perfil</h2><p>El nombre y la foto con los que te verán tus contactos.</p></div></header>
@@ -173,17 +174,57 @@
 <label class="set-row check-line" for="discoveryToggle"><input id="discoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por conexión directa" aria-describedby="wanDiscoveryPrivacyHelp discoveryMeta" disabled><span><strong>Descubrir contactos por conexión directa</strong><small id="wanDiscoveryPrivacyHelp">El anuncio puede incluir tu IP pública, puertos, nombre e identificadores. Los relés pueden conservar copias.</small><small class="set-state" id="discoveryMeta" role="status"></small></span></label>
 <label class="set-row check-line" for="torDiscoveryToggle"><input id="torDiscoveryToggle" type="checkbox" role="switch" aria-label="Descubrir contactos por Tor" aria-describedby="torDiscoveryPrivacyHelp torDiscoveryMeta" disabled><span><strong>Descubrir contactos por Tor</strong><small id="torDiscoveryPrivacyHelp">Publica tu dirección .onion y tu seudónimo. Si también publicas por WAN, los horarios pueden facilitar que se relacionen ambas identidades.</small><small class="set-state" id="torDiscoveryMeta" role="status"></small></span></label>
 </div><p class="set-note">Puedes conectar mediante códigos de invitación con el descubrimiento desactivado.</p></section>
+<section class="set-group" id="privatePools" aria-labelledby="privatePoolsTitle"><h3 id="privatePoolsTitle">Pools privados <span class="badge">En pruebas</span></h3>
+<div class="set-list">
+<div id="poolList" hidden></div>
+<div class="set-row" id="poolInvitationRow" hidden><div class="set-copy"><label for="poolInvitation">Invitación</label><small>No se ha podido copiar sola. Cópiala a mano.</small></div><input class="input set-control selectable" id="poolInvitation" readonly></div>
+<form class="set-row" id="poolCreate"><div class="set-copy"><label for="poolName">Crear un pool</label><small>Cada pool usa una sola red, para no relacionar tu identidad directa con la de Tor.</small></div>
+<div class="set-actions"><input class="input" id="poolName" maxlength="40" required placeholder="Nombre" autocomplete="off"><select class="select" id="poolNetwork" aria-label="Red del pool"><option value="wan">Conexión directa</option><option value="tor">Tor</option></select><button class="btn" type="submit">Crear</button></div></form>
+<form class="set-row" id="poolJoin"><div class="set-copy"><label for="poolCode">Entrar con una invitación</label></div>
+<div class="set-actions"><input class="input" id="poolCode" required placeholder="qp://pool/…" autocomplete="off" spellcheck="false"><button class="btn" type="submit">Entrar</button></div></form>
+</div><p class="set-note" id="poolFeedback" role="status"></p>
+<p class="set-note">Función en pruebas: puede cambiar o desaparecer. El descubrimiento público de arriba funciona igual, uses pools o no. Un pool es un grupo que se encuentra solo con quien tiene su invitación, sin anunciarte en público. Los servidores ven anuncios cifrados, sin tu nombre ni tu identidad. Por conexión directa sí ven tu IP y qué direcciones comparten el pool; por Tor, no. Encontrar a alguien aquí no le da ningún permiso.</p></section>
 <section class="set-group"><h3>Cómo retirar lo que compartes</h3><div class="set-list">
 <div class="set-row"><div class="set-copy"><strong>Mensajes guardados</strong><small>Abre una conversación y elige <b>Borrar historial local…</b> en su menú. Cada contacto gestiona su historial desde su dispositivo.</small></div><div class="set-actions"><a class="btn" href="/chat.html">Abrir Mensajes</a></div></div>
 <div class="set-row"><div class="set-copy"><strong>Pantalla compartida</strong><small>La ven los participantes de la llamada a quienes la envíes. Para retirar el acceso, pulsa <b>Dejar de compartir pantalla</b>.</small></div></div>
 <div class="set-row"><div class="set-copy"><strong>Control remoto</strong><small>Se concede al contacto que autorizas. Pulsa <b>Detener control</b> en la sesión para revocar su acceso al ratón y al teclado.</small></div></div>
 </div></section>
 </div>
+<div id="settings-permissions" data-settings-panel="permissions" role="tabpanel" aria-labelledby="settings-tab-permissions" tabindex="0" hidden>
+<header class="set-head"><div><h2>Permisos</h2><p>Qué pueden hacer tus contactos en este equipo. «Contacto» vale para todos y «Administrador», para quien gestiona este equipo. Puedes crear otros perfiles y hacer excepciones con cada contacto.</p></div><a href="/settings.html?section=contacts">Ver contactos</a></header>
+<p class="permission-fault" id="permissionFault" role="alert" hidden></p>
+<div class="permission-profiles" id="permissionProfileList" role="group" aria-label="Perfiles"></div>
+<div class="permission-profile-bar"><p id="permissionProfileHelp" aria-live="polite"></p><div class="set-actions">
+<button class="btn ghost" type="button" id="permissionProfileReset" hidden>Restablecer</button>
+<button class="btn ghost" type="button" id="permissionProfileRename" hidden>Cambiar nombre</button>
+<button class="btn ghost" type="button" id="permissionProfileRemove" hidden>Eliminar</button>
+<button class="btn" type="button" id="permissionProfileAdd">Nuevo perfil</button>
+</div></div>
+<div id="permissionProfiles"></div>
+<section class="set-group"><h3>Servidores y equipos sin nadie delante</h3><div class="set-list">
+<label class="set-row check-line"><input type="checkbox" role="switch" id="permissionUnattended"><span><strong>Rechazar lo que haya que preguntar</strong><small>Quien pida algo recibe la respuesta al momento, en vez de esperar tres minutos a que alguien conteste. Lo permitido y lo que se abre con código siguen funcionando.</small></span></label>
+</div><p class="set-note">QuicNet no tiene todavía una orden para apagar el equipo o ejecutar comandos a distancia. Hoy eso solo es posible con «Controlar ratón y teclado».</p></section>
+</div>
 <div id="settings-feedback" data-settings-panel="feedback" role="tabpanel" aria-labelledby="settings-tab-feedback" tabindex="0" hidden>
 <header class="set-head"><div><h2>Enviar comentarios</h2><p>Cuéntanos qué mejorarías o qué problema has encontrado.</p></div></header>
 <form id="feedbackForm" class="set-list set-form">
+  <div class="feedback-dictation-controls">
+    <button class="btn" id="feedbackDictate" type="button" aria-controls="feedbackDictation" aria-pressed="false"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-mic"/></svg>Dictar</button>
+    <button class="btn ghost" id="feedbackSpeechOptions" type="button"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-settings"/></svg><span>Idioma y opciones de dictado</span></button>
+  </div>
   <label for="feedbackMessage">Mensaje</label>
   <textarea class="textarea" id="feedbackMessage" rows="7" maxlength="1000" required aria-describedby="feedbackHelp"></textarea>
+  <div id="feedbackDictation" class="dictation-bar" role="group" aria-label="Dictado del comentario" hidden>
+    <canvas id="feedbackDictationLevel" class="voice-level" aria-hidden="true"></canvas>
+    <span id="feedbackDictationStatus" class="dictation-status" role="status"></span>
+    <button class="btn ghost" id="feedbackDictationCancel" type="button">Descartar</button>
+    <button class="btn primary" id="feedbackDictationDone" type="button">Listo</button>
+  </div>
+  <div class="feedback-errors">
+    <label class="set-row check-line" for="feedbackAttachErrors"><input type="checkbox" role="switch" id="feedbackAttachErrors" aria-describedby="feedbackErrorsHelp" disabled>
+      <span><strong>Adjuntar errores recientes</strong><small id="feedbackErrorsHelp" role="status"></small></span></label>
+    <ul id="feedbackErrorList" aria-label="Errores recientes" hidden></ul>
+  </div>
   <div class="feedback-actions"><span id="feedbackCount">0 / 1000</span><button class="btn primary" id="sendFeedback" type="submit">Enviar comentario</button></div>
   <p id="feedbackStatus" class="set-note" role="status"></p>
 </form>
@@ -209,7 +250,7 @@
   <p class="set-copy" id="localNetworkPermissionMessage" role="status" tabindex="-1"></p>
   <div class="set-actions"><button class="btn" id="requestLocalNetworkPermission" type="button" hidden>Permitir acceso a la red local</button><button class="btn" id="openLocalNetworkPermissionSettings" type="button" hidden>Ajustes de Android</button></div>
 </div>
-<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo directamente.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="wan" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> WAN</span></button><button class="btn" id="copyWanInline" type="button" disabled>Copiar código</button></div></div>
+<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo directamente.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="wan" aria-haspopup="dialog" aria-controls="addContactDialog">Mostrar QR<span class="sr-only"> WAN</span></button><button class="btn" id="copyWanInline" type="button" disabled>Copiar código</button></div></div>
 <a class="set-row set-link" href="/settings.html?section=privacy"><span class="set-copy"><strong>Descubrimiento y privacidad</strong></span></a>
 <details class="set-more" id="wanConnectionDetails">
   <summary><span>Opciones de conexión directa</span></summary>
@@ -225,7 +266,7 @@
 </section>
 <section class="set-group set-list" id="torConnectionCard" aria-labelledby="torConnectionTitle">
 <div class="set-row connection-service"><span class="connection-icon" aria-hidden="true"><!-- https://styleguide.torproject.org/static/images/tor-browser/stable/stable.svg --><img src="/tor-browser-onion.svg" alt="" width="24" height="24"></span><div class="set-copy"><h3 id="torConnectionTitle">Conexión por Tor</h3><small>Usa la red Tor para conectar. El inicio puede tardar un poco.</small><button type="button" class="connection-error" id="torErrorLogs" hidden>Ver error en el registro</button></div><div class="set-actions"><span class="connection-status" id="homeTorServiceStatus" role="status">Consultando…</span><button class="btn" id="homeTorToggleBtn" type="button" aria-pressed="false" aria-describedby="homeTorServiceStatus" disabled>Activar Tor</button></div></div>
-<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo por Tor.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="tor" aria-haspopup="dialog" aria-controls="connectionCodeDialog">Ver código<span class="sr-only"> Tor</span></button><button class="btn" id="copyTorInline" type="button" disabled>Copiar código</button></div></div>
+<div class="set-row"><div class="set-copy"><strong>Código de invitación</strong><small>Compártelo para que puedan conectar contigo por Tor.</small></div><div class="set-actions"><button class="btn ghost" type="button" data-connection-code="tor" aria-haspopup="dialog" aria-controls="addContactDialog">Mostrar QR<span class="sr-only"> Tor</span></button><button class="btn" id="copyTorInline" type="button" disabled>Copiar código</button></div></div>
 <a class="set-row set-link" href="/settings.html?section=privacy"><span class="set-copy"><strong>Descubrimiento y privacidad</strong></span></a>
 <details class="set-more connection-transport">
   <summary><span>Método de conexión a Tor</span><span class="muted" id="torTransportCurrent">Consultando…</span></summary>
@@ -245,12 +286,6 @@
 <div class="set-row"><div class="set-copy"><strong>Renovar circuitos</strong><small>Solicita nuevos circuitos a Tor.</small></div><div class="set-actions"><button class="btn" id="torNewNymBtn" type="button" disabled>Nuevos circuitos</button></div></div>
 </div></details>
 </section>
-<dialog id="connectionCodeDialog" class="chat-dialog" aria-labelledby="connectionCodeTitle">
-  <h2 id="connectionCodeTitle">Código de invitación</h2>
-  <div class="connection-code-value code-box selectable" id="wanTokenBox" tabindex="0" hidden>Preparando código…</div>
-  <div class="connection-code-value code-box selectable" id="torTokenBox" tabindex="0" hidden>Tor está desactivado.</div>
-  <form method="dialog" class="dialog-actions"><button class="btn" type="submit" autofocus>Cerrar</button></form>
-</dialog>
 <section class="set-group router-ports" aria-labelledby="routerPortsTitle">
   <header class="set-group-head"><div><h3 id="routerPortsTitle" tabindex="-1">Puertos del router</h3><p class="set-note">QuicNet pide al router que le abra un puerto para que tus contactos puedan llegar a ti.</p></div>
     <p id="routerPortsState" class="connection-status" role="status">Consultando…</p></header>
@@ -289,159 +324,33 @@
     </div>
   </div>
 </section>
-<footer class="connection-footer"><p>Configuración de <strong id="nodeName">este dispositivo</strong></p><a href="/settings.html?section=contacts">Gestionar contactos y permisos</a><a href="/settings.html?section=diagnostics">Diagnóstico de red</a></footer>
+<footer class="connection-footer"><p>Configuración de <strong id="nodeName">este dispositivo</strong></p><a href="/settings.html?section=contacts">Gestionar contactos</a><a href="/settings.html?section=diagnostics">Diagnóstico de red</a></footer>
 <section class="set-group mobile-tools"><h3>Herramientas</h3><div class="set-list"><a class="set-row set-link" href="/vpn.html"><span class="set-copy"><strong>Red privada</strong></span></a><a class="set-row set-link" href="/speedtest.html"><span class="set-copy"><strong>Prueba de velocidad</strong></span></a></div></section>
 </div>
 <div id="settings-contacts" data-settings-panel="contacts" role="tabpanel" aria-labelledby="settings-tab-contacts" tabindex="0" hidden>
-      <header class="set-head"><div><h2 id="contactsDirectoryTitle">Contactos y permisos</h2><p>Quién puede conectar contigo y qué acepta QuicNet sin preguntar.</p></div></header>
-      <section class="section" id="advancedContacts" aria-labelledby="contactsDirectoryTitle">
-        <div class="segmented subtabs-bar" role="group" aria-label="Vistas de contactos">
-          <button type="button" class="subtab-btn active" aria-pressed="true" data-group="peerdir" data-subtab="tab-saved-peers">Guardados</button>
-          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-discovered-peers">Descubiertos</button>
-          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-active-apps">Sesiones activas</button>
-          <button type="button" class="subtab-btn" aria-pressed="false" data-group="peerdir" data-subtab="tab-untrusted-peers">Por revisar <span class="peer-attention-count hidden" id="untrustedTabCount"></span></button>
-        </div>
-
-        <div id="tab-saved-peers" data-group-target="peerdir">
-          <div class="contact-directory-toolbar">
-            <input id="savedContactSearch" class="input" type="search" aria-label="Buscar contacto guardado" placeholder="Nombre o dirección">
-            <label for="savedContactNetwork">Red</label><select class="select" id="savedContactNetwork"><option value="all">Todas</option><option value="wan">WAN</option><option value="tor">Tor</option></select>
-            <button class="btn ghost" id="clearOfflineSavedBtn">Eliminar desconectados</button>
-            <button class="btn primary" id="addSavedPeerBtn">Añadir contacto</button>
-          </div>
-          <p class="saved-contacts-empty" id="savedPeersLoading" role="status">Cargando contactos…</p>
-          <p class="saved-contacts-empty" id="savedPeersEmpty" hidden>Todavía no has guardado contactos.</p>
-          <p class="saved-results" id="savedContactCount" role="status" hidden></p>
-          <ul class="saved-contacts" id="savedPeersBody" role="list" aria-label="Contactos guardados"></ul>
-          <button type="button" class="btn" id="moreSavedContacts" hidden>Ver más contactos</button>
-        </div>
-
-        <!-- 2. Discovered Contactos Table -->
-        <div id="tab-discovered-peers" data-group-target="peerdir" class="hidden">
-          <div class="contact-directory-toolbar">
-            <button class="btn" id="connectAllDiscoveredBtn">Conectar todos</button>
-          </div>
-          <div class="table-wrap borderless no-pad">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Contacto</th>
-                  <th>Origen y transporte</th>
-                  <th>Dirección</th>
-                  <th>Puertos</th>
-                  <th>Descubierto</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="discoveredPeersBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 3. Active Applications Table -->
-        <div id="tab-active-apps" data-group-target="peerdir" class="hidden">
-          <div class="table-wrap borderless no-pad">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Contacto</th>
-                  <th>Aplicación</th>
-                  <th>Detalles de la sesión</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="activeAppsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 4. Untrusted Contactos Table -->
-        <div id="tab-untrusted-peers" data-group-target="peerdir" class="hidden">
-          <div class="table-wrap borderless no-pad">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Contacto</th>
-                  <th>Transporte</th>
-                  <th>Dirección</th>
-                  <th>Última actividad</th>
-                  <th>Certificado</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="untrustedPeers"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-<details class="contact-connection-details" id="contactConnectionDetails" open hidden>
-  <summary>Estado de conexiones y sesiones</summary>
-  <div class="contact-connection-panels">
-      <section class="section">
-        <div class="section-head">
-          <div>
-            <h2>Contactos conectados</h2>
-            <p>Contactos con un túnel QUIC establecido.</p>
-          </div>
-          <div class="toolbar">
-            <button class="btn" id="saveAllBtn" type="button" aria-labelledby="saveAllLabel" title="Guardar todos los contactos conectados en la base de datos local"><span id="saveAllLabel">Guardar todos en libreta</span></button>
-          </div>
-        </div>
-        <div class="section-body no-pad">
-          <div class="table-wrap borderless">
-            <table class="data-table connected-table">
-              <thead>
-                <tr>
-                  <th>Contacto</th>
-                  <th>Transporte y dirección</th>
-                  <th>Latencia (RTT)</th>
-                  <th>Sesión</th>
-                  <th>Libreta y confianza</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="connectedPeers"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head"><div><h2>Contactos disponibles</h2><p>Contactos de confianza que responden por señalización.</p></div></div>
-        <div class="section-body no-pad"><div class="table-wrap borderless"><table class="data-table">
-          <thead><tr><th>Contacto</th><th>Dirección de señalización</th><th>Estado</th><th>Acciones</th></tr></thead>
-          <tbody id="availablePeers"></tbody>
-        </table></div></div>
-      </section>
-
-      <!-- Connecting Contactos (Interrogations / Hole Punching in Progress) -->
-      <section class="section">
-        <div class="section-head">
-          <div>
-            <h2>Conexiones en curso</h2>
-            <p>Intentos de conexión y sincronización de claves.</p>
-          </div>
-        </div>
-        <div class="section-body no-pad">
-          <div class="table-wrap borderless">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Contacto</th>
-                  <th>Direcciones candidatas</th>
-                  <th>Puerto(s)</th>
-                  <th>Iniciado hace</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="interrogationsBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
+<header class="set-head"><div><h2>Contactos guardados</h2><p>Qué puede hacer cada contacto en este equipo y si se conecta solo.</p></div><div class="set-actions">
+<button class="btn ghost" id="addSavedPeerBtn" type="button" aria-haspopup="dialog" title="Con su huella y su dirección, sin código de invitación">Añadir a mano</button>
+<button class="btn primary" id="inviteSavedPeerBtn" type="button" aria-haspopup="dialog" aria-controls="addContactDialog">Añadir contacto</button>
+</div></header>
+<section class="set-group" id="unsavedContacts" aria-labelledby="unsavedContactsTitle" hidden>
+  <header class="set-group-head"><div><h3 id="unsavedContactsTitle">Conectados sin guardar</h3><p class="set-note">Confías en ellos, pero si se desconectan necesitarás otra invitación para volver a encontrarlos.</p></div>
+    <button class="btn" id="saveAllBtn" type="button" hidden>Guardar todos</button></header>
+  <ul class="set-list saved-contacts" id="unsavedPeersBody" role="list" aria-labelledby="unsavedContactsTitle"></ul>
+</section>
+<section class="set-group" aria-label="Contactos guardados">
+  <header class="set-group-head" id="savedContactHead" hidden><h3 id="savedContactCount" role="status"></h3>
+    <label class="search-field" hidden><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ui-icon-search"/></svg><input id="savedContactSearch" type="search" aria-label="Buscar contacto guardado" placeholder="Nombre o dirección"></label></header>
+  <div class="set-list">
+    <div class="saved-contact-columns" id="savedContactColumns" aria-hidden="true" hidden><span>Contacto</span><span>Permisos</span><span>Conexión automática</span></div>
+    <ul class="saved-contacts" id="savedPeersBody" role="list" aria-label="Contactos guardados"></ul>
+    <p class="set-row" id="savedPeersEmpty">Cargando contactos…</p>
+    <div class="set-row" id="hiddenSavedContacts" hidden><p class="set-copy" id="hiddenSavedText"></p><button class="btn ghost" id="hiddenSavedToggle" type="button">Mostrar</button></div>
   </div>
-</details>
+  <button class="btn" id="moreSavedContacts" type="button" hidden>Ver más contactos</button>
+</section>
+<section class="set-group" id="contactCleanup" hidden><div class="set-list">
+  <div class="set-row"><div class="set-copy"><strong>Limpiar contactos antiguos</strong><small>Elige a quién eliminar entre los que no están conectados, empezando por los que llevan más tiempo sin conectar.</small></div><div class="set-actions"><button class="btn" id="contactCleanupBtn" type="button" aria-haspopup="dialog">Elegir contactos</button></div></div>
+</div></section>
 </div>
 <div id="settings-diagnostics" data-settings-panel="diagnostics" role="tabpanel" aria-labelledby="settings-tab-diagnostics" tabindex="0" hidden><header class="set-head"><div><h2>Diagnóstico de red</h2><p>Rendimiento, direcciones detectadas y registro de este dispositivo.</p></div></header>
 <details class="settings-disclosure" id="networkDiagnostics"><summary hidden>Diagnóstico de red</summary><div class="disclosure-body">
