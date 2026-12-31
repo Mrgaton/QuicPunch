@@ -27,8 +27,8 @@ internal sealed class SpeechModelStore
         new("vocab.txt", Weights + "vocab.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
         new("decoder.onnx", Weights + "int8/decoder_joint-model.int8.onnx", 18_203_490, "667ffde2242a560923cba6bc7f69ef03d736f8a36ca9588f2e6f9fa818cf2fc1"),
         new("runtime.wasm", "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm", 28_747_738, "ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec"),
-        new("encoder.onnx", Weights + "w4a8/encoder-model.w4a8.onnx", 383_355_483, "500fe613585f866a9c96bfcea11219d3694eaf1f619e99e92ade788005fb8f35", "light"),
-        new("encoder.onnx", Weights + "int8/encoder-model.int8.onnx", 649_431_593, "714047d70be4b612dce02e0ab2f9e0d6552f78adc421f408d154070796bc2dcf", "full")
+        new("encoder.onnx", Weights + "int8/encoder-model.int8.onnx", 649_431_593, "714047d70be4b612dce02e0ab2f9e0d6552f78adc421f408d154070796bc2dcf", "full"),
+        new("encoder.onnx", Weights + "w4a8/encoder-model.w4a8.onnx", 383_355_483, "500fe613585f866a9c96bfcea11219d3694eaf1f619e99e92ade788005fb8f35", "light")
     ];
 
     private readonly SpeechAsset[] _assets;

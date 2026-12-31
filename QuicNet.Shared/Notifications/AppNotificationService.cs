@@ -49,6 +49,8 @@ public interface IAppPlatform
         Task.FromException<QuicNet.Networking.HostFirewallProfile[]>(new PlatformNotSupportedException());
     void DismissNotification(string id) { }
     void DismissChatNotifications(Guid peerId) { }
+    /// <summary>Ofrece una imagen PNG a las demás aplicaciones del dispositivo.</summary>
+    Task ShareImageAsync(byte[] png, string name) => Task.FromException(new NotSupportedException("Guarda la imagen para enviarla desde este sistema."));
     bool IsInBackground => false;
 }
 

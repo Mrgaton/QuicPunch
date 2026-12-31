@@ -27,6 +27,7 @@ public sealed partial class SpeedTestHandler : QuicPunch.QuicPunch.IProtocolHand
 
     public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000006");
     public string ProtocolName => "SpeedTest";
+    public string Capability => global::QuicPunch.Permissions.PermissionCatalog.SpeedTest;
     public ushort StreamPriority => (ushort)QuicStreamPriority.High;
 
     public enum TestMode : byte

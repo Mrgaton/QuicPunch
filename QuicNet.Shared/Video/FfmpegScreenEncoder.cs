@@ -16,10 +16,11 @@ internal sealed record ScreenEncoderOptions
     public int Bitrate { get; init; } = 12_000_000;
     public string Preset { get; init; } = "balanced";
     public string? EncoderPreset { get; init; }
-    public string RateControl { get; init; } = "cbr";
+    public string RateControl { get; init; } = "vbr";
     public int Quality { get; init; } = 23;
-    public int KeyFrameIntervalMs { get; init; } = 1000;
-    public int BufferMs { get; init; } = 50;
+    /// <summary>Zero sends key frames only on demand. Encoders that cannot be asked for one use <see cref="FallbackKeyFrameMs"/>.</summary>
+    public int KeyFrameIntervalMs { get; init; }
+    public int BufferMs { get; init; } = 100;
     public Guid? TargetPeerId { get; init; }
     public bool ShareAudio { get; init; }
     /// <summary>False when the person who shares does not want to receive requests to control this screen.</summary>
@@ -32,12 +33,14 @@ internal sealed record ScreenEncoderOptions
         "h264" => 1, "hevc" => 5, "vp9" => 3, "av1" => 4,
         _ => throw new ArgumentException("Unsupported native codec.")
     };
+    internal const int FallbackKeyFrameMs = 2000;
+    internal static bool ValidKeyFrameInterval(int value) => value is 0 or >= 250 and <= 5000;
     public void Validate()
     {
         _ = CodecId;
         if (Width < 128 || Width > 7680 || Height < 128 || Height > 4320 || Width % 2 != 0 || Height % 2 != 0 ||
             Fps < 5 || Fps > 144 || Bitrate < 500_000 || Bitrate > 100_000_000 ||
-            KeyFrameIntervalMs < 250 || KeyFrameIntervalMs > 5000 || BufferMs < 16 || BufferMs > 250 || Quality < 0 || Quality > 51)
+            !ValidKeyFrameInterval(KeyFrameIntervalMs) || BufferMs < 16 || BufferMs > 250 || Quality < 0 || Quality > 51)
             throw new ArgumentException("Invalid video dimensions, FPS, bitrate or latency settings.");
         if (Preset is not ("speed" or "balanced" or "quality") || !RateControls.Contains(RateControl))
             throw new ArgumentException("Invalid encoder tuning.");
@@ -95,13 +98,17 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
     private Task? _pump;
     private ScreenEncoderCapability[]? _capabilities;
     private int _disposed;
+    private bool _showsVirtualScreen;
     private static long _generation = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     public NativeScreenProfile? Profile { get; private set; }
     public NativeScreenProfile? PendingProfile { get; private set; }
     internal ScreenCaptureStatistics? Statistics => Volatile.Read(ref _statistics)?.Snapshot();
     internal void RequestKeyFrame() => Volatile.Read(ref _windowsReader)?.RequestKeyFrame();
-    internal bool CanAdaptRate => Volatile.Read(ref _windowsReader) != null;
-    internal void SetRealtimeRate(int bitrate, int fps) => Volatile.Read(ref _windowsReader)?.SetRate(bitrate, fps);
+    /// <summary>True while a receiver cannot ask for key frames, so they have to be sent periodically.</summary>
+    internal Func<bool>? NeedsPeriodicKeyFrames { get; init; }
+    /// <summary>Asked before each picture; false while the connection should drain first. Only the native capture can wait.</summary>
+    internal Func<bool>? Ready { get; set; }
+    internal void SetRealtimeRate(int bitrate, int fps, int bufferMs) => Volatile.Read(ref _windowsReader)?.SetRate(bitrate, fps, bufferMs);
     public event Action<string>? Failed;
     public static string Executable => ResolveExecutable();
 
@@ -188,16 +195,21 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         // An automatic or remote choice can end in an encoder without constant quality.
         string rateControl = ScreenEncoderOptions.RateControlsFor(encoder).Contains(options.RateControl) ? options.RateControl : "vbr";
         bool software = !ScreenEncoderOptions.IsHardware(encoder);
+        // The FFmpeg process cannot be asked for a key frame, so automatic becomes periodic here. A larger buffer
+        // lets those frames look like the image they replace instead of blurring it at every interval.
+        bool automaticKeys = options.KeyFrameIntervalMs == 0;
+        int keyFrameMs = automaticKeys ? ScreenEncoderOptions.FallbackKeyFrameMs : options.KeyFrameIntervalMs;
+        int bufferMs = automaticKeys ? Math.Max(options.BufferMs, 200) : options.BufferMs;
         // Software encoders need an average below the ceiling to vary; hardware ones already drop on still images.
         long average = rateControl == "vbr" && software ? options.Bitrate * 3L / 4 : options.Bitrate;
         var args = new List<string> { "-an", "-c:v", encoder, "-pix_fmt", "yuv420p",
             // Without these the viewer guesses the matrix from the size and the colours shift.
-            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-g", Number(Math.Max(1, options.Fps * options.KeyFrameIntervalMs / 1000)),
-            "-b:v", Number(average), "-maxrate", Number(options.Bitrate), "-bufsize", Number(Math.Max(options.Bitrate / options.Fps, (long)options.Bitrate * options.BufferMs / 1000)), "-bf", "0" };
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-g", Number(Math.Max(1, options.Fps * keyFrameMs / 1000)),
+            "-b:v", Number(average), "-maxrate", Number(options.Bitrate), "-bufsize", Number(Math.Max(options.Bitrate / options.Fps, (long)options.Bitrate * bufferMs / 1000)), "-bf", "0" };
         if (options.Codec == "h264") args.AddRange(["-profile:v", "high"]);
         if (options.Codec == "hevc") args.AddRange(["-profile:v", "main"]);
         if (options.Codec is "h264" or "hevc")
-            args.AddRange(["-force_key_frames", FormattableString.Invariant($"expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+{options.KeyFrameIntervalMs / 1000.0}))")]);
+            args.AddRange(["-force_key_frames", FormattableString.Invariant($"expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+{keyFrameMs / 1000.0}))")]);
         if (encoder.EndsWith("_nvenc", StringComparison.Ordinal))
         {
             args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } nvencPreset ? nvencPreset : options.Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" },
@@ -364,6 +376,10 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         return FormattableString.Invariant($"{inputs}{labels}xstack=inputs={displays.Count}:layout={string.Join('|', layout)}:fill=black");
     }
 
+    private static string CapturedMonitors(string source) => !OperatingSystem.IsWindows() ? "" : string.Join('|', ScreenCaptureInventory.Displays()
+        .Where(display => source == "desktop" || source == "display:" + display.Id)
+        .Select(display => FormattableString.Invariant($"{display.Id} {display.X} {display.Y} {display.Width} {display.Height} {ScreenCaptureInventory.DxgiOutputIndex(display)}")));
+
     private sealed record CaptureAttempt(string Encoder, string Mode, Func<List<string>>? Arguments,
         WindowsScreenReader.Region[]? Regions = null, int Width = 0, int Height = 0);
 
@@ -446,6 +462,12 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             await StopCoreAsync().ConfigureAwait(false);
+            if (ScreenShape.TryParse(options.Source, out var shape))
+            {
+                _showsVirtualScreen = true;
+                options = ForShape(options, shape) with { Source = await Task.Run(() => VirtualScreen.Shared.Show(shape), ct).ConfigureAwait(false) };
+            }
+            else await HideVirtualScreenAsync().ConfigureAwait(false);
             Exception? last = null;
             var attempts = portal
                 ? encoders.Take(1).Select(encoder => new CaptureAttempt(encoder, "Wayland · PipeWire", () => PortalArguments(options, encoder)))
@@ -464,13 +486,31 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
                     Interlocked.Exchange(ref _generation, generation);
                     var statistics = new ScreenCaptureMetrics(attempt.Mode);
                     IScreenVideoReader reader;
+                    string captured = CapturedMonitors(options.Source);
                     if (attempt.Regions != null)
-                        reader = _windowsReader = new(options, attempt.Regions, attempt.Width, attempt.Height, generation, statistics);
+                        reader = new ReopeningScreenReader(OpenWindows(), OpenWindows);
                     else
                     {
                         _process = StartProcess(attempt.Arguments!(), portal);
                         if (portal) _portalSource = LinuxScreenPortal.Start(options.Fps);
                         reader = CreateReader(options.Codec, _process.StandardOutput.BaseStream, options.Fps);
+                        if (_usesDefaultCapture && OperatingSystem.IsWindows() && (options.Source == "desktop" || options.Source.StartsWith("display:", StringComparison.Ordinal)))
+                            reader = new ReopeningScreenReader(reader, RestartProcess);
+                    }
+                    IScreenVideoReader OpenWindows() =>
+                        _windowsReader = new(options, attempt.Regions!, attempt.Width, attempt.Height, generation, statistics, NeedsPeriodicKeyFrames, Ready);
+                    IScreenVideoReader RestartProcess()
+                    {
+                        captureCts.Token.ThrowIfCancellationRequested();
+                        // FFmpeg takes a monitor by its number, which can be another one now. Nobody chose to share that one.
+                        if (CapturedMonitors(options.Source) != captured) throw new IOException("El monitor que se compartía ya no está disponible.");
+                        var next = StartProcess(attempt.Arguments!());
+                        Kill(_process);
+                        _process = next;
+                        // The capture may be ending at this very moment, with only the previous process in sight.
+                        captureCts.Token.Register(() => Kill(next));
+                        _ = ReadErrorsAsync(next, captureCts.Token);
+                        return CreateReader(options.Codec, next.StandardOutput.BaseStream, options.Fps);
                     }
                     var process = _process;
                     var portalSource = _portalSource;
@@ -564,14 +604,39 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
             }
             throw new InvalidOperationException("No se pudo iniciar la captura FFmpeg: " + last?.Message, last);
         }
+        catch
+        {
+            await HideVirtualScreenAsync().ConfigureAwait(false);
+            throw;
+        }
         finally { _gate.Release(); }
     }
 
     public async Task StopAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
-        try { await StopCoreAsync().ConfigureAwait(false); }
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+            await HideVirtualScreenAsync().ConfigureAwait(false);
+        }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>The box of a transmission lies on its side. An upright screen fills it upright.</summary>
+    internal static ScreenEncoderOptions ForShape(ScreenEncoderOptions options, ScreenShape shape) => shape.Height <= shape.Width
+        ? options : options with { Width = options.Height, Height = Math.Min(options.Width, 4320) };
+
+    // The monitors come back with the end of the capture that turned them off, whatever ends it.
+    private async Task HideVirtualScreenAsync()
+    {
+        if (!_showsVirtualScreen) return;
+        try
+        {
+            await Task.Run(VirtualScreen.Shared.Hide).ConfigureAwait(false);
+            _showsVirtualScreen = false;
+        }
+        catch (Exception ex) { VirtualScreen.Log(ex.Message); }
     }
 
     private async Task StopCoreAsync()

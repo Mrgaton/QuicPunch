@@ -212,27 +212,10 @@ internal sealed partial class VoiceApiModule
         }
         if (path == "/api/voice/screen-share/stop" && req.HttpMethod == "POST")
         {
-            CancelPortalStart();
-            await NativeVideoRuntime.Instance.StopAsync("local").ConfigureAwait(false);
             using var stopBody = await WebUiContext.ReadJsonAsync(req, path, allowEmpty: true).ConfigureAwait(false);
             string? requestId = stopBody.RootElement.ValueKind == JsonValueKind.Object && stopBody.RootElement.TryGetProperty("requestId", out var request) &&
                 request.ValueKind == JsonValueKind.String && Guid.TryParse(request.GetString(), out _) ? request.GetString() : null;
-            Interlocked.Increment(ref _platformGeneration);
-            _voiceHandler.PlatformScreenProfile = null;
-            _platformTarget = null;
-            try
-            {
-                if (_voiceHandler.VirtualDevices.Status.session is not { incoming: true, camera: true, phase: "starting" or "active" }
-                    && WebUiServer.Instance?.PlatformScreenCapture is { } platformCapture) await platformCapture.StopAsync().ConfigureAwait(false);
-                await _voiceHandler.ScreenEncoder.StopAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                // Whatever the capture does, nobody keeps receiving it.
-                await VoiceCallHandler.StopScreenShareAsync().ConfigureAwait(false);
-                BroadcastVoiceState();
-            }
-            _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3("local", "You") { requestId = requestId });
+            await StopLocalVideoAsync(requestId).ConfigureAwait(false);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage33(true, false)).ConfigureAwait(false);
             return true;
         }
@@ -358,24 +341,36 @@ internal sealed partial class VoiceApiModule
         finally { await PlatformStoppedAsync(null, generation).ConfigureAwait(false); }
     }
 
-    private async Task StartRemotePlatformScreenAsync(PeerInfo peer, bool forControl, CancellationToken ct)
+    private async Task StartRemotePlatformScreenAsync(PeerInfo peer, bool forControl, ScreenTransmissionSettings? settings,
+        CancellationToken ct)
     {
         var capture = WebUiServer.Instance?.PlatformScreenCapture ?? throw new NotSupportedException("La captura del dispositivo no está disponible.");
         if (forControl && capture is not IPlatformRemoteInput { RemoteInputEnabled: true })
             throw new NotSupportedException("El contacto debe activar el servicio de accesibilidad de QuicNet para permitir el control remoto.");
         var session = VoiceCallHandler.ActiveCalls[peer.Id];
-        uint receiverMask = session.RemoteScreenDecoderCodecMask;
-        var codec = capture.Encoders().FirstOrDefault(e => e.Available &&
-            (receiverMask == 0 || (receiverMask & (1u << ScreenEncoderOptions.CodecIdFor(e.Codec))) != 0))?.Codec;
-        if (codec == null) throw new NotSupportedException("No hay un códec de pantalla compatible entre ambos dispositivos.");
+        ScreenEncoderOptions options;
+        if (settings != null)
+            options = VoiceCallHandler.WithProfile(new() { TargetPeerId = peer.Id }, settings);
+        else
+        {
+            var automatic = VoiceCallHandler.AutomaticPlatformScreenCodec(capture.Encoders(), session.RemoteScreenDecoderCodecMask,
+                session.RemoteScreenDecoderHardwarePreferenceMask)
+                ?? throw new NotSupportedException("No hay un códec de pantalla compatible entre ambos dispositivos.");
+            options = new() { Codec = automatic.Codec, Bitrate = automatic.Bitrate, Fps = 30, TargetPeerId = peer.Id };
+        }
         WebUiServer.Instance?.Notifications?.Publish("screen", "Solicitud de pantalla",
             $"Abre QuicNet y autoriza la captura de pantalla solicitada por {peer.Name ?? "el otro dispositivo"}.",
             "/call.html", Convert.ToHexString(peer.CertHash));
         _hub.Broadcast("screen_platform_consent", new global::QuicNet.Serialization.VoiceApiModuleMessage3(peer.Id.ToString(), peer.Name));
-        await StartPlatformCaptureAsync(capture, new()
-        {
-            Codec = codec, Fps = 30, TargetPeerId = peer.Id, Source = forControl ? "remote-desktop" : "desktop"
-        }, peer, ct).ConfigureAwait(false);
+        await StartPlatformCaptureAsync(capture, options with { Source = forControl ? "remote-desktop" : "desktop" },
+            peer, ct).ConfigureAwait(false);
+    }
+
+    // A change to the running capture keeps who it is for and who asked for it.
+    private async Task ConfigureRemotePlatformScreenAsync(ScreenEncoderOptions options, CancellationToken ct)
+    {
+        var capture = WebUiServer.Instance?.PlatformScreenCapture ?? throw new NotSupportedException("La captura del dispositivo no está disponible.");
+        await StartPlatformCaptureAsync(capture, options, _platformOwner, ct).ConfigureAwait(false);
     }
 
     internal async Task<NativeScreenProfile> StartPlatformCaptureAsync(IPlatformScreenCapture capture, ScreenEncoderOptions options,
@@ -392,7 +387,7 @@ internal sealed partial class VoiceApiModule
             bool Allowed() => !VoiceCallHandler.ActiveCalls.IsEmpty &&
                 (!options.TargetPeerId.HasValue || VoiceCallHandler.ActiveCalls.ContainsKey(options.TargetPeerId.Value)) &&
                 (owner == null || VoiceCallHandler.ActiveCalls.TryGetValue(owner.Id, out var call) && call.IsScreenShareAllowed &&
-                    _voiceHandler.HasScreenPermission(owner, "screen-share-request"));
+                    _voiceHandler.Allows(owner, QuicPunch.Permissions.PermissionCatalog.ScreenView));
 
             if (!Allowed()) throw new UnauthorizedAccessException("La llamada ha terminado o la solicitud ya no tiene permiso.");
             CheckGeneration();

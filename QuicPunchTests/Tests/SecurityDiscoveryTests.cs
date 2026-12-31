@@ -483,6 +483,13 @@ namespace QuicPunchTests.Tests;
 
         internal static async Task TestLanDiscoveryWithDifferentControlPorts()
         {
+            static int? Missing() => throw new System.Net.NetworkInformation.NetworkInformationException(10043);
+            static (int, int) Indices(Func<int?> v4, Func<int?> v6) =>
+                QuicPunch.Discovery.PeerDiscoveryManager.LanInterfaceIndices(v4, v6);
+            if (Indices(() => 4, Missing) != (4, 0) || Indices(Missing, () => 6) != (0, 6) ||
+                Indices(() => 4, () => 6) != (4, 6) || Indices(Missing, () => null) != (0, 0))
+                throw new Exception("Unavailable interface properties must only disable their own address family.");
+
             Console.Write("[TEST] LAN multicast/broadcast discovery across different control ports (41892 vs 52713)... ");
 
             string tempDirA = Path.Combine(Path.GetTempPath(), "qp_test_lan_a_" + Guid.NewGuid().ToString("N"));

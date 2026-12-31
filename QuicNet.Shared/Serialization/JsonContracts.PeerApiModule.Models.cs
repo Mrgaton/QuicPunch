@@ -3,10 +3,8 @@
 namespace QuicNet.Serialization;
 
 internal sealed record PeerApiModuleMessage1(string peerId, string? name);
-internal sealed record PeerApiModuleMessage2(string requestId, string peerId, string peerName, string protocolId, string protocolName, bool notify = true);
+internal sealed record PeerApiModuleMessage2(string requestId, string peerId, string peerName, string protocolId, string protocolName, bool notify = true, string? detail = null, string? capability = null, bool canRemember = false);
 internal sealed record PeerApiModuleMessage3(bool success, string error);
-internal sealed record PeerApiModuleMessage4(bool success, string profile);
-internal sealed record PeerApiModuleMessage5(bool success, string permission, bool allowed);
 internal sealed record PeerApiModuleMessage6(bool success, string type, bool enabled, bool running);
 internal sealed record PeerApiModuleMessage7(bool success, bool trusted);
 internal sealed record PeerApiModuleMessage8(bool success, bool connected);
@@ -27,8 +25,8 @@ internal sealed record PeerApiModuleMessage21(bool success, bool starting);
 internal sealed record PeerApiModuleMessage22();
 internal sealed record PeerApiModuleMessage23(string? onion);
 internal sealed record PeerApiModuleMessage24(bool success, int port);
-// Verificación en dos pasos de los administradores. Solo existe en contactos protegidos.
-internal sealed record AdminVerificationState(bool configured, int durationMinutes, int recoveryCodesLeft, System.DateTime? activeUntilUtc);
+// Verificación en dos pasos. Solo existe en los contactos que la tienen configurada.
+internal sealed record AdminVerificationState(bool configured, int durationMinutes, int recoveryCodesLeft, System.DateTime? activeUntilUtc, string scope);
 internal sealed record AdminSetupState(bool success, string secret, string uri, string device, string account);
 internal sealed record AdminRecoveryState(bool success, string[] recoveryCodes);
 internal sealed record AdminAccessState(bool success, bool supported, string level, string? result, int activeSeconds, int retrySeconds, int attemptsLeft, int durationMinutes, bool usedRecoveryCode);

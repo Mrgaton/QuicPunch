@@ -1,15 +1,19 @@
 using System.Text.Json;
 using QuicNet.Serialization;
 using QuicNet.Video;
+using QuicPunch.Permissions;
 
 namespace QuicNet.Protocols;
 
 internal sealed record RemoteInputPacket(string action, Guid id, Guid lease = default, RemoteDesktopInput[]? inputs = null, string? reason = null,
-    RemoteInputMonitor[]? monitors = null, bool clipboard = false, string? text = null, bool? keyboardAvailable = null);
-internal sealed record RemoteInputView(Guid id, Guid peerId, string peerName, bool incoming, bool active, bool administrator,
-    bool fullKeyboard, RemoteInputMonitor[]? monitors, bool clipboardAllowed, bool clipboardEnabled, bool keyboardAvailable);
+    RemoteInputMonitor[]? monitors = null, bool clipboard = false, string? text = null, bool? keyboardAvailable = null,
+    double? x = null, double? y = null, int? level = null, RemoteInputScaling? scaling = null);
+internal sealed record RemoteInputView(Guid id, Guid peerId, string peerName, bool incoming, bool active, bool automatic,
+    bool fullKeyboard, RemoteInputMonitor[]? monitors, bool clipboardAllowed, bool clipboardEnabled, bool keyboardAvailable,
+    RemoteInputScaling? scaling = null);
 internal sealed record RemoteInputStatus(long revision, RemoteInputView? session, string? message = null, bool nativeClipboard = false);
 internal sealed record RemoteInputClipboard(Guid id, string text);
+internal sealed record RemoteInputCursor(Guid id, double x, double y);
 
 internal sealed partial class VoiceCallHandler
 {
@@ -18,6 +22,8 @@ internal sealed partial class VoiceCallHandler
     private const byte RemoteInputExtensionsVersion = 4;
     internal const int RemoteClipboardLimit = 8192;
     private const int MaxRemoteInputPacket = 64 * 1024;
+    private const int MaxRemoteEventsPerSecond = 120;
+    private const int MaxRemoteMovesPerSecond = 240;
     private static readonly TimeSpan RemoteInputRequestDuration = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan RemoteInputLeaseDuration = TimeSpan.FromSeconds(25);
     private readonly object _remoteInputGate = new();
@@ -25,18 +31,21 @@ internal sealed partial class VoiceCallHandler
     private RemoteInputSession? _remoteInput;
     private long _remoteInputRevision;
     private long _nextIncomingRequest;
+    private (VoiceCallSession Call, long Until)? _controlledSwitch;
     internal event Action<RemoteInputStatus>? RemoteInputChanged;
     internal event Action<RemoteInputClipboard>? RemoteClipboardReceived;
+    internal event Action<RemoteInputCursor>? RemoteCursorReceived;
     private (IPlatformRemoteInput Device, long Generation)? _platformRemoteInput;
     internal IRemoteSessionClipboard? RemoteSessionClipboard { get; set; }
 
-    private sealed class RemoteInputSession(VoiceCallSession call, Guid id, bool incoming, bool administrator, long generation = 0,
+    private sealed class RemoteInputSession(VoiceCallSession call, Guid id, bool incoming, bool automatic, long generation = 0,
         RemoteInputArea? area = null, IRemoteInputDevice? host = null)
     {
         internal readonly VoiceCallSession Call = call;
         internal readonly Guid Id = id;
         internal readonly bool Incoming = incoming;
-        internal readonly bool Administrator = administrator;
+        // Concedido sin preguntar: se acaba en cuanto deja de estar permitido, por ejemplo al caducar el código.
+        internal readonly bool Automatic = automatic;
         internal readonly long Generation = generation;
         internal readonly RemoteInputArea? Area = area;
         internal readonly IRemoteInputDevice? Host = host;
@@ -54,8 +63,12 @@ internal sealed partial class VoiceCallHandler
         internal long Deadline = Environment.TickCount64 + (long)RemoteInputRequestDuration.TotalMilliseconds;
         internal long RateWindow;
         internal int EventsInWindow;
-        internal RemoteInputView View() => new(Id, Call.Peer.Id, Call.Peer.Name ?? "Contacto", Incoming, Lease != Guid.Empty, Administrator,
-            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable);
+        internal int MovesInWindow;
+        internal (int X, int Y)? SentPointer;
+        internal RemoteInputScaling? Scaling;
+        internal int ChangingScale;
+        internal RemoteInputView View() => new(Id, Call.Peer.Id, Call.Peer.Name ?? "Contacto", Incoming, Lease != Guid.Empty, Automatic,
+            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling);
     }
 
     internal RemoteInputStatus GetRemoteInputStatus()
@@ -66,6 +79,8 @@ internal sealed partial class VoiceCallHandler
     private void PublishRemoteInput(string? message = null)
     {
         _remoteInputRevision++;
+        ScreenController = _remoteInput is { Incoming: true } control && control.Lease != Guid.Empty ? control.Call : null;
+        NativeVideoRuntime.Instance.SetControlledPeer(_remoteInput is { Incoming: false } session && session.Lease != Guid.Empty ? session.Call.Peer.Id : null);
         RemoteInputChanged?.Invoke(new(_remoteInputRevision, _remoteInput?.View(), message, RemoteSessionClipboard != null));
     }
 
@@ -78,8 +93,9 @@ internal sealed partial class VoiceCallHandler
         get { lock (_remoteInputGate) return _remoteInput is { Incoming: true } session && session.Lease != Guid.Empty; }
     }
 
-    private bool IsAdministrator(VoiceCallSession call) => call.Peer.TryGetCertificateHash(out var hash) &&
-        _qcc.PeerStore?.IsAdministrator(hash) == true;
+    /// <summary>The call that is controlling this computer, whose picture has to be as recent as possible.</summary>
+    internal VoiceCallSession? ScreenController { get => Volatile.Read(ref _screenController); private set => Volatile.Write(ref _screenController, value); }
+    private VoiceCallSession? _screenController;
 
     internal void SetPlatformRemoteInput(IPlatformRemoteInput? device, long generation)
     {
@@ -92,18 +108,29 @@ internal sealed partial class VoiceCallHandler
         if (_platformRemoteInput is { } platform && platform.Device.RemoteInputArea is { } platformArea)
             return (PlatformScreenProfile?.Generation ?? platform.Generation, platformArea, "platform", platform.Device.CreateRemoteInputDevice);
         if (ScreenEncoder.Profile is not { } profile || NativeScreenSettings is not { AllowControl: true } options) return null;
-        if (WindowsRemoteInput.CaptureArea(options.Source) is { } area)
-            return (profile.Generation, area, options.Source, () => new WindowsRemoteInput());
-        if (X11RemoteInput.CaptureArea(options.Source) is { } x11Area)
-            return (profile.Generation, x11Area, options.Source, () => new X11RemoteInput());
+        string source = VirtualScreen.Shared.Resolve(options.Source);
+        if (WindowsRemoteInput.CaptureArea(source) is { } area)
+            return (profile.Generation, area, source, () => new WindowsRemoteInput(source));
+        if (X11RemoteInput.CaptureArea(source) is { } x11Area)
+            return (profile.Generation, x11Area, source, () => new X11RemoteInput());
         return null;
+    }
+
+    // Changing the picture ends the control of the old one. Whoever changes it while controlling gets the new one without
+    // asking again: the person who accepted may be in front of a monitor that this change has just turned off.
+    private void KeepControlThroughSwitch(VoiceCallSession call)
+    {
+        lock (_remoteInputGate)
+            if (_remoteInput is { Incoming: true } session && session.Call == call && session.Lease != Guid.Empty && RemoteInputAvailable(session))
+                _controlledSwitch = (call, Environment.TickCount64 + 30_000);
     }
 
     private bool RemoteInputAvailable(RemoteInputSession session)
     {
         if (!IsCurrentInputCall(session.Call) || Environment.TickCount64 >= session.Deadline) return false;
         if (!session.Incoming) return session.Call.IsRemoteScreenSharing && session.Call.RemoteVideoKind == "screen";
-        if (session.Administrator && !IsAdministrator(session.Call)) return false;
+        var permission = _qcc.Permission(session.Call.Peer, PermissionCatalog.Input);
+        if (permission.Blocked || session.Automatic && !permission.Allowed) return false;
         var capture = GetRemoteInputCapture(session.Call);
         return capture.HasValue && capture.Value.Generation == session.Generation && capture.Value.Area == session.Area;
     }
@@ -179,6 +206,7 @@ internal sealed partial class VoiceCallHandler
             }
         }
         await SendRemoteInputAsync(session.Call, reply).ConfigureAwait(false);
+        if (allow) _ = Task.Run(() => ReportScaleAsync(session));
     }
 
     internal void StopRemoteInput(Guid id) => EndRemoteInput(id: id);
@@ -296,16 +324,21 @@ internal sealed partial class VoiceCallHandler
             if (packet.action == "request")
             {
                 if (_remoteInput?.Call == call && _remoteInput.Id == packet.id) return;
-                if (_remoteInput != null || Environment.TickCount64 < _nextIncomingRequest)
+                var permission = _qcc.Permission(call.Peer, PermissionCatalog.Input);
+                bool resumed = _controlledSwitch is { } last && last.Call == call && Environment.TickCount64 < last.Until;
+                if (resumed && _remoteInput is { Incoming: true } replaced && replaced.Call == call && !RemoteInputAvailable(replaced)) ClearRemoteInput(replaced);
+                if (permission.Denied) reply = new("end", packet.id, reason: "declined");
+                else if (_remoteInput != null || !resumed && Environment.TickCount64 < _nextIncomingRequest)
                     reply = new("end", packet.id, reason: "busy");
                 else if (GetRemoteInputCapture(call) is not { } capture || capture.Create() is not { } host)
                     reply = new("end", packet.id, reason: "unsupported");
                 else
                 {
                     _nextIncomingRequest = Environment.TickCount64 + 5_000;
-                    watch = _remoteInput = new(call, packet.id, true, IsAdministrator(call), capture.Generation, capture.Area, host)
+                    _controlledSwitch = null;
+                    watch = _remoteInput = new(call, packet.id, true, permission.Allowed, capture.Generation, capture.Area, host)
                     { Monitors = CaptureMonitors(capture.Source, capture.Area) };
-                    if (watch.Administrator)
+                    if (watch.Automatic || resumed)
                     {
                         if (!RemoteInputAvailable(watch))
                         {
@@ -354,6 +387,9 @@ internal sealed partial class VoiceCallHandler
                         RenewRemoteInputLease(session);
                         if (session.Incoming) reply = new("heartbeat", session.Id, session.Lease);
                     }
+                    else if (packet.action == "cursor" && !session.Incoming && packet is { x: >= 0 and <= 1, y: >= 0 and <= 1 })
+                        RemoteCursorReceived?.Invoke(new(session.Id, packet.x.Value, packet.y.Value));
+                    else if (packet.action == "scale") ReceiveScale(session, packet);
                     else if (packet.action == "clipboard-setting" && session.SupportsExtensions)
                     {
                         if (session.Incoming) session.ClipboardEnabled = session.ClipboardAllowed && packet.clipboard;
@@ -379,16 +415,20 @@ internal sealed partial class VoiceCallHandler
                     else if (packet.action == "input" && session.Incoming && ValidRemoteInputs(packet.inputs))
                     {
                         long now = Environment.TickCount64;
-                        if (now - session.RateWindow >= 1000) { session.RateWindow = now; session.EventsInWindow = 0; }
-                        session.EventsInWindow += packet.inputs!.Length;
-                        if (session.EventsInWindow > 120)
+                        if (now - session.RateWindow >= 1000) { session.RateWindow = now; session.EventsInWindow = session.MovesInWindow = 0; }
+                        // Every event carries its own position, so a surplus move can be dropped. Late packets
+                        // arriving together are no reason to end the control.
+                        session.EventsInWindow += packet.inputs!.Count(input => input.kind != "move");
+                        if (session.EventsInWindow > MaxRemoteEventsPerSecond)
                         {
                             ClearRemoteInput(session);
                             reply = new("end", packet.id);
                         }
                         else
                         {
-                            foreach (var input in packet.inputs) session.Host!.Apply(session.Area!.Value, input);
+                            foreach (var input in packet.inputs!)
+                                if (input.kind != "move" || ++session.MovesInWindow <= MaxRemoteMovesPerSecond)
+                                    session.Host!.Apply(session.Area!.Value, input);
                         }
                     }
                 }
@@ -396,6 +436,7 @@ internal sealed partial class VoiceCallHandler
         }
         if (watch != null) _ = WatchRemoteInputAsync(watch);
         if (reply != null) await SendRemoteInputAsync(call, reply).ConfigureAwait(false);
+        if (watch != null && reply?.action == "allow") _ = Task.Run(() => ReportScaleAsync(watch));
     }
 
     private static RemoteInputPacket GrantRemoteInput(RemoteInputSession session)
@@ -411,6 +452,7 @@ internal sealed partial class VoiceCallHandler
 
     private async Task WatchRemoteInputAsync(RemoteInputSession session)
     {
+        if (session.Incoming) _ = ReportPointerAsync(session);
         while (true)
         {
             await Task.Delay(session.Incoming ? 200 : 1000).ConfigureAwait(false);
@@ -429,6 +471,28 @@ internal sealed partial class VoiceCallHandler
             }
             if (RemoteSessionClipboard is { } clipboard)
                 await PollLocalClipboardAsync(session, clipboard).ConfigureAwait(false);
+        }
+    }
+
+    // Whoever controls this computer draws its pointer. Someone here may move the mouse, or the system may keep it from
+    // reaching a point, so the viewer is told where it really is. Older versions ignore this action.
+    private async Task ReportPointerAsync(RemoteInputSession session)
+    {
+        while (true)
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+            RemoteInputPacket packet;
+            lock (_remoteInputGate)
+            {
+                if (_remoteInput != session) return;
+                if (session.Lease == Guid.Empty || session.Area is not { } area || session.Host?.Pointer is not { } pointer ||
+                    pointer == session.SentPointer) continue;
+                double x = (pointer.X - area.X + .5) / area.Width, y = (pointer.Y - area.Y + .5) / area.Height;
+                if (x is < 0 or > 1 || y is < 0 or > 1) continue;
+                session.SentPointer = pointer;
+                packet = new("cursor", session.Id, session.Lease, x: x, y: y);
+            }
+            await SendRemoteInputAsync(session.Call, packet).ConfigureAwait(false);
         }
     }
 

@@ -1,4 +1,4 @@
-// El equipo administrador pregunta por su acceso y entrega el código de dos pasos por la conexión ya
+// El equipo que quiere entrar pregunta por su acceso y entrega el código de dos pasos por la conexión ya
 // autenticada. Quien comprueba el código y concede el pase es siempre el equipo protegido.
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
@@ -7,14 +7,17 @@ using System.Text;
 using QuicPunch;
 using QuicPunch.Helpers;
 using QuicPunch.Multiplexer;
+using QuicPunch.Permissions;
 using QuicConnection = QuicPunch.QuicConnection;
 using QuicStreamType = QuicPunch.QuicStreamType;
 
 namespace QuicNet.Protocols;
 
-internal enum AdminAccessAction : byte { Status = 1, Unlock = 2, Lock = 3 }
+/// <summary>«Require» pregunta si un permiso concreto pide código; su nombre viaja en el sitio del código. Una versión
+/// anterior lo trata como «Status» y contesta por el conjunto.</summary>
+internal enum AdminAccessAction : byte { Status = 1, Unlock = 2, Lock = 3, Require = 4 }
 
-/// <summary>Qué es este equipo para el contacto: sin privilegios, administrador o administrador con código.</summary>
+/// <summary>Qué es este equipo para el contacto: nada especial, administrador sin código o alguien a quien se le pide un código.</summary>
 internal enum AdminAccessLevel : byte { None = 0, Administrator = 1, Protected = 2 }
 
 internal sealed record AdminAccessReply(AdminAccessLevel Level, AdminUnlockResult? Result, int ActiveSeconds,
@@ -68,10 +71,13 @@ internal sealed class AdminAccessHandler : QuicPunch.QuicPunch.IProtocolHandler,
     internal AdminAccessReply Answer(PeerInfo peer, byte[] pin, AdminAccessAction action, string code)
     {
         if (_node.PeerStore is not { } store || !store.TryGet(pin, out var saved) || saved is not { Trusted: true } ||
-            saved.Profile == PeerProfile.Friend)
+            !saved.CertHash.AsSpan().SequenceEqual(pin))
             return new(AdminAccessLevel.None, null, 0, 0, 0, 0, false);
-        if (saved.Profile == PeerProfile.Administrator)
-            return new(AdminAccessLevel.Administrator, null, 0, 0, 0, 0, false);
+        // Con el pase abierto o cerrado, lo que importa es si algo de lo que puede usar pide código.
+        bool needsCode = action == AdminAccessAction.Require ? store.NeedsCode(pin, code) : store.NeedsCode(pin);
+        if (!needsCode)
+            return new(store.Permissions.State.Contact(PermissionPolicy.Key(pin)).Profile == PermissionProfile.AdministratorId
+                ? AdminAccessLevel.Administrator : AdminAccessLevel.None, null, 0, 0, 0, 0, false);
 
         AdminUnlock? unlock = null;
         if (action == AdminAccessAction.Unlock)
@@ -89,7 +95,7 @@ internal sealed class AdminAccessHandler : QuicPunch.QuicPunch.IProtocolHandler,
             unlock?.UsedRecoveryCode == true);
     }
 
-    /// <summary>Consulta o abre nuestro acceso de administrador en el equipo de un contacto.</summary>
+    /// <summary>Consulta o abre nuestro acceso con código en el equipo de un contacto.</summary>
     internal async Task<AdminAccessReply?> SendAsync(Guid peerId, AdminAccessAction action, string code, CancellationToken ct)
     {
         if (!_node.TryGetPeerMultiplexer(peerId, out var mux) || mux is null or { IsDisposed: true } ||
@@ -151,7 +157,7 @@ internal sealed class AdminAccessHandler : QuicPunch.QuicPunch.IProtocolHandler,
         {
             try
             {
-                if (_node.PeerStore is not { } store || !store.Verification.IsElevated(grant.Pin)) _open.TryRemove(key, out _);
+                if (_node.PeerStore is not { } store || !store.Verification.HasPass(grant.Pin)) _open.TryRemove(key, out _);
                 else if (_node.IsPeerMultiplexerActiveOrConnecting(grant.Peer))
                     _open[key] = grant with { Seen = Environment.TickCount64 };
                 else if (Environment.TickCount64 - grant.Seen >= (long)DisconnectGrace.TotalMilliseconds)

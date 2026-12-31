@@ -7,8 +7,19 @@ namespace QuicNet;
 internal sealed class WindowsVideoHost(PhotinoWindow window) : INativeVideoHost
 {
     private readonly Dictionary<string,nint> _surfaces = new();
+    private volatile bool _closed;
+
+    // La ventana va a dejar de existir y una llamada posterior a window.Invoke no volvería nunca.
+    internal void Close()
+    {
+        _closed = true;
+        foreach (var surface in _surfaces.Values) NativeMedia.qpv_surface_destroy(surface);
+        _surfaces.Clear();
+    }
+
     private Task<T> Invoke<T>(Func<T> action)
     {
+        if (_closed) return Task.FromResult(default(T)!);
         var done=new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         window.Invoke(()=>{try{done.SetResult(action());}catch(Exception ex){done.SetException(ex);}});
         return done.Task;

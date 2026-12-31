@@ -29,6 +29,11 @@ internal static class Program
             Environment.ExitCode = ElevatedStartup.ConfigureSystem(args);
             return;
         }
+        if (args.FirstOrDefault() == Video.VirtualScreen.Command)
+        {
+            Environment.ExitCode = Video.VirtualScreen.RunCommand(args[1..]);
+            return;
+        }
         bool managed = args is [ElevatedStartup.Launch];
         if (managed)
         {
@@ -195,6 +200,7 @@ internal static class Program
         var chatHandler = new ChatHandler();
         if (!temporary && OperatingSystem.IsWindows()) QuicNet.Video.WindowsAudioDefaults.Recover();
         using var voiceCallHandler = new VoiceCallHandler(qcc);
+        if (!temporary && OperatingSystem.IsWindows()) voiceCallHandler.ConfirmVirtualScreen = WindowsVirtualScreenDialog.AskAsync;
         using var speedTestHandler = new SpeedTestHandler();
 
         qcc.RegisterProtocol(chatHandler);
@@ -237,7 +243,7 @@ internal static class Program
             else DesktopWindowManager.OpenBrowser(webUi.CreateLaunchUrl(route));
         };
         RunningInstance.Publish(instanceUrl, webUi.Url, webUi.AccessKey);
-        updater?.Start(cts.Token);
+        updater?.Start(cts.Token, startupUpdate: updateHealth == null);
         if (updateHealth != null && updater != null) webUi.ArmUpdateStartup(() =>
         {
             File.WriteAllText(updateHealth, "ready");

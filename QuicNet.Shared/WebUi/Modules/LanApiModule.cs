@@ -12,6 +12,7 @@ namespace QuicNet.WebUi.Modules;
 internal sealed class LanApiModule
 {
     internal VpnZoneWorkspace? Zones { get; set; }
+    internal VpnInvitationHandler? Invitations { get; set; }
 
     [DllImport("libc", EntryPoint = "geteuid", SetLastError = true)]
     private static extern uint geteuid();
@@ -378,6 +379,8 @@ trap 'chown -Rh --from=0 {getuid()}:{getgid()} -- ""$QUICNET_DATA"" 2>/dev/null 
                 var result = command.Action == "request-address" && zones.RequestAddress is { } requestAddress
                     ? await requestAddress(command.Id, command.Revision, command.Address ?? "").ConfigureAwait(false)
                     : zones.Execute(command);
+                if (result.Code is { } invitation && Invitations is { } invitations && command.Identity is { } invited)
+                    result = result with { Delivering = invitations.Offer(invited, zones.ZoneName(command.Id), invitation) };
                 await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(result, options)).ConfigureAwait(false);
             }
             else return false;

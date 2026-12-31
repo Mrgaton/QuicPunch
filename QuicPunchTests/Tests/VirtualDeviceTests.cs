@@ -212,7 +212,7 @@ internal static class VirtualDeviceTests
             bool promoted = false;
             foreach (byte mask in new byte[] { 0, 4, 3, 1, 1, 2, 1, 2, 3 })
             {
-                bool admin = store.IsAdministrator(peer.CertHash);
+                bool admin = store.Allows(peer.CertHash, QuicPunch.Permissions.PermissionCatalog.Camera);
                 using var client = new TcpClient();
                 await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
                 using var server = await listener.AcceptTcpClientAsync(ct);
@@ -239,9 +239,9 @@ internal static class VirtualDeviceTests
                     {
                         devices.RefreshAuthorization(peer.CertHash);
                         Check(devices.Status.session?.phase == "pending", "Friend bypassed consent.");
-                        store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+                        store.GrantAdministrator(peer.CertHash);
                         devices.RefreshAuthorization(peer.CertHash);
-                        Check(devices.Status.session?.administrator == true, "Pending grant not applied.");
+                        Check(devices.Status.session?.automatic == true, "Pending grant not applied.");
                         promoted = true;
                     }
                     else devices.Respond(s.id, mask == 3 ? "deny" : "accept");
@@ -272,20 +272,20 @@ internal static class VirtualDeviceTests
                 }
                 if (admin)
                 {
-                    Check(s.administrator, "Administrator not recognized.");
-                    store.SetProfile(peer.CertHash, PeerProfile.Friend);
+                    Check(s.automatic, "Administrator not recognized.");
+                    store.RevokeAdministrator(peer.CertHash);
                     devices.RefreshAuthorization(peer.CertHash);
                 }
-                else if (mask == 1 && devices.Status.session?.administrator == true)
+                else if (mask == 1 && devices.Status.session?.automatic == true)
                 {
-                    store.SetProfile(peer.CertHash, PeerProfile.Friend);
+                    store.RevokeAdministrator(peer.CertHash);
                     devices.RefreshAuthorization(peer.CertHash);
                 }
                 else if (mask == 1) devices.Respond(s.id, "stop");
                 else stream.Close();
                 await task.WaitAsync(ct);
                 Check(devices.Status.session == null && !camera.Running && !audio.Capturing, "Capture leaked.");
-                if (mask == 2 || admin) store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+                if (mask == 2 || admin) store.GrantAdministrator(peer.CertHash);
             }
             await CheckDatagramMicrophoneAsync(node, store, peer);
         }
@@ -337,7 +337,7 @@ internal static class VirtualDeviceTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = deadline.Token;
-        store.SetProfile(peer.CertHash, PeerProfile.Administrator);
+        store.GrantAdministrator(peer.CertHash);
         using var microphone = new SpeakingMicrophone();
         using var devices = new VirtualDeviceHandler(node, () => null, () => null) { CreateMicrophone = () => microphone };
         var sending = new Datagrams(n => n > 20 && n % 25 is 3 or 4 or 5);

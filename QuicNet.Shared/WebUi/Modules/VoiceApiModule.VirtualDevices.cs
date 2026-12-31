@@ -96,6 +96,9 @@ internal sealed partial class VoiceApiModule
                 {
                     switch (json.GetProperty("action").GetString())
                     {
+                        case "share-microphone":
+                            devices.ShareMicrophone(WebUiContext.ParseGuid(json, "peerId"));
+                            break;
                         case "request":
                             devices.Request(WebUiContext.ParseGuid(json, "peerId"), json.GetProperty("camera").GetBoolean(),
                                 json.GetProperty("microphone").GetBoolean(),

@@ -100,9 +100,11 @@ internal sealed partial class VoiceCallHandler
             }
         }
 
-        // A full queue needs less data, not more; and with enough buffer a retransmission arrives in time for free.
+        // A full queue needs less data, not more; and with enough buffer a retransmission arrives in time for free. A small
+        // margin adapts to the network instead: there a retransmission costs delay, which the spare data avoids.
         private string? VideoProtectionPause => _congested ? "queue" :
-            _rttMs is double rtt && rtt * 1.25 + 10 < Volatile.Read(ref RemoteVideoBufferMs) ? "retransmission" : null;
+            _rttMs is double rtt && Volatile.Read(ref RemoteVideoBufferMs) is var margin && margin > VideoPlayoutClock.AdaptiveMaximumMs &&
+            rtt * 1.25 + 10 < margin && _owner.ScreenController != this ? "retransmission" : null;
 
         private bool UsesMediaStreams => RemoteScreenControlVersion >= 2;
 
@@ -117,8 +119,12 @@ internal sealed partial class VoiceCallHandler
         /// </summary>
         internal double MinimumRttMs => Math.Min(_currentRttFloor, _previousRttFloor);
 
+        /// <summary>The round trip that decides how long a video unit is worth waiting for. Unknown routes count as slow.</summary>
+        internal double RouteMs => Math.Clamp(_rttMs ?? 100, 0, 500);
+
         internal void ResetRtt(double rttMs)
         {
+            if (rttMs > 0) _rttMs = rttMs;
             _previousRttFloor = double.PositiveInfinity;
             _currentRttFloor = rttMs > 0 ? rttMs : double.PositiveInfinity;
             _rttFloorSince = Environment.TickCount64;
@@ -150,7 +156,9 @@ internal sealed partial class VoiceCallHandler
             ExpectedLoss = Math.Max(lossRatio, (ExpectedLoss ?? 0) * 0.85) is > 0.002 and var expected ? expected : 0;
             double queue = rttMs - MinimumRttMs;
             _congested = queue > Math.Max(30, MinimumRttMs * 0.5);
-            int wanted = lossRatio >= 0.03 ? 2 : lossRatio >= 0.005 ? 1 : 0;
+            // Sending a lost packet again takes longer than a round trip, so on a slow route even a few losses cut the picture.
+            bool slowRoute = rttMs > 80;
+            int wanted = lossRatio >= (slowRoute ? 0.004 : 0.03) ? 2 : lossRatio >= (slowRoute ? 0.0005 : 0.005) ? 1 : 0;
             if (wanted >= _automaticLevel) { _calmObservations = 0; Volatile.Write(ref _automaticLevel, wanted); }
             else if (++_calmObservations >= CalmObservations) { _calmObservations = 0; Volatile.Write(ref _automaticLevel, _automaticLevel - 1); }
         }

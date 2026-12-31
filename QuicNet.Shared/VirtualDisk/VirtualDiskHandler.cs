@@ -11,7 +11,12 @@ public sealed class VirtualDiskHandler(VirtualDiskService service) : QuicPunch.Q
     public static readonly Guid Id = Guid.Parse("00000000-0000-0000-0000-000000000009");
     public Guid ProtocolId => Id;
     public string ProtocolName => "Disco virtual";
+    public string Capability => global::QuicPunch.Permissions.PermissionCatalog.DiskConnect;
     public IReadOnlyCollection<Guid> ConnectedPeers => _sessions.Keys.ToArray();
+    private Func<PeerInfo, string, QuicPunch.Permissions.PermissionDecision>? _permission;
+    public void OnPermissionsAttached(Func<PeerInfo, string, QuicPunch.Permissions.PermissionDecision> permission) => _permission = permission;
+    // La sesión sirve en los dos sentidos: abrirla para ver sus carpetas no le abre las de este equipo.
+    private bool Blocks(PeerInfo peer) => _permission?.Invoke(peer, Capability).Blocked == true;
     private const int MaxFrameBytes = 512 * 1024;
     private readonly ConcurrentDictionary<Guid, Session> _sessions = new();
     internal string? ConnectedCertificate(Guid peer) =>
@@ -89,7 +94,8 @@ public sealed class VirtualDiskHandler(VirtualDiskService service) : QuicPunch.Q
         {
             if (previous != null) await previous.ConfigureAwait(false);
             // The actor comes exclusively from the authenticated transport, never the message.
-            DiskReply reply = session.Peer.TryGetCertificateHash(out var hash)
+            DiskReply reply = Blocks(session.Peer) ? new(false, "Este contacto no puede abrir las carpetas de este equipo.", "Denied")
+                : session.Peer.TryGetCertificateHash(out var hash)
                 ? await Task.Run(() => service.Execute(Convert.ToBase64String(hash), message.Request!, ct), ct).ConfigureAwait(false)
                 : new(false, "Identidad no autenticada.", "Denied");
             await SendAsync(session, new(message.Id, true, Reply: reply), ct).ConfigureAwait(false);

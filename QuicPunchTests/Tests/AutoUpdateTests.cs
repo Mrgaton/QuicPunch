@@ -69,7 +69,7 @@ internal static class AutoUpdateTests
             using (var manualOnly = new AutoUpdateService(Path.Combine(directory, "manual-only"), "win-x64",
                 (_, _, _) => throw new Exception("Manual-only build attempted automatic installation"),
                 new FakeHandler(Envelope(ReleaseIdentity.Build + 1), binary), publicKey,
-                getIdleTime: () => TimeSpan.FromMinutes(15), canStartAutomaticInstallation: _ => false,
+                getIdleTime: () => TimeSpan.FromMinutes(5), canStartAutomaticInstallation: _ => false,
                 manualInstallationMessage: "Instala la versión de escritorio."))
             {
                 await manualOnly.CheckAsync(true);
@@ -123,7 +123,7 @@ internal static class AutoUpdateTests
             byte[] corrupted = (byte[])binary.Clone(); corrupted[99] ^= 1;
             using (var updater = new AutoUpdateService(Path.Combine(directory, "corrupt"), "win-x64",
                 (_, _, _) => throw new Exception("Corrupt installer invoked"), new FakeHandler(Envelope(ReleaseIdentity.Build + 2), corrupted), publicKey,
-                getIdleTime: () => TimeSpan.FromMinutes(15)))
+                getIdleTime: () => TimeSpan.FromMinutes(5)))
             {
                 await updater.CheckAsync(true);
                 Require(updater.Status.Stage == "error" && updater.Status.ErrorKind == "verification" && updater.ReadyPath == null, "Corrupt update was staged");
@@ -212,7 +212,7 @@ internal static class AutoUpdateTests
                     Require(release.Channel == expected && release.Build == (expected == "stable" ? stableBuild : betaBuild) && isAutomatic,
                         "Installed the wrong audience, build or automatic mode: " + name);
                     installed++; return Task.FromResult(true);
-                }, feeds, publicKey, getIdleTime: () => TimeSpan.FromMinutes(15));
+                }, feeds, publicKey, getIdleTime: () => TimeSpan.FromMinutes(5));
                 Require(File.ReadAllText(Path.Combine(directory, name, "updates", "channel.txt")) == ReleaseIdentity.Channel, "Default enrollment was not persisted");
                 await updater.SetChannelAsync(channel); updater.SetAutomatic(automatic);
                 await updater.CheckAsync(true);
@@ -233,7 +233,7 @@ internal static class AutoUpdateTests
             var pendingFeeds = new FakeHandler(Envelope(ReleaseIdentity.Build + 5, channel: "stable"), binary)
             { BetaManifest = Envelope(ReleaseIdentity.Build + 6, channel: "beta") };
             using (var updater = new AutoUpdateService(Path.Combine(directory, "pending-promotion"), "win-x64", (_, _, _) => Task.FromResult(false), pendingFeeds, publicKey,
-                getIdleTime: () => TimeSpan.FromMinutes(15)))
+                getIdleTime: () => TimeSpan.FromMinutes(5)))
             {
                 await updater.SetChannelAsync("beta"); await updater.CheckAsync(true);
                 Require(updater.ReadyPath != null && updater.Status.LatestChannel == "beta", "Pending beta was not prepared");
@@ -259,14 +259,14 @@ internal static class AutoUpdateTests
                 await updater.CheckAsync(true);
                 Require(updater.Status.Stage == "available" && idleFeed.Downloads == 0, "Unknown idle time triggered a download");
                 int feedChecks = idleFeed.Feeds.Count;
-                idleTime = TimeSpan.FromMinutes(15) - TimeSpan.FromSeconds(1);
+                idleTime = TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(1);
                 await updater.TryInstallAutomaticallyAsync();
-                Require(idleFeed.Downloads == 0 && idleInstalls == 0, "Downloaded before 15 idle minutes");
-                idleTime = TimeSpan.FromMinutes(15);
+                Require(idleFeed.Downloads == 0 && idleInstalls == 0, "Downloaded before 5 idle minutes");
+                idleTime = TimeSpan.FromMinutes(5);
                 await updater.TryInstallAutomaticallyAsync();
                 Require(updater.Status.Stage == "ready" && idleFeed.Downloads == 1 && idleInstalls == 0, "Returning during download should leave a verified package ready");
                 updater.SetAutomatic(false);
-                idleTime = TimeSpan.FromMinutes(15);
+                idleTime = TimeSpan.FromMinutes(5);
                 await updater.TryInstallAutomaticallyAsync();
                 Require(idleInstalls == 0, "Installed after automatic updates were disabled");
                 updater.SetAutomatic(true);
@@ -278,7 +278,7 @@ internal static class AutoUpdateTests
             int preventedInstalls = 0;
             using (var updater = new AutoUpdateService(Path.Combine(directory, "automatic-preference"), "win-x64",
                 (_, _, _) => { preventedInstalls++; return Task.FromResult(true); },
-                new FakeHandler(Envelope(ReleaseIdentity.Build + 1), binary), publicKey, () => TimeSpan.FromMinutes(15)))
+                new FakeHandler(Envelope(ReleaseIdentity.Build + 1), binary), publicKey, () => TimeSpan.FromMinutes(5)))
             {
                 bool verifiedAfterDownload = false;
                 updater.StatusChanged += () =>
@@ -295,10 +295,105 @@ internal static class AutoUpdateTests
                 await updater.InstallAsync();
                 Require(preventedInstalls == 1, "Manual installation from the prepared package failed");
             }
+            await TestStartupUpdateAsync(Path.Combine(directory, "startup"), publicKey, () => new FakeHandler(Envelope(ReleaseIdentity.Build + 1), binary));
             await TestChannelApiAsync(Path.Combine(directory, "api"), publicKey, channels);
         }
         finally { Directory.Delete(directory, true); }
         Console.WriteLine("Signed manifests, channel isolation/persistence/switching, no downgrade, SHA/size, atomic downloads and network failure passed.");
+    }
+
+    private static async Task TestStartupUpdateAsync(string directory, AutoUpdateService.TrustedKeys publicKey, Func<FakeHandler> feed)
+    {
+        // The user is at the keyboard in every case: only the startup offer may install.
+        async Task<(List<bool> Installs, List<int> Seconds, AutoUpdateService Updater)> Offer(string name,
+            Action<AutoUpdateService, int>? during = null, bool canInstall = true, Func<TimeSpan?>? idle = null,
+            Action<AutoUpdateService>? downloading = null, bool expireAtHandoff = false)
+        {
+            var installs = new List<bool>();
+            var seconds = new List<int>();
+            var handler = feed();
+            var updater = new AutoUpdateService(Path.Combine(directory, name), "win-x64", (_, _, automatic) =>
+            {
+                installs.Add(automatic);
+                return Task.FromResult(true);
+            }, handler, publicKey, idle ?? (() => TimeSpan.Zero), _ => canInstall) { CountdownTick = TimeSpan.FromMilliseconds(5) };
+            handler.OnDownload = () => downloading?.Invoke(updater);
+            updater.StatusChanged += () =>
+            {
+                if (expireAtHandoff && updater.Status.Message.Contains("Preparando instalación", StringComparison.Ordinal))
+                    AdvanceFourMinutes(updater);
+                if (updater.Status.RestartInSeconds is not { } left || seconds.LastOrDefault() == left) return;
+                seconds.Add(left);
+                during?.Invoke(updater, left);
+            };
+            await updater.CheckAsync();
+            Require(await updater.TryStartupUpdateAsync(), "The startup offer was not decided: " + name);
+            Require(updater.Status.RestartInSeconds == null, "The countdown stayed on screen: " + name);
+            return (installs, seconds, updater);
+        }
+
+        var accepted = await Offer("accepted");
+        using (accepted.Updater)
+            Require(accepted.Installs.SequenceEqual([true]) && accepted.Seconds.SequenceEqual(Enumerable.Range(1, 10).Reverse()),
+                "A new release was not installed after counting down from ten");
+
+        static void AdvanceFourMinutes(AutoUpdateService updater) => updater.StartupTimestamp -= 240 * System.Diagnostics.Stopwatch.Frequency;
+        TimeSpan idleTime = TimeSpan.Zero;
+        var slow = await Offer("slow", idle: () => idleTime, downloading: AdvanceFourMinutes);
+        using (slow.Updater)
+        {
+            Require(slow.Seconds.Count == 0 && slow.Installs.Count == 0 && slow.Updater.ReadyPath != null &&
+                slow.Updater.Status.Stage == "ready", "A long download must retain the package and wait for inactivity");
+            idleTime = TimeSpan.FromMinutes(5);
+            await slow.Updater.TryInstallAutomaticallyAsync();
+            Require(slow.Installs.SequenceEqual([true]), "A slow update should install after inactivity");
+        }
+        var late = await Offer("late", (updater, left) => { if (left == 1) AdvanceFourMinutes(updater); });
+        using (late.Updater)
+            Require(late.Seconds.Count == 10 && late.Installs.Count == 0 && late.Updater.Status.Stage == "ready",
+                "The last countdown tick must not bypass the startup deadline");
+        var handoff = await Offer("handoff", expireAtHandoff: true);
+        using (handoff.Updater)
+            Require(handoff.Seconds.Count == 10 && handoff.Installs.Count == 0 && handoff.Updater.ReadyPath != null,
+                "The installer must check the startup deadline again after verification");
+
+        TimeSpan? away = TimeSpan.Zero;
+        var postponed = await Offer("postponed", (updater, left) => { if (left == 7) updater.PostponeStartupUpdate(); }, idle: () => away);
+        using (postponed.Updater)
+        {
+            await postponed.Updater.TryInstallAutomaticallyAsync();
+            Require(postponed.Installs.Count == 0 && postponed.Seconds.Last() == 7 && postponed.Updater.Status.Stage == "ready" &&
+                postponed.Updater.ReadyPath != null, "A postponed update was installed while the user was working");
+            away = TimeSpan.FromMinutes(5);
+            await postponed.Updater.TryInstallAutomaticallyAsync();
+            Require(postponed.Installs.SequenceEqual([true]), "A postponed update did not install once the user was away");
+        }
+
+        Task? manual = null;
+        var byHand = await Offer("manual", (updater, left) => { if (left == 8) manual = updater.InstallAsync(); });
+        using (byHand.Updater)
+        {
+            await manual!;
+            Require(byHand.Installs.SequenceEqual([false]), "Installing by hand during the countdown did not install exactly once");
+        }
+
+        var disabled = await Offer("disabled", (updater, left) => { if (left == 9) updater.SetAutomatic(false); });
+        using (disabled.Updater) Require(disabled.Installs.Count == 0, "Installed after disabling automatic updates in the countdown");
+
+        var confirmation = await Offer("confirmation", canInstall: false);
+        using (confirmation.Updater)
+            Require(confirmation.Installs.Count == 0 && confirmation.Seconds.Count == 0 && confirmation.Updater.ReadyPath == null,
+                "Counted down to an installation that cannot happen by itself");
+
+        // The background loop offers it without anyone asking.
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lifetime = new CancellationTokenSource();
+        using var running = new AutoUpdateService(Path.Combine(directory, "loop"), "win-x64",
+            (_, _, _) => { started.TrySetResult(); return Task.FromResult(true); }, feed(), publicKey, () => TimeSpan.Zero)
+            { CountdownTick = TimeSpan.FromMilliseconds(5) };
+        running.Start(lifetime.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        lifetime.Cancel();
     }
 
     private static async Task TestChannelApiAsync(string directory, AutoUpdateService.TrustedKeys publicKey, FakeHandler handler)

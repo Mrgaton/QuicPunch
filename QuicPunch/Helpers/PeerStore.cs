@@ -9,7 +9,7 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace QuicPunch.Helpers;
 
-// Una versión anterior no conoce ProtectedAdministrator y lo lee como Friend: nunca concede de más.
+// Lo que guardaban las versiones anteriores a los permisos por capacidad. Solo se lee para convertirlo.
 public enum PeerProfile { Friend, Administrator, ProtectedAdministrator }
 
 public sealed partial class PeerStore : IDisposable
@@ -36,6 +36,7 @@ public sealed partial class PeerStore : IDisposable
         public bool Trusted { get; init; }
         public bool NeedsNewInvitation { get; init; }
         public Guid? PreviousContactId { get; init; }
+        // Permisos de versiones anteriores: al abrir la agenda pasan a Permissions y aquí quedan vacíos.
         public string[] AutomaticPermissions { get; init; } = [];
         public PeerProfile Profile { get; init; } = PeerProfile.Friend;
         public QuicPunch.NetworkType NetworkType { get; init; } = QuicPunch.NetworkType.Static;
@@ -234,7 +235,9 @@ public sealed partial class PeerStore : IDisposable
             staged.SaveOverwrite();
         }
         if (!File.Exists(floor)) PqIdentity.WriteNew(floor,"QPA2"u8.ToArray());
-        return new PeerStore(path,watch:watch);
+        var store = new PeerStore(path,watch:watch);
+        store.ConvertLegacyPermissions();
+        return store;
     }
 
     // Only the explicit invitation flow calls this. Keep the historical GUID
@@ -268,6 +271,7 @@ public sealed partial class PeerStore : IDisposable
                 UpdateCacheLocked();
             }
         }
+        Permissions.Forget(previousPin);
         Safe(() => PeerRemoved?.Invoke(old.Copy(),false));
         Safe(() => PeerAdded?.Invoke(next.Copy(),false));
         return next.Copy();
@@ -285,6 +289,7 @@ public sealed partial class PeerStore : IDisposable
         if (autoLoad) Load();
         else _last = Fingerprint();
 
+        _watch = watch;
         if (watch) StartWatcher();
     }
 
@@ -297,14 +302,15 @@ public sealed partial class PeerStore : IDisposable
         }
     }
 
-    public static readonly IReadOnlySet<string> SupportedAutomaticPermissions = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly IReadOnlySet<string> LegacyPermissions = new HashSet<string>(StringComparer.Ordinal)
     {
         "chat", "voice", "vpn", "speedtest", "watch", "screen-share-request", "screen-settings", "virtual-disk"
     };
 
     private AdminVerification? _verification;
+    private readonly bool _watch;
 
-    /// <summary>Verificación en dos pasos de los administradores, junto a la agenda.</summary>
+    /// <summary>Verificación en dos pasos, junto a la agenda.</summary>
     public AdminVerification Verification
     {
         get
@@ -322,45 +328,6 @@ public sealed partial class PeerStore : IDisposable
     private void VerificationChanged(byte[] certificate)
     {
         if (TryGet(certificate, out var peer)) Safe(() => PeerModified?.Invoke(peer!, false));
-    }
-
-    // Un administrador protegido solo manda mientras dure el pase que abrió su código.
-    private bool ActsAsAdministrator(SavedPeer peer) => peer.Profile == PeerProfile.Administrator ||
-        (peer.Profile == PeerProfile.ProtectedAdministrator && Verification.IsElevated(peer.CertHash));
-
-    public bool HasAutomaticPermission(byte[]? certificate, string permission)
-    {
-        if (certificate is null || !SupportedAutomaticPermissions.Contains(permission)) return false;
-        lock (_sync)
-            return _peers.TryGetValue(Key(certificate), out var peer) && peer.Trusted &&
-                (ActsAsAdministrator(peer) || peer.AutomaticPermissions.Contains(permission, StringComparer.Ordinal));
-    }
-
-    public bool IsAdministrator(byte[]? certificate) => certificate != null &&
-        TryGet(certificate, out var peer) && peer?.Trusted == true && ActsAsAdministrator(peer);
-
-    public bool SetProfile(byte[] certificate, PeerProfile profile)
-    {
-        ThrowIfDisposed();
-        if (!Enum.IsDefined(profile)) throw new ArgumentOutOfRangeException(nameof(profile));
-        SavedPeer previous;
-        SavedPeer updated;
-        lock (_sync)
-        {
-            if (!_peers.TryGetValue(Key(certificate), out previous!)) return false;
-            updated = previous with { Profile = profile };
-            _peers[updated.Key] = updated;
-            UpdateCacheLocked();
-        }
-        try { Save(); }
-        catch
-        {
-            lock (_sync) { _peers[updated.Key] = previous; UpdateCacheLocked(); }
-            throw;
-        }
-        if (profile != PeerProfile.ProtectedAdministrator) Verification.Remove(certificate);
-        Safe(() => PeerModified?.Invoke(updated.Copy(), false));
-        return true;
     }
 
     public bool SetTrusted(byte[] certificate, bool trusted)
@@ -384,32 +351,6 @@ public sealed partial class PeerStore : IDisposable
             throw;
         }
         if (!trusted) Verification.Lock(certificate);
-        Safe(() => PeerModified?.Invoke(updated.Copy(), false));
-        return true;
-    }
-
-    public bool SetAutomaticPermission(byte[] certificate, string permission, bool allowed)
-    {
-        ThrowIfDisposed();
-        if (certificate is null || !SupportedAutomaticPermissions.Contains(permission)) return false;
-        SavedPeer updated;
-        SavedPeer previous;
-        lock (_sync)
-        {
-            if (!_peers.TryGetValue(Key(certificate), out var old)) return false;
-            previous = old;
-            var next = old.AutomaticPermissions.Where(value => value != permission).ToList();
-            if (allowed) next.Add(permission);
-            updated = old with { AutomaticPermissions = next.Order(StringComparer.Ordinal).ToArray() };
-            _peers[updated.Key] = updated;
-            UpdateCacheLocked();
-        }
-        try { Save(); }
-        catch
-        {
-            lock (_sync) { _peers[updated.Key] = previous; UpdateCacheLocked(); }
-            throw;
-        }
         Safe(() => PeerModified?.Invoke(updated.Copy(), false));
         return true;
     }
@@ -748,6 +689,7 @@ public sealed partial class PeerStore : IDisposable
         if (save)
             SaveOverwrite();
         Verification.Remove(certificate);
+        Permissions.Forget(certificate);
 
         return true;
     }
@@ -950,7 +892,7 @@ public sealed partial class PeerStore : IDisposable
                 Trusted = r.Trusted && !r.NeedsNewInvitation,
                 NeedsNewInvitation = r.NeedsNewInvitation,
                 PreviousContactId = r.PreviousContactId,
-                AutomaticPermissions = (r.AutomaticPermissions ?? []).Where(SupportedAutomaticPermissions.Contains).Distinct(StringComparer.Ordinal).ToArray(),
+                AutomaticPermissions = (r.AutomaticPermissions ?? []).Where(LegacyPermissions.Contains).Distinct(StringComparer.Ordinal).ToArray(),
                 Profile = db.Version >= 3 && Enum.IsDefined(r.Profile) ? r.Profile : PeerProfile.Friend
             };
 
@@ -1140,6 +1082,7 @@ public sealed partial class PeerStore : IDisposable
         _historyTimer?.Dispose();
         _watcher?.Dispose();
         _verification?.Dispose();
+        _permissions?.Dispose();
         _debounce?.Dispose();
     }
 }

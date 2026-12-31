@@ -230,6 +230,21 @@ public static class ScreenShareTests
         await VoiceCallHandler.SendScreenAudioAsync(dummyPcm);
         await viewer.DrainMediaAsync();
         if (sent != viewer.VideoNetworkCounts) throw new Exception("Video still sent after unsubscribe.");
+        if (other.UnwatchedVideo != "screen") throw new Exception("Leaving a video hid that it was still being shared.");
+        int announced = 0, watched = 0;
+        void CountAnnounced(PeerInfo _) => Interlocked.Increment(ref announced);
+        void CountWatched(PeerInfo _, int __, int ___, byte ____, byte _____) => Interlocked.Increment(ref watched);
+        handlerServer.OnUnwatchedVideoChanged += CountAnnounced;
+        handlerServer.OnScreenShareStarted += CountWatched;
+        VoiceCallHandler.SetPeerScreenShareAllowed(serverPeer.Id, false);
+        for (int i = 0; i < 100 && Volatile.Read(ref announced) < 1; i++) await Task.Delay(20);
+        if (other.UnwatchedVideo != null) throw new Exception("An ended video is still announced.");
+        VoiceCallHandler.SetPeerScreenShareAllowed(serverPeer.Id, true);
+        for (int i = 0; i < 100 && Volatile.Read(ref announced) < 2; i++) await Task.Delay(20);
+        handlerServer.OnUnwatchedVideoChanged -= CountAnnounced;
+        handlerServer.OnScreenShareStarted -= CountWatched;
+        if (other.UnwatchedVideo != "screen" || watched != 0 || other.RemoteVideo != null)
+            throw new Exception("A new video was not announced to someone who is not watching, or it was opened.");
         viewer.IsScreenShareAllowed = false;
         await handlerServer.SetVideoReceptionAsync(clientPeer.Id, true);
         for (int i = 0; i < 100 && !viewer.PeerReceivesVideo; i++) await Task.Delay(20);
@@ -329,12 +344,12 @@ public static class ScreenShareTests
                 throw new Exception("Emitter did not report its own capabilities and permission state.");
             var denied = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Capabilities.Revision, new());
             if (denied.Code != "Denied") throw new Exception("Friend changed remote screen settings without permission.");
-            store.SetAutomaticPermission(hash, "screen-settings", true);
+            store.Permissions.SetContactRule(hash, QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, QuicPunch.Permissions.PermissionEffect.Allow);
             caps = await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities");
             if (caps.Capabilities is not { CanConfigure: true, AdministersScreen: false })
                 throw new Exception("An individual screen permission must not imply administrator access.");
-            store.SetAutomaticPermission(hash, "screen-settings", false);
-            store.SetProfile(hash, QuicPunch.Helpers.PeerProfile.Administrator);
+            store.Permissions.SetContactRule(hash, QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, null);
+            store.GrantAdministrator(hash);
             var refusedInput = new TaskCompletionSource<RemoteInputStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
             viewer.RemoteInputChanged += status =>
             {
@@ -388,7 +403,7 @@ public static class ScreenShareTests
             // Admin session approval is also reusable for applications outside QuicNet's built-in GUID map.
             if (!await qcc.AuthorizeIncomingSessionAsync(viewerPeer, Guid.NewGuid(), QuicPunch.QuicPunch.TransportType.Wan, CancellationToken.None))
                 throw new Exception("Administrator required interactive application approval.");
-            store.SetProfile(hash, QuicPunch.Helpers.PeerProfile.Friend);
+            store.RevokeAdministrator(hash);
             denied = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", updated.Capabilities.Revision, settings);
             if (denied.Code != "Denied") throw new Exception("Existing call retained revoked administrator rights.");
             await VoiceCallHandler.StopScreenShareAsync();
@@ -396,26 +411,28 @@ public static class ScreenShareTests
             emitter.OnScreenShareRequested += (_, _) => asked.TrySetResult();
             emitter.GetPlatformScreenCapture = () => new TestPlatformCapture();
             int platformRequests = 0;
-            emitter.StartRemotePlatformScreen = (peer, forControl, ct) =>
+            emitter.StartRemotePlatformScreen = (peer, forControl, chosen, ct) =>
             {
-                if (peer.Id != viewerPeer.Id || forControl || !ct.CanBeCanceled)
+                if (peer.Id != viewerPeer.Id || forControl || chosen != null || !ct.CanBeCanceled)
                     throw new Exception("Platform request lost the caller identity or call lifetime.");
                 platformRequests++;
                 return Task.FromException(new UnauthorizedAccessException("Android rechazó la captura."));
             };
-            store.SetAutomaticPermission(hash, "voice", true);
+            store.Permissions.SetContactRule(hash, QuicPunch.Permissions.PermissionCatalog.Voice, QuicPunch.Permissions.PermissionEffect.Allow);
             var request = await viewer.RequestScreenControlAsync(emitterPeer.Id, "start");
             if (request.Code != "ConsentRequired" || !asked.Task.IsCompleted || platformRequests != 0)
                 throw new Exception("Automatic call approval granted automatic screen sharing.");
-            store.SetProfile(hash, QuicPunch.Helpers.PeerProfile.Administrator);
+            store.GrantAdministrator(hash);
             request = await viewer.RequestScreenControlAsync(emitterPeer.Id, "start");
             if (request.Code != "Denied" || platformRequests != 1 || VoiceCallHandler.IsLocalScreenSharing)
                 throw new Exception("Administrator did not reach platform capture or platform denial was ignored.");
-            emitter.StartRemotePlatformScreen = (_, _, _) =>
+            emitter.StartRemotePlatformScreen = (_, _, _, _) =>
                 VoiceCallHandler.StartScreenShareAsync(720, 1280, 1, 30, viewerPeer.Id);
             request = await viewer.RequestScreenControlAsync(emitterPeer.Id, "start");
             if (!request.Success || VoiceCallHandler.LocalScreenTargetPeerId != viewerPeer.Id)
                 throw new Exception("Authorized platform capture did not start a targeted transmission.");
+            if (OperatingSystem.IsWindows() && !QuicNet.Video.DisplayWake.Held)
+                throw new Exception("The monitors could turn off while the screen is being sent.");
             var platformStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             viewer.OnScreenShareStopped += peer =>
             {
@@ -423,23 +440,156 @@ public static class ScreenShareTests
             };
             await VoiceCallHandler.StopScreenShareAsync();
             await platformStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (QuicNet.Video.DisplayWake.Held) throw new Exception("The monitors stayed forced on after sharing ended.");
+            await TestRemotePlatformSettingsAsync(emitter, viewer, emitterPeer, viewerPeer);
             await TestRemoteInputConsentAsync(emitter, viewer, emitterPeer, viewerPeer, store);
+            await TestVirtualScreenAsync(emitter, viewer, emitterPeer, viewerPeer, store);
         }
         finally
         {
             emitter.GetPlatformScreenCapture = null;
             emitter.StartRemotePlatformScreen = null;
+            emitter.ConfigureRemotePlatformScreen = null;
+            emitter.GetPlatformScreenOptions = null;
             typeof(QuicPunch.QuicPunch).GetProperty(nameof(qcc.PeerStore))!.SetValue(qcc, null);
             store.Dispose();
             Directory.Delete(directory, recursive: true);
         }
     }
 
+    // The viewer asks for a screen with its shape: install, move there, keep the control and go back. The driver is a fake
+    // that returns the main monitor, so nothing changes in this computer. Needs a Windows desktop that can be captured.
+    private static async Task TestVirtualScreenAsync(VoiceCallHandler emitter, VoiceCallHandler viewer,
+        PeerInfo emitterPeer, PeerInfo viewerPeer, QuicPunch.Helpers.PeerStore store)
+    {
+        if (!OperatingSystem.IsWindows() || ScreenCaptureInventory.Displays().FirstOrDefault(display => display.Primary) is not { } primary) return;
+        var before = VirtualScreen.Shared;
+        var driver = new VirtualScreenTests.FakeDriver { Current = "missing", Source = "display:" + primary.Id };
+        VirtualScreen.Shared = new(driver);
+        emitter.GetPlatformScreenCapture = null;
+        emitter.StartRemotePlatformScreen = null;
+        emitter.SetPlatformRemoteInput(null, 0);
+        emitter.PlatformScreenProfile = null;
+        void Rule(string capability, QuicPunch.Permissions.PermissionEffect? effect) => store.Permissions.SetContactRule(viewerPeer.CertHash, capability, effect);
+        async Task<ScreenControlCapabilities> Capabilities() =>
+            (await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities")).Capabilities ?? throw new Exception("The computer did not answer.");
+        async Task<ScreenControlReply> Move(string source)
+        {
+            var caps = await Capabilities();
+            return await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Revision, caps.Current with { Width = 1920, Height = 1080, Source = source });
+        }
+        async Task Until(Func<Task<bool>> condition, string message)
+        {
+            for (int attempt = 0; attempt < 100; attempt++) { if (await condition()) return; await Task.Delay(50); }
+            throw new Exception(message);
+        }
+        Task Controlled(string message) => Until(() => Task.FromResult(viewer.GetRemoteInputStatus().session is { active: true } &&
+            emitter.GetRemoteInputStatus().session is { active: true }), message);
+        try
+        {
+            await VoiceCallHandler.StopScreenShareAsync();
+            await Until(() => Task.FromResult(viewer.GetRemoteInputStatus().session == null && emitter.GetRemoteInputStatus().session == null), "The previous control did not end.");
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenView, QuicPunch.Permissions.PermissionEffect.Allow);
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, QuicPunch.Permissions.PermissionEffect.Allow);
+            var started = await viewer.RequestScreenControlAsync(emitterPeer.Id, "start");
+            if (!started.Success) throw new Exception("The screen could not be captured: " + started.Error);
+            if ((await Capabilities()).VirtualScreen != null) throw new Exception("A computer that cannot ask offered the installation.");
+            var asked = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            emitter.ConfirmVirtualScreen = (name, _) => { asked.TrySetResult(name); return Task.FromResult(true); };
+            if ((await Capabilities()).VirtualScreen != "missing") throw new Exception("The installation was not offered.");
+            if ((await Move("virtual:1080x2400")).Success || driver.Calls.Count != 0) throw new Exception("A screen that is not installed was used.");
+
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, null);
+            if ((await viewer.RequestScreenControlAsync(emitterPeer.Id, "install-virtual-screen")).Code != "Denied" || asked.Task.IsCompleted)
+                throw new Exception("Somebody without permission opened a question on the computer.");
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, QuicPunch.Permissions.PermissionEffect.Allow);
+            if (!(await viewer.RequestScreenControlAsync(emitterPeer.Id, "install-virtual-screen")).Success) throw new Exception("The installation was refused.");
+            await asked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Until(async () => (await Capabilities()).VirtualScreen == "ready", "The viewer does not know that it is installed.");
+
+            // Accepted once by a person. The next pictures belong to the same control.
+            await Task.Delay(5000);
+            await viewer.RequestRemoteInputAsync(emitterPeer.Id);
+            await Until(() => Task.FromResult(emitter.GetRemoteInputStatus().session is { incoming: true, active: false }), "The person was not asked.");
+            await emitter.RespondRemoteInputAsync(emitter.GetRemoteInputStatus().session!.id, true, confirmed: true);
+            await Controlled("The control did not start.");
+            driver.Calls.Clear();
+            foreach (string shape in new[] { "virtual:1080x2400", "virtual:2400x1080" })
+            {
+                var moved = await Move(shape);
+                if (!moved.Success || moved.Capabilities?.Current.Source != shape || driver.Calls[^1] != shape)
+                    throw new Exception($"The desktop did not move to {shape}: {moved.Error}");
+                await Until(() => Task.FromResult(viewer.GetRemoteInputStatus().session == null), "The control of the previous picture did not end.");
+                await viewer.RequestRemoteInputAsync(emitterPeer.Id);
+                await Controlled("The control was asked again after changing the screen from it.");
+            }
+            if (driver.Calls.Count != 2) throw new Exception("The monitors came back while turning the device.");
+            if (!(await Move("desktop")).Success || driver.Calls[^1] != "restore before") throw new Exception("The monitors did not come back.");
+
+            if (!(await Move("virtual:1080x2400")).Success) throw new Exception("The screen could not be used again.");
+            await emitter.ScreenEncoder.StopAsync();
+            if (driver.Calls[^1] != "restore before" || VirtualScreen.Shared.Shown) throw new Exception("The end of the capture left the monitors off.");
+        }
+        finally
+        {
+            await emitter.ScreenEncoder.StopAsync();
+            await VoiceCallHandler.StopScreenShareAsync();
+            emitter.ConfirmVirtualScreen = null;
+            VirtualScreen.Shared = before;
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenView, null);
+            Rule(QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, null);
+        }
+    }
+
+    // An administrator chooses the codec of a phone, before it shares and while it does.
+    private static async Task TestRemotePlatformSettingsAsync(VoiceCallHandler emitter, VoiceCallHandler viewer,
+        PeerInfo emitterPeer, PeerInfo viewerPeer)
+    {
+        ScreenEncoderCapability[] phone = new TestPlatformCapture().Encoders();
+        if (VoiceCallHandler.AutomaticPlatformScreenCodec(phone, (1u << 1) | (1u << 5), 1u << 5)?.Codec != "hevc" ||
+            VoiceCallHandler.AutomaticPlatformScreenCodec(phone, 0, null)?.Codec != "h264")
+            throw new Exception("A phone did not prefer the efficient codec that both graphics chips handle.");
+
+        ScreenEncoderOptions? running = null;
+        async Task Apply(ScreenEncoderOptions options)
+        {
+            await VoiceCallHandler.StartScreenShareAsync(options.Width, options.Height, options.CodecId, (byte)options.Fps, viewerPeer.Id);
+            running = options;
+            emitter.PlatformScreenProfile = new("fixture", options.CodecId, options.Height, options.Width, options.Fps, "fixture", null, 1);
+        }
+        emitter.GetPlatformScreenOptions = () => running;
+        emitter.ConfigureRemotePlatformScreen = (options, _) => Apply(options);
+        emitter.StartRemotePlatformScreen = (peer, _, chosen, _) =>
+            Apply(VoiceCallHandler.WithProfile(new() { TargetPeerId = peer.Id, Source = "desktop" }, chosen!));
+
+        var caps = (await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities")).Capabilities!;
+        if (caps is not { Backend: "platform", Sharing: false, CanStart: true, CanConfigure: true, Displays.Length: 1 } ||
+            !caps.Codecs.Contains("hevc") || caps.Codecs.Contains("av1"))
+            throw new Exception("An administrator was not offered the codecs of the phone before it shares.");
+        var chosen = new ScreenTransmissionSettings("hevc", 1280, 720, 30, 4_000_000, "auto", "balanced", "vbr", 23, 0, 100, "desktop");
+        var started = await viewer.RequestScreenControlAsync(emitterPeer.Id, "start", caps.Revision, chosen);
+        if (!started.Success || running?.Codec != "hevc")
+            throw new Exception("The phone did not start with the chosen codec: " + started.Error);
+
+        caps = (await viewer.RequestScreenControlAsync(emitterPeer.Id, "capabilities")).Capabilities!;
+        if (caps is not { Sharing: true, CanConfigure: true, AdministersScreen: true, HeightLimit: 720 } || caps.Current.Codec != "hevc")
+            throw new Exception("An administrator cannot configure the running capture of a phone.");
+        var updated = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Revision,
+            chosen with { Codec = "h264", Fps = 60, Source = null });
+        if (!updated.Success || running is not { Codec: "h264", Fps: 60, Source: "desktop" } || running.TargetPeerId != viewerPeer.Id ||
+            updated.Capabilities!.Current.Codec != "h264")
+            throw new Exception("A change to the capture of a phone was not applied: " + updated.Error);
+
+        emitter.PlatformScreenProfile = null;
+        running = null;
+        await VoiceCallHandler.StopScreenShareAsync();
+    }
+
     private static async Task TestRemoteInputConsentAsync(VoiceCallHandler emitter, VoiceCallHandler viewer,
         PeerInfo emitterPeer, PeerInfo viewerPeer, QuicPunch.Helpers.PeerStore store)
     {
         var platform = new TestPlatformCapture();
-        emitter.StartRemotePlatformScreen = async (peer, forControl, _) =>
+        emitter.StartRemotePlatformScreen = async (peer, forControl, _, _) =>
         {
             if (!forControl || peer.Id != viewerPeer.Id)
                 throw new Exception("A remote-control request did not request targeted full-screen capture.");
@@ -459,12 +609,30 @@ public static class ScreenShareTests
             await viewer.RequestRemoteInputWithCaptureAsync(emitterPeer.Id);
             var session = await active.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (neededPrompt || session.clipboardAllowed ||
-                emitter.GetRemoteInputStatus().session is not { active: true, administrator: true, clipboardAllowed: false })
+                emitter.GetRemoteInputStatus().session is not { active: true, automatic: true, clipboardAllowed: false })
                 throw new Exception("Administrator was not granted input automatically with clipboard disabled.");
             await viewer.ForwardRemoteInputAsync(session.id, [new("key", key: "Enter")]);
             await platform.Input.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            store.SetProfile(viewerPeer.CertHash, QuicPunch.Helpers.PeerProfile.Friend);
+            async Task<RemoteInputScaling?> Scaling(Func<RemoteInputScaling?, bool> expected)
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (true)
+                {
+                    var scaling = viewer.GetRemoteInputStatus().session?.scaling;
+                    if (expected(scaling)) return scaling;
+                    await Task.Delay(20, limit.Token);
+                }
+            }
+            if ((await Scaling(value => value != null))!.percents?.SequenceEqual([100, 150, 175]) != true)
+                throw new Exception("The sizes of the controlled computer were not offered.");
+            await viewer.SetRemoteScaleAsync(session.id, 2);
+            await Scaling(value => value?.level == 2);
+            if (platform.Scale != 2) throw new Exception("The chosen size was not applied.");
+            try { await viewer.SetRemoteScaleAsync(session.id, 3); throw new Exception("An unknown size was accepted."); }
+            catch (ArgumentException) { }
+
+            store.RevokeAdministrator(viewerPeer.CertHash);
             await platform.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (emitter.GetRemoteInputStatus().session != null)
                 throw new Exception("An administrator retained automatic control after demotion.");
@@ -484,9 +652,13 @@ public static class ScreenShareTests
                 throw new Exception("A friend received control without explicit confirmation.");
             }
             catch (ArgumentException) { }
+            var scaleReads = platform.ScaleReads;
             await emitter.RespondRemoteInputAsync(manual.id, true, confirmed: true);
-            if (emitter.GetRemoteInputStatus().session is not { active: true, administrator: false })
+            if (emitter.GetRemoteInputStatus().session is not { active: true, automatic: false })
                 throw new Exception("An explicitly confirmed friend was denied control.");
+            await Task.Delay(300);
+            if (platform.ScaleReads != scaleReads || viewer.GetRemoteInputStatus().session?.scaling != null)
+                throw new Exception("A friend without permission for the screen was offered its size.");
             emitter.StopRemoteInput(manual.id);
         }
         finally
@@ -502,14 +674,29 @@ public static class ScreenShareTests
         public TaskCompletionSource Input { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public RemoteInputArea? RemoteInputArea => new(0, 0, 720, 1280);
+        public int Scale, ScaleReads;
+        public ScreenEncoderCapability[] Encoders() =>
+            [new("h264_mediacodec", "h264", true, null), new("hevc_mediacodec", "hevc", true, null), new("av1_mediacodec", "av1", false, null)];
         public IRemoteInputDevice CreateRemoteInputDevice() => new TestInputDevice(this);
         public Task<NativeScreenProfile> StartAsync(ScreenEncoderOptions options, Func<byte[], Task> output,
             Action<string?> stopped, CancellationToken ct = default) => throw new NotSupportedException();
         public void Resume() { }
         public Task StopAsync() => Task.CompletedTask;
 
-        private sealed class TestInputDevice(TestPlatformCapture platform) : IRemoteInputDevice
+        private sealed class TestInputDevice(TestPlatformCapture platform) : IRemoteInputDevice, IRemoteDisplayScale
         {
+            public IRemoteDisplayScale DisplayScale => this;
+            RemoteInputScaling IRemoteDisplayScale.Read()
+            {
+                Interlocked.Increment(ref platform.ScaleReads);
+                return new(platform.Scale, 3, [100, 150, 175]);
+            }
+            bool IRemoteDisplayScale.Apply(int level, Func<bool> permitted)
+            {
+                if (!permitted()) return false;
+                platform.Scale = level;
+                return true;
+            }
             public void Apply(RemoteInputArea area, RemoteDesktopInput input) => platform.Input.TrySetResult();
             public void Release() { }
             public void Dispose() => platform.Disposed.TrySetResult();

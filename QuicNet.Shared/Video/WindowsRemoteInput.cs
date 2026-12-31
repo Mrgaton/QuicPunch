@@ -4,8 +4,10 @@ namespace QuicNet.Video;
 
 internal sealed record RemoteDesktopInput(string kind, double x = 0, double y = 0, int button = 0, int delta = 0, string? text = null, string? key = null);
 
-internal sealed class WindowsRemoteInput : IRemoteInputDevice
+internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDevice
 {
+    private readonly DisplayScaleSession? _scale = source == null ? null : new(DisplayScaleGuard.Shared, source);
+    public IRemoteDisplayScale? DisplayScale => _scale;
     private int _heldButtons;
     private readonly HashSet<ushort> _heldKeys = [];
     private static readonly uint[] ButtonDown = [0x0002, 0x0020, 0x0008];
@@ -114,6 +116,9 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
         }
     }
 
+    /// <summary>Moves the pointer one step and back: enough for Windows to turn the monitors on.</summary>
+    internal static void Nudge() => Send([Mouse(0x0001, 1), Mouse(0x0001, -1)]);
+
     public void Release()
     {
         foreach (ushort scan in _heldKeys.ToArray())
@@ -123,8 +128,22 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
                 _heldButtons &= ~(1 << button);
     }
 
-    public void Dispose() => Release();
+    public void Dispose()
+    {
+        Release();
+        _scale?.Dispose();
+    }
     public bool StopRequested => (GetAsyncKeyState(0x11) & GetAsyncKeyState(0x12) & GetAsyncKeyState(0x7B) & 0x8000) != 0;
+
+    public (int X, int Y)? Pointer
+    {
+        get
+        {
+            var previous = SetThreadDpiAwarenessContext(new nint(-4));
+            try { return GetCursorPos(out var point) ? (point.X, point.Y) : null; }
+            finally { if (previous != 0) SetThreadDpiAwarenessContext(previous); }
+        }
+    }
 
     private static RemoteInputArea? VirtualDesktop()
     {
@@ -170,5 +189,6 @@ internal sealed class WindowsRemoteInput : IRemoteInputDevice
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 }

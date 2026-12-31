@@ -63,14 +63,18 @@ internal static class VoiceMobilityTests
                 if (session.AcceptMediaSequence(video, 1, new byte[] { 1 }, epoch: 1) ||
                     !session.AcceptMediaSequence(video, 1, new byte[] { 1 }, epoch: 2))
                     throw new Exception("A new screen encoder retained the previous sequence window.");
-                Task reordered = session.WaitForVideoPredecessorAsync(3, 2, false, VoiceCallHandler.VideoReorderGrace(350), lifetime.Token);
+                Task reordered = session.WaitForVideoPredecessorAsync(3, 2, false, VoiceCallHandler.VideoReorderGrace(350, 20), lifetime.Token);
                 await Task.Delay(35, lifetime.Token);
                 if (reordered.IsCompleted || !session.AcceptMediaSequence(video, 2, new byte[] { 0 }, epoch: 2))
                     throw new Exception("Smooth playback did not keep the reordered frame eligible.");
                 await reordered.WaitAsync(TimeSpan.FromMilliseconds(200), lifetime.Token);
                 if (!session.AcceptMediaSequence(video, 3, new byte[] { 0 }, epoch: 2) ||
-                    VoiceCallHandler.VideoLifetime(0) >= VoiceCallHandler.VideoLifetime(350))
-                    throw new Exception("Presentation priority did not control the media deadlines.");
+                    VoiceCallHandler.VideoLifetime(0, 20) >= VoiceCallHandler.VideoLifetime(350, 20) ||
+                    VoiceCallHandler.VideoReorderGrace(0, 100) < TimeSpan.FromMilliseconds(150) ||
+                    VoiceCallHandler.VideoLifetime(0, 200) < VoiceCallHandler.VideoReorderGrace(0, 200) + TimeSpan.FromMilliseconds(200))
+                    throw new Exception("Presentation priority and the delay of the route did not control the media deadlines.");
+                if (!session.WaitForVideoPredecessorAsync(9, 2, true, TimeSpan.FromSeconds(5), lifetime.Token).IsCompleted)
+                    throw new Exception("A key frame waited for pictures it does not depend on.");
                 Console.WriteLine("PASS: media loss skips stale/dependent frames and recovers on a new keyframe or encoder epoch");
                 transport.Datagrams.Migrate(migrated);
                 if (!control.Equals(peer.ActiveEndPoint) || !migrated.Equals(peer.QuicEndPoint))

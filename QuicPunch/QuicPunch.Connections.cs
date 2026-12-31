@@ -383,6 +383,7 @@ namespace QuicPunch
         {
             try
             {
+                AdmitMultiplexer(peer, mux);
                 await mux.StartAsync(token).ConfigureAwait(false);
                 if (!await mux.ProbeLivenessAsync(token).ConfigureAwait(false))
                     throw new IOException("El canal de control Tor no respondió.");
@@ -523,6 +524,7 @@ namespace QuicPunch
                     await PromoteAsync(predecessor,mux,connection.Stream,linkedCts.Token).ConfigureAwait(false);
                     return mux;
                 }
+                AdmitMultiplexer(peer, mux);
                 await mux.StartAsync(linkedCts.Token).ConfigureAwait(false);
                 RegisterPeerMultiplexer(peer.Id, mux);
                 return mux;

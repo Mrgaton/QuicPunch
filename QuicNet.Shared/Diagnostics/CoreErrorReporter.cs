@@ -19,6 +19,8 @@ internal sealed class CoreErrorReporter
     private static readonly Uri DefaultEndpoint = new("https://gato.ovh/logs/post");
     private static readonly object StartupLock = new();
     private static CoreErrorReporter? _current;
+    /// <summary>Errors that the user can attach to a comment, with or without automatic reports.</summary>
+    internal static readonly RecentErrorLog RecentErrors = new();
     private readonly HttpClient _http;
     private readonly Uri _endpoint;
     private readonly string _writeToken, _platform;
@@ -50,6 +52,7 @@ internal sealed class CoreErrorReporter
         lock (StartupLock)
         {
             if (_current != null) return;
+            RecentErrors.CrashDirectory = dataDirectory;
             try
             {
                 string? writeToken = application.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -230,14 +233,20 @@ internal sealed class CoreErrorReporter
 
     internal static void Report(string area, Exception? exception = null)
     {
-        var reporter = Volatile.Read(ref _current);
-        if (reporter == null) return;
-        try { reporter.Enqueue(Describe(area, exception)); }
+        try
+        {
+            string diagnostic = Describe(area, exception);
+            if (exception != null) RecentErrors.Add(diagnostic); // Without an exception there is no trace to attach.
+            Volatile.Read(ref _current)?.Enqueue(diagnostic);
+        }
         catch (Exception) { /* Diagnostics must not interrupt the application. */ }
     }
 
-    internal static void ReportWebError(string diagnostic) =>
+    internal static void ReportWebError(string diagnostic)
+    {
+        RecentErrors.Add(diagnostic);
         Volatile.Read(ref _current)?.Enqueue(diagnostic);
+    }
 
     internal static string Describe(string area, Exception? exception)
     {

@@ -56,7 +56,7 @@ namespace QuicPunch
         private void HandleMailboxDirectMessage(string senderPubKey, string senderName, Guid protocolId, ReadOnlyMemory<byte> payload, string contentType, string message, DateTimeOffset timestamp, string msgId)
         {
             if (ProtocolHandlers.TryGetValue(protocolId, out var registered) && !registered.SupportsMailbox) return;
-            if (IsRevokedSavedNostrContact(senderPubKey)) return;
+            if (IsRevokedSavedNostrContact(senderPubKey) || DeniesOfflineMessage(senderPubKey, registered, protocolId)) return;
             var peer = ResolveOrCreatePeerByNostrPubKey(senderPubKey, senderName);
             var channel = (MailboxChannel)GetMailboxChannel(protocolId);
             _ = Task.Run(async () =>
@@ -73,6 +73,11 @@ namespace QuicPunch
                 }
             });
         }
+
+        // No se registra como recibido: si se vuelve a permitir mientras siga en los relés, llegará entonces.
+        private bool DeniesOfflineMessage(string publicKey, IProtocolHandler? handler, Guid protocolId) =>
+            PeerStore?.TryGetByNostrPubKey(publicKey, out var saved) == true &&
+            PeerStore.Permission(saved!.CertHash, CapabilityOf(handler, protocolId)).Blocked;
 
         private bool IsRevokedSavedNostrContact(string publicKey) =>
             PeerStore?.TryGetByNostrPubKey(publicKey, out var saved) == true && saved != null && !IsTrustedPeer(saved.CertHash);

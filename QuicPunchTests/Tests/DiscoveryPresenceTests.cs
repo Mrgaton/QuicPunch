@@ -10,7 +10,7 @@ using QP = QuicPunch.QuicPunch;
 
 namespace QuicPunchTests.Tests;
 
-internal static class DiscoveryPresenceTests
+internal static partial class DiscoveryPresenceTests
 {
     // A real loopback WebSocket relay: tests the signed wire exchange without any public relay.
     internal sealed class Relay : IAsyncDisposable
@@ -21,6 +21,7 @@ internal static class DiscoveryPresenceTests
         private readonly ConcurrentBag<Task> _workers = new();
         private readonly Task _accept;
         internal int Events;
+        internal readonly ConcurrentDictionary<string, int> Published = new();
         internal readonly ConcurrentDictionary<string, string> Contents = new();
         internal readonly ConcurrentDictionary<string, DateTime> AnnouncementTimes = new();
         internal string Url { get; }
@@ -76,6 +77,7 @@ internal static class DiscoveryPresenceTests
                         AnnouncementTimes[data[1].GetProperty("pubkey").GetString()!] =
                             DateTimeOffset.FromUnixTimeSeconds(data[1].GetProperty("created_at").GetInt64()).UtcDateTime;
                         Contents[data[1].GetProperty("pubkey").GetString()!] = data[1].GetProperty("content").GetString()!;
+                        Published.AddOrUpdate(data[1].GetProperty("pubkey").GetString()!, 1, (_, count) => count + 1);
                         Interlocked.Increment(ref Events);
                         var senderGate = _clients[socket];
                         await senderGate.WaitAsync(_stop.Token);
@@ -108,6 +110,7 @@ internal static class DiscoveryPresenceTests
         string root = Path.Combine(Path.GetTempPath(), "qp-presence-" + Guid.NewGuid().ToString("N"));
         try
         {
+            await SeparateNetworksAsync(root);
             await using var relay = new Relay();
             await using var a = new QP(appDataPath: Path.Combine(root, "a")) { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
             await using var b = new QP(appDataPath: Path.Combine(root, "b")) { WanEnabled = false, EnableUpnp = false, PeerTransport = new() { AutoConnectDiscoveredPeers = false } };

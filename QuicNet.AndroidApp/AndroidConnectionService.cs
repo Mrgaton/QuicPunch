@@ -44,6 +44,7 @@ public sealed class AndroidConnectionService : Service
     private Android.Net.ConnectivityManager? _connectivity;
     private NetworkObserver? _networkObserver;
     private LanLinkObserver? _lanLinkObserver;
+    private AndroidUplinks? _uplinks;
     private readonly object _networkObserverGate = new();
     private int _torNetworkGeneration;
 
@@ -61,7 +62,7 @@ public sealed class AndroidConnectionService : Service
             _path = new NetworkPathTracker(network?.ToString(), Fingerprint(properties));
             owner._qcc?.SetWanNat64Prefix(Nat64Prefix(properties));
         }
-        private static string? Nat64Prefix(Android.Net.LinkProperties? properties)
+        internal static string? Nat64Prefix(Android.Net.LinkProperties? properties)
         {
             if (!OperatingSystem.IsAndroidVersionAtLeast(30) || properties == null ||
                 properties.Routes.Any(route => route.IsDefaultRoute && route.Destination?.Address is Java.Net.Inet4Address))
@@ -298,6 +299,8 @@ public sealed class AndroidConnectionService : Service
 
         _cts = new CancellationTokenSource();
         _chatHandler = new ChatHandler();
+        if (GetSystemService(ConnectivityService) is Android.Net.ConnectivityManager connectivity)
+            _uplinks = new AndroidUplinks(connectivity, NetworkObserver.Nat64Prefix);
         _qcc = new global::QuicPunch.QuicPunch(_cts.Token, appDataPath: appDataDir, requireIdentityConsent: true)
         {
             WanEnabled = preferences.OnboardingCompleted && preferences.WanEnabled,
@@ -305,6 +308,7 @@ public sealed class AndroidConnectionService : Service
             LanDiscoveryInterval = () => TimeSpan.FromSeconds(MainActivity.IsVisible ? 2 : 30),
             PeerMaintenanceInterval = () => MainActivity.IsVisible ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(2),
             PeerTransport = new() { IdleHeartbeatInterval = () => MainActivity.IsVisible ? TimeSpan.Zero : TimeSpan.FromSeconds(10) },
+            NetworkUplinks = () => _uplinks?.List() ?? [],
             LocalNetworkAccessAllowed = () => AndroidAppPlatform.HasLocalNetworkAccess(this),
             DefaultTorRuntimeOptions = new global::QuicPunch.TorRuntimeOptions
             {
@@ -314,6 +318,12 @@ public sealed class AndroidConnectionService : Service
             }
         };
         egressHold?.Dispose();
+        if (_uplinks is { } uplinks)
+        {
+            var node = _qcc;
+            uplinks.Changed += node.RefreshUplinks;
+            node.UplinksNeeded += uplinks.SetNeeded;
+        }
         _qcc.PortMappingMode = preferences.RouterPortMappingMode;
         _qcc.Discovery.NostrRelayKeepAliveInterval = TimeSpan.FromSeconds(30);
         _qcc.NatCoordinator.Clock = new AndroidElapsedRealtime();
@@ -603,6 +613,8 @@ public sealed class AndroidConnectionService : Service
             if (_lanLinkObserver != null) try { _connectivity?.UnregisterNetworkCallback(_lanLinkObserver); } catch { }
             _lanLinkObserver?.Dispose();
             _lanLinkObserver = null;
+            _uplinks?.Dispose();
+            _uplinks = null;
         }
         if (_voiceCallHandler != null) _voiceCallHandler.VirtualDevices.Changed -= UpdateDeviceNotice;
         _ = Task.Run(async () =>

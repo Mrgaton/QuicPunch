@@ -60,15 +60,16 @@ internal sealed partial class VoiceApiModule : IDisposable
         _voiceHandler.VirtualDevices.Changed += status =>
         {
             _hub.Broadcast("virtual_devices", status);
-            if (status.session is { incoming: true } s && (s.phase == "pending" || s.administrator && s.phase == "starting"))
+            if (status.session is { incoming: true } s && (s.phase == "pending" || s.automatic && s.phase == "starting"))
             {
                 string devices = s.camera && s.microphone ? "la cámara y el micrófono" : s.camera ? "la cámara" : "el micrófono";
                 WebUiServer.Instance?.Notifications?.Publish("screen", "Dispositivos virtuales",
-                    s.administrator
+                    s.automatic
                         ? $"Acceso automático de {s.peerName} a {devices}. Abre QuicNet para iniciar la captura o detenerla."
                         : $"{s.peerName} solicita {devices}. Abre QuicNet para gestionar el acceso.", "/call.html");
             }
         };
+        _voiceHandler.RemoteCursorReceived += item => _hub.Broadcast("remote_input_cursor", item);
         _voiceHandler.RemoteClipboardReceived += item => _hub.Broadcast("remote_input_clipboard", item);
         _voiceHandler.AudioService.OnDeviceStateChanged += BroadcastVoiceState;
         _voiceHandler.SystemAudioCaptureFailed += (shareId, message) => _hub.Broadcast("screen_audio_error", new global::QuicNet.Serialization.VoiceApiModuleMessage21(message) { audioSessionId = shareId });
@@ -77,6 +78,8 @@ internal sealed partial class VoiceApiModule : IDisposable
         _voiceHandler.OnLocalNativeScreenFrame += (codec, packet) => { NativeVideoRuntime.Instance.Enqueue(Guid.Empty, codec, packet); return Task.CompletedTask; };
         _voiceHandler.GetPlatformScreenCapture = () => WebUiServer.Instance?.PlatformScreenCapture;
         _voiceHandler.StartRemotePlatformScreen = StartRemotePlatformScreenAsync;
+        _voiceHandler.ConfigureRemotePlatformScreen = ConfigureRemotePlatformScreenAsync;
+        _voiceHandler.GetPlatformScreenOptions = () => _platformOptions;
         NativeVideoRuntime.Instance.CapabilitiesChanged += BroadcastNativeCapabilities;
         NativeVideoRuntime.Instance.StateChanged += BroadcastNativeVideoState;
         NativeVideoRuntime.Instance.KeyFrameNeeded += RequestNativeVideoKeyFrame;
@@ -166,6 +169,7 @@ internal sealed partial class VoiceApiModule : IDisposable
             WebUiServer.LogEvent($"[VOICE] {peer.Name} stopped screen sharing");
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3(peer.Id.ToString(), peer.Name));
         };
+        _voiceHandler.OnUnwatchedVideoChanged += _ => BroadcastVoiceState();
         _voiceHandler.OnScreenShareRequested += (peer, forControl) =>
         {
             WebUiServer.LogEvent($"[VOICE] {peer.Name} requested local screen sharing.");
@@ -247,7 +251,7 @@ internal sealed partial class VoiceApiModule : IDisposable
     private void BroadcastVoiceState()
     {
         var audio = _voiceHandler.AudioService;
-        var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage10(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, network = c.Network }).ToList();
+        var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage10(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, unwatchedVideo = c.UnwatchedVideo, network = c.Network }).ToList();
 
         var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
         _hub.Broadcast("voice_state", new global::QuicNet.Serialization.VoiceApiModuleMessage11(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray() });

@@ -18,7 +18,6 @@ internal sealed class StatusApiModule
     private readonly PeerApiModule _peerModule;
     private readonly ChatApiModule _chatModule;
     private readonly LocalProfileApiModule _profiles;
-    private readonly LocalIpGeolocation _geolocation;
     private readonly StatusPeerProjection _peerProjection;
     private readonly QuicNet.Presence.UserPresenceService _presence;
     private readonly QuicNet.Notifications.AppNotificationService _notifications;
@@ -31,7 +30,7 @@ internal sealed class StatusApiModule
         PeerApiModule peerModule,
         ChatApiModule chatModule,
         LocalProfileApiModule profiles,
-        LocalIpGeolocation geolocation, QuicNet.Presence.UserPresenceService presence, QuicNet.Notifications.AppNotificationService notifications,
+        QuicNet.Presence.UserPresenceService presence, QuicNet.Notifications.AppNotificationService notifications,
         QuicNet.Notifications.ContactReviewNotifier contactReviews)
     {
         _qcc = qcc;
@@ -41,8 +40,7 @@ internal sealed class StatusApiModule
         _peerModule = peerModule;
         _chatModule = chatModule;
         _profiles = profiles;
-        _geolocation = geolocation;
-        _peerProjection = new(qcc, geolocation, contactReviews, profiles.TorName);
+        _peerProjection = new(qcc, contactReviews, profiles.TorName);
         _presence = presence;
         _notifications = notifications;
         qcc.NetworkAccessChanged += static () => WebUiServer.BroadcastStatusUpdate();
@@ -69,7 +67,7 @@ internal sealed class StatusApiModule
         var savedPeers = _peerProjection.GetSaved(saved);
 
         object[] chatMessages = includeChat
-            ? _chatModule.ChatMessages.TakeLast(200).Select(message => (object)new global::QuicNet.Serialization.StatusApiModuleMessage4(message.PeerId, message.MsgId, message.Sender, message.Message, message.Timestamp.ToString("HH:mm:ss"), message.IsMe, message.IsConfirmed, message.ExpiresAtUtc.HasValue
+            ? _chatModule.ChatMessages.Where(m => m.ExpiresAtUtc == null || m.ExpiresAtUtc > DateTime.UtcNow).TakeLast(200).Select(message => (object)new global::QuicNet.Serialization.StatusApiModuleMessage4(message.PeerId, message.MsgId, message.Sender, message.Message, message.Timestamp.ToString("HH:mm:ss"), message.IsMe, message.IsConfirmed, message.ExpiresAtUtc.HasValue
                     ? new DateTimeOffset(message.ExpiresAtUtc.Value.ToUniversalTime()).ToUnixTimeMilliseconds() : (long?)null) { timestampMs = new DateTimeOffset(message.Timestamp).ToUnixTimeMilliseconds(), deliveryState = message.DeliveryState, isRead = message.IsRead }).ToArray()
             : Array.Empty<object>();
 
@@ -77,7 +75,7 @@ internal sealed class StatusApiModule
             ? _peerModule.ClipboardItems.TakeLast(50).Select(item => (object)new global::QuicNet.Serialization.StatusApiModuleMessage5(item.PeerId, item.PeerName, item.Text, item.Timestamp.ToString("HH:mm:ss"), item.IsMe)).ToArray()
             : Array.Empty<object>();
 
-        var petitions = _peerModule.PendingPetitions.Values.Select(item => new global::QuicNet.Serialization.StatusApiModuleMessage6(item.RequestId.ToString(), item.PeerId.ToString(), item.PeerName, item.ProtocolId.ToString(), item.ProtocolName, item.Notify)).ToList();
+        var petitions = _peerModule.PendingPetitions.Values.Select(item => new global::QuicNet.Serialization.StatusApiModuleMessage6(item.RequestId.ToString(), item.PeerId.ToString(), item.PeerName, item.ProtocolId.ToString(), item.ProtocolName, item.Notify, item.Detail, item.Capability, item.CanRemember)).ToList();
 
         var interrogations = _qcc.ActiveInterrogations.Values.Select(item =>
         {
@@ -187,7 +185,6 @@ internal sealed class StatusApiModule
             mobility = _qcc.GetMobilityStatus(),
             presence = _presence.Snapshot(),
             peerPresence = _presence.RemoteSnapshot(),
-            geolocation = _geolocation.Status,
             avatars = _profiles.AvatarVersions(),
             torAvatars = _profiles.TorAvatarVersions(),
             chatActivity = _chatModule.ConversationActivity,

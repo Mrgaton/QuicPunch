@@ -7,7 +7,7 @@ internal static partial class EgressTests
 {
     // Proyectos que acaban en la aplicación. Los de laboratorio y publicación no se ejecutan en el equipo del usuario.
     private static readonly string[] ShippedProjects =
-        ["QuicPunch", "QuicPunch.Vpn", "QuicNet", "QuicNet.Shared", "QuicNet.AndroidApp", "QuicNet.Geolocation", "QuicNet.MsQuicProbe.Shared",
+        ["QuicPunch", "QuicPunch.Vpn", "QuicNet", "QuicNet.Shared", "QuicNet.AndroidApp", "QuicNet.MsQuicProbe.Shared",
             "QuicNet.Routing"];
 
     private const string Sockets = "Socket|UdpClient|TcpClient|TcpListener|QuicListener|HttpClientHandler|SocketsHttpHandler|WinHttpHandler|HttpListener|ClientWebSocket|WebClient|SmtpClient|Ping|HttpClient|AndroidMessageHandler";
@@ -28,7 +28,7 @@ internal static partial class EgressTests
         ("QuicPunch/Security/SecureNetwork.Access.cs", 2, "diagnóstico de red; RequireDirect lo impide en solo Tor"),
         ("QuicPunch/Discovery/NostrDiscovery.cs", 1, "WebSocket sobre CreateRelayHandler"),
         ("QuicPunch/Discovery/NostrMailbox.cs", 1, "WebSocket sobre CreateRelayHandler"),
-        ("QuicPunch/Tor/MsQuicBridgeTransport.cs", 3, "QUIC, con GuardDirect"),
+        ("QuicPunch/Tor/MsQuicBridgeTransport.cs", 4, "QUIC, con GuardDirect"),
         ("QuicPunch/Tor/QuicConnection.cs", 1, "QUIC de .NET, con GuardDirect"),
         ("QuicPunch/Tor/TorControlClient.cs", 1, "puerto de control de Tor en loopback"),
         ("QuicPunch/Tor/TorManager.cs", 3, "SOCKS y oyentes de Tor en loopback"),
@@ -56,6 +56,8 @@ internal static partial class EgressTests
         "QuicNet/WindowsUninstall.cs",
         "QuicNet.Shared/Video/FfmpegInstallation.cs", "QuicNet.Shared/Video/FfmpegScreenEncoder.cs", "QuicNet.Shared/Video/LinuxScreenPortal.cs",
         "QuicNet.Shared/Video/WindowsRdpAudioTrial.cs", "QuicNet.Shared/Video/WindowsVirtualDeviceInstaller.cs", "QuicNet.Shared/Video/WindowsVirtualDevices.cs",
+        // La pantalla virtual solo vuelve a abrir QuicNet: el vigilante que la deshace y la instalación con permisos.
+        "QuicNet.Shared/Video/VirtualScreen.cs", "QuicNet.Shared/Video/WindowsVirtualScreenDriver.cs",
         "QuicNet.Shared/WebUi/Modules/ChatApiModule.Files.cs", "QuicNet.Shared/WebUi/Modules/LanApiModule.cs", "QuicNet.Shared/WebUi/Modules/LinuxDiskMount.cs",
         "QuicNet.Shared/WebUi/Modules/VirtualDiskApiModule.Mounts.cs", "QuicNet.Shared/WebUi/Modules/VirtualDiskWebDav.cs",
         "QuicNet.Shared/WebUi/Modules/VoiceApiModule.VirtualDevices.cs",

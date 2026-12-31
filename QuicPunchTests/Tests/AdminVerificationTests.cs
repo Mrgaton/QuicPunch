@@ -9,6 +9,7 @@ using QuicNet.Protocols;
 using QuicNet.WebUi.Modules;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 
 namespace QuicPunchTests.Tests;
 
@@ -42,6 +43,17 @@ public static class AdminVerificationTests
         foreach (var (seconds, expected) in new[] { (59L, "94287082"), (1111111109L, "07081804"), (1234567890L, "89005924"), (2000000000L, "69279037") })
             Require(Totp.Code(secret, seconds / 30, 8) == expected, $"RFC 6238 vector at {seconds} failed.");
         Require(Totp.ToBase32(Encoding.ASCII.GetBytes("foobar")) == "MZXW6YTBOI", "Base32 failed.");
+
+        foreach (int length in new[] { 10, 16, 20, 40 })
+        {
+            byte[] random = RandomNumberGenerator.GetBytes(length);
+            string text = Totp.ToBase32(random), typed = string.Join("- ", text.ToLowerInvariant().Chunk(4).Select(part => new string(part))) + "==";
+            Require(Totp.TryParseSecret(typed, out var parsed) is null && parsed.SequenceEqual(random), $"An own key of {length} bytes was not read back.");
+            string longest = Totp.Uri(random, $"QuicNet ({new string('a', 30)})", new string('b', 24));
+            Require(Encoding.UTF8.GetByteCount(longest) <= 213, "An own key would not fit the QR code.");
+        }
+        foreach (string bad in new[] { "", "JBSWY3DPEHPK3PX", "JBSWY3DPEHPK3PX1", "JBSWY3DPEHPK3PXÑ", "JBSWY3DPEHPK3PXPA", "AAAAAAAAAAAAAAAA", new string('A', 40) + "BCDEFGHIJKLMNOPQRSTUVWXYZ" })
+            Require(Totp.TryParseSecret(bad, out var none) is { Length: > 0 } && none.Length == 0, "An unusable key was accepted: " + bad.Length);
 
         var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
         long step = Totp.Step(now);
@@ -118,20 +130,25 @@ public static class AdminVerificationTests
         peer.SetCertificateHash(pin);
         Require(store.AddOrUpdate(peer, autoConnect: false), "The contact was not saved.");
         store.SetTrusted(pin, true);
-        store.SetProfile(pin, PeerProfile.Administrator);
-        Require(store.IsAdministrator(pin), "A plain administrator lost access.");
+        store.GrantAdministrator(pin);
+        Require(store.Allows(pin, PermissionCatalog.Input), "A plain administrator lost access.");
 
         string Code(long offset) => Totp.Code(secret, Totp.Step(DateTime.UtcNow) + offset, 6);
         Require(store.Verification.Enable(pin, secret, Code(0), 60) is not null, "Setup failed.");
-        store.SetProfile(pin, PeerProfile.ProtectedAdministrator);
-        Require(!store.IsAdministrator(pin), "A protected administrator got in without a code.");
-        Require(store.Verification.Unlock(pin, Code(1)).Ok && store.IsAdministrator(pin), "The code did not grant access.");
+        store.Permissions.SetCodeWaived(pin, false);
+        Require(!store.Allows(pin, PermissionCatalog.Input), "A protected administrator got in without a code.");
+        Require(store.Verification.Unlock(pin, Code(1)).Ok && store.Allows(pin, PermissionCatalog.Input), "The code did not grant access.");
         store.SetTrusted(pin, false);
         store.SetTrusted(pin, true);
-        Require(!store.IsAdministrator(pin), "Revoking trust kept the pass.");
+        Require(!store.Allows(pin, PermissionCatalog.Input), "Revoking trust kept the pass.");
 
-        store.SetProfile(pin, PeerProfile.Friend);
-        Require(!store.Verification.Status(pin).Configured, "Removing the role kept the secret.");
+        Require(Totp.TryParseSecret("JBSW Y3DP EHPK 3PXP", out var own) is null, "An own key was rejected.");
+        Require(store.Verification.Enable(pin, own, Totp.Code(own, Totp.Step(DateTime.UtcNow), 6), 60) is not null, "An own key could not be used.");
+        using (var reopened = new PeerStore(path, watch: false))
+            Require(reopened.Verification.Unlock(pin, Totp.Code(own, Totp.Step(DateTime.UtcNow) + 1, 6)).Ok, "An own key did not survive a restart.");
+
+        store.Remove(pin);
+        Require(!store.Verification.Status(pin).Configured, "Removing the contact kept the secret.");
     }
 
     private static void Wire()

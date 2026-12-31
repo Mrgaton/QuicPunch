@@ -200,6 +200,9 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
         XFlush(_display);
     }
 
+    public (int X, int Y)? Pointer => _display != 0 && XQueryPointer(_display, XDefaultRootWindow(_display),
+        out _, out _, out int x, out int y, out _, out _, out _) != 0 ? (x, y) : null;
+
     public bool StopRequested
     {
         get
@@ -254,6 +257,8 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
     [DllImport("libX11.so.6")] private static extern byte XKeysymToKeycode(nint display, nuint symbol);
     [DllImport("libX11.so.6")] private static extern nuint XkbKeycodeToKeysym(nint display, byte keycode, int group, int level);
     [DllImport("libX11.so.6")] private static extern int XGetInputFocus(nint display, out nuint focus, out int revert);
+    [DllImport("libX11.so.6")] private static extern int XQueryPointer(nint display, nuint window, out nuint root, out nuint child,
+        out int rootX, out int rootY, out int windowX, out int windowY, out uint mask);
     [DllImport("libX11.so.6")] private static extern int XQueryKeymap(nint display, [Out] byte[] keys);
     [DllImport("libX11-xcb.so.1", EntryPoint = "XGetXCBConnection")] private static extern nint XGetXcbConnection(nint display);
     [DllImport("libxcb.so.1", EntryPoint = "xcb_get_geometry")] private static extern uint XcbGeometry(nint connection, uint window);

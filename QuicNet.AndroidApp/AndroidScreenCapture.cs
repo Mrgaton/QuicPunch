@@ -74,6 +74,17 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
         try
         {
             bool camera = options.Source.StartsWith("camera:", StringComparison.Ordinal);
+            // A change to the screen already being shared keeps its authorization: no dialog, and the app can stay behind.
+            if (AndroidScreenCaptureService.Reusable(this, options, audio != null) is { } running)
+            {
+                using var next = running.Prepare(options);
+                await beforeStart();
+                replacing = true;
+                await running.PauseAsync();
+                Use(options, output, stopped, profileChanged, audio);
+                running.Restart(next);
+                return await Ready.Task.WaitAsync(TimeSpan.FromSeconds(15), startup.Token);
+            }
             // A remote request may reach the service while the app is in the background.
             // Android lets the notification bring the user to the app to approve capture.
             if (!camera && ct.CanBeCanceled)
@@ -98,13 +109,10 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
             await StopAsync();
             Lifetime.Dispose();
             Lifetime = new CancellationTokenSource();
-            Options = options; Output = output; Stopped = stopped; ProfileChanged = profileChanged; Audio = audio;
             AudioPermissionGranted = audioPermissionGranted;
             EndedByLock = false;
-            Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            ResumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            EncodingMetrics = new(camera ? "Camera2 + MediaCodec" : "MediaProjection + MediaCodec");
+            Use(options, output, stopped, profileChanged, audio);
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, Lifetime.Token);
             opening.Token.ThrowIfCancellationRequested();
             Pending = this;
@@ -118,6 +126,15 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
         }
         catch { if (replacing) await StopAsync(); throw; }
         finally { _start.Release(); }
+    }
+
+    private void Use(ScreenEncoderOptions options, Func<byte[], Task> output, Action<string?> stopped,
+        Action<NativeScreenProfile> profileChanged, PlatformScreenAudio? audio)
+    {
+        Options = options; Output = output; Stopped = stopped; ProfileChanged = profileChanged; Audio = audio;
+        Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ResumeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        EncodingMetrics = new(options.Source.StartsWith("camera:", StringComparison.Ordinal) ? "Camera2 + MediaCodec" : "MediaProjection + MediaCodec");
     }
 
     public async Task<bool> WaitForReturnAsync(Func<bool> wanted)
@@ -150,7 +167,7 @@ public sealed class AndroidScreenCaptureService : Service
     internal static bool IsCapturing => Volatile.Read(ref _current) != null;
     internal static RemoteInputArea? RemoteArea => Volatile.Read(ref _current)?.GetRemoteArea();
     internal static void RequestActiveKeyFrame() => Volatile.Read(ref _current)?.QueueKeyFrame();
-    private sealed record CaptureBounds(int Width, int Height, bool FullDisplay)
+    internal sealed record CaptureBounds(int Width, int Height, bool FullDisplay)
     {
         internal (int Width, int Height) Size => (Width, Height);
     }
@@ -170,6 +187,10 @@ public sealed class AndroidScreenCaptureService : Service
     private Task? _pump;
     private Task? _audioPump;
     private NativeScreenProfile? _profile;
+    // Guards the encoder swap against the service being destroyed at the same time.
+    private readonly object _swap = new();
+    private volatile bool _restarting;
+    private bool _destroyed;
     private int _keyFrameRequested;
     private PowerManager.WakeLock? _awake, _screenOn;
     private const string Channel = "quicnet-screen-capture";
@@ -277,7 +298,7 @@ public sealed class AndroidScreenCaptureService : Service
                 var (width, height) = DisplaySize();
                 bounds = new(width, height, options.Source == "remote-desktop" && !OperatingSystem.IsAndroidVersionAtLeast(34));
                 Volatile.Write(ref _requestedBounds, bounds);
-                packetizer = OpenEncoder(FindProjectionEncoder(bounds), generation);
+                packetizer = OpenEncoder(FindProjectionEncoder(options, bounds), generation);
                 _display = _projection.CreateVirtualDisplay("QuicNet", _profile!.Width, _profile.Height, (int)metrics.DensityDpi,
                     (Android.Views.DisplayFlags)(int)VirtualDisplayFlags.AutoMirror, _surface, null, null)
                     ?? throw new InvalidOperationException("Android no pudo crear la pantalla virtual.");
@@ -290,13 +311,7 @@ public sealed class AndroidScreenCaptureService : Service
                 managerCamera.OpenCamera(options.Source[7..], new CameraState(this), new Handler(_cameraThread.Looper!));
             }
             Volatile.Write(ref _current, this);
-            _pump = Task.Run(() => PumpAsync(packetizer, bounds, _lifetime.Token));
-            if (_projection is { } projection && _capture.Audio is { } audio)
-            {
-                var resume = _capture.ResumeSignal.Task;
-                bool permissionGranted = _capture.AudioPermissionGranted;
-                _audioPump = Task.Run(() => PumpAudioAsync(projection, audio, permissionGranted, resume, _lifetime.Token));
-            }
+            StartPumps(packetizer, bounds);
         }
         catch (Exception ex)
         {
@@ -305,6 +320,68 @@ public sealed class AndroidScreenCaptureService : Service
             Android.Util.Log.Error("QuicNet", $"[SCREEN] {ex}"); StopSelf();
         }
         return StartCommandResult.NotSticky;
+    }
+
+    private void StartPumps(NativeCapturePacketizer packetizer, CaptureBounds? bounds)
+    {
+        var token = _lifetime!.Token;
+        _pump = Task.Run(() => PumpAsync(packetizer, bounds, token));
+        _audioPump = null;
+        if (_projection is { } projection && _capture!.Audio is { } audio)
+        {
+            var resume = _capture.ResumeSignal.Task;
+            bool permissionGranted = _capture.AudioPermissionGranted;
+            _audioPump = Task.Run(() => PumpAudioAsync(projection, audio, permissionGranted, resume, token));
+        }
+    }
+
+    /// <summary>The running service when its screen authorization also covers <paramref name="options"/>.</summary>
+    internal static AndroidScreenCaptureService? Reusable(AndroidScreenCapture capture, ScreenEncoderOptions options, bool audio) =>
+        Volatile.Read(ref _current) is { _display: not null, _destroyed: false } service && service._capture == capture &&
+        service._pump is { IsCompleted: false } && !capture.Lifetime.IsCancellationRequested && capture.ResumeSignal.Task.IsCompleted &&
+        options.VirtualDeviceSession == null && capture.Options.VirtualDeviceSession == null &&
+        options.Source == capture.Options.Source && (!audio || capture.AudioPermissionGranted) ? service : null;
+
+    /// <summary>Opens the encoder of the next profile while the current one keeps sending, so a refusal changes nothing.</summary>
+    internal PreparedEncoder Prepare(ScreenEncoderOptions options)
+    {
+        var bounds = Volatile.Read(ref _requestedBounds) ?? throw new InvalidOperationException("La captura se ha detenido.");
+        long generation = Math.Max((_profile?.Generation ?? 0) + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return new(CreateEncoder(options, FindProjectionEncoder(options, bounds), generation), bounds);
+    }
+
+    internal async Task PauseAsync()
+    {
+        Task? pump, audio;
+        lock (_swap)
+        {
+            if (_destroyed) throw new InvalidOperationException("La captura se ha detenido.");
+            _restarting = true;
+            _lifetime?.Cancel();
+            pump = _pump; audio = _audioPump;
+        }
+        if (pump != null) await pump.ConfigureAwait(false);
+        if (audio != null) await audio.ConfigureAwait(false);
+    }
+
+    internal void Restart(PreparedEncoder next)
+    {
+        lock (_swap)
+        {
+            if (_destroyed) throw new InvalidOperationException("La captura se ha detenido.");
+            var display = _display!;
+            var encoder = next.Take();
+            display.Surface = null;
+            CloseEncoder();
+            var packetizer = Use(encoder);
+            display.Resize(_profile!.Width, _profile.Height, (int)Resources!.DisplayMetrics!.DensityDpi);
+            display.Surface = _surface;
+            Volatile.Write(ref _publishedBounds, null);
+            _lifetime?.Dispose();
+            _lifetime = CancellationTokenSource.CreateLinkedTokenSource(_capture!.Lifetime.Token);
+            _restarting = false;
+            StartPumps(packetizer, next.Bounds);
+        }
     }
 
     // The screen dims but does not time out while it is shared: turning off would lock the device and end the capture.
@@ -345,9 +422,8 @@ public sealed class AndroidScreenCaptureService : Service
         }
     }
 
-    private AndroidVideoHost.ScreenEncoderProfile FindProjectionEncoder(CaptureBounds bounds)
+    private static AndroidVideoHost.ScreenEncoderProfile FindProjectionEncoder(ScreenEncoderOptions options, CaptureBounds bounds)
     {
-        var options = _capture!.Options;
         int maxWidth = options.Width, maxHeight = options.Height;
         if ((bounds.Height > bounds.Width && maxWidth > maxHeight) || (bounds.Width > bounds.Height && maxHeight > maxWidth))
             (maxWidth, maxHeight) = (maxHeight, maxWidth);
@@ -358,18 +434,53 @@ public sealed class AndroidScreenCaptureService : Service
             ?? throw new InvalidOperationException("No hay codificador FFmpeg/MediaCodec para este códec y resolución.");
     }
 
-    private NativeCapturePacketizer OpenEncoder(AndroidVideoHost.ScreenEncoderProfile format, long generation)
+    // MediaCodec needs an interval. An hour leaves key frames to the requests of the receivers that can make them.
+    private static int KeyFrameGap(ScreenEncoderOptions options) => options.KeyFrameIntervalMs != 0 ? options.KeyFrameIntervalMs :
+        VoiceCallHandler.NeedsPeriodicKeyFrames() ? ScreenEncoderOptions.FallbackKeyFrameMs : 3_600_000;
+
+    internal sealed record OpenedEncoder(nint Handle, Android.Views.Surface Surface, NativeCapturePacketizer Packetizer, NativeScreenProfile Profile);
+
+    // Closes itself unless the service took it.
+    internal sealed class PreparedEncoder : IDisposable
     {
-        var options = _capture!.Options;
-        _surface = MediaCodec.CreatePersistentInputSurface();
-        _encoder = NativeMedia.qpv_encoder_open(options.CodecId, format.Width, format.Height, format.Fps, format.Bitrate, options.KeyFrameIntervalMs,
-            _surface!.Handle, format.Component, options.RateControl == "cbr" ? 0 : 1, options.BufferMs);
-        if (_encoder == 0) throw new InvalidOperationException(NativeMedia.Error);
-        var packetizer = new NativeCapturePacketizer(options.CodecId, format.Width, format.Height, generation);
-        _profile = new("FFmpeg · " + format.Component, options.CodecId, format.Width, format.Height, format.Fps,
-            packetizer.Codec, null, generation, "android");
-        return packetizer;
+        private OpenedEncoder? _encoder;
+        internal CaptureBounds Bounds { get; }
+        internal PreparedEncoder(OpenedEncoder encoder, CaptureBounds bounds) { _encoder = encoder; Bounds = bounds; }
+        internal OpenedEncoder Take() => Interlocked.Exchange(ref _encoder, null) ?? throw new InvalidOperationException("El codificador ya está en uso.");
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _encoder, null) is not { } unused) return;
+            NativeMedia.qpv_encoder_close(unused.Handle);
+            unused.Surface.Release();
+            unused.Surface.Dispose();
+        }
     }
+
+    private static OpenedEncoder CreateEncoder(ScreenEncoderOptions options, AndroidVideoHost.ScreenEncoderProfile format, long generation)
+    {
+        var surface = MediaCodec.CreatePersistentInputSurface()!;
+        nint encoder = NativeMedia.qpv_encoder_open(options.CodecId, format.Width, format.Height, format.Fps, format.Bitrate, KeyFrameGap(options),
+            surface.Handle, format.Component, options.RateControl == "cbr" ? 0 : 1, options.BufferMs);
+        if (encoder == 0)
+        {
+            string error = NativeMedia.Error;
+            surface.Release();
+            surface.Dispose();
+            throw new InvalidOperationException(error);
+        }
+        var packetizer = new NativeCapturePacketizer(options.CodecId, format.Width, format.Height, generation);
+        return new(encoder, surface, packetizer, new("FFmpeg · " + format.Component, options.CodecId, format.Width, format.Height, format.Fps,
+            packetizer.Codec, null, generation, "android"));
+    }
+
+    private NativeCapturePacketizer Use(OpenedEncoder opened)
+    {
+        (_encoder, _surface, _profile) = (opened.Handle, opened.Surface, opened.Profile);
+        return opened.Packetizer;
+    }
+
+    private NativeCapturePacketizer OpenEncoder(AndroidVideoHost.ScreenEncoderProfile format, long generation) =>
+        Use(CreateEncoder(_capture!.Options, format, generation));
 
     private void CloseEncoder()
     {
@@ -409,7 +520,7 @@ public sealed class AndroidScreenCaptureService : Service
                 if (_display is { } display && Volatile.Read(ref _requestedBounds) is { } requested && requested.Size != bounds?.Size)
                 {
                     Volatile.Write(ref _publishedBounds, null);
-                    var format = FindProjectionEncoder(requested);
+                    var format = FindProjectionEncoder(_capture.Options, requested);
                     // Keep the authorized virtual display and replace its fixed-size encoder surface.
                     display.Surface = null;
                     CloseEncoder();
@@ -463,11 +574,20 @@ public sealed class AndroidScreenCaptureService : Service
         }
         finally
         {
-            _capture!.Ready.TrySetException(new InvalidOperationException(error ?? "La captura se ha detenido."));
-            queue.Complete(); _lifetime!.Cancel();
+            // A restart for new settings ends this pump but neither the capture nor the service.
+            bool restarting = _restarting && error == null;
+            if (!restarting)
+            {
+                _capture!.Ready.TrySetException(new InvalidOperationException(error ?? "La captura se ha detenido."));
+                _lifetime!.Cancel();
+            }
+            queue.Complete();
             try { await sender; } catch (OperationCanceledException) { } catch (Exception ex) { error ??= ex.Message; }
-            _capture!.Stopped(error);
-            new Handler(Looper.MainLooper!).Post(StopSelf);
+            if (!restarting)
+            {
+                _capture!.Stopped(error);
+                new Handler(Looper.MainLooper!).Post(StopSelf);
+            }
         }
     }
 
@@ -506,13 +626,18 @@ public sealed class AndroidScreenCaptureService : Service
     {
         Interlocked.CompareExchange(ref _current, null, this);
         LetSleep();
-        _lifetime?.Cancel();
-        var pump = _pump;
+        Task? pump, audioPump;
+        lock (_swap)
+        {
+            _destroyed = true;
+            _lifetime?.Cancel();
+            pump = _pump; audioPump = _audioPump;
+        }
         // Release only once dequeue has stopped; never race codec teardown with its worker.
         _ = Task.Run(async () =>
         {
             if (pump != null) try { await pump; } catch { }
-            if (_audioPump != null) try { await _audioPump; } catch { }
+            if (audioPump != null) try { await audioPump; } catch { }
             try { _display?.Release(); _display?.Dispose(); } catch { }
             try { _cameraSession?.StopRepeating(); _cameraSession?.Close(); _cameraSession?.Dispose(); _camera?.Close(); _camera?.Dispose(); } catch { }
             try { _cameraThread?.QuitSafely(); _cameraThread?.Join(1000); _cameraThread?.Dispose(); } catch { }

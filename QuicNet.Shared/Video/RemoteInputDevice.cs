@@ -9,6 +9,10 @@ internal interface IRemoteInputDevice : IDisposable
     void Release();
     bool StopRequested => false;
     bool KeyboardAvailable => true;
+    /// <summary>Real pointer of this computer in physical pixels, or null if the system has none.</summary>
+    (int X, int Y)? Pointer => null;
+    /// <summary>Null where the size of the desktop cannot be changed. Disposing the device puts it back.</summary>
+    IRemoteDisplayScale? DisplayScale => null;
 }
 
 internal interface IPlatformRemoteInput

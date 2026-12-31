@@ -1,4 +1,4 @@
-// Verificación en dos pasos de los contactos administradores: secretos, códigos de recuperación,
+// Verificación en dos pasos de los contactos: secretos, códigos de recuperación,
 // límite de intentos y el pase temporal que concede un código correcto. La identidad demuestra quién
 // pide; el código demuestra que quien tiene tu autenticador lo autoriza ahora.
 using System.Security.Cryptography;
@@ -16,7 +16,22 @@ public sealed record AdminUnlock(AdminUnlockResult Result, int AttemptsLeft = 0,
 }
 
 public sealed record AdminVerificationStatus(bool Configured, int DurationMinutes, int RecoveryCodesLeft,
-    TimeSpan ActiveFor, TimeSpan LockedFor);
+    TimeSpan ActiveFor, TimeSpan LockedFor, AdminPassScope Scope = AdminPassScope.Address);
+
+/// <summary>Desde dónde vale un pase abierto con un código. Limita lo que se lleva quien robe el equipo o la clave.</summary>
+public enum AdminPassScope
+{
+    /// <summary>La conexión en la que se escribió el código, y las que vuelvan desde la misma dirección IP.</summary>
+    Address,
+    /// <summary>Solo la conexión en la que se escribió el código: si se corta, hace falta otro.</summary>
+    Session,
+    /// <summary>Cualquier conexión del contacto mientras dure el pase.</summary>
+    Any
+}
+
+/// <param name="Session">Se conserva al cambiar de ruta sin perder la conexión.</param>
+/// <param name="Address">Nula si no se conoce, como en Tor.</param>
+public sealed record AdminPassOrigin(Guid Session, string? Address);
 
 public sealed class AdminVerification : IDisposable
 {
@@ -34,6 +49,7 @@ public sealed class AdminVerification : IDisposable
         public int Failures;
         public DateTime LockedUntilUtc;
         public List<string> Recovery = [];
+        public AdminPassScope Scope;
     }
 
     private readonly string _path;
@@ -43,12 +59,15 @@ public sealed class AdminVerification : IDisposable
     private Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private (long Length, long Ticks) _loaded = (-1, -1);
     // Los pases viven solo en memoria y con reloj monotónico: reiniciar o cambiar la hora no los alarga.
-    private readonly Dictionary<string, long> _grants = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long Until, AdminPassOrigin? Origin)> _grants = new(StringComparer.Ordinal);
     private Timer? _expiry;
     private bool _disposed;
 
     /// <summary>Cambió la configuración o el pase de un contacto. Recibe su huella.</summary>
     public event Action<byte[]>? Changed;
+
+    /// <summary>Conexión actual de un contacto. Sin asignar, los pases no se atan a ninguna.</summary>
+    public Func<byte[], AdminPassOrigin?>? CurrentOrigin { get; set; }
 
     public AdminVerification(string path, Func<DateTime>? utcNow = null, Func<long>? ticks = null)
     {
@@ -59,9 +78,49 @@ public sealed class AdminVerification : IDisposable
 
     private static string Key(byte[] pin) => Convert.ToHexString(pin);
 
+    /// <summary>Hay un pase abierto y la conexión actual es de las que admite.</summary>
     public bool IsElevated(byte[] pin)
     {
-        lock (_sync) return _grants.TryGetValue(Key(pin), out long until) && until > _ticks();
+        if (!HasPass(pin)) return false;
+        var origins = CurrentOrigin;
+        var origin = origins?.Invoke(pin);
+        lock (_sync) return HasPassLocked(Key(pin), out var issued) && (origins == null || Covers(Key(pin), issued, origin));
+    }
+
+    /// <summary>Hay un pase sin caducar, aunque ahora el contacto no esté conectado.</summary>
+    public bool HasPass(byte[] pin)
+    {
+        lock (_sync) return HasPassLocked(Key(pin), out _);
+    }
+
+    private bool HasPassLocked(string key, out AdminPassOrigin? origin)
+    {
+        bool open = _grants.TryGetValue(key, out var grant) && grant.Until > _ticks();
+        origin = open ? grant.Origin : null;
+        return open;
+    }
+
+    private bool Covers(string key, AdminPassOrigin? issued, AdminPassOrigin? current)
+    {
+        var scope = _entries.GetValueOrDefault(key)?.Scope ?? AdminPassScope.Session;
+        if (scope == AdminPassScope.Any) return true;
+        if (issued == null || current == null) return false;
+        return issued.Session == current.Session ||
+            scope == AdminPassScope.Address && issued.Address != null && issued.Address == current.Address;
+    }
+
+    /// <summary>Llega una conexión nueva del contacto: si no es de las que admite el pase, se cierra antes de atenderla.</summary>
+    internal void Admit(byte[] pin, AdminPassOrigin origin)
+    {
+        bool closed;
+        lock (_sync)
+        {
+            string key = Key(pin);
+            closed = HasPassLocked(key, out var issued) && !Covers(key, issued, origin) && _grants.Remove(key);
+        }
+        if (!closed) return;
+        QuicPunchLog.Info("[2FA] A pass was closed: the contact is back from another connection.");
+        Raise(pin);
     }
 
     public AdminVerificationStatus Status(byte[] pin)
@@ -70,20 +129,23 @@ public sealed class AdminVerification : IDisposable
         {
             Load();
             string key = Key(pin);
-            var active = _grants.TryGetValue(key, out long until) && until > _ticks()
-                ? TimeSpan.FromMilliseconds(until - _ticks()) : TimeSpan.Zero;
+            var active = _grants.TryGetValue(key, out var grant) && grant.Until > _ticks()
+                ? TimeSpan.FromMilliseconds(grant.Until - _ticks()) : TimeSpan.Zero;
             if (!_entries.TryGetValue(key, out var entry))
                 return new(false, DefaultDurationMinutes, 0, active, TimeSpan.Zero);
             var locked = entry.LockedUntilUtc - _utcNow();
-            return new(true, entry.Duration, entry.Recovery.Count, active, locked > TimeSpan.Zero ? locked : TimeSpan.Zero);
+            return new(true, entry.Duration, entry.Recovery.Count, active,
+                locked > TimeSpan.Zero ? locked : TimeSpan.Zero, entry.Scope);
         }
     }
 
     /// <summary>Guarda el secreto solo si el código demuestra que el autenticador ya lo tiene.</summary>
-    public string[]? Enable(byte[] pin, byte[] secret, string code, int durationMinutes)
+    public string[]? Enable(byte[] pin, byte[] secret, string code, int durationMinutes,
+        AdminPassScope scope = AdminPassScope.Address)
     {
-        if (secret.Length != Totp.SecretBytes) throw new ArgumentException("Invalid secret length.", nameof(secret));
+        if (secret.Length is < Totp.MinSecretBytes or > Totp.MaxSecretBytes) throw new ArgumentException("Invalid secret length.", nameof(secret));
         if (!Durations.Contains(durationMinutes)) throw new ArgumentOutOfRangeException(nameof(durationMinutes));
+        if (!Enum.IsDefined(scope)) throw new ArgumentOutOfRangeException(nameof(scope));
         string[] codes;
         lock (_sync)
         {
@@ -92,7 +154,7 @@ public sealed class AdminVerification : IDisposable
             codes = Enumerable.Range(0, RecoveryCodeCount).Select(_ => NewRecoveryCode()).ToArray();
             _entries[Key(pin)] = new Entry
             {
-                Secret = secret.ToArray(), Duration = durationMinutes, LastStep = step,
+                Secret = secret.ToArray(), Duration = durationMinutes, Scope = scope, LastStep = step,
                 Recovery = codes.Select(value => Fingerprint(Normalize(value))).ToList()
             };
             Save();
@@ -106,12 +168,13 @@ public sealed class AdminVerification : IDisposable
     public AdminUnlock Unlock(byte[] pin, string code)
     {
         AdminUnlock result;
+        var origin = CurrentOrigin?.Invoke(pin);
         lock (_sync)
         {
             result = Check(pin, code);
             if (result.Ok)
             {
-                _grants[Key(pin)] = _ticks() + (long)TimeSpan.FromMinutes(_entries[Key(pin)].Duration).TotalMilliseconds;
+                _grants[Key(pin)] = (_ticks() + (long)TimeSpan.FromMinutes(_entries[Key(pin)].Duration).TotalMilliseconds, origin);
                 ScheduleExpiry();
             }
         }
@@ -123,6 +186,23 @@ public sealed class AdminVerification : IDisposable
     public AdminUnlock Verify(byte[] pin, string code)
     {
         lock (_sync) return Check(pin, code);
+    }
+
+    /// <summary>Cambia cuánto dura y desde dónde vale cada pase. Cierra el que esté abierto.</summary>
+    public bool Configure(byte[] pin, int durationMinutes, AdminPassScope scope)
+    {
+        if (!Durations.Contains(durationMinutes)) throw new ArgumentOutOfRangeException(nameof(durationMinutes));
+        if (!Enum.IsDefined(scope)) throw new ArgumentOutOfRangeException(nameof(scope));
+        lock (_sync)
+        {
+            Load();
+            if (!_entries.TryGetValue(Key(pin), out var entry)) return false;
+            (entry.Duration, entry.Scope) = (durationMinutes, scope);
+            Save();
+            _grants.Remove(Key(pin));
+        }
+        Raise(pin);
+        return true;
     }
 
     private AdminUnlock Check(byte[] pin, string code)
@@ -165,7 +245,7 @@ public sealed class AdminVerification : IDisposable
         if (closed) Raise(pin);
     }
 
-    /// <summary>Olvida el secreto y el pase: el contacto deja de ser un administrador protegido.</summary>
+    /// <summary>Olvida el secreto y el pase: lo que pide código vuelve a preguntarse.</summary>
     public void Remove(byte[] pin)
     {
         bool changed;
@@ -188,7 +268,7 @@ public sealed class AdminVerification : IDisposable
     {
         if (_disposed) return;
         long now = _ticks();
-        long next = _grants.Count == 0 ? Timeout.Infinite : Math.Max(50, _grants.Values.Min() - now + 20);
+        long next = _grants.Count == 0 ? Timeout.Infinite : Math.Max(50, _grants.Values.Min(grant => grant.Until) - now + 20);
         _expiry ??= new Timer(_ => Expire(), null, Timeout.Infinite, Timeout.Infinite);
         _expiry.Change(next, Timeout.Infinite);
     }
@@ -199,7 +279,7 @@ public sealed class AdminVerification : IDisposable
         lock (_sync)
         {
             long now = _ticks();
-            var keys = _grants.Where(grant => grant.Value <= now).Select(grant => grant.Key).ToArray();
+            var keys = _grants.Where(grant => grant.Value.Until <= now).Select(grant => grant.Key).ToArray();
             foreach (string key in keys) _grants.Remove(key);
             ended = keys.Select(Convert.FromHexString).ToArray();
             ScheduleExpiry();
@@ -245,7 +325,10 @@ public sealed class AdminVerification : IDisposable
                         LastStep = item.Value.GetProperty("lastStep").GetInt64(),
                         Failures = item.Value.GetProperty("failures").GetInt32(),
                         LockedUntilUtc = new DateTime(item.Value.GetProperty("lockedUntil").GetInt64(), DateTimeKind.Utc),
-                        Recovery = item.Value.GetProperty("recovery").EnumerateArray().Select(value => value.GetString()!).ToList()
+                        Recovery = item.Value.GetProperty("recovery").EnumerateArray().Select(value => value.GetString()!).ToList(),
+                        // Las versiones anteriores no lo guardaban. Un valor desconocido se queda en el más estricto.
+                        Scope = !item.Value.TryGetProperty("scope", out var scope) ? AdminPassScope.Address
+                            : Enum.TryParse(scope.GetString(), ignoreCase: true, out AdminPassScope value) && Enum.IsDefined(value) ? value : AdminPassScope.Session
                     };
                 CryptographicOperations.ZeroMemory(data);
             }
@@ -274,6 +357,7 @@ public sealed class AdminVerification : IDisposable
                 json.WriteStartObject(key);
                 json.WriteBase64String("secret", entry.Secret);
                 json.WriteNumber("minutes", entry.Duration);
+                json.WriteString("scope", entry.Scope.ToString().ToLowerInvariant());
                 json.WriteNumber("lastStep", entry.LastStep);
                 json.WriteNumber("failures", entry.Failures);
                 json.WriteNumber("lockedUntil", entry.LockedUntilUtc.Ticks);

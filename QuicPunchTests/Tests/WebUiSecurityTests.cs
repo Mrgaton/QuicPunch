@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 using QuicNet.Protocols;
 using QuicNet.Settings;
 using QuicNet.WebUi;
@@ -54,8 +55,6 @@ namespace QuicPunchTests.Tests;
             await TestChatNostrPausedAsync();
             await TestChatOutboxAsync();
             TestChatHistoryPersistenceAndExpiry();
-            TestAutomaticPeerPermissions();
-            TestAdministratorProfiles();
             await TestChatRequiresNoSessionConsentAsync();
             await TestWatchRoomIsolationAsync();
             TestTorPreExistingExecutableDetection();
@@ -163,6 +162,26 @@ namespace QuicPunchTests.Tests;
                     using var response = await client.SendAsync(request);
                     if (response.StatusCode != HttpStatusCode.BadRequest)
                         throw new Exception("Feedback validation did not reject an invalid message.");
+                }
+                QuicNet.Diagnostics.CoreErrorReporter.ReportWebError("[WEB ERROR] [/] fixture-feedback 203.0.113.7");
+                using (var recent = JsonDocument.Parse(await client.GetStringAsync(feedbackPath)))
+                {
+                    if (!recent.RootElement.GetProperty("errors").EnumerateArray()
+                        .Any(error => error.GetProperty("text").GetString() == "[/] fixture-feedback [ip]"))
+                        throw new Exception("The recent errors are not available for review.");
+                }
+                foreach (var (errors, expected) in new (object, HttpStatusCode)[]
+                {
+                    (new[] { "missing" }, HttpStatusCode.Conflict), ("missing", HttpStatusCode.BadRequest),
+                    (new[] { 1 }, HttpStatusCode.BadRequest), (new[] { "1", "2", "3", "4", "5", "6" }, HttpStatusCode.BadRequest)
+                })
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, feedbackPath);
+                    request.Headers.Add("X-QuicPunch-CSRF", server.CsrfToken);
+                    request.Content = new StringContent(JsonSerializer.Serialize(new { message = "fixture", errors }), Encoding.UTF8, "application/json");
+                    using var response = await client.SendAsync(request);
+                    if (response.StatusCode != expected)
+                        throw new Exception($"Feedback attachments: expected {expected}, received {response.StatusCode}.");
                 }
                 foreach (string path in new[] { "release-public.pem", "Updates/release-public.pem", "QuicNet.Updates.release-public.pem", "Watch/wwwroot/index.html", "dashboard.html" })
                 {
@@ -509,6 +528,17 @@ namespace QuicPunchTests.Tests;
                     var history = new ChatHistoryStore(Path.Combine(node.NodeAppDataPath, "chat-history.db"));
                     if (history.LoadPending().Count != 1 || history.LoadPending()[0].Message != queued.message)
                         throw new Exception("Pending message was lost or duplicated on disk.");
+                    string unknown = Guid.NewGuid().ToString();
+                    history.Save(new(unknown, "private", "Test", "other", DateTime.Now, false, true));
+                    using (var previews = JsonDocument.Parse(await client.GetStringAsync($"api/chat/previews?peers={unknown},{queued.peerId},{queued.peerId}")))
+                    {
+                        var latest = previews.RootElement.GetProperty("messages").EnumerateArray().Single();
+                        if (latest.GetProperty("msgId").GetString() != id || latest.GetProperty("unreadCount").GetInt32() != 0 ||
+                            latest.GetProperty("deliveryState").GetString() != "pending")
+                            throw new Exception("Invalid conversation preview or untrusted contact included.");
+                    }
+                    using (var oversized = await client.GetAsync("api/chat/previews?peers=" + string.Join(",", Enumerable.Repeat(queued.peerId, 51))))
+                        if (oversized.StatusCode != HttpStatusCode.BadRequest) throw new Exception("Preview batch limit missing.");
                     using (var denied = await Post("api/chat/outbox", new { peerId = Guid.NewGuid(), msgId = Guid.NewGuid(), message = "Unknown" }))
                         if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("Outbox accepted an untrusted recipient.");
                     using var wire = new ChatReceiptStream(); using var session = new ChatHandler.ChatSession(peer, wire);
@@ -730,7 +760,7 @@ namespace QuicPunchTests.Tests;
                 if (!response.IsSuccessStatusCode || !html.Contains("id=\"view-settings\"") || !html.Contains("lang=\"es\"") || html.Contains("user-scalable=no") || html.Contains("id=\"themeSelect\"") || !html.Contains("name=\"color-scheme\" content=\"dark\""))
                     throw new Exception("Redesigned SPA route or accessible viewport missing: " + route);
             }
-            foreach (string asset in new[] { "/components.css", "/design.css", "/experience.js", "/screen-audio-capture.js", "/screen-audio-playback.js", "/native-video.js", "/call-codecs.js", "/call-screen-viewer.js", "/voice.js", "/watch/app.css", "/watch/watch-design.css" })
+            foreach (string asset in new[] { "/components.css", "/design.css", "/experience.js", "/contact-book.js", "/screen-audio-capture.js", "/screen-audio-playback.js", "/native-video.js", "/call-codecs.js", "/call-screen-viewer.js", "/voice.js", "/watch/app.css", "/watch/watch-design.css" })
             {
                 using var response = await client.GetAsync($"http://127.0.0.1:{port}{asset}");
                 string content = await response.Content.ReadAsStringAsync();
@@ -748,7 +778,9 @@ namespace QuicPunchTests.Tests;
             {
                 using var qp = new QuicPunch.QuicPunch(appDataPath: directory) { PeerTransport = new() { AutoConnectDiscoveredPeers = false } };
                 var peer = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
-                Guid chat = new ChatHandler().ProtocolId;
+                var chatHandler = new ChatHandler();
+                qp.RegisterProtocol(chatHandler);
+                Guid chat = chatHandler.ProtocolId;
                 Guid voice = Guid.Parse("00000000-0000-0000-0000-000000000003");
                 int petitions = 0;
                 qp.Manager.HandshakeRequested += (_, _) =>
@@ -756,112 +788,25 @@ namespace QuicPunchTests.Tests;
                     petitions++;
                     return Task.FromResult(new HandshakeDecision(false, null, null));
                 };
-                if (qp.HasAutomaticProtocolPermission(peer, chat) ||
+                if (qp.IncomingSessionPermission(peer, chat) == PermissionEffect.Allow ||
                     await qp.AuthorizeIncomingSessionAsync(peer, chat, QuicPunch.QuicPunch.TransportType.Wan, CancellationToken.None))
                     throw new Exception("Untrusted chat was accepted.");
                 qp.TrustPeer(peer.CertHash);
                 foreach (var transport in new[] { QuicPunch.QuicPunch.TransportType.Wan, QuicPunch.QuicPunch.TransportType.Tor })
-                    if (!qp.HasAutomaticProtocolPermission(peer, chat) ||
+                    if (qp.IncomingSessionPermission(peer, chat) != PermissionEffect.Allow ||
                         !await qp.AuthorizeIncomingSessionAsync(peer, chat, transport, CancellationToken.None))
                         throw new Exception("Trusted chat required an optional chat permission.");
                 if (petitions != 0) throw new Exception("Chat raised a session petition.");
-                if (qp.HasAutomaticProtocolPermission(peer, voice) ||
+                if (qp.IncomingSessionPermission(peer, voice) == PermissionEffect.Allow ||
                     await qp.AuthorizeIncomingSessionAsync(peer, voice, QuicPunch.QuicPunch.TransportType.Wan, CancellationToken.None) || petitions != 1)
                     throw new Exception("Chat bypass also granted voice consent.");
-                Console.WriteLine("PASSED");
-            }
-            finally { try { Directory.Delete(directory, recursive: true); } catch { } }
-        }
-
-        private static void TestAdministratorProfiles()
-        {
-            Console.Write("[TEST] Administrator profiles persist, remain directional, and downgrade safely... ");
-            string directory = Path.Combine(Path.GetTempPath(), "qp_admin_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            string path = Path.Combine(directory, "peers.db");
-            var first = RandomNumberGenerator.GetBytes(32);
-            var second = RandomNumberGenerator.GetBytes(32);
-            try
-            {
-                using (var store = new PeerStore(path, watch: false))
-                {
-                    store.AddOrUpdate([System.Net.IPAddress.Loopback], [4333], first, save: true);
-                    store.AddOrUpdate([System.Net.IPAddress.Loopback], [4334], second, save: true);
-                    if (store.IsAdministrator(first) || store.HasAutomaticPermission(first, "screen-settings"))
-                        throw new Exception("New contacts inherited administrative rights.");
-                    store.SetTrusted(first, true);
-                    if (!store.SetProfile(first, PeerProfile.Administrator)) throw new Exception("Profile was not saved.");
-                    store.AddOrUpdate([System.Net.IPAddress.Loopback], [4335], first, save: true);
-                }
-                using (var store = new PeerStore(path, watch: false))
-                {
-                    if (!store.IsAdministrator(first) || !store.HasAutomaticPermission(first, "screen-settings") ||
-                        !store.HasAutomaticPermission(first, "voice") || store.IsAdministrator(second) ||
-                        store.HasAutomaticPermission(second, "screen-settings") || store.HasAutomaticPermission(first, "unknown"))
-                        throw new Exception("Administrative authority was lost or leaked.");
-                    if (!store.IsAdministrator(first) || store.IsAdministrator(second))
-                        throw new Exception("Administrator permissions became reciprocal.");
-                    store.SetProfile(first, PeerProfile.Friend);
-                    if (store.IsAdministrator(first)) throw new Exception("Downgrade retained application authority.");
-                }
-                using (var store = new PeerStore(path, watch: false))
-                    if (store.IsAdministrator(first) || store.HasAutomaticPermission(first, "voice"))
-                        throw new Exception("Downgraded administrator retained implicit permissions.");
-                // Old files cannot inject an administrator profile during migration.
-                var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
-                legacy["Version"] = 2;
-                legacy["SavedPeers"]![0]!["Profile"] = 1;
-                File.WriteAllText(path, legacy.ToJsonString());
-                using (var store = new PeerStore(path, watch: false))
-                    if (store.IsAdministrator(first) || store.IsAdministrator(second))
-                        throw new Exception("Legacy contact was upgraded to administrator.");
-                Console.WriteLine("PASSED");
-            }
-            finally { Directory.Delete(directory, recursive: true); }
-        }
-
-        private static void TestAutomaticPeerPermissions()
-        {
-            Console.Write("[TEST] Saved peer permissions persist, stay scoped, and can be revoked... ");
-            if (QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000007")) != "watch" ||
-                QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Parse("00000000-0000-0000-0000-000000000008")) != "watch" ||
-                QuicPunch.QuicPunch.AutomaticPermissionForProtocol(Guid.Empty) != "")
-                throw new Exception("Application protocol permission mapping is incorrect.");
-            string directory = Path.Combine(Path.GetTempPath(), "qp_test_permissions_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            try
-            {
-                string path = Path.Combine(directory, "peers.db");
-                byte[] first = RandomNumberGenerator.GetBytes(32);
-                byte[] second = RandomNumberGenerator.GetBytes(32);
-                using (var store = new PeerStore(path, watch: false))
-                {
-                    store.AddOrUpdate(new[] { System.Net.IPAddress.Loopback }, new ushort[] { 4333 }, first, save: true);
-                    store.AddOrUpdate(new[] { System.Net.IPAddress.Loopback }, new ushort[] { 4334 }, second, save: true);
-                    store.SetTrusted(first, true);
-                    if (!store.SetAutomaticPermission(first, "vpn", true) ||
-                        !store.SetAutomaticPermission(first, "watch", true) ||
-                        !store.SetAutomaticPermission(first, "screen-share-request", true) ||
-                        store.SetAutomaticPermission(first, "unknown", true))
-                        throw new Exception("Permission validation or grant failed.");
-                }
-                using (var store = new PeerStore(path, watch: false))
-                {
-                    if (!store.HasAutomaticPermission(first, "vpn") ||
-                        !store.HasAutomaticPermission(first, "watch") ||
-                        !store.HasAutomaticPermission(first, "screen-share-request") ||
-                        store.HasAutomaticPermission(first, "voice") ||
-                        store.HasAutomaticPermission(second, "vpn"))
-                        throw new Exception("Permissions were lost or leaked across peers and application types.");
-                    store.AddOrUpdate(new[] { System.Net.IPAddress.Loopback }, new ushort[] { 4335 }, first, save: true);
-                    if (!store.HasAutomaticPermission(first, "vpn"))
-                        throw new Exception("Updating a peer removed its permissions.");
-                    store.SetAutomaticPermission(first, "vpn", false);
-                    store.Remove(first);
-                }
-                using (var store = new PeerStore(path, watch: false))
-                    if (store.HasAutomaticPermission(first, "vpn") || store.HasAutomaticPermission(first, "screen-share-request"))
-                        throw new Exception("Revoked or deleted permissions survived restart.");
+                using var store = new PeerStore(Path.Combine(directory, "book.db"), watch: false);
+                store.AddOrUpdate([System.Net.IPAddress.Loopback], [4333], peer.CertHash, save: true);
+                store.SetTrusted(peer.CertHash, true);
+                typeof(QuicPunch.QuicPunch).GetProperty(nameof(qp.PeerStore))!.SetValue(qp, store);
+                store.Permissions.SetContactRule(peer.CertHash, PermissionCatalog.Chat, PermissionEffect.Deny);
+                if (await qp.AuthorizeIncomingSessionAsync(peer, chat, QuicPunch.QuicPunch.TransportType.Wan, CancellationToken.None) || petitions != 1)
+                    throw new Exception("Messages denied to a contact were accepted.");
                 Console.WriteLine("PASSED");
             }
             finally { try { Directory.Delete(directory, recursive: true); } catch { } }
@@ -1267,12 +1212,6 @@ namespace QuicPunchTests.Tests;
                 }
 
                 // 7. Verify index.html resolves all @include views properly
-                using (var flag = await client.GetAsync($"http://127.0.0.1:{port}/flags/es.svg"))
-                {
-                    flag.EnsureSuccessStatusCode();
-                    if (flag.Content.Headers.ContentType?.MediaType != "image/svg+xml" || !(await flag.Content.ReadAsStringAsync()).Contains("<svg"))
-                        throw new Exception("Bundled country flag was not served as an SVG image.");
-                }
                 using (var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/"))
                 {
                     req.Headers.Add("Origin", $"http://127.0.0.1:{port}");

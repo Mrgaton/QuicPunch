@@ -7,7 +7,7 @@ internal sealed record VideoTimingSummary(int samples, double p50Ms, double p95M
 internal sealed record ScreenCaptureStatistics(string mode, double? captureFps, double encodedFps, double submittedFps, long encodedBytes,
     int? targetBitrate, int? targetFps,
     long queueOverflow, long queueExpired, long awaitingKey, VideoTimingSummary capture, VideoTimingSummary composition,
-    VideoTimingSummary encode, VideoTimingSummary sendQueue);
+    VideoTimingSummary encode, VideoTimingSummary sendQueue, long networkPauses = 0);
 
 internal sealed record ScreenReceiveStatistics(double decodedFps, double presentedFps, long queueOverflow,
     long queueExpired, long awaitingKey, long presentationDropped, VideoTimingSummary receiveQueue,
@@ -39,7 +39,7 @@ internal sealed class ScreenCaptureMetrics(string mode)
 {
     private readonly object _gate = new();
     private readonly RecentVideoTimings _capture = new(), _compose = new(), _encode = new(), _sendQueue = new();
-    private long _captured, _encoded, _submitted, _encodedBytes, _overflow, _expired, _awaitingKey, _sampleCaptured;
+    private long _pauses, _captured, _encoded, _submitted, _encodedBytes, _overflow, _expired, _awaitingKey, _sampleCaptured;
     private int? _targetBitrate, _targetFps;
     private long _sampleTime = Stopwatch.GetTimestamp(), _lastFrame, _sampleEncoded, _sampleSubmitted;
     private double _captureFps, _encodedFps, _submittedFps;
@@ -81,6 +81,8 @@ internal sealed class ScreenCaptureMetrics(string mode)
         }
     }
 
+    /// <summary>The capture waited for the connection to drain.</summary>
+    internal void Pause() { lock (_gate) ++_pauses; }
     internal void Overflow(int count) { lock (_gate) _overflow += count; }
     internal void Expired() { lock (_gate) ++_expired; }
     internal void AwaitingKey() { lock (_gate) ++_awaitingKey; }
@@ -92,7 +94,7 @@ internal sealed class ScreenCaptureMetrics(string mode)
             bool idle = _lastFrame == 0 || Stopwatch.GetElapsedTime(_lastFrame).TotalSeconds >= 2;
             return new(mode, _captured == 0 ? null : idle ? 0 : _captureFps, idle ? 0 : _encodedFps,
                 idle ? 0 : _submittedFps, _encodedBytes, _targetBitrate, _targetFps,
-                _overflow, _expired, _awaitingKey, _capture.Summary(), _compose.Summary(), _encode.Summary(), _sendQueue.Summary());
+                _overflow, _expired, _awaitingKey, _capture.Summary(), _compose.Summary(), _encode.Summary(), _sendQueue.Summary(), _pauses);
         }
     }
 

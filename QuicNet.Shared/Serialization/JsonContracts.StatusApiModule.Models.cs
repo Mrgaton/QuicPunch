@@ -3,25 +3,29 @@
 namespace QuicNet.Serialization;
 
 internal sealed record StatusApiModuleMessage1(string peerId, string peerName, string protocolId, string protocolName, string transportType, object? telemetry, string sampleTime);
-internal sealed record AvailablePeerStatus(string id, string canonicalId, string name, string? savedName, string? peerName, global::System.Nullable<double> ping, bool hasPing, string? pingSource, bool isQuicConnected, string? lastConnectionError, global::System.Nullable<global::System.DateTime> lastConnectionAttemptUtc, string connectionState, string quicEndpoint, int unresponsiveSeconds, string endpoint, string[] addresses, ushort[] ports, string portMode, string networkType, bool isTor, string onionAddress, string certHash, string nostrPubKey, bool canSendOffline, bool isTrusted, bool isSaved, bool autoConnectOnStartup, string[] automaticPermissions, string profile, int lastSeenSecondsAgo, object? telemetry)
+internal sealed record AvailablePeerStatus(string id, string canonicalId, string name, string? savedName, string? peerName, global::System.Nullable<double> ping, bool hasPing, string? pingSource, bool isQuicConnected, string? lastConnectionError, global::System.Nullable<global::System.DateTime> lastConnectionAttemptUtc, string connectionState, string quicEndpoint, int unresponsiveSeconds, string endpoint, string[] addresses, ushort[] ports, string portMode, string networkType, bool isTor, string onionAddress, string certHash, string nostrPubKey, bool canSendOffline, bool isTrusted, bool isSaved, bool autoConnectOnStartup, int lastSeenSecondsAgo, object? telemetry)
 {
+    public ContactAccess? access { get; init; }
     public AdminVerificationState? verification { get; init; }
     public string? activeTransport { get; init; }
     public bool connectionPaused { get; init; }
     public bool identityVerified { get; init; }
     public bool reviewEligible { get; init; }
-    public global::QuicNet.Networking.PeerLocation? location { get; init; }
     public global::System.DateTime? discoveryAvailableUntilUtc { get; init; }
     public global::System.DateTime? lastConnectedUtc { get; init; }
     public global::System.DateTime? lastUsedUtc { get; init; }
     public string? lastKnownIp { get; init; }
     public long usageCount { get; init; }
-    public bool locationIsHistorical { get; init; }
 }
-internal sealed record SavedPeerStatus(string id, string canonicalId, string name, string certHash, string nostrPubKey, bool canSendOffline, bool autoConnect, string[] automaticPermissions, string profile, string onionAddress, string[] addresses, ushort[] ports, string portMode, string networkType) { public bool needsNewInvitation { get; init; } public bool connectionPaused { get; init; } public bool continuousWanSearch { get; init; } public bool lockEndpoints { get; init; } public bool isTrusted { get; init; } public global::QuicNet.Networking.PeerLocation? location { get; init; } public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } public global::System.DateTime? lastConnectedUtc { get; init; } public global::System.DateTime? lastUsedUtc { get; init; } public string? lastKnownIp { get; init; } public long usageCount { get; init; } public bool locationIsHistorical { get; init; } public AdminVerificationState? verification { get; init; } }
+/// <param name="profile">Perfil de permisos.</param>
+/// <param name="exceptions">Permisos propios que se apartan del perfil.</param>
+/// <param name="openControl">Puede ver o manejar este equipo sin preguntar y sin código.</param>
+/// <param name="needsSetup">Algún permiso pide código y aún no se ha configurado: mientras tanto se pregunta.</param>
+internal sealed record ContactAccess(string profile, string profileName, int exceptions, bool codeWaived, bool openControl, bool needsSetup);
+internal sealed record SavedPeerStatus(string id, string canonicalId, string name, string certHash, string nostrPubKey, bool canSendOffline, bool autoConnect, string onionAddress, string[] addresses, ushort[] ports, string portMode, string networkType) { public bool needsNewInvitation { get; init; } public bool connectionPaused { get; init; } public bool continuousWanSearch { get; init; } public bool lockEndpoints { get; init; } public bool isTrusted { get; init; } public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } public global::System.DateTime? lastConnectedUtc { get; init; } public global::System.DateTime? lastUsedUtc { get; init; } public string? lastKnownIp { get; init; } public long usageCount { get; init; } public ContactAccess? access { get; init; } public AdminVerificationState? verification { get; init; } }
 internal sealed record StatusApiModuleMessage4(string peerId, string msgId, string sender, string message, string time, bool isMe, bool isConfirmed, global::System.Nullable<long> expiresAtUnixMs) { public long timestampMs { get; init; } public string deliveryState { get; init; } = "sent"; public bool isRead { get; init; } }
 internal sealed record StatusApiModuleMessage5(string peerId, string peerName, string text, string time, bool isMe);
-internal sealed record StatusApiModuleMessage6(string requestId, string peerId, string peerName, string protocolId, string protocolName, bool notify = true);
+internal sealed record StatusApiModuleMessage6(string requestId, string peerId, string peerName, string protocolId, string protocolName, bool notify = true, string? detail = null, string? capability = null, bool canRemember = false);
 internal sealed record StatusApiModuleMessage7(string id, string sessionId, string canonicalId, string peerId, string certHash, string peerName, string[] addresses, ushort[] ports, string portMode, string startTime)
 {
     public int probeRounds { get; init; }
@@ -42,7 +46,7 @@ internal sealed record StatusApiModuleMessage14(global::QuicNet.Serialization.St
 internal sealed record StatusApiModuleMessage15(int active, string protocolId);
 internal sealed record StatusApiModuleMessage16(string address, int port, string endpoint, int hits);
 internal sealed record StatusApiModuleMessage17(string[] publicAddresses, object[] exactMappings, ushort[] ports, string portMode, string[] localAddresses, int serverCount, string networkType);
-internal sealed record DiscoveredPeerStatus(string id, string canonicalId, string name, string discoveredName, string? savedName, bool isSaved, bool endpointChanged, bool autoConnect, string token, string certHash, string nostrPubKey, string[]? addresses, string onionAddress, ushort[] ports, string portMode, string networkType, bool isTor, string source, bool isCertVerified, string? certPublicKey, string discoveredAt, int lastSeenSecondsAgo) { public global::QuicNet.Networking.PeerLocation? location { get; init; } public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } }
+internal sealed record DiscoveredPeerStatus(string id, string canonicalId, string name, string discoveredName, string? savedName, bool isSaved, bool endpointChanged, bool autoConnect, string token, string certHash, string nostrPubKey, string[]? addresses, string onionAddress, ushort[] ports, string portMode, string networkType, bool isTor, string source, bool isCertVerified, string? certPublicKey, string discoveredAt, int lastSeenSecondsAgo) { public global::System.DateTime? discoveryAvailableUntilUtc { get; init; } }
 internal sealed record WebUiStatusSnapshot(
     global::QuicNet.Serialization.StatusApiModuleMessage20 node,
     global::QuicNet.Serialization.StatusApiModuleMessage17 stun,
@@ -93,7 +97,6 @@ internal sealed record WebUiStatusSnapshot(
     public global::QuicNet.Networking.DirectNetworkStatus? directNetwork { get; init; }
     public global::QuicNet.Presence.UserPresence? presence { get; init; }
     public global::System.Collections.Generic.Dictionary<string, global::QuicPunch.Multiplexer.QuicPeerMultiplexer.UserPresence> peerPresence { get; init; } = new();
-    public global::QuicNet.Networking.GeolocationStatus? geolocation { get; init; }
     public global::System.Collections.Generic.Dictionary<string, string> avatars { get; init; } = new();
     public global::System.Collections.Generic.Dictionary<string, string> torAvatars { get; init; } = new();
     public global::System.Collections.Generic.IReadOnlyDictionary<string, long> chatActivity { get; init; } = new global::System.Collections.Generic.Dictionary<string, long>();

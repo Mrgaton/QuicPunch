@@ -33,10 +33,15 @@ internal sealed partial class VoiceCallHandler
         internal bool ReceiveVideo { get => _video.Receive; set => _video.Receive = value; }
         public bool IsScreenShareAllowed { get => _video.Allowed; set => _video.Allowed = value; }
         internal volatile RemoteVideoProfile? RemoteVideo;
+        private volatile string? _unwatchedVideo;
+        // What the contact is sharing while this device has chosen not to watch it.
+        internal string? UnwatchedVideo { get => ReceiveVideo ? null : _unwatchedVideo; set => _unwatchedVideo = value; }
         public bool IsRemoteScreenSharing => ReceiveVideo && RemoteVideo != null;
         public string RemoteVideoKind => RemoteVideo?.kind ?? "screen";
         public byte RemoteScreenCodecId => RemoteVideo?.codecId ?? 1;
     }
+
+    internal event Action<PeerInfo>? OnUnwatchedVideoChanged;
 
     internal async Task<bool> SetVideoReceptionAsync(Guid peerId, bool enabled)
     {
@@ -45,6 +50,7 @@ internal sealed partial class VoiceCallHandler
         bool supported = session.RemoteScreenControlVersion >= VideoReceptionVersion;
         if (session.ReceiveVideo == enabled) return supported;
 
+        session.UnwatchedVideo = enabled ? null : session.RemoteVideo?.kind;
         session.ReceiveVideo = enabled;
         if (!enabled)
         {

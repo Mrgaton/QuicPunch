@@ -11,6 +11,9 @@ public static class Totp
     public const int Digits = 6;
     public const int PeriodSeconds = 30;
     public const int SecretBytes = 20;
+    // Una clave propia: desde las de 16 letras que dan muchos servicios hasta lo que cabe en el QR.
+    public const int MinSecretBytes = 10, MaxSecretBytes = 40;
+    private const int MinDistinctLetters = 6;
     private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
     public static long Step(DateTime utc) => (long)Math.Floor((utc - DateTime.UnixEpoch).TotalSeconds / PeriodSeconds);
@@ -53,6 +56,30 @@ public static class Totp
         }
         if (bits > 0) text.Append(Alphabet[buffer << (5 - bits) & 31]);
         return text.ToString();
+    }
+
+    /// <summary>Lee una clave escrita a mano. Devuelve el motivo si no sirve.</summary>
+    public static string? TryParseSecret(string text, out byte[] secret)
+    {
+        secret = [];
+        string value = new string(text.Where(letter => !char.IsWhiteSpace(letter) && letter != '-').ToArray()).TrimEnd('=').ToUpperInvariant();
+        if (value.Any(letter => !Alphabet.Contains(letter)))
+            return "La clave solo puede tener letras de la A a la Z, sin ñ ni acentos, y cifras del 2 al 7.";
+        int bytes = value.Length * 5 / 8;
+        if (bytes < MinSecretBytes) return $"La clave es demasiado corta: tiene {value.Length} caracteres y necesita al menos 16.";
+        if (bytes > MaxSecretBytes) return $"La clave es demasiado larga: tiene {value.Length} caracteres y el máximo es 64.";
+        // Con estas longitudes sobra una letra entera, y cada app la interpreta a su manera.
+        if (value.Length % 8 is 1 or 3 or 6) return $"A la clave le falta o le sobra algún carácter: tiene {value.Length}. Prueba con 16, 26 o 32.";
+        if (value.Distinct().Count() < MinDistinctLetters) return "La clave es demasiado fácil de adivinar: repite siempre los mismos caracteres.";
+        secret = new byte[bytes];
+        int buffer = 0, bits = 0, index = 0;
+        foreach (char letter in value)
+        {
+            buffer = (buffer << 5 | Alphabet.IndexOf(letter)) & 0xfff;
+            bits += 5;
+            if (bits >= 8) secret[index++] = (byte)(buffer >> (bits -= 8));
+        }
+        return null;
     }
 
     /// <summary>Dirección que leen las apps de autenticación desde el código QR.</summary>

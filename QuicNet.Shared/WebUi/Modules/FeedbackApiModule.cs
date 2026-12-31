@@ -6,6 +6,8 @@ using QuicNet.Updates;
 
 namespace QuicNet.WebUi.Modules;
 
+internal sealed record FeedbackErrors(RecentError[] errors, int limit);
+
 internal static class FeedbackApiModule
 {
     internal const string Path = "/api/app/feedback";
@@ -13,10 +15,17 @@ internal static class FeedbackApiModule
     internal static async Task HandleAsync(HttpListenerRequest request, HttpListenerResponse response,
         UpdateStatus? update, bool useTor, IWebProxy? proxy, CancellationToken token)
     {
+        if (request.HttpMethod == "GET" && request.IsLocal)
+        {
+            // Exactly what an attachment would contain, for the user to review.
+            response.Headers["Cache-Control"] = "no-store";
+            await WebUiContext.WriteJsonAsync(response, new FeedbackErrors(CoreErrorReporter.RecentErrors.Snapshot(), RecentErrorLog.MaxAttached));
+            return;
+        }
         if (request.HttpMethod != "POST")
         {
             response.StatusCode = 405;
-            response.Headers["Allow"] = "POST";
+            response.Headers["Allow"] = "GET, POST";
             return;
         }
 
@@ -27,6 +36,11 @@ internal static class FeedbackApiModule
             throw new InvalidDataException("Escribe un comentario antes de enviarlo.");
         if (message.Length > CoreErrorReporter.MaxFeedbackLength)
             throw new InvalidDataException($"El comentario puede tener hasta {CoreErrorReporter.MaxFeedbackLength} caracteres.");
+        if (CoreErrorReporter.RecentErrors.Find(ReadErrorIds(root)) is not { } errors)
+        {
+            await WriteErrorAsync(response, "Los errores recientes han cambiado. Revisa los que quieres adjuntar y vuelve a enviarlo.", 409);
+            return;
+        }
 
         if (useTor && proxy == null)
         {
@@ -42,10 +56,11 @@ internal static class FeedbackApiModule
 
         try
         {
-            var status = await CoreErrorReporter.PostFeedbackAsync(message, update, token, proxy).ConfigureAwait(false);
+            var status = await CoreErrorReporter.PostFeedbackAsync(message + RecentErrorLog.Format(errors), update, token, proxy).ConfigureAwait(false);
             switch (status)
             {
                 case HttpStatusCode.Accepted:
+                    CoreErrorReporter.RecentErrors.MarkSent(errors);
                     response.ContentLength64 = 0;
                     response.StatusCode = 202;
                     return;
@@ -57,6 +72,9 @@ internal static class FeedbackApiModule
                     return;
                 case HttpStatusCode.RequestTimeout:
                     await WriteErrorAsync(response, "Se agotó el tiempo para completar el envío. Vuelve a intentarlo.", 504);
+                    return;
+                case HttpStatusCode.RequestEntityTooLarge:
+                    await WriteErrorAsync(response, "El envío es demasiado grande. Adjunta menos errores y vuelve a intentarlo.", 413);
                     return;
                 case HttpStatusCode.TooManyRequests:
                     await WriteErrorAsync(response, "El servidor está ocupado. Espera un momento y vuelve a intentarlo.", 429);
@@ -76,6 +94,17 @@ internal static class FeedbackApiModule
         {
             await WriteErrorAsync(response, "El servidor tardó en responder. No se pudo confirmar el envío.", 504);
         }
+    }
+
+    private static HashSet<string> ReadErrorIds(JsonElement root)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (!root.TryGetProperty("errors", out var list)) return ids;
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > RecentErrorLog.MaxAttached ||
+            list.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+            throw new InvalidDataException($"Puedes adjuntar hasta {RecentErrorLog.MaxAttached} errores.");
+        foreach (var item in list.EnumerateArray()) ids.Add(item.GetString()!);
+        return ids;
     }
 
     private static Task WriteErrorAsync(HttpListenerResponse response, string message, int status) =>

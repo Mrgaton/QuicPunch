@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using QuicNet.Video;
 using QuicPunch;
+using QuicPunch.Permissions;
 using QuicPunch.Helpers;
 using QuicConnection = QuicPunch.QuicConnection;
 
@@ -108,11 +109,12 @@ namespace QuicNet.Protocols
         }
 
         public QuicPunch.Audio.NativeAudioService AudioService { get; }
-        public FfmpegScreenEncoder ScreenEncoder { get; } = new();
+        public FfmpegScreenEncoder ScreenEncoder { get; } = new() { NeedsPeriodicKeyFrames = NeedsPeriodicKeyFrames };
         public static VoiceCallHandler? Instance { get; private set; }
 
         public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000003");
         public string ProtocolName => "VoiceCall";
+        public string Capability => PermissionCatalog.Voice;
         public bool SupportsSessionRecovery => true;
         public ushort StreamPriority => (ushort)QuicStreamPriority.Critical;
 
@@ -324,7 +326,11 @@ namespace QuicNet.Protocols
         public static uint? LocalScreenDecoderHardwarePreferenceMask { get; private set; }
 
         private static bool CanReceiveLocalScreen(VoiceCallSession session) =>
-            session.IsScreenShareAllowed && session.PeerReceivesVideo &&
+            session.PeerReceivesVideo && CanKnowLocalScreen(session);
+
+        // Whoever stopped watching still learns that there is a video, but receives none of it.
+        private static bool CanKnowLocalScreen(VoiceCallSession session) =>
+            session.IsScreenShareAllowed &&
             (!LocalScreenTargetPeerId.HasValue || session.Peer.Id == LocalScreenTargetPeerId.Value);
 
         public static async Task StartScreenShareAsync(int width = 1280, int height = 720, byte codecId = 1, byte fps = 30, Guid? targetPeerId = null, string kind = "screen")
@@ -343,11 +349,12 @@ namespace QuicNet.Protocols
             LocalScreenCodecId = codecId;
             LocalScreenFps = fps;
             LocalVideoKind = kind == "camera" ? "camera" : "screen";
+            DisplayWake.Hold(LocalVideoKind == "screen");
 
             byte[] startPayload = BuildScreenStartPayload(width, height, codecId, fps);
             foreach (var session in ActiveCalls.Values.ToArray())
             {
-                if (!CanReceiveLocalScreen(session)) continue;
+                if (!CanKnowLocalScreen(session)) continue;
                 await session.SendFrameAsync(FrameTypeScreenShareStart, startPayload).ConfigureAwait(false);
             }
         }
@@ -402,7 +409,7 @@ namespace QuicNet.Protocols
 
         public static async Task NotifySessionScreenShareStartAsync(VoiceCallSession session)
         {
-            if (IsLocalScreenSharing && session != null && CanReceiveLocalScreen(session))
+            if (IsLocalScreenSharing && session != null && CanKnowLocalScreen(session))
             {
                 var platform = Instance?.PlatformScreenProfile;
                 byte[] startPayload = BuildScreenStartPayload(platform?.Width ?? LocalScreenWidth, platform?.Height ?? LocalScreenHeight,
@@ -418,6 +425,7 @@ namespace QuicNet.Protocols
             if (Instance is { } handler) await handler.StopSystemAudioAsync().ConfigureAwait(false);
             IsLocalScreenSharing = false;
             LocalScreenTargetPeerId = null;
+            DisplayWake.Hold(false);
             foreach (var session in ActiveCalls.Values.ToArray())
             {
                 await session.SendFrameAsync(FrameTypeScreenShareStop).ConfigureAwait(false);
@@ -443,7 +451,7 @@ namespace QuicNet.Protocols
                 {
                     _ = session.SendFrameAsync(FrameTypeScreenShareStop);
                 }
-                else if (allowed && IsLocalScreenSharing && CanReceiveLocalScreen(session))
+                else if (allowed && IsLocalScreenSharing && CanKnowLocalScreen(session))
                 {
                     _ = NotifySessionScreenShareStartAsync(session);
                 }
@@ -607,11 +615,14 @@ namespace QuicNet.Protocols
             var mediaTask = ReceiveMediaAsync(session, monitorCts.Token);
             var telemetryTask = Task.Run(async () =>
             {
+                // The video needs the delay and the losses of the route from the start.
+                int interval = 100;
                 while (!monitorCts.Token.IsCancellationRequested)
                 {
                     try
                     {
-                        await Task.Delay(2000, monitorCts.Token).ConfigureAwait(false);
+                        await Task.Delay(interval, monitorCts.Token).ConfigureAwait(false);
+                        interval = Math.Min(2000, interval * 4);
                         if (connection.TryGetTelemetry(out var telem))
                         {
                             peer.LastTelemetry = telem;
@@ -705,7 +716,13 @@ namespace QuicNet.Protocols
                             break;
 
                         case FrameTypeScreenShareStart:
-                            if (!session.ReceiveVideo && session.RemoteScreenControlVersion >= VideoReceptionVersion) break;
+                            string kind = payload is { Length: > 10 } && payload[10] == 1 ? "camera" : "screen";
+                            if (!session.ReceiveVideo)
+                            {
+                                session.UnwatchedVideo = kind;
+                                OnUnwatchedVideoChanged?.Invoke(peer);
+                                if (session.RemoteScreenControlVersion >= VideoReceptionVersion) break;
+                            }
                             int width = 1280;
                             int height = 720;
                             byte codecId = 1;
@@ -722,19 +739,21 @@ namespace QuicNet.Protocols
                             }
                             session.BeginRemoteMediaEpoch(payload is { Length: >= 15 }
                                 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(11)) : 0);
-                            session.RemoteVideo = new(session.RemoteVideo?.streamId ?? Guid.NewGuid(), width, height, codecId, fps,
-                                payload is { Length: > 10 } && payload[10] == 1 ? "camera" : "screen");
+                            session.RemoteVideo = new(session.RemoteVideo?.streamId ?? Guid.NewGuid(), width, height, codecId, fps, kind);
                             if (!session.ReceiveVideo) break;
                             QuicPunchLog.Info($"[VOICE CALL] Remote screen share started by {peer.Name} ({width}x{height}, codec: {codecId}, {fps} fps)");
                             OnScreenShareStarted?.Invoke(peer, width, height, codecId, fps);
                             break;
 
                         case FrameTypeScreenShareStop:
+                            bool unwatched = session.UnwatchedVideo != null;
                             session.RemoteVideo = null;
+                            session.UnwatchedVideo = null;
                             session.BeginRemoteMediaEpoch(0);
                             EndRemoteInput(session, incoming: false);
                             QuicPunchLog.Info($"[VOICE CALL] Remote screen share stopped by {peer.Name}");
                             OnScreenShareStopped?.Invoke(peer);
+                            if (unwatched) OnUnwatchedVideoChanged?.Invoke(peer);
                             break;
 
                         case FrameTypeVideoReception:
@@ -877,8 +896,12 @@ namespace QuicNet.Protocols
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             SessionStateChanged -= ForgetVideoPreferences;
             EndRemoteInput();
+            // The process may close before the session that has just ended does it.
+            try { DisplayScaleGuard.Shared.Restore(); }
+            catch (Exception ex) { QuicPunchLog.Info("[SCREEN SCALE] " + ex.Message); }
             VirtualDevices.Dispose();
             DisposeScreenControl();
+            DisplayWake.Hold(false);
             foreach (var session in ActiveCalls.Values.ToArray()) session.Dispose();
             ActiveCalls.Clear();
             StopSystemAudioAsync().GetAwaiter().GetResult();

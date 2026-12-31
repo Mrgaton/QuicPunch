@@ -1,7 +1,8 @@
 // API local de la verificación en dos pasos. Las rutas admin-2fa configuran este equipo; admin-access
-// consulta o abre nuestro acceso de administrador en el equipo de un contacto.
+// consulta o abre nuestro acceso con código en el equipo de un contacto.
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using QuicNet.Protocols;
 using QuicNet.Serialization;
@@ -13,6 +14,8 @@ internal sealed class AdminAccessApiModule : IDisposable
 {
     private sealed record Setup(byte[] Secret, long Created);
     private static readonly TimeSpan SetupLifetime = TimeSpan.FromMinutes(10);
+    private const string SetupExpired = "Este código QR ha caducado. Cierra y vuelve a empezar.";
+    private static bool Expired(Setup setup) => Environment.TickCount64 - setup.Created > SetupLifetime.TotalMilliseconds;
 
     private readonly QuicPunch.QuicPunch _node;
     private readonly VoiceCallHandler _voice;
@@ -31,11 +34,11 @@ internal sealed class AdminAccessApiModule : IDisposable
                 !string.IsNullOrWhiteSpace(saved!.Name) ? saved.Name : peer.Name ?? "Un contacto";
             string pin = hash == null ? "" : Convert.ToHexString(hash);
             if (unlock.Ok)
-                notify("Acceso de administrador abierto", unlock.UsedRecoveryCode
+                notify("Acceso con código abierto", unlock.UsedRecoveryCode
                     ? $"{name} ha usado un código de recuperación. Tiene acceso durante {Duration(minutes)}."
                     : $"{name} ha introducido el código. Tiene acceso durante {Duration(minutes)}.", pin);
             else
-                notify("Códigos incorrectos", $"{name} ha fallado varias veces el código de administrador. Queda bloqueado un tiempo.", pin);
+                notify("Códigos incorrectos", $"{name} ha fallado varias veces el código. Queda bloqueado un tiempo.", pin);
         };
         node.RegisterProtocol(_handler);
     }
@@ -60,10 +63,12 @@ internal sealed class AdminAccessApiModule : IDisposable
         var action = Text(body, "action") switch
         {
             "status" => AdminAccessAction.Status, "unlock" => AdminAccessAction.Unlock, "lock" => AdminAccessAction.Lock,
+            "require" => AdminAccessAction.Require,
             _ => throw new InvalidDataException("Unknown admin access action.")
         };
         AdminAccessReply? reply;
-        try { reply = await _handler.SendAsync(peerId, action, Text(body, "code").Replace(" ", ""), CancellationToken.None).ConfigureAwait(false); }
+        string text = action == AdminAccessAction.Require ? Text(body, "capability") : Text(body, "code").Replace(" ", "");
+        try { reply = await _handler.SendAsync(peerId, action, text, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException or System.Net.Quic.QuicException)
         {
             await Fail(resp, ex is InvalidOperationException ? ex.Message : "El contacto no ha respondido.", 409).ConfigureAwait(false);
@@ -94,7 +99,7 @@ internal sealed class AdminAccessApiModule : IDisposable
             await Fail(resp, "Confirma antes la identidad de este contacto.", 409).ConfigureAwait(false);
             return;
         }
-        bool protectedNow = saved.Profile == PeerProfile.ProtectedAdministrator && store.Verification.Status(pin).Configured;
+        bool protectedNow = store.Verification.Status(pin).Configured;
         string key = Convert.ToHexString(pin);
 
         switch (operation)
@@ -107,7 +112,7 @@ internal sealed class AdminAccessApiModule : IDisposable
                     await Fail(resp, "Deja de compartir la pantalla de este equipo para configurar la verificación. El código QR es secreto.", 423).ConfigureAwait(false);
                     return;
                 }
-                if (operation == "setup") await SetupAsync(store, pin, key, saved.Name, protectedNow, Text(body, "currentCode"), resp).ConfigureAwait(false);
+                if (operation == "setup") await SetupAsync(store, pin, key, saved.Name, protectedNow, body, resp).ConfigureAwait(false);
                 else await ConfirmAsync(store, pin, key, body, resp).ConfigureAwait(false);
                 return;
 
@@ -117,8 +122,23 @@ internal sealed class AdminAccessApiModule : IDisposable
                     var check = store.Verification.Verify(pin, Text(body, "code"));
                     if (!check.Ok) { await Fail(resp, Explain(check), 403).ConfigureAwait(false); return; }
                 }
-                store.SetProfile(pin, PeerProfile.Administrator);
-                Refresh(pin);
+                // Sin código, lo que lo pedía vuelve a preguntarse. Solo si el usuario acepta el riesgo queda permitido.
+                store.Permissions.SetCodeWaived(pin, body.TryGetProperty("waive", out var waive) && waive.GetBoolean());
+                store.Verification.Remove(pin);
+                await Done(resp).ConfigureAwait(false);
+                return;
+
+            case "configure":
+                if (protectedNow)
+                {
+                    var check = store.Verification.Verify(pin, Text(body, "code"));
+                    if (!check.Ok) { await Fail(resp, Explain(check), 403).ConfigureAwait(false); return; }
+                }
+                if (!store.Verification.Configure(pin, Minutes(body), Scope(body)))
+                {
+                    await Fail(resp, Explain(new(AdminUnlockResult.NotConfigured)), 409).ConfigureAwait(false);
+                    return;
+                }
                 await Done(resp).ConfigureAwait(false);
                 return;
 
@@ -129,19 +149,40 @@ internal sealed class AdminAccessApiModule : IDisposable
     }
 
     private async Task SetupAsync(PeerStore store, byte[] pin, string key, string? name, bool protectedNow,
-        string currentCode, HttpListenerResponse resp)
+        JsonElement body, HttpListenerResponse resp)
     {
-        if (protectedNow)
+        byte[] secret;
+        if (Text(body, "secret") is { Length: > 0 } own)
         {
-            var check = store.Verification.Verify(pin, currentCode);
+            if (Totp.TryParseSecret(own, out secret) is { } problem) { await Fail(resp, problem, 400).ConfigureAwait(false); return; }
+        }
+        else secret = RandomNumberGenerator.GetBytes(Totp.SecretBytes);
+
+        long created = Environment.TickCount64;
+        if (Text(body, "replaces") is { Length: > 0 } shown)
+        {
+            // Quien conoce la clave pendiente ya pasó la comprobación, y un código no se puede usar dos veces.
+            // Cambiarla no alarga el plazo.
+            Setup? pending;
+            lock (_gate) _setups.TryGetValue(key, out pending);
+            if (pending == null || Expired(pending) ||
+                !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Totp.ToBase32(pending.Secret)), Encoding.UTF8.GetBytes(shown)))
+            {
+                await Fail(resp, SetupExpired, 410).ConfigureAwait(false);
+                return;
+            }
+            created = pending.Created;
+        }
+        else if (protectedNow)
+        {
+            var check = store.Verification.Verify(pin, Text(body, "currentCode"));
             if (!check.Ok) { await Fail(resp, Explain(check), 403).ConfigureAwait(false); return; }
         }
-        byte[] secret = RandomNumberGenerator.GetBytes(Totp.SecretBytes);
         lock (_gate)
         {
-            foreach (var old in _setups.Where(item => Environment.TickCount64 - item.Value.Created > SetupLifetime.TotalMilliseconds).ToArray())
+            foreach (var old in _setups.Where(item => Expired(item.Value)).ToArray())
                 _setups.Remove(old.Key);
-            _setups[key] = new(secret, Environment.TickCount64);
+            _setups[key] = new(secret, created);
         }
         // La app de autenticación muestra «QuicNet (este equipo)» y debajo quién entra.
         string local = Trim(_node.CurrentPeer?.Name, "Equipo", 30);
@@ -169,35 +210,39 @@ internal sealed class AdminAccessApiModule : IDisposable
     {
         Setup? setup;
         lock (_gate) _setups.TryGetValue(key, out setup);
-        if (setup == null || Environment.TickCount64 - setup.Created > SetupLifetime.TotalMilliseconds)
+        if (setup == null || Expired(setup))
         {
-            await Fail(resp, "Este código QR ha caducado. Vuelve a empezar.", 410).ConfigureAwait(false);
+            await Fail(resp, SetupExpired, 410).ConfigureAwait(false);
             return;
         }
-        int minutes = body.TryGetProperty("minutes", out var value) && value.TryGetInt32(out int parsed)
-            ? parsed : AdminVerification.DefaultDurationMinutes;
-        if (!AdminVerification.Durations.Contains(minutes)) throw new InvalidDataException("Duración no válida.");
-        if (store.Verification.Enable(pin, setup.Secret, Text(body, "code"), minutes) is not { } recovery)
+        if (store.Verification.Enable(pin, setup.Secret, Text(body, "code"), Minutes(body), Scope(body)) is not { } recovery)
         {
             await Fail(resp, "El código no coincide. Comprueba que la hora del móvil y de este equipo sea correcta.", 403).ConfigureAwait(false);
             return;
         }
-        try { store.SetProfile(pin, PeerProfile.ProtectedAdministrator); }
+        try { store.Permissions.SetCodeWaived(pin, false); }
         catch
         {
             store.Verification.Remove(pin);
             throw;
         }
         lock (_gate) _setups.Remove(key);
-        Refresh(pin);
+        WebUiServer.BroadcastStatusUpdate();
         await WebUiContext.WriteJsonAsync(resp, new AdminRecoveryState(true, recovery)).ConfigureAwait(false);
     }
 
-    private void Refresh(byte[] pin)
+    private static int Minutes(JsonElement body)
     {
-        _voice.VirtualDevices.RefreshAuthorization(pin);
-        WebUiServer.BroadcastStatusUpdate();
+        int minutes = body.TryGetProperty("minutes", out var value) && value.TryGetInt32(out int parsed)
+            ? parsed : AdminVerification.DefaultDurationMinutes;
+        return AdminVerification.Durations.Contains(minutes) ? minutes : throw new InvalidDataException("Duración no válida.");
     }
+
+    private static AdminPassScope Scope(JsonElement body) => Text(body, "scope") switch
+    {
+        "" or "address" => AdminPassScope.Address, "session" => AdminPassScope.Session, "any" => AdminPassScope.Any,
+        _ => throw new InvalidDataException("Alcance no válido.")
+    };
 
     internal static string Explain(AdminUnlock result) => result.Result switch
     {

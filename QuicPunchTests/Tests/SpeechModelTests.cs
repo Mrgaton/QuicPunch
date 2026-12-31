@@ -84,7 +84,7 @@ public static class SpeechModelTests
         Console.WriteLine("Speech model tests passed.");
     }
 
-    /// <summary>Descarga los 430 MB reales de la calidad ligera a una carpeta temporal y comprueba su SHA-256.</summary>
+    /// <summary>Descarga los 696 MB reales de la calidad completa a una carpeta temporal y comprueba su SHA-256.</summary>
     public static async Task RunLiveAsync()
     {
         string root = Path.Combine(Path.GetTempPath(), "quicnet-speech-live-" + Guid.NewGuid().ToString("N"));
@@ -115,11 +115,13 @@ public static class SpeechModelTests
         SpeechAsset[] assets =
         [
             Asset("vocab.txt", vocabulary),
-            Asset("encoder.onnx", light) with { Url = "https://models.example/light.onnx", Quality = "light" },
-            Asset("encoder.onnx", full) with { Url = "https://models.example/full.onnx", Quality = "full" }
+            Asset("encoder.onnx", full) with { Url = "https://models.example/full.onnx", Quality = "full" },
+            Asset("encoder.onnx", light) with { Url = "https://models.example/light.onnx", Quality = "light" }
         ];
         string data = Path.Combine(root, "qualities");
         var store = new SpeechModelStore(data, default, assets, server);
+        var defaults = new SpeechModelStore(root, default).Status;
+        Check(defaults.total == defaults.qualities.Single(quality => quality.id == "full").size, "The default download must be Complete.");
         store.Install("light");
         await store.Completion;
         Check(store.Status is { installed: true, quality: "light", total: 3000 } && File.ReadAllBytes(store.Find("encoder.onnx")!).AsSpan().SequenceEqual(light),

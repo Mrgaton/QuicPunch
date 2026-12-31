@@ -21,6 +21,8 @@ internal sealed record ChatApiModuleMessage15(global::System.Collections.Generic
 internal sealed record ChatApiModuleMessage16(string peerId, string msgId, string sender, string message, long timestampMs, string time, bool isMe, bool isConfirmed, bool isGlobal, global::System.Nullable<long> expiresAtUnixMs)
 {
     public string deliveryState { get; init; } = "sent";
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? unreadCount { get; init; }
     public bool isRead { get; init; }
     [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool viaNostr { get; init; }

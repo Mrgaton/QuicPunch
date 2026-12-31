@@ -73,49 +73,6 @@ namespace QuicPunch
 
         public PeerStore? PeerStore { get; private set; }
 
-        // Human consent is independent of transport/heartbeat deadlines.
-        public static readonly TimeSpan SessionConsentTimeout = TimeSpan.FromMinutes(3);
-
-        public Task<bool> AuthorizeIncomingSessionAsync(PeerInfo peer, Guid protocolId, TransportType transport, CancellationToken ct) =>
-            AuthorizeIncomingSessionAsync(peer, protocolId, transport, ct, null);
-
-        private async Task<bool> AuthorizeIncomingSessionAsync(PeerInfo peer, Guid protocolId, TransportType transport, CancellationToken ct, Action? confirmPending)
-        {
-            if (!CanAccessApplicationProtocol(peer, protocolId, transport) || !peer.TryGetCertificateHash(out var certHash)) return false;
-            if (ProtocolHandlers.TryGetValue(protocolId, out var policyHandler) && policyHandler.IncomingSessionPolicy(peer) == false) return false;
-            foreach (Action<PeerInfo, Guid> observer in OnIncomingSessionRequested?.GetInvocationList() ?? [])
-                try { observer(peer, protocolId); } catch (Exception ex) { QuicPunchLog.Info("[SESSION] Incoming observer failed: " + ex.Message); }
-            if (HasAutomaticProtocolPermission(peer, protocolId)) return true;
-            var endpoint = peer.ActiveEndPoint ?? new IPEndPoint(IPAddress.Loopback, 0);
-            var request = new HandshakeRequest(Guid.NewGuid(), protocolId, endpoint, peer.Id, certHash, transport) { ConfirmPending = confirmPending };
-            var decision = await Manager.WaitForDecisionAsync(request, SessionConsentTimeout, true, ct).ConfigureAwait(false);
-            return decision.Accepted;
-        }
-
-        internal bool HasAutomaticProtocolPermission(PeerInfo peer, Guid protocolId)
-        {
-            if (!CanAccessApplicationProtocol(peer, protocolId, peer.ActiveTransport) || !peer.TryGetCertificateHash(out var hash)) return false;
-            if (ProtocolHandlers.TryGetValue(protocolId, out var handler))
-            {
-                if (handler.IncomingSessionPolicy(peer) is bool automatic) return automatic;
-                // A VPN's explicit per-peer policy overrides older global grants, including administrator profiles.
-                if (handler.UsesOwnSessionPermissions) return false;
-            }
-            return AutomaticPermissionForProtocol(protocolId) == "chat" || PeerStore?.IsAdministrator(hash) == true ||
-                PeerStore?.HasAutomaticPermission(hash, AutomaticPermissionForProtocol(protocolId)) == true;
-        }
-
-        internal static string AutomaticPermissionForProtocol(Guid protocolId) =>
-            protocolId.ToString("D") switch
-            {
-                "00000000-0000-0000-0000-000000000001" => "chat",
-                "00000000-0000-0000-0000-000000000003" => "voice",
-                "00000000-0000-0000-0000-000000000006" => "speedtest",
-                "00000000-0000-0000-0000-000000000007" or "00000000-0000-0000-0000-000000000008" => "watch",
-                "00000000-0000-0000-0000-000000000009" => "virtual-disk",
-                _ => ""
-            };
-
         public readonly HandshakeManager _manager = new HandshakeManager();
         public HandshakeManager Manager => _manager;
         public event Action<PeerInfo, Guid>? OnIncomingSessionRequested;
@@ -512,9 +469,11 @@ namespace QuicPunch
             public Guid ProtocolId { get; }
             public string ProtocolName { get; }
             public ushort StreamPriority => (ushort)Helpers.QuicStreamPriority.Normal;
-            /// <summary>False denies a session; true allows automatic acceptance; null uses the normal local permission workflow.</summary>
+            /// <summary>Permiso del catálogo que decide sus sesiones entrantes. Nulo: uno propio con el identificador del protocolo.</summary>
+            string? Capability => null;
+            /// <summary>False denies a session; true allows automatic acceptance; null uses the contact's stored permission.</summary>
             bool? IncomingSessionPolicy(PeerInfo peer) => null;
-            /// <summary>When true, a null policy asks locally instead of inheriting stored automatic grants.</summary>
+            /// <summary>When true, a null policy asks locally instead of using the contact's stored permission.</summary>
             bool UsesOwnSessionPermissions => false;
             /// <summary>Grants access only to this handler using an independently verified application membership.</summary>
             bool GrantsScopedAccess(PeerInfo peer, TransportType transport) => false;
@@ -529,6 +488,8 @@ namespace QuicPunch
             Task DeniedAsync(PeerInfo peer, CancellationToken ct);
             /// <summary>Provides the local identity for the remote peer's actual transport.</summary>
             void OnLocalIdentityProviderAttached(Func<PeerInfo, PeerInfo> provider) { }
+            /// <summary>Consulta lo que un contacto puede hacer ahora, para lo que llega por una sesión ya abierta.</summary>
+            void OnPermissionsAttached(Func<PeerInfo, string, Permissions.PermissionDecision> permission) { }
             void OnDatagramReceived(QuicConnection connection, PeerInfo peer, Datagrams.QuicDatagramMessage datagram) { }
             void OnFrameReceived(QuicConnection connection, PeerInfo peer, byte category, ReadOnlyMemory<byte> framePayload, bool isKeyFrame) { }
 
@@ -553,6 +514,7 @@ namespace QuicPunch
         public void RegisterProtocol(IProtocolHandler handler)
         {
             handler.OnLocalIdentityProviderAttached(GetLocalIdentityForPeer);
+            handler.OnPermissionsAttached(Permission);
             ProtocolHandlers[handler.ProtocolId] = handler;
             if (!handler.SupportsMailbox) return;
             var channel = GetMailboxChannel(handler.ProtocolId);

@@ -75,8 +75,14 @@ internal static class Program
         new("--test-multiplexer", _ => QuicPeerMultiplexerTests.RunAsync(), Aliases: ["--test-mux"]),
         new("--test-speedtest", _ => SpeedTestTests.RunAsync(), Aliases: ["--test-speed-test", "--test-benchmark"]),
         new("--test-screenshare", _ => ScreenShareTests.RunAsync(), Aliases: ["--test-screen-share", "--test-screen"]),
+        new("--test-display-scale", _ => DisplayScaleTests.RunAsync()),
+        new("--test-virtual-screen", _ => VirtualScreenTests.RunAsync()),
+        new("--test-virtual-screen-live", VirtualScreenTests.RunLiveAsync, Description: "Moves the real desktop to the virtual screen for a few seconds; needs its driver"),
+        new("--setup-virtual-screen", VirtualScreenTests.RunSetupAsync, Description: "Installs the driver of the virtual screen on this computer, or removes it with --remove"),
+        new("--test-display-scale-live", _ => DisplayScaleTests.RunLiveAsync(), Description: "Changes the scale of a real secondary screen for a moment"),
         new("--test-datagram-categorization", _ => QuicDatagramCategorizationTests.RunAllTestsAsync(), Aliases: ["--test-datagram-framing"]),
         new("--test-rooms", _ => DiscoveryRoomTests.RunAsync(), SupportsLoopback: true),
+        new("--test-pools", _ => DiscoveryPoolTests.RunAsync(), SupportsLoopback: true, Description: "Private discovery pools: keys, invitation, relay, rotation and local API"),
         new("--test-security", _ => SecurityDiscoveryTests.RunAsync()),
         new("--test-control-exchange", _ => ControlExchangeTests.RunAsync()),
         new("--test-elevated-paths", _ => ElevatedProcessTests.RunAsync()),
@@ -97,6 +103,7 @@ internal static class Program
         new("--test-rotating-logger", _ => RotatingLoggerTests.RunAsync(), SupportsLoopback: true),
         new("--test-peer-acl", _ => PeerAccessControllerTests.RunAsync()),
         new("--test-admin-2fa", _ => AdminVerificationTests.RunAsync()),
+        new("--test-permissions", _ => PermissionTests.RunAsync()),
         new("--test-nostr-mailbox", _ => NostrMailboxTests.RunAsync(), Aliases: ["--test-mailbox"]),
         new("--test-lan-discovery", _ => SecurityDiscoveryTests.TestLanDiscoveryWithDifferentControlPorts()),
         new("--test-birthday-punch", _ => BirthdayPunchTests.RunAsync(), SupportsLoopback: true),
@@ -104,6 +111,9 @@ internal static class Program
         new("--test-nat-pin-coordinator", _ => NatPinCoordinatorTests.RunAsync()),
         new("--test-vpn-adapter", _ => VpnAdapterTests.RunAsync()),
         new("--benchmark-quic", QuicPerformanceTests.RunAsync, Description: "Prepared BBR and mux [--rtt-ms=80] [--loss-every=500]"),
+        new("--test-screen-latency", _ => ScreenLatencyTests.RunAsync()),
+        new("--benchmark-screen-latency", ScreenLatencyTests.RunBenchmarkAsync, Description: "Shared screen over simulated networks [--network=wifi] [--seconds=14]"),
+        new("--benchmark-screen-capture", _ => ScreenLatencyTests.RunCaptureBenchmarkAsync(), Description: "Captures and encodes the main monitor in memory; needs NVENC"),
         new("--benchmark-quic-cubic", QuicPerformanceTests.RunCubicAsync, Description: "Prepared CUBIC and mux [--rtt-ms=80] [--loss-every=500]"),
         new("--benchmark-quic-default", QuicPerformanceTests.RunBaselineAsync, Description: "CUBIC without mux [--rtt-ms=80] [--loss-every=500]"),
         new("--test-quic-bbr", _ => TestQuicCongestionControlTuning(), Aliases: ["--inspect-quic"]),
@@ -139,6 +149,9 @@ internal static class Program
             e.SetObserved();
         };
 
+        // The installer and the guard of the virtual screen are this same program again.
+        if (args is [QuicNet.Video.VirtualScreen.Command, .. var virtualScreen])
+            return QuicNet.Video.VirtualScreen.RunCommand(virtualScreen);
         // Dentro del espacio de red de las pruebas de Linux este ejecutable hace de puente, como quicroute.
         if (args is [QuicNet.Routing.Cli.Linux.NamespaceHost.ShimCommand, .. var shim])
             return await QuicNet.Routing.Cli.Linux.NamespaceShim.RunAsync(shim);

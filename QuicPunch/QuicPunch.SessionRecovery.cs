@@ -45,7 +45,7 @@ public partial class QuicPunch
         Guid owner, bool resume, CancellationToken ct, Func<Task>? confirmPending)
     {
         if (!IsStarted || !IsTrustedPeer(peer) || !ProtocolHandlers.TryGetValue(protocol, out var handler) ||
-            !handler.SupportsSessionRecovery || !handler.CanStartSession || handler.IncomingSessionPolicy(peer) == false) return false;
+            !handler.SupportsSessionRecovery || !handler.CanStartSession || DeniesIncomingSession(peer, handler)) return false;
         long generation = LifecycleGeneration;
         if (_sessionRecovery.WasDenied(peer.Id, protocol, session, PeerTransport.SessionRecoveryWindow)) return false;
         // The acceptance response may have been lost with the transport. The same
@@ -80,7 +80,7 @@ public partial class QuicPunch
         }
         ct.ThrowIfCancellationRequested();
         if (_sessionRecovery.WasDenied(peer.Id, protocol, session, PeerTransport.SessionRecoveryWindow)) return false;
-        if (!IsStarted || generation != LifecycleGeneration || !IsTrustedPeer(peer) || handler.IncomingSessionPolicy(peer) == false) return false;
+        if (!IsStarted || generation != LifecycleGeneration || !IsTrustedPeer(peer) || DeniesIncomingSession(peer, handler)) return false;
         if (_sessionRecovery.TryStart(peer.Id, protocol, session, owner, resume, PeerTransport.SessionRecoveryWindow)) return true;
         if (!resume && _sessionRecovery.HasGrant(peer.Id, protocol, session))
         {
@@ -90,7 +90,7 @@ public partial class QuicPunch
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
             ct.ThrowIfCancellationRequested();
             return IsStarted && generation == LifecycleGeneration && IsTrustedPeer(peer) &&
-                handler.IncomingSessionPolicy(peer) != false &&
+                !DeniesIncomingSession(peer, handler) &&
                 _sessionRecovery.TryStart(peer.Id, protocol, session, owner, true, PeerTransport.SessionRecoveryWindow);
         }
         return false;
@@ -321,6 +321,7 @@ public partial class QuicPunch
             await Task.WhenAll(
                 Discovery.RefreshLanDiscoveryAsync(wanToken, lifetime.Token),
                 Discovery.RestartWanNostrDiscoveryAsync(lifetime.Token, wanToken),
+                Discovery.RestartWanPoolsAsync(lifetime.Token),
                 NatCoordinator.ExecuteBurstAsync(lifetime.Token)).ConfigureAwait(false);
             if (generation == Volatile.Read(ref _networkGeneration))
             {

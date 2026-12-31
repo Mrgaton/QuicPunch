@@ -17,9 +17,11 @@ public sealed partial class ChatHandler
         public PeerInfo Peer { get; }
         public Stream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        internal ReplyQueue Replies { get; } = new();
         private int _disposed;
         private readonly Func<PeerInfo, string>? _localSenderName;
         private readonly CancellationToken _lifetime;
+        private readonly CancellationTokenSource? _sessionStop;
         private volatile bool _fileStreams, _compression;
         internal QuicConnection? Connection { get; }
         internal bool SupportsFileStreams => _fileStreams && Connection != null;
@@ -28,16 +30,17 @@ public sealed partial class ChatHandler
         internal string SenderNameForTransport(string requested) => IsTor ? _localSenderName?.Invoke(Peer) ?? "Tor" : requested;
 
         public ChatSession(PeerInfo peer, Stream stream, Func<PeerInfo, string>? localSenderName = null)
-            : this(peer, stream, localSenderName, null, CancellationToken.None) { }
+            : this(peer, stream, localSenderName, null, null) { }
 
         internal ChatSession(PeerInfo peer, Stream stream, Func<PeerInfo, string>? localSenderName,
-            QuicConnection? connection, CancellationToken lifetime)
+            QuicConnection? connection, CancellationTokenSource? lifetime)
         {
             Peer = peer;
             Stream = stream;
             Connection = connection;
             _localSenderName = localSenderName;
-            _lifetime = lifetime;
+            _sessionStop = lifetime;
+            _lifetime = lifetime?.Token ?? CancellationToken.None;
         }
 
         internal void SetCapabilities(IReadOnlyCollection<string> capabilities)
@@ -69,7 +72,9 @@ public sealed partial class ChatHandler
             await WriteLock.WaitAsync(ct).ConfigureAwait(false);
             // The caller may stop waiting, but a frame that has started always finishes: half a frame
             // would leave the conversation unusable. Only the end of the session interrupts it.
-            await WriteFrameAsync(frame).WaitAsync(ct).ConfigureAwait(false);
+            var writing = WriteFrameAsync(frame);
+            if (ct == _lifetime) await writing.ConfigureAwait(false);
+            else await writing.WaitAsync(ct).ConfigureAwait(false);
         }
 
         private async Task WriteFrameAsync(byte[] frame)
@@ -77,8 +82,17 @@ public sealed partial class ChatHandler
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                await Stream.WriteAsync(frame, _lifetime).ConfigureAwait(false);
+                // A slow link may take minutes for a large frame. Limit only the time
+                // between writes, keeping the gate until the complete frame is flushed.
+                const int block = 64 * 1024;
+                for (int offset = 0; offset < frame.Length; offset += block)
+                {
+                    _sessionStop?.CancelAfter(TimeSpan.FromSeconds(30));
+                    await Stream.WriteAsync(frame.AsMemory(offset, Math.Min(block, frame.Length - offset)), _lifetime).ConfigureAwait(false);
+                }
+                _sessionStop?.CancelAfter(TimeSpan.FromSeconds(30));
                 await Stream.FlushAsync(_lifetime).ConfigureAwait(false);
+                _sessionStop?.CancelAfter(Timeout.InfiniteTimeSpan);
             }
             catch { try { Stream.Close(); } catch { } throw; }
             finally { WriteLock.Release(); }
@@ -87,6 +101,7 @@ public sealed partial class ChatHandler
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _sessionStop?.Cancel();
             // A sender can still be unwinding its finally block after session closure.
             // This managed gate must stay alive until those references are released.
         }

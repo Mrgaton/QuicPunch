@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using QuicPunch;
 using QuicPunch.Vpn;
 using QuicPunch.Vpn.Broker;
+using QuicPunch.Permissions;
 
 namespace QuicNet.Vpn;
 
@@ -174,6 +175,8 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             _retryAfter[id] = Environment.TickCount64 + 2000;
         }
         foreach (var id in _retryAfter.Keys.Where(id => !_node.AvailablePeers.ContainsKey(id)).ToArray()) _retryAfter.Remove(id);
+        foreach (var (peerId, link) in _links)
+            if (ExplicitlyDenied(link.Peer)) _ = _node.CloseProtocolSessionAsync(peerId, ProtocolId);
         if (!CanStartSession) return;
         DiscoverZoneMembers(scoped, now);
         int opening = _attempts.Keys.Count(id => !_links.ContainsKey(id));
@@ -268,7 +271,10 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         transport == QuicPunch.QuicPunch.TransportType.Wan && !peer.ConnectionFlags.IsTor &&
         Volatile.Read(ref _scopedMembers).GetValueOrDefault(Convert.ToHexString(peer.CertHash)) > DateTimeOffset.UtcNow;
 
-    private bool ExplicitlyDenied(PeerInfo peer) => _node.AccessController.IsExplicitlyDenied(peer.CertHash);
+    // Denegar las redes privadas a alguien en concreto corta también las que ya compartís. El valor por defecto solo
+    // decide sobre invitaciones nuevas: los demás miembros de una red pueden no ser contactos de este equipo.
+    private bool ExplicitlyDenied(PeerInfo peer) => _node.AccessController.IsExplicitlyDenied(peer.CertHash) ||
+        _node.Permission(peer, PermissionCatalog.Vpn) is { Blocked: true, Source: PermissionSource.Contact or PermissionSource.Temporary or PermissionSource.Profile };
 
     private IEnumerable<VpnZoneSnapshot> SharedWith(string remote)
     {

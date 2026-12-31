@@ -37,6 +37,7 @@ public sealed class MediaTransferHandler : QuicPunch.QuicPunch.IProtocolHandler,
 
     public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000008");
     public string ProtocolName => "QuicWatch Media";
+    public string Capability => global::QuicPunch.Permissions.PermissionCatalog.Watch;
     public ushort StreamPriority => (ushort)QuicStreamPriority.Low;
 
     private sealed class Session

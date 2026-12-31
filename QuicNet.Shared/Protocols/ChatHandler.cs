@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using QuicPunch;
+using QuicPunch.Permissions;
 using QuicConnection = QuicPunch.QuicConnection;
 
 namespace QuicNet.Protocols
@@ -15,6 +16,7 @@ namespace QuicNet.Protocols
         internal static bool IsValidFileHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
         public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000001");
         public string ProtocolName => "Chat";
+        public string Capability => PermissionCatalog.Chat;
         public bool SupportsSessionRecovery => true;
         public ushort StreamPriority => (ushort)QuicPunch.Helpers.QuicStreamPriority.High;
 
@@ -24,6 +26,10 @@ namespace QuicNet.Protocols
 
         private Func<PeerInfo, PeerInfo>? _localIdentityForPeer;
         public void OnLocalIdentityProviderAttached(Func<PeerInfo, PeerInfo> provider) => _localIdentityForPeer = provider;
+        private Func<PeerInfo, string, PermissionDecision>? _permission;
+        public void OnPermissionsAttached(Func<PeerInfo, string, PermissionDecision> permission) => _permission = permission;
+        // Una sesión que abrió el usuario sigue sirviendo para escribir a quien no puede escribirle.
+        private bool Blocks(PeerInfo peer) => _permission?.Invoke(peer, PermissionCatalog.Chat).Blocked == true;
         private IMailboxChannel? _mailboxChannel;
         public IMailboxChannel? MailboxChannel => _mailboxChannel;
 
@@ -92,25 +98,27 @@ namespace QuicNet.Protocols
         {
             QuicPunch.Helpers.MsQuicTuner.TrySetStreamPriority(stream, QuicPunch.Helpers.QuicStreamPriority.High);
             Console.WriteLine($"\n--- DIRECT CHAT SESSION STARTED with {peer.Name} ({peer.ActiveEndPoint}) ---");
-            var session = new ChatSession(peer, stream, p => _localIdentityForPeer?.Invoke(p).Name ?? "Tor", connection, ct);
-            if (ActiveChats.TryRemove(peer.Id, out var previousSession))
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            ct = lifetime.Token;
+            var session = new ChatSession(peer, stream, p => _localIdentityForPeer?.Invoke(p).Name ?? "Tor", connection, lifetime);
+            while (!ActiveChats.TryAdd(peer.Id, session))
             {
-                try { previousSession.Stream.Close(); } catch { }
+                if (!ActiveChats.TryGetValue(peer.Id, out var previousSession) ||
+                    !ActiveChats.TryUpdate(peer.Id, session, previousSession)) continue;
                 previousSession.Dispose();
+                try { previousSession.Stream.Close(); } catch { }
+                break;
             }
-            ActiveChats[peer.Id] = session;
-            OnPeerConnected?.Invoke(peer);
-
-            try { await RequestHistoryAsync(session, ct).ConfigureAwait(false); }
-            catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Chat history request not sent", ex); }
-
-            _ = SynchronizeAvatarAsync(session, ct);
-            using var fileStreams = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task incomingFiles = AcceptFileStreamsAsync(session, fileStreams.Token);
+            Task opening = Task.CompletedTask, incomingFiles = Task.CompletedTask;
             byte[] header = new byte[4];
             byte[] firstByte = new byte[1];
             try
             {
+                ct.ThrowIfCancellationRequested();
+                OnPeerConnected?.Invoke(peer);
+                // Even the initial list of known IDs can exceed a small duplex window.
+                opening = OpenConversationAsync(session, ct);
+                incomingFiles = AcceptFileStreamsAsync(session, ct);
                 while (!ct.IsCancellationRequested)
                 {
                     // Idle sessions may wait indefinitely, but a partial frame must make progress.
@@ -144,8 +152,7 @@ namespace QuicNet.Protocols
             {
                 bool wasCurrent = ActiveChats.TryRemove(new KeyValuePair<Guid, ChatSession>(peer.Id, session));
                 session.Dispose();
-                fileStreams.Cancel();
-                await incomingFiles.ConfigureAwait(false);
+                await Task.WhenAll(incomingFiles, opening, session.Replies.Completion).ConfigureAwait(false);
                 if (wasCurrent)
                 {
                     OnPeerDisconnected?.Invoke(peer);
@@ -178,6 +185,8 @@ namespace QuicNet.Protocols
                 var root = doc.RootElement;
                 string type = root.TryGetProperty("type", out var tEl) ? tEl.GetString() ?? "" : "";
                 string msgId = root.TryGetProperty("msgId", out var idEl) ? idEl.GetString() ?? "" : "";
+                if (type is "chat_msg" or "chat_file_offer" && msgId.Length > 256)
+                    throw new InvalidDataException("Invalid message identifier.");
 
                 switch (type)
                 {
@@ -187,6 +196,8 @@ namespace QuicNet.Protocols
                     case "peer_avatar":
                         ReceiveAvatar(session, root);
                         break;
+                    case "chat_msg" or "chat_file_offer" or "chat_typing" when Blocks(peer):
+                        break;
                     case "chat_msg":
                     {
                         string content = root.TryGetProperty("content", out var cEl) ? cEl.GetString() ?? "" : "";
@@ -194,7 +205,7 @@ namespace QuicNet.Protocols
                         int? disappearAfterSeconds = root.TryGetProperty("disappearAfterSeconds", out var ttlEl) &&
                             ttlEl.ValueKind == JsonValueKind.Number && ttlEl.TryGetInt32(out int ttl) && ttl is > 0 and <= 2592000 ? ttl : null;
                         OnMessageReceived?.Invoke(peer, content, msgId, disappearAfterSeconds);
-                        await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage2("chat_ack", msgId, "delivered"), ct).ConfigureAwait(false);
+                        session.Replies.Enqueue(this, session, ct, receipt: msgId);
                         break;
                     }
                     case "chat_ack":
@@ -233,7 +244,7 @@ namespace QuicNet.Protocols
                         if (!IsValidFileHash(sha256))
                             throw new InvalidDataException("File offers require a valid SHA-256 digest. Update both peers to the current protocol.");
                         OnVerifiedFileOfferReceived?.Invoke(peer, msgId, new FileOffer(fileId, fileName, fileSize, mime, sha256!), sender);
-                        await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage2("chat_ack", msgId, "delivered"), ct).ConfigureAwait(false);
+                        session.Replies.Enqueue(this, session, ct, receipt: msgId);
                         break;
                     }
                     case "chat_file_req":
@@ -261,10 +272,14 @@ namespace QuicNet.Protocols
                     case "chat_sync_req":
                         if (root.TryGetProperty("caps", out var caps) && caps.ValueKind == JsonValueKind.Array && caps.GetArrayLength() <= 32)
                             session.SetCapabilities(caps.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.String).Select(c => c.GetString()!).ToArray());
-                        await SendHistoryAsync(session, peer, root, ct).ConfigureAwait(false);
+                        var known = UnpackKnownIds(root.TryGetProperty("have", out var have) && have.ValueKind == JsonValueKind.String ? have.GetString() : null);
+                        session.Replies.Enqueue(this, session, ct, history: known);
                         break;
                     case "chat_sync_item":
                         ReceiveHistoryItem(peer, msgId, root);
+                        break;
+                    case "chat_sync_done":
+                        OnHistoryCompleted?.Invoke(peer);
                         break;
                 }
             }

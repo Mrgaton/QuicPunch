@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Diagnostics;
 using QuicNet.Protocols;
+using QuicPunch.Helpers;
 
 namespace QuicNet.Video;
 
@@ -28,8 +29,10 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
     private readonly Region[] _regions;
     private readonly NativeCapturePacketizer _packetizer;
     private readonly ScreenCaptureMetrics? _metrics;
-    private readonly record struct Rate(int Bitrate, int Fps);
-    private long _rate;
+    private readonly Func<bool>? _periodicKeys;
+    private readonly Func<bool>? _ready;
+    private sealed record Rate(int Bitrate, int Fps, int BufferMs);
+    private Rate _rate;
     private int _forceKey;
     public int Width { get; }
     public int Height { get; }
@@ -37,12 +40,14 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
     public string? WebDescription => _packetizer.Description;
 
     internal WindowsScreenReader(ScreenEncoderOptions options, Region[] regions, int width, int height, long generation,
-        ScreenCaptureMetrics? metrics = null)
+        ScreenCaptureMetrics? metrics = null, Func<bool>? periodicKeys = null, Func<bool>? ready = null)
     {
+        _periodicKeys = periodicKeys;
+        _ready = ready;
         (_options, _regions, Width, Height) = (options, regions, width, height);
         _packetizer = new(options.CodecId, width, height, generation);
         _metrics = metrics;
-        SetRate(options.Bitrate, options.Fps);
+        _rate = new(options.Bitrate, options.Fps, options.BufferMs);
     }
 
     internal static (int Width, int Height) Fit(int width, int height, ScreenEncoderOptions options)
@@ -53,11 +58,11 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
     }
 
     internal void RequestKeyFrame() => Interlocked.Exchange(ref _forceKey, 1);
-    internal void SetRate(int bitrate, int fps) => Volatile.Write(ref _rate, ((long)bitrate << 32) | (uint)fps);
-    private Rate RealtimeRate()
+    internal void SetRate(int bitrate, int fps, int bufferMs)
     {
-        long value = Volatile.Read(ref _rate);
-        return new((int)(value >> 32), (int)value);
+        var current = Volatile.Read(ref _rate);
+        if (current.Bitrate != bitrate || current.Fps != fps || current.BufferMs != bufferMs)
+            Volatile.Write(ref _rate, new(bitrate, fps, bufferMs));
     }
 
     public byte[] BuildWirePacket(EncodedScreenFrame frame, long generation) =>
@@ -73,6 +78,7 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
             _options.Bitrate, _options.KeyFrameIntervalMs, _options.BufferMs, preset, _options.RateControl == "cbr" ? 0 : 1,
             _options.RateControl == "crf" ? Math.Max(1, _options.Quality) : 0); // Zero leaves the quality to NVENC.
         if (handle == 0) throw new IOException(Error());
+        using var clock = new PreciseWait();
         try
         {
             // Leave room for the common screen frame header and codec configuration.
@@ -80,11 +86,20 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
             long lastKey = 0;
             while (!ct.IsCancellationRequested)
             {
+                // The first picture opens the transmission, so nothing can be queued before it.
+                if (lastKey != 0 && _ready?.Invoke() == false)
+                {
+                    _metrics?.Pause();
+                    while (!clock.Wait(ct.WaitHandle, 2) && !_ready()) { }
+                    continue;
+                }
+                if (_options.KeyFrameIntervalMs == 0 && lastKey != 0 && _periodicKeys?.Invoke() == true &&
+                    Stopwatch.GetElapsedTime(lastKey).TotalMilliseconds >= ScreenEncoderOptions.FallbackKeyFrameMs) RequestKeyFrame();
                 bool force = (lastKey == 0 || Stopwatch.GetElapsedTime(lastKey).TotalMilliseconds >= 250) &&
                     Interlocked.Exchange(ref _forceKey, 0) != 0;
-                var rate = RealtimeRate();
+                var rate = Volatile.Read(ref _rate);
                 int size = qpv_screen_read(handle, buffer, buffer.Length, out long pts, out int key,
-                    force ? 1 : 0, rate.Bitrate, rate.Fps, _options.BufferMs, out var timings);
+                    force ? 1 : 0, rate.Bitrate, rate.Fps, rate.BufferMs, out var timings);
                 if (size < 0) throw new IOException(Error());
                 if (timings.Captured != 0) _metrics?.Capture(timings.CaptureUs, rate.Bitrate, rate.Fps);
                 if (size == 0)

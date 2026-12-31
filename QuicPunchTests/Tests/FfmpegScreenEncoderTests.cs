@@ -10,7 +10,7 @@ public static class FfmpegScreenEncoderTests
     public static async Task RunAsync()
     {
         TestValidationAndTuning();
-        TestBandwidthController();
+        TestBandwidthController(); TestQueueMonitor(); TestPlayoutClock();
         string resolvedExecutable = FfmpegScreenEncoder.Executable;
         if (Path.IsPathRooted(resolvedExecutable))
         {
@@ -66,7 +66,7 @@ public static class FfmpegScreenEncoderTests
             if (capabilities.Any(c => c.Id == implementation && c.Available)) await TestCaptureLifecycleAsync(implementation);
         if (OperatingSystem.IsWindows())
             foreach (string implementation in new[] { "h264_nvenc", "hevc_nvenc" })
-                if (capabilities.Any(c => c.Id == implementation && c.Available)) await TestNativeWindowsEncodeAsync(implementation);
+                if (capabilities.Any(c => c.Id == implementation && c.Available)) await Task.WhenAll(TestNativeWindowsEncodeAsync(implementation), TestNativeWindowsEncodeAsync(implementation, legacyReceiver: true));
         if (capabilities.Any(c => c.Id == "libx264" && c.Available)) await NativeWindowCaptureTests.RunAsync();
         if (Environment.GetEnvironmentVariable("QUICNET_SCREEN_TEST_FIXTURES") is { Length: > 0 } fixturePath)
             await File.WriteAllTextAsync(fixturePath, JsonSerializer.Serialize(BrowserFixtures));
@@ -94,10 +94,17 @@ public static class FfmpegScreenEncoderTests
             "Desktop composition requires all outputs and a non-overlapping layout.");
         foreach (var (bitrate, bufferMs) in new[] { (12_000_000, 250), (30_000_000, 100), (100_000_000, 250) })
         {
-            var largeBuffer = FfmpegScreenEncoder.EncodingArguments(new() { Bitrate = bitrate, BufferMs = bufferMs }, "libx264");
+            var largeBuffer = FfmpegScreenEncoder.EncodingArguments(new() { Bitrate = bitrate, BufferMs = bufferMs, KeyFrameIntervalMs = 1000 }, "libx264");
             Assert(long.Parse(largeBuffer[largeBuffer.IndexOf("-bufsize") + 1]) == (long)bitrate * bufferMs / 1000,
                 "VBV size overflowed at a supported bitrate/latency setting.");
         }
+        var onDemand = FfmpegScreenEncoder.EncodingArguments(new() { Fps = 30, Bitrate = 8_000_000, BufferMs = 50 }, "libx264");
+        Assert(onDemand[onDemand.IndexOf("-g") + 1] == "60" && onDemand[onDemand.IndexOf("-bufsize") + 1] == "1600000",
+            "A process that cannot be asked for key frames must send them periodically, with room to keep a still image sharp.");
+        new ScreenEncoderOptions { KeyFrameIntervalMs = 0 }.Validate();
+        try { new ScreenEncoderOptions { KeyFrameIntervalMs = 100 }.Validate(); throw new Exception("An unusable key frame interval was accepted."); }
+        catch (ArgumentException) { }
+        TestAutomaticChoice();
         foreach (var (encoder, codec) in new[] { ("libx264", "h264"), ("libx265", "hevc"), ("libvpx-vp9", "vp9"), ("libsvtav1", "av1") })
         {
             var cpu = new ScreenEncoderOptions { Encoder = encoder, Codec = codec };
@@ -199,32 +206,132 @@ public static class FfmpegScreenEncoderTests
 
     private static void TestBandwidthController()
     {
+        // A connection of a given capacity: what does not fit waits in its queue.
         var controller = new ScreenBandwidthController(12_000_000, 60);
         var peer = Guid.NewGuid();
-        long sent = 0, lost = 0;
-        (int Bitrate, int Fps) Observe(int acknowledged, int expired, bool queued = false) =>
-            controller.Observe([(peer, sent += acknowledged, lost += expired, queued)]);
-        Assert(Observe(0, 0) == (12_000_000, 60), "Initial rate must match the requested profile.");
-        Assert(Observe(90, 10) == (12_000_000, 60), "One congested interval must not change the profile.");
-        Assert(Observe(90, 10) == (9_000_000, 60), "Sustained loss must lower bitrate before cadence.");
-        for (int interval = 0; interval < 10; interval++) Observe(90, 10);
-        var floor = Observe(100, 0);
-        Assert(floor.Bitrate == 4_000_000 && floor.Fps is >= 15 and < 60, "Adapted bitrate and cadence must remain bounded.");
-        Assert(Observe(100, 0) == floor, "Recovery must avoid raising the rate after a brief respite.");
-        Assert(Observe(100, 0).Fps > floor.Fps, "Sustained recovery should restore cadence first.");
-        for (int interval = 0; interval < 30; interval++) Observe(90, 10);
-        Assert(Observe(100, 0) == (1_500_000, 15), "A very slow path must reach an eighth of the bitrate at the lowest cadence.");
-        for (int interval = 0; interval < 120; interval++) Observe(100, 0);
-        Assert(Observe(100, 0) == (12_000_000, 60), "A path that recovers must return to the requested profile.");
-        Observe(100, 0, queued: true);
-        Assert(Observe(100, 0, queued: true).Bitrate < 12_000_000, "Growing delay must lower the rate before anything is lost.");
+        long now = 0, sent = 0, lost = 0;
+        double queuedBits = 0, delivered = 0;
+        (int Bitrate, int Fps) Run(double seconds, double capacity, int lostPerSecond = 0)
+        {
+            for (int step = 0; step < seconds * 20; step++)
+            {
+                var (bitrate, fps) = controller.Current;
+                now += 50;
+                sent += 3;
+                if (lostPerSecond > 0 && step % 20 == 0) lost += lostPerSecond;
+                double carried = Math.Min(capacity / 20, queuedBits += bitrate * (fps / 60.0) / 20);
+                queuedBits = Math.Min(queuedBits - carried, capacity * 0.3); // The capture stops while the queue is long.
+                delivered += carried / 8;
+                controller.Observe(now, [new(peer, sent, lost, (long)delivered, queuedBits * 1000 / capacity, 40)]);
+            }
+            return controller.Current;
+        }
+        double Network((int Bitrate, int Fps) rate) => rate.Bitrate * (rate.Fps / 60.0);
+
+        Assert(Run(3, 50e6) == (12_000_000, 60), "A wide connection must keep the requested profile.");
+        var narrow = Run(1.5, 6e6);
+        Assert(Network(narrow) is < 6.2e6 and > 3e6 && narrow.Fps >= 50, $"The rate must follow the connection in about a second: {narrow}.");
+        for (int second = 0; second < 20; second++)
+            Assert(Network(Run(1, 6e6)) is < 7e6 and > 3.4e6, $"The rate must stay close to the capacity: {controller.Current}.");
+        var slow = Run(4, 1.2e6);
+        Assert(Network(slow) < 1.4e6 && slow.Fps is >= 15 and < 60 && slow.Bitrate <= 4_000_000, $"A slow connection needs fewer frames: {slow}.");
+        var slowest = Run(6, 0.2e6);
+        Assert(slowest == (1_500_000, 15), $"The slowest profile is an eighth of the bitrate at the lowest cadence: {slowest}.");
+        Assert(Run(40, 50e6) == (12_000_000, 60), "A connection that recovers must return to the requested profile.");
+        Assert(Run(3, 50e6, lostPerSecond: 1) == (12_000_000, 60), "An isolated expired unit must not lower the rate.");
+        Assert(Run(3, 50e6, lostPerSecond: 20).Bitrate < 9_000_000, "Units that keep expiring must lower the rate.");
     }
 
-    private static async Task TestNativeWindowsEncodeAsync(string implementation)
+    private static void TestQueueMonitor()
+    {
+        static long At(double ms) => (long)(ms * Stopwatch.Frequency / 1000) + 1;
+        double budget = VideoQueueMonitor.BudgetMs(1000.0 / 60);
+        // Frames every 16 ms over a route of 40 ms.
+        var monitor = new VideoQueueMonitor();
+        uint sequence = 0;
+        double time = 0;
+        void Steady(int frames, double route)
+        {
+            for (int i = 0; i < frames; i++, time += 16)
+            {
+                monitor.Sent(++sequence, 20_000, At(time));
+                uint arrived = sequence - (uint)Math.Ceiling(route / 16);
+                if (arrived > 0 && arrived < sequence) monitor.Acknowledged(arrived, At(time));
+            }
+        }
+        Steady(30, 40);
+        Assert(monitor.QueueMs(At(time), 40) < budget, "A route without a queue must not hold the capture.");
+        // One lost unit is acknowledged late, but the following ones are not.
+        uint missing = sequence - 2;
+        for (int i = 0; i < 4; i++, time += 16)
+        {
+            monitor.Sent(++sequence, 20_000, At(time));
+            monitor.Acknowledged(missing + 1 + (uint)i, At(time));
+            Assert(monitor.QueueMs(At(time), 40) < budget, "A lost packet was mistaken for a queue.");
+        }
+        monitor.Acknowledged(missing, At(time));
+        // Nothing is acknowledged any more: the connection is holding everything.
+        for (int i = 0; i < 6; i++, time += 16) monitor.Sent(++sequence, 20_000, At(time));
+        Assert(monitor.QueueMs(At(time), 40) > budget, "A stopped connection must be noticed before anything expires.");
+        for (uint unit = sequence - 8; unit <= sequence; unit++) monitor.Acknowledged(unit, At(time + 60));
+        Assert(monitor.QueueMs(At(time + 60), 40) == 0, "An empty connection has no queue.");
+        // The route becomes slower. A unit that travels alone shows it.
+        time += 100;
+        monitor.Sent(++sequence, 2_000, At(time));
+        monitor.Acknowledged(sequence, At(time + 140));
+        time += 150;
+        Steady(20, 140);
+        Assert(monitor.QueueMs(At(time), 40) < budget, "A longer route must not look like a queue for ever.");
+    }
+
+    private static void TestPlayoutClock()
+    {
+        const double frame = 1000.0 / 60;
+        var clock = new VideoPlayoutClock();
+        double capture = 0;
+        double Show(double late, int margin) => clock.Schedule(capture += frame, capture + 5_000 + late, margin) - capture - 5_000;
+        // The first picture, a large key frame, takes 90 ms longer than the rest.
+        Show(90, 80);
+        for (int i = 0; i < 5; i++) Show(0, 80);
+        Assert(Show(0, 80) <= 80, "The slow first picture became the reference.");
+        double shown = 0;
+        for (int i = 0; i < 300; i++) shown = Show(0, 80);
+        Assert(shown < 6, $"A regular network must not add a delay ({shown:F1} ms).");
+        // Every tenth picture is 30 ms late: the margin has to cover it.
+        for (int i = 0; i < 120; i++) shown = Show(i % 10 == 0 ? 30 : 0, 80);
+        Assert(shown is >= 30 and < 40, $"The margin must cover the variation of the network ({shown:F1} ms).");
+        for (int i = 0; i < 40; i++) shown = Show(i < 12 ? 300 : 0, 80);
+        Assert(shown <= 80, "A cut exceeded the margin that the viewer accepts.");
+        for (int i = 0; i < 400; i++) shown = Show(0, 80);
+        Assert(shown < 6, $"The delay after a cut must be given back ({shown:F1} ms).");
+        Assert(Math.Abs(Show(20, 0)) < 0.001 && Math.Abs(Show(0, 350) - 350) < 1, "No margin and a fixed margin must be exact.");
+        // The route becomes 60 ms longer: the reference follows it.
+        for (int i = 0; i < 1500; i++) shown = Show(60, 80);
+        Assert(shown is >= 60 and < 66, $"The reference must follow a new route ({shown:F1} ms).");
+    }
+
+    private static void TestAutomaticChoice()
+    {
+        static uint Mask(params string[] codecs) => codecs.Aggregate(0u, (mask, codec) => mask | 1u << ScreenEncoderOptions.CodecIdFor(codec));
+        ScreenEncoderCapability[] turing = [new("h264_nvenc", "h264", true, null), new("hevc_nvenc", "hevc", true, null),
+            new("av1_nvenc", "av1", false, "unsupported"), new("libsvtav1", "av1", true, null)];
+        uint all = Mask("h264", "hevc", "vp9", "av1");
+        string Order(uint mask, uint? hardware) => string.Join(',', VoiceCallHandler.AutomaticScreenCodecs(turing, mask, hardware).Select(item => item.Codec));
+        Assert(Order(all, all) == "hevc,h264", "The most efficient codec with a GPU on both sides goes first: " + Order(all, all));
+        Assert(Order(all, Mask("h264")) == "h264" && Order(all, null) == "h264" && Order(0, null) == "h264", "Without a hardware decoder, H.264 is the safe choice.");
+        Assert(Order(Mask("vp9"), all) == "vp9" && Order(Mask("av1"), all) == "av1", "A receiver that takes a single codec must get it.");
+        CaptureDisplay left = new("a", "A", 1920, 1080, 60, -1920, 0), main = new("b", "B", 2560, 1440, 144, 0, 0, Primary: true);
+        Assert(VoiceCallHandler.DefaultScreenSource([left, main]) == "display:b" && VoiceCallHandler.DefaultScreenSource([main]) == "desktop" &&
+            VoiceCallHandler.DefaultScreenSource([]) == "desktop", "Several monitors must start with the main one.");
+    }
+
+    private static async Task TestNativeWindowsEncodeAsync(string implementation, bool legacyReceiver = false)
     {
         var options = new ScreenEncoderOptions { Encoder = implementation, Codec = ScreenEncoderOptions.CodecForEncoder(implementation),
-            Width = 320, Height = 180, Fps = 60, KeyFrameIntervalMs = 5000 };
-        var reader = new WindowsScreenReader(options, [], options.Width, options.Height, 7);
+            Width = 320, Height = 180, Fps = 60 };
+        var reader = new WindowsScreenReader(options, [], options.Width, options.Height, 7, periodicKeys: () => legacyReceiver);
+        // Longer than the interval of a receiver that cannot ask.
+        const int frames = 150;
         int count = 0, keyFrames = 0;
         nint decoder = 0;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -241,13 +348,13 @@ public static class FfmpegScreenEncoderTests
                 Assert(decoder != 0 && NativeMedia.Decode(decoder, frame.Data, packet.Timestamp, packet.Key, false) >= 0,
                     "D3D11VA must decode NVENC's direct output.");
                 if (packet.Key) ++keyFrames;
-                if (++count == 24) reader.RequestKeyFrame();
-                if (count == 48) timeout.Cancel();
+                if (++count == 24 && !legacyReceiver) reader.RequestKeyFrame();
+                if (count == frames) timeout.Cancel();
                 return Task.CompletedTask;
             }, timeout.Token);
             NativeMedia.qpv_stats(decoder, out var stats);
-            Assert(count == 48 && stats.HardwareFrames >= 47 && keyFrames >= 2,
-                "Synthetic NVENC delivery must sustain decoding and produce an on-demand keyframe.");
+            Assert(count == frames && stats.HardwareFrames >= frames - 1 && keyFrames == 2,
+                $"NVENC must send the first key frame and only one more: on demand, or by interval for old receivers ({count} frames, {keyFrames} keys).");
             Console.WriteLine($"[D3D11 NVENC] {implementation}: {stats.HardwareFrames} decoded, {keyFrames} keyframes.");
         }
         finally { if (decoder != 0) NativeMedia.qpv_close(decoder); }

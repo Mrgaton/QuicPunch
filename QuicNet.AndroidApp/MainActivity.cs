@@ -9,6 +9,10 @@ using System.Text;
 namespace QuicNet.AndroidApp;
 
 [Activity(Label = "@string/app_name", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTop, ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.KeyboardHidden, Theme = "@android:style/Theme.Material.NoActionBar", Name = InstalledComponents.Prefix + "MainActivity")]
+#if !DEBUG
+// La cámara del sistema u otra aplicación puede abrir un enlace de invitación. Una compilación de desarrollo no se registra.
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable], DataScheme = "qp")]
+#endif
 public partial class MainActivity : Activity
 {
     private WebView? _webView;
@@ -558,7 +562,9 @@ public partial class MainActivity : Activity
         }
         // Keep the existing chat state and unread counters when a notification opens the running app.
         string route = System.Text.Json.JsonEncodedText.Encode(destination).ToString();
-        webView.EvaluateJavascript($"Boolean(document.readyState !== 'loading' && window.QP?.navigate && (QP.navigate(\"{route}\"), true))",
+        webView.EvaluateJavascript(destination.StartsWith("/#invite=", StringComparison.Ordinal)
+                ? $"Boolean(document.readyState !== 'loading' && window.QP?.offerInvitation && (QP.offerInvitation(\"{route}\".slice(1)), true))"
+                : $"Boolean(document.readyState !== 'loading' && window.QP?.navigate && (QP.navigate(\"{route}\"), true))",
             new WebBackResult(navigated =>
             {
                 if (!navigated && webView == _webView && destination == _webRoute) LoadWebRoute();
@@ -566,6 +572,10 @@ public partial class MainActivity : Activity
     }
     private static string NotificationRoute(Android.Content.Intent? intent)
     {
+        // Cualquier aplicación puede abrir un enlace qp: solo rellena el diálogo y espera a la persona.
+        // Al volver desde Recientes, Android repite el enlace que abrió la aplicación.
+        if (intent is { Action: Android.Content.Intent.ActionView, Data.Scheme: "qp" })
+            return intent.Flags.HasFlag(Android.Content.ActivityFlags.LaunchedFromHistory) ? "/" : QuicNet.WebUi.WebUiServer.InvitationRoute(intent.DataString);
         string route = intent?.GetStringExtra("quicnetRoute") ?? "/";
         if (!route.StartsWith('/') || route.StartsWith("//") || route.Contains('\\')) route = "/";
         return route;

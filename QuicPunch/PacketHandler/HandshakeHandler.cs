@@ -353,6 +353,7 @@ namespace QuicPunch.PacketHandler
                                             }
                                             else
                                             {
+                                                qc.AdmitMultiplexer(targetPeer, mux);
                                                 await mux.StartAsync(token).ConfigureAwait(false);
                                                 qc.RegisterPeerMultiplexer(targetPeer.Id, mux);
                                                 sessionHandedOff = true;

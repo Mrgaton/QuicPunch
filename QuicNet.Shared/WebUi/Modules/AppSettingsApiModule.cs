@@ -11,7 +11,25 @@ internal sealed record AppSettingsResponse(bool success, AppBehaviorSettings set
     NotificationPlatformStatus? notificationStatus = null, bool batteryUsageSupported = false, string? elevatedStartupHelp = null);
 internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppNotificationService notifications, QuicNet.Presence.UserPresenceService presence)
 {
+    private static ReadOnlySpan<byte> PngSignature => [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a];
     private readonly SemaphoreSlim _edits = new(1, 1);
+
+    internal async Task SetDoNotDisturbAsync(bool enabled, DateTimeOffset? until, int? idleMinutes = null)
+    {
+        await _edits.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            preferences.Update(p =>
+            {
+                p.Notifications.DoNotDisturb = enabled;
+                p.Notifications.DoNotDisturbUntil = enabled ? until : null;
+                if (idleMinutes is { } minutes) p.PresenceIdleMinutes = minutes;
+            });
+        }
+        finally { _edits.Release(); }
+        WebUiServer.BroadcastStatusUpdate();
+    }
+
     public async Task<bool> HandleAsync(string path, HttpListenerRequest request, HttpListenerResponse response)
     {
         if (path == "/api/app/error-reporting")
@@ -47,10 +65,7 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
                 if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("doNotDisturb", out var dnd) ||
                     dnd.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || !root.TryGetProperty("idleAfterMinutes", out var idle) ||
                     idle.ValueKind != JsonValueKind.Number || !idle.TryGetInt32(out int minutes) || minutes is < 1 or > 60) throw new InvalidDataException("Estado o tiempo de inactividad no válido.");
-                await _edits.WaitAsync();
-                try { preferences.Update(p => { p.Notifications.DoNotDisturb = dnd.GetBoolean(); p.Notifications.DoNotDisturbUntil = null; p.PresenceIdleMinutes = minutes; }); }
-                finally { _edits.Release(); }
-                WebUiServer.BroadcastStatusUpdate();
+                await SetDoNotDisturbAsync(dnd.GetBoolean(), null, minutes);
             }
             else if (request.HttpMethod != "GET") { response.StatusCode = 405; response.Headers["Allow"] = "GET, POST"; return true; }
             await WebUiContext.WriteJsonAsync(response, presence.Snapshot()); return true;
@@ -99,6 +114,21 @@ internal sealed class AppSettingsApiModule(AppPreferencesStore preferences, AppN
             if (notifications.Platform?.OpenNotificationSettings() != true)
                 throw new InvalidOperationException("Abre los ajustes de notificaciones del sistema desde este dispositivo.");
             response.StatusCode = 204; return true;
+        }
+        // El QR de una invitación. La aplicación que lo reciba no pasa por Tor: con Tor activado hay que confirmarlo.
+        if (path == "/api/app/share-image" && request.HttpMethod == "POST")
+        {
+            var platform = notifications.Platform ?? throw new InvalidOperationException("Compartir no está disponible en este sistema.");
+            using var body = await WebUiContext.ReadJsonAsync(request, path);
+            if (body.RootElement.ValueKind != JsonValueKind.Object || !body.RootElement.TryGetProperty("image", out var image) ||
+                image.ValueKind != JsonValueKind.String || !image.TryGetBytesFromBase64(out var png) ||
+                !png.AsSpan().StartsWith(PngSignature))
+                throw new InvalidDataException("La imagen no es válida.");
+            if (WebUiServer.Instance is { } server &&
+                !await server.OutsideTor.ConfirmAsync(response, body.RootElement, "share", "quicnet-qr.png").ConfigureAwait(false)) return true;
+            await platform.ShareImageAsync(png, "quicnet-qr.png").ConfigureAwait(false);
+            response.StatusCode = 204;
+            return true;
         }
         if (path == "/api/app/battery-settings" && request.HttpMethod == "POST")
         {

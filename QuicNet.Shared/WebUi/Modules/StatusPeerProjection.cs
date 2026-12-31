@@ -6,11 +6,12 @@ using QuicNet.Protocols;
 using QuicNet.Serialization;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 
 namespace QuicNet.WebUi.Modules;
 
 internal sealed class StatusPeerProjection(
-    QuicPunch.QuicPunch node, LocalIpGeolocation geolocation, ContactReviewNotifier contactReviews,
+    QuicPunch.QuicPunch node, ContactReviewNotifier contactReviews,
     Func<Guid, string?> torProfileName)
 {
     private DateTime? GetDiscoveryAvailableUntilUtc(byte[]? certHash) => certHash != null &&
@@ -68,8 +69,9 @@ internal sealed class StatusPeerProjection(
             string displayName = !string.IsNullOrWhiteSpace(savedPeer?.Name) ? savedPeer.Name :
                 !string.IsNullOrWhiteSpace(remoteName) ? remoteName : isTor ? "Contacto Tor" : "Peer";
 
-            return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, savedPeer?.AutomaticPermissions ?? [], savedPeer is { Profile: not PeerProfile.Friend } ? "administrator" : "friend", lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
+            return new AvailablePeerStatus(peer.Id.ToString(), canonId, displayName, savedPeer?.Name, remoteName, pingMs, isResponsive, isQuicConnected ? "QUIC RTT" : null, isQuicConnected, isQuicConnected ? null : peer.LastQuicConnectionError, peer.LastQuicConnectionAttemptUtc, isQuicConnected ? "connected" : (node.IsPeerMultiplexerActiveOrConnecting(peer.Id) ? "connecting" : "available"), isQuicConnected ? peer.QuicEndPoint?.ToString() ?? "" : "", unresponsiveSec ?? 99999, peer.ActiveEndPoint?.ToString() ?? "", peer.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), peer.PortArray ?? Array.Empty<ushort>(), peer.ConnectionFlags?.PortMode.ToString() ?? "Single", peer.NetworkType.ToString(), isTor, peer.OnionAddress ?? "", certHash, peer.NostrPubKey ?? savedPeer?.NostrPubKey ?? "", !string.IsNullOrEmpty(peer.NostrPubKey ?? savedPeer?.NostrPubKey), trusted, savedPeer != null, savedPeer?.AutoConnect ?? false, lastSeenSec, StatusApiModule.MapTelemetry(liveTelem))
             {
+                access = Access(savedPeer),
                 verification = Verification(savedPeer),
                 activeTransport = isQuicConnected ? peer.ActiveTransport.ToString().ToLowerInvariant() : null,
                 connectionPaused = node.IsConnectionPaused(peer.Id),
@@ -79,29 +81,49 @@ internal sealed class StatusPeerProjection(
                 lastConnectedUtc = savedPeer?.LastConnectedUtc,
                 lastUsedUtc = savedPeer?.LastUsedUtc,
                 lastKnownIp = savedPeer?.LastKnownIp,
-                usageCount = savedPeer?.UsageCount ?? 0,
-                locationIsHistorical = !isQuicConnected && savedPeer?.LastKnownIp != null,
-                location = geolocation.Locate(isTor, isQuicConnected ? peer.QuicEndPoint?.ToString() : savedPeer?.LastKnownIp ?? peer.ActiveEndPoint?.ToString(), peer.Addresses?.Select(a => a.ToString()))
+                usageCount = savedPeer?.UsageCount ?? 0
             };
         }).OrderByDescending(p => p.isTrusted).ThenBy(p => p.name).ToList();
     }
 
+    // Lo que sirve a quien lo consiga para ver o manejar este equipo a distancia.
+    private static readonly PermissionCapability[] ControlCapabilities = new[]
+    {
+        PermissionCatalog.Input, PermissionCatalog.ScreenView, PermissionCatalog.Camera, PermissionCatalog.Microphone, PermissionCatalog.DiskExplore
+    }.Select(id => PermissionCatalog.Find(id)!).ToArray();
+
+    private ContactAccess? Access(PeerStore.SavedPeer? saved)
+    {
+        if (saved == null || node.PeerStore is not { } store) return null;
+        var state = store.Permissions.State;
+        string key = PermissionPolicy.Key(saved.CertHash);
+        var contact = state.Contact(key);
+        var now = DateTime.UtcNow;
+        PermissionEffect Configured(PermissionCapability item) => state.Resolve(key, item, now).Effect;
+        return new(contact.Profile, state.Profiles[contact.Profile].Name,
+            contact.Rules.Keys.Union(contact.Temporary.Where(rule => rule.Value.UntilUtc > now).Select(rule => rule.Key)).Count(), contact.CodeWaived,
+            ControlCapabilities.Any(item => Configured(item) is PermissionEffect.Allow || contact.CodeWaived && Configured(item) == PermissionEffect.Code),
+            !contact.CodeWaived && PermissionCatalog.All.Any(item => Configured(item) == PermissionEffect.Code) && !store.Verification.Status(saved.CertHash).Configured);
+    }
+
     private AdminVerificationState? Verification(PeerStore.SavedPeer? saved)
     {
-        if (saved is not { Profile: PeerProfile.ProtectedAdministrator } || node.PeerStore is not { } store) return null;
+        if (saved == null || node.PeerStore is not { } store) return null;
         var status = store.Verification.Status(saved.CertHash);
+        if (!status.Configured) return null;
         // Redondeado a diez segundos para que el estado no cambie en cada envío.
         DateTime? until = status.ActiveFor > TimeSpan.Zero
             ? new DateTime((DateTime.UtcNow + status.ActiveFor).Ticks / (TimeSpan.TicksPerSecond * 10) * TimeSpan.TicksPerSecond * 10, DateTimeKind.Utc)
             : null;
-        return new(status.Configured, status.DurationMinutes, status.RecoveryCodesLeft, until);
+        return new(status.Configured, status.DurationMinutes, status.RecoveryCodesLeft, until, status.Scope.ToString().ToLowerInvariant());
     }
 
     internal List<SavedPeerStatus> GetSaved(IEnumerable<PeerStore.SavedPeer> saved)
     {
-        return saved.Select(item => new SavedPeerStatus(new Guid(System.IO.Hashing.XxHash128.Hash(item.CertHash)).ToString(), Utilities.ToCanonicalPeerId(item.CertHash), item.Name ?? "", Convert.ToBase64String(item.CertHash), item.NostrPubKey ?? "", !string.IsNullOrEmpty(item.NostrPubKey), item.AutoConnect, item.AutomaticPermissions, item.Profile != PeerProfile.Friend ? "administrator" : "friend", item.OnionAddress ?? "", item.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.PortArray ?? Array.Empty<ushort>(), item.ConnectionFlags?.PortMode.ToString() ?? "Single", item.NetworkType.ToString())
+        return saved.Select(item => new SavedPeerStatus(new Guid(System.IO.Hashing.XxHash128.Hash(item.CertHash)).ToString(), Utilities.ToCanonicalPeerId(item.CertHash), item.Name ?? "", Convert.ToBase64String(item.CertHash), item.NostrPubKey ?? "", !string.IsNullOrEmpty(item.NostrPubKey), item.AutoConnect, item.OnionAddress ?? "", item.Addresses?.Select(a => a.ToString()).ToArray() ?? Array.Empty<string>(), item.PortArray ?? Array.Empty<ushort>(), item.ConnectionFlags?.PortMode.ToString() ?? "Single", item.NetworkType.ToString())
         {
             continuousWanSearch = item.ContinuousWanSearch,
+            access = Access(item),
             verification = Verification(item),
             connectionPaused = item.ConnectionPaused,
             lockEndpoints = item.LockEndpoints,
@@ -111,9 +133,7 @@ internal sealed class StatusPeerProjection(
             lastConnectedUtc = item.LastConnectedUtc,
             lastUsedUtc = item.LastUsedUtc,
             lastKnownIp = item.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor ? null : item.LastKnownIp,
-            usageCount = item.UsageCount,
-            locationIsHistorical = item.LastKnownIp != null,
-            location = geolocation.Locate(item.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(item.OnionAddress), item.LastKnownIp, item.Addresses?.Select(a => a.ToString()))
+            usageCount = item.UsageCount
         }).ToList();
     }
 
@@ -236,7 +256,7 @@ internal sealed class StatusPeerProjection(
                                       (dp.CertHash != null && !CryptographicOperations.FixedTimeEquals(dp.CertHash, savedPeer.CertHash));
                 }
 
-                return new DiscoveredPeerStatus(dp.Id, Utilities.ToCanonicalPeerId(dp.CertHash), displayName, dp.Name, savedPeer?.Name, savedPeer != null, endpointChanged, savedPeer?.AutoConnect ?? false, dp.Token, dp.CertHashBase64, dp.NostrPubKey ?? "", dp.Addresses, dp.OnionAddress, dp.PortArray ?? Array.Empty<ushort>(), dp.ConnectionFlags?.PortMode.ToString() ?? (dp.PortArray == null || dp.PortArray.Length <= 1 ? "Single" : (dp.PortArray.Length > PortAdvertisementCodec.MaxExplicitPorts ? "Range" : "Multiple")), dp.NetworkType.ToString(), dp.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(dp.OnionAddress), dp.Source, dp.IsCertVerified, dp.CertPublicKeyBase64, dp.DiscoveredAt.ToString("HH:mm:ss"), (int)Math.Max(0, (DateTime.UtcNow - dp.LastSeen).TotalSeconds)) { discoveryAvailableUntilUtc = dp.DiscoveryAvailableUntilUtc, location = geolocation.Locate(dp.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(dp.OnionAddress), null, dp.Addresses) };
+                return new DiscoveredPeerStatus(dp.Id, Utilities.ToCanonicalPeerId(dp.CertHash), displayName, dp.Name, savedPeer?.Name, savedPeer != null, endpointChanged, savedPeer?.AutoConnect ?? false, dp.Token, dp.CertHashBase64, dp.NostrPubKey ?? "", dp.Addresses, dp.OnionAddress, dp.PortArray ?? Array.Empty<ushort>(), dp.ConnectionFlags?.PortMode.ToString() ?? (dp.PortArray == null || dp.PortArray.Length <= 1 ? "Single" : (dp.PortArray.Length > PortAdvertisementCodec.MaxExplicitPorts ? "Range" : "Multiple")), dp.NetworkType.ToString(), dp.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(dp.OnionAddress), dp.Source, dp.IsCertVerified, dp.CertPublicKeyBase64, dp.DiscoveredAt.ToString("HH:mm:ss"), (int)Math.Max(0, (DateTime.UtcNow - dp.LastSeen).TotalSeconds)) { discoveryAvailableUntilUtc = dp.DiscoveryAvailableUntilUtc };
             }).OrderByDescending(p => p.isSaved).ThenBy(p => p.name).ToList();
     }
 

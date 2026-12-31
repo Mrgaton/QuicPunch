@@ -63,10 +63,26 @@ internal static class NativeVideoTests
         Check(!runtime.ConfigureStream(Guid.NewGuid().ToString(),new()),"Missing receiver accepted");
         Check(runtime.ConfigureStream(peer,new(5000,96)) && runtime.Playback.bufferMs == 80,"Override affected other streams");
         Check(runtime.ConfigureStream(peer,null),"Failed to restore global preference");
+        runtime.Configure(new(350,64,"software"));
         var clock=Stopwatch.StartNew();
         foreach(byte[] packet in packets)runtime.Enqueue(Guid.Parse(peer),1,packet);
         await WaitAsync(()=>runtime.States.FirstOrDefault()?.decoded>=8,()=>JsonSerializer.Serialize(runtime.States,NativeVideoJsonContext.Default.NativeVideoStateArray));
-        Check(clock.ElapsedMilliseconds>=180,"Buffered playback ignored packet timestamps");
+        Check(clock.ElapsedMilliseconds>=330,"A fixed margin was not kept whole");
+        // Controlling that computer shows its screen as soon as it arrives, without touching the preference.
+        runtime.SetControlledPeer(Guid.Parse(peer));
+        clock.Restart();
+        long before=runtime.States.Single().decoded;
+        foreach(byte[] packet in packets)runtime.Enqueue(Guid.Parse(peer),1,packet);
+        await WaitAsync(()=>runtime.States.Single().decoded>=before+8);
+        Check(clock.ElapsedMilliseconds<200&&runtime.Playback.bufferMs==350,"Remote control kept the playback margin");
+        runtime.SetControlledPeer(null);
+        // A small margin adapts to the network: packets that arrive together are not spread out again.
+        runtime.Configure(new(80,16,"software"));
+        clock.Restart();
+        before=runtime.States.Single().decoded;
+        foreach(byte[] packet in packets)runtime.Enqueue(Guid.Parse(peer),1,packet);
+        await WaitAsync(()=>runtime.States.Single().decoded>=before+8);
+        Check(clock.ElapsedMilliseconds<200,"The adaptive margin added a delay that the network does not need");
         Check(runtime.States.Single().mode=="software","Forced software policy was ignored");
         await runtime.LayoutAsync(new(peer,0,0,640,360,false));
         await Task.Delay(50);

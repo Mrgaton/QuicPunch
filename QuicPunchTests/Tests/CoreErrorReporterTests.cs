@@ -24,6 +24,7 @@ internal static class CoreErrorReporterTests
         try
         {
             CheckPublicationSelection(preferencesPath);
+            CheckRecentErrors();
             var socketError = new SocketException((int)SocketError.NetworkUnreachable, "private-endpoint");
             string diagnostic = CoreErrorReporter.Describe("Transporte", socketError);
             Require(diagnostic.Contains($"SocketException (NetworkUnreachable, native {socketError.NativeErrorCode})") &&
@@ -71,6 +72,59 @@ internal static class CoreErrorReporterTests
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { }
         Require(handler.FeedbackPosts == directPosts, "Feedback fell back to the direct client");
+    }
+
+    private static void CheckRecentErrors()
+    {
+        const string key = "Zk3vQ9xT1mB7nL5cR8wY2pD6sF4gH0jK-aE_uIoX1234";
+        string clean = RecentErrorLog.Anonymize("a 203.0.113.7:443 b [2001:db8::7]:443 c fe80::1: d 127.0.0.1:5000 e ::1 f 12:34:56 g app.js:18:4 " +
+            $"h {new string('a', 56)}.onion i {Guid.NewGuid()} j {new string('F', 64)} k {key} l qp://secreto m 0x00007ff6a1b2c3d4 n correo@private.example");
+        Require(clean == "a [ip]:443 b [[ip]]:443 c [ip]: d 127.0.0.1:5000 e ::1 f 12:34:56 g app.js:18:4 " +
+            "h [onion] i [id] j [id] k [id] l [invitación] m 0x00007ff6a1b2c3d4 n [redacted]", "Unexpected redaction: " + clean);
+
+        string directory = Path.Combine(Path.GetTempPath(), "qp-recent-errors-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var log = new RecentErrorLog { CrashDirectory = directory };
+            Require(log.Snapshot().Length == 0, "A device without errors must offer none");
+            log.Add("[WEB WARN] [/] aviso");
+            log.Add(CoreErrorReporter.Describe("Prueba", CaptureError()));
+            log.Add("[WEB ERROR] [/] API: fallo\n  > at send (app.js:1:2)");
+            log.Add("[WEB ERROR] [/] API: fallo\n  > at send (app.js:1:2)");
+            var errors = log.Snapshot();
+            Require(errors is [{ source: "web", count: 2, title: "[/] API: fallo" }, { source: "app", count: 1 }] &&
+                errors[1].text.Contains(nameof(CaptureError)) && !errors[1].text.Contains("private-payload"),
+                "Recent errors must be distinct, counted, newest first and without exception messages");
+
+            CrashLog.Write(directory, new InvalidOperationException("old crash"));
+            CrashLog.Write(directory, new AggregateException("private-first\nprivate-line", CaptureError()));
+            var crash = log.Snapshot().Single(error => error.source == "crash");
+            Require(crash.title.StartsWith($"QuicNet {ReleaseIdentity.Version} ({ReleaseIdentity.Build}): System.AggregateException", StringComparison.Ordinal) &&
+                crash.text.Contains("---> System.InvalidOperationException") && crash.text.Contains(nameof(CaptureError)) &&
+                !crash.text.Contains("private") && !crash.text.Contains("old crash") && !crash.text.Contains(@":\"),
+                "The last crash must keep its types and frames only: " + crash.text);
+
+            Require(log.Find([errors[0].id, "missing"]) == null, "An error that is no longer available must not be skipped silently");
+            var selected = log.Find([errors[0].id, crash.id])!;
+            string body = RecentErrorLog.Format(selected);
+            Require(body.Contains("Errores adjuntos: 2") && selected.All(error => body.Contains(error.text)) && body.Contains("2 veces") &&
+                !body.Contains(errors[1].text), "The attachment must carry the reviewed traces and nothing else");
+            Require(RecentErrorLog.Format(log.Find([])!) == "", "A comment without attachments must not change");
+            log.MarkSent(selected);
+            Require(log.Snapshot() is [{ source: "app" }], "Sent errors must not be offered again");
+
+            for (int i = 0; i < 40; i++) log.Add($"[WEB ERROR] [/] Error número {i}: " + new string('ñ', 6000));
+            errors = log.Snapshot();
+            Require(errors.Length == RecentErrorLog.Capacity && errors.All(error => Encoding.UTF8.GetByteCount(error.text) <= 4096) &&
+                Encoding.UTF8.GetByteCount(RecentErrorLog.Format(errors[..RecentErrorLog.MaxAttached])) < 28 * 1024,
+                "The attachment must stay below the limit of CoreServer");
+
+            string path = Path.Combine(directory, CrashLog.FileName);
+            File.WriteAllText(path, "[2020-01-01 00:00:00] QuicNet 1.0.0 (1)\nSystem.Exception: x\n   at A.B()\n");
+            Require(CrashLog.ReadLatest(directory) == null, "An old crash must not be offered");
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     private static void CheckPublicationSelection(string path)

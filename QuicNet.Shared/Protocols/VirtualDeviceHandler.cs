@@ -4,10 +4,11 @@ using QuicNet.Video;
 using QuicPunch;
 using QuicPunch.Audio;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 
 namespace QuicNet.Protocols;
 
-internal sealed record VirtualDeviceView(Guid id, Guid peerId, string peerName, bool incoming, bool administrator,
+internal sealed record VirtualDeviceView(Guid id, Guid peerId, string peerName, bool incoming, bool automatic,
     bool camera, bool microphone, string phase, bool? defaultMicrophone = null);
 internal sealed record VirtualDeviceStatus(long revision, VirtualDeviceView? session, string? message = null);
 internal sealed record VirtualDeviceSupport(bool receiver, string? cameraError, string? microphoneError,
@@ -16,7 +17,7 @@ internal sealed record VirtualDeviceSupport(bool receiver, string? cameraError, 
 
 // A separate, non-recoverable QUIC session. Neither the call mixer nor a screen share can
 // subscribe to these frames. Opening the stream only permits a request, never capture.
-internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatformScreenCapture?> platform,
+internal sealed partial class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatformScreenCapture?> platform,
     Func<string?> inputDevice) : QuicPunch.QuicPunch.IProtocolHandler, IDisposable
 {
     public Guid ProtocolId { get; } = new("53a27f28-d25a-4633-8e6e-cb9f63610501");
@@ -42,17 +43,20 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
     private long _revision;
     private bool _disposed;
 
-    private sealed class Session(PeerInfo peer, byte mask, bool incoming, bool administrator) : IDisposable
+    private sealed class Session(PeerInfo peer, byte mask, bool incoming, bool automatic, bool offered = false) : IDisposable
     {
         internal readonly Guid Id = Guid.NewGuid();
         internal readonly byte[] Hash = peer.CertHash.ToArray();
         internal readonly PeerInfo Peer = peer;
         internal readonly byte Mask = mask;
         internal readonly bool Incoming = incoming;
-        internal volatile bool Admin = administrator;
+        // Incoming means we share the device (also used by Android notifications).
+        internal readonly bool Offered = offered;
+        internal bool InitiatedHere => Incoming == Offered;
+        internal volatile bool Automatic = automatic;
         internal readonly CancellationTokenSource Stop = new(TimeSpan.FromSeconds(110));
         internal readonly TaskCompletionSource<bool> Consent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal string Phase = incoming ? administrator ? "starting" : "pending" : "connecting";
+        internal string Phase = incoming == offered ? "connecting" : automatic ? "starting" : "pending";
         internal bool UseDefault;
         internal volatile WindowsAudioDefaults? Defaults;
         internal readonly long Started = Environment.TickCount64;
@@ -73,7 +77,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         }
         internal bool Video => (Mask & Camera) != 0;
         internal bool Audio => (Mask & Microphone) != 0;
-        internal VirtualDeviceView View => new(Id, Peer.Id, Peer.Name ?? "Contacto", Incoming, Admin, Video, Audio, Phase, UseDefault && Phase == "active" ? Defaults?.Applied == true : null);
+        internal VirtualDeviceView View => new(Id, Peer.Id, Peer.Name ?? "Contacto", Incoming, Automatic, Video, Audio, Phase, UseDefault && Phase == "active" ? Defaults?.Applied == true : null);
         public void Dispose() => Stop.Dispose();
     }
 
@@ -92,12 +96,25 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
     private void Publish(string? message = null)
     {
         if (_current is { } s)
-            QuicPunchLog.Info($"[VIRTUAL] {(s.Incoming ? "share" : "receive")} mask={s.Mask} admin={s.Admin} phase={s.Phase} elapsed={Environment.TickCount64 - s.Started}ms");
+            QuicPunchLog.Info($"[VIRTUAL] {(s.Incoming ? "share" : "receive")} mask={s.Mask} automatic={s.Automatic} phase={s.Phase} elapsed={Environment.TickCount64 - s.Started}ms");
         Changed?.Invoke(new(++_revision, _current?.View, message));
     }
 
     private bool Authorized(Session s) => !s.Stop.IsCancellationRequested && s.Peer.CertHash.AsSpan().SequenceEqual(s.Hash)
-        && node.IsTrustedPeer(s.Peer) && (!s.Admin || node.PeerStore?.IsAdministrator(s.Hash) == true);
+        && node.IsTrustedPeer(s.Peer) && (s.InitiatedHere || Permission(s) is var permission && !permission.Blocked && (!s.Automatic || permission.Allowed));
+
+    private PermissionDecision Permission(Session s) => Permission(s.Peer, s.Mask, s.Offered);
+
+    // Con cámara y micrófono a la vez manda el más estricto de los dos.
+    private PermissionDecision Permission(PeerInfo peer, byte mask, bool offered)
+    {
+        if (offered) return node.Permission(peer, PermissionCatalog.MicrophoneReceive);
+        if (mask == Camera) return node.Permission(peer, PermissionCatalog.Camera);
+        var microphone = node.Permission(peer, PermissionCatalog.Microphone);
+        if (mask == Microphone) return microphone;
+        var camera = node.Permission(peer, PermissionCatalog.Camera);
+        return camera.Effect < microphone.Effect || camera.Blocked ? camera : microphone;
+    }
 
     internal void RefreshAuthorization(ReadOnlySpan<byte> hash)
     {
@@ -109,9 +126,9 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
                 s.Stop.Cancel();
                 return;
             }
-            if (!s.Incoming || s.Phase != "pending" || node.PeerStore?.IsAdministrator(s.Hash) != true ||
+            if (s.InitiatedHere || s.Phase != "pending" || !Permission(s).Allowed ||
                 !s.Consent.TrySetResult(true)) return;
-            s.Admin = true;
+            s.Automatic = true;
             s.Phase = "starting";
             Publish();
         }
@@ -122,9 +139,9 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         lock (_gate)
         {
             if (_disposed || _current != null || !Authorized(s)) return false;
-            if (s.Incoming && !s.Admin && node.PeerStore?.IsAdministrator(s.Hash) == true)
+            if (!s.InitiatedHere && !s.Automatic && Permission(s).Allowed)
             {
-                s.Admin = true;
+                s.Automatic = true;
                 s.Phase = "starting";
             }
             _current = s;
@@ -187,7 +204,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
             var s = _current;
             if (s == null || s.Id != id) throw new ArgumentException("La sesión ha terminado.");
             if (action == "stop") { s.Stop.Cancel(); return; }
-            if (!s.Incoming || s.Phase != "pending" || !Authorized(s) || action is not ("accept" or "deny") ||
+            if (s.InitiatedHere || s.Phase != "pending" || !Authorized(s) || action is not ("accept" or "deny") ||
                 !s.Consent.TrySetResult(action == "accept")) throw new ArgumentException("Solicitud caducada.");
         }
     }
@@ -202,15 +219,33 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         }
         Session? s;
         lock (_gate) s = _current;
-        if (s == null || s.Incoming || s.Phase != "connecting" || s.Peer.Id != peer.Id ||
+        if (s == null || !s.InitiatedHere || s.Phase != "connecting" || s.Peer.Id != peer.Id ||
             !s.Hash.AsSpan().SequenceEqual(peer.CertHash) || !Authorized(s)) return;
+        if (s.Offered)
+        {
+            await OfferAsync(stream, s, ct, connection.DatagramChannel);
+            return;
+        }
+        await RunReceiverAsync(stream, s, ct, connection.DatagramChannel);
+    }
+
+    private async Task RunReceiverAsync(Stream stream, Session s, CancellationToken ct, IQuicDatagramChannel? datagrams)
+    {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Stop.Token);
         string? message = null;
         try
         {
-            SetPhase(s, "waiting");
-            await stream.WriteAsync(new byte[] { 1, s.Mask }, lifetime.Token);
-            var heartbeat = HeartbeatAsync(stream, s, lifetime, connection.DatagramChannel);
+            if (s.Offered)
+            {
+                if (!await ConfirmAsync(stream, s, lifetime.Token)) return;
+                await stream.WriteAsync(new byte[] { Ready }, lifetime.Token);
+            }
+            else
+            {
+                SetPhase(s, "waiting");
+                await stream.WriteAsync(new byte[] { 1, s.Mask }, lifetime.Token);
+            }
+            var heartbeat = HeartbeatAsync(stream, s, lifetime, datagrams);
             try
             {
                 byte[] reply = new byte[1];
@@ -219,7 +254,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
                 {
                     message = reply[0] switch
                     {
-                        Denied => "El contacto rechazó la solicitud o no respondió a tiempo.",
+                        Denied => "El contacto rechazó la solicitud, no respondió a tiempo o no permite este acceso.",
                         Busy => "El otro dispositivo está ocupado.",
                         _ => "El contacto no pudo abrir los dispositivos. Comprueba sus permisos."
                     };
@@ -229,7 +264,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
                 await using var output = new WindowsVirtualDevices();
                 output.Open(s.Video, s.Audio, lifetime);
                 s.Output = output;
-                try { await ReceiveAsync(stream, s, output, connection.DatagramChannel, lifetime.Token); }
+                try { await ReceiveAsync(stream, s, output, datagrams, lifetime.Token); }
                 finally { s.RestoreDefault(); }
             }
             finally
@@ -270,9 +305,22 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
             opening.CancelAfter(TimeSpan.FromSeconds(5));
             await stream.ReadExactlyAsync(request, opening.Token);
         }
-        if (request[0] != 1 || request[1] is < 1 or > 3 || !node.IsTrustedPeer(peer)) return;
-        using var s = new Session(peer, request[1], true, node.PeerStore?.IsAdministrator(peer.CertHash) == true);
+        if (!node.IsTrustedPeer(peer)) return;
+        if (request is [OfferMicrophone, Microphone])
+        {
+            await AcceptOfferAsync(stream, peer, ct, datagrams);
+            return;
+        }
+        if (request[0] != 1 || request[1] is < 1 or > 3) return;
+        var permission = Permission(peer, request[1], offered: false);
+        if (permission.Denied) { await stream.WriteAsync(new byte[] { Denied }, ct); return; }
+        using var s = new Session(peer, request[1], true, permission.Allowed);
         if (!Begin(s)) { await stream.WriteAsync(new byte[] { Busy }, ct); return; }
+        await RunSenderAsync(stream, s, ct, datagrams);
+    }
+
+    private async Task RunSenderAsync(Stream stream, Session s, CancellationToken ct, IQuicDatagramChannel? datagrams)
+    {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Stop.Token);
         var monitor = MonitorAsync(stream, s, lifetime);
         string? message = null;
@@ -280,14 +328,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
         if (s.Audio && datagrams?.IsSendEnabled == true) datagrams.OnDatagramReceived += Greeted;
         try
         {
-            if (!s.Admin)
-            {
-                bool accepted;
-                try { accepted = await s.Consent.Task.WaitAsync(TimeSpan.FromSeconds(45), lifetime.Token); }
-                catch (TimeoutException) { accepted = false; }
-                if (!accepted) { await stream.WriteAsync(new byte[] { Denied }, lifetime.Token); return; }
-                SetPhase(s, "starting");
-            }
+            if (!s.Offered && !await ConfirmAsync(stream, s, lifetime.Token)) return;
             lifetime.Token.ThrowIfCancellationRequested();
             await SendAsync(stream, s, lifetime);
         }
@@ -347,7 +388,7 @@ internal sealed class VirtualDeviceHandler(QuicPunch.QuicPunch node, Func<IPlatf
                 var camera = cameras.FirstOrDefault(c => c.id.StartsWith("camera:", StringComparison.Ordinal)
                     && !c.name.Equals("OBS Virtual Camera", StringComparison.OrdinalIgnoreCase)) ?? throw new InvalidOperationException();
                 var options = new ScreenEncoderOptions { Source = camera.id, Width = 1280, Height = 720, Fps = 30,
-                    Bitrate = 3_000_000, VirtualDeviceSession = s.Id };
+                    Bitrate = 3_000_000, KeyFrameIntervalMs = 1000, VirtualDeviceSession = s.Id };
                 ct.ThrowIfCancellationRequested();
                 if (!Authorized(s)) return;
                 if (capture != null)

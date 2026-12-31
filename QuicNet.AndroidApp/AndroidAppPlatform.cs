@@ -105,6 +105,36 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
         return true;
     }
 
+    public Task ShareImageAsync(byte[] png, string name)
+    {
+        if (MainActivity.Foreground is not { IsFinishing: false, IsDestroyed: false } activity)
+            throw new InvalidOperationException("Abre QuicNet para compartir la imagen.");
+        // Una sola copia privada, que se reemplaza cada vez. Las demás aplicaciones solo la leen con el permiso del envío.
+        string directory = Path.Combine(context.CacheDir!.AbsolutePath, "shared"), path = Path.Combine(directory, Path.GetFileName(name));
+        Directory.CreateDirectory(directory);
+        File.WriteAllBytes(path, png);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        activity.RunOnUiThread(() =>
+        {
+            Android.Net.Uri? uri = null;
+            try
+            {
+                uri = ChatAttachmentProvider.Grant(path, name, "image/png");
+                var send = new Intent(Intent.ActionSend).SetType("image/png").PutExtra(Intent.ExtraStream, uri)
+                    .AddFlags(ActivityFlags.GrantReadUriPermission);
+                send.ClipData = ClipData.NewRawUri(name, uri);
+                activity.StartActivity(Intent.CreateChooser(send, "Compartir mi código"));
+                completion.SetResult();
+            }
+            catch (Exception ex)
+            {
+                if (uri != null) ChatAttachmentProvider.Revoke(uri);
+                completion.SetException(new IOException("No se pudo compartir la imagen. Vuelve a QuicNet e inténtalo de nuevo.", ex));
+            }
+        });
+        return completion.Task;
+    }
+
     public Task<bool> OpenBatteryUsageSettingsAsync()
     {
         if (MainActivity.Foreground is not { } activity) return Task.FromResult(false);

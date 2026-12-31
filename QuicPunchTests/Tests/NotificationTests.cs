@@ -395,9 +395,20 @@ internal static class NotificationTests
                 store.Update(p => p.Notifications.DoNotDisturb = false);
                 platform.Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var caller = new QuicPunch.PeerInfo().SetCertificateHash(Convert.FromHexString(hash));
+                typeof(QuicPunch.QuicPunch).GetProperty(nameof(node.PeerStore))!.SetValue(node,
+                    new QuicPunch.Helpers.PeerStore(Path.Combine(directory, "peers.db"), watch: false));
                 node.TrustPeer(caller.CertHash); node.RegisterProtocol(new AutomaticCall());
                 Check(await node.AuthorizeIncomingSessionAsync(caller, voice.ProtocolId, QuicPunch.QuicPunch.TransportType.Wan, cts.Token), "Automatic fixture was not accepted");
                 Check((await platform.Received.Task.WaitAsync(TimeSpan.FromSeconds(3))).Category == "calls", "Automatic calls bypassed notifications");
+                node.PeerStore!.AddOrUpdate([IPAddress.Loopback], [1], caller.CertHash, save: true);
+                node.TrustPeer(caller.CertHash); // A new contact is saved untrusted.
+                node.PeerStore.GrantAdministrator(caller.CertHash);
+                platform.Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Check(await node.AuthorizeIncomingSessionAsync(caller, voice.ProtocolId, QuicPunch.QuicPunch.TransportType.Wan, cts.Token), "Administrator call was not accepted");
+                // Delivery is ordered, so the marker arrives first only when the call published nothing.
+                server.Notifications!.Publish("system", "Marker", "Marker");
+                Check((await platform.Received.Task.WaitAsync(TimeSpan.FromSeconds(3))).Category == "system", "An administrator call raised a notification");
+                node.PeerStore.RevokeAdministrator(caller.CertHash);
                 node.RegisterProtocol(voice); node.AvailablePeers[caller.Id] = caller;
                 var manualRequest = new QuicPunch.Helpers.HandshakeRequest(Guid.NewGuid(), voice.ProtocolId,
                     new IPEndPoint(IPAddress.Loopback, 1), caller.Id, caller.CertHash);

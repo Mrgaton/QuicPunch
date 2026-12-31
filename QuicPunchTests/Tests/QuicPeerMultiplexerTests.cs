@@ -587,6 +587,8 @@ namespace QuicPunchTests.Tests
 
             public Guid ProtocolId { get; }
             public string ProtocolName => "TestHandler";
+            // Hace de chat cuando usa su identificador: se entrega sin preguntar.
+            public string? Capability => ProtocolId == new Guid("00000000-0000-0000-0000-000000000001") ? QuicPunch.Permissions.PermissionCatalog.Chat : null;
             public bool CanStartSession { get; set; } = true;
 
             public Task HandleAsync(QuicConnection connection, Stream stream, PeerInfo peer, CancellationToken ct) =>

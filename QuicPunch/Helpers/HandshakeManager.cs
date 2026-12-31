@@ -145,6 +145,10 @@ namespace QuicPunch.Helpers
         QuicPunch.TransportType Transport = QuicPunch.TransportType.Wan)
     {
         internal Action? ConfirmPending { get; init; }
+        /// <summary>Permiso del que depende, si no es el de su protocolo.</summary>
+        internal string? Capability { get; init; }
+        /// <summary>Qué se pide exactamente, para enseñarlo junto a la pregunta.</summary>
+        internal string? Detail { get; init; }
     }
 
     public sealed record HandshakeDecision(

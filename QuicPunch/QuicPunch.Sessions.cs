@@ -16,6 +16,7 @@ namespace QuicPunch
             if (!IsStarted || LifecycleToken.IsCancellationRequested || IsConnectionPaused(peerId) || (AvailablePeers.TryGetValue(peerId, out var transportPeer) && !IsPeerTransportEnabled(transportPeer))) { _ = mux.DisposeAsync(); return; }
             if (_peerMultiplexers.TryGetValue(peerId, out var previous) && !ReferenceEquals(previous, mux)) _ = previous.DisposeAsync();
             WatchReplacement(mux);
+            AdmitMultiplexer(mux.Peer, mux);
             _peerMultiplexers[peerId] = mux;
             if (!ReferenceEquals(previous, mux)) TrackLink(mux);
             if (!ReferenceEquals(previous, mux) && AvailablePeers.TryGetValue(peerId, out var historyPeer) && historyPeer.TryGetCertificateHash(out var historyHash))

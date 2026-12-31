@@ -54,6 +54,9 @@ internal sealed partial class VoiceApiModule
                             ?? throw new ArgumentException("Faltan las entradas remotas.");
                         await _voiceHandler.ForwardRemoteInputAsync(WebUiContext.ParseGuid(json, "id"), inputs).ConfigureAwait(false);
                         break;
+                    case "scale":
+                        await _voiceHandler.SetRemoteScaleAsync(WebUiContext.ParseGuid(json, "id"), json.GetProperty("level").GetInt32()).ConfigureAwait(false);
+                        break;
                     case "clipboard-toggle":
                         await _voiceHandler.SetRemoteClipboardAsync(WebUiContext.ParseGuid(json, "id"),
                             json.GetProperty("enabled").GetBoolean()).ConfigureAwait(false);

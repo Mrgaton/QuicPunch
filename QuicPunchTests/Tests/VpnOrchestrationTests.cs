@@ -8,6 +8,7 @@ using QuicNet.Protocols;
 using QuicNet.Vpn;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 using QuicPunch.Vpn;
 using QuicPunch.Vpn.Broker;
 using QuicPunch.Vpn.Routing;
@@ -92,8 +93,70 @@ internal static class VpnOrchestrationTests
     {
         Fixtures.LoopbackOnlyNetwork.Configure();
         string root = Path.Combine(Path.GetTempPath(), "quicnet-vpn-orchestrator-" + Guid.NewGuid().ToString("N"));
-        try { await ExerciseZoneWorkspaceAsync(root); }
+        try { await ExerciseInvitationsAsync(root); await ExerciseZoneWorkspaceAsync(root); }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    // La invitación llega sola y quien decide es el permiso «Redes privadas» del invitado.
+    private static async Task ExerciseInvitationsAsync(string root)
+    {
+        await using var owner = await Node(Path.Combine(root, "invite-owner"));
+        await using var guest = await Node(Path.Combine(root, "invite-guest"));
+        foreach (var (node, other) in new[] { (owner, guest), (guest, owner) })
+        {
+            node.PeerStore!.AddOrUpdate(other.CurrentPeer, autoConnect: false, save: true);
+            node.TrustPeer(other.CurrentPeer.CertHash);
+        }
+        string identity = Convert.ToHexString(guest.CurrentPeer.CertHash);
+        byte[] ownerPin = owner.CurrentPeer.CertHash.ToArray();
+        var zones = new VpnZoneWorkspace(owner);
+        var guestZones = new VpnZoneWorkspace(guest);
+        using var sender = new VpnInvitationHandler(owner, zones, CancellationToken.None);
+        using var receiver = new VpnInvitationHandler(guest, guestZones, CancellationToken.None);
+        var answers = new ConcurrentQueue<VpnInvitationAnswer?>();
+        var automatic = new ConcurrentQueue<string?>();
+        sender.Answered += (_, _, answer) => answers.Enqueue(answer);
+        receiver.JoinedAutomatically += (_, _, error) => automatic.Enqueue(error);
+        var asked = new ConcurrentQueue<HandshakeRequest>();
+        bool accept = false;
+        guest.Manager.HandshakeRequested += (request, _) => { asked.Enqueue(request); return Task.FromResult(new HandshakeDecision(accept, null, null)); };
+
+        (Guid Id, string Code) Invite(string name)
+        {
+            var id = zones.Execute(new("create", Guid.Empty, 0, name, 1, zones.GetView().Suggestions[1], null, null, null, false, 0)).Id;
+            return (id, zones.Execute(new("invite", id, 1, null, 0, null, null, identity, null, false, 0)).Code!);
+        }
+        var first = Invite("Primera");
+        Check(!sender.Offer(identity, "Primera", first.Code), "an invitation is not offered to a disconnected contact");
+        await owner.ProcessIncomingPacketAsync(guest.GenerateHelloPayload(MessageType.Interrogation, true), new IPEndPoint(IPAddress.Loopback, guest.LocalBoundPort), QP.TransportType.Wan);
+        await guest.ProcessIncomingPacketAsync(owner.GenerateHelloPayload(MessageType.Interrogation, true), new IPEndPoint(IPAddress.Loopback, owner.LocalBoundPort), QP.TransportType.Wan);
+        await owner.EnsureMultiplexerConnectedAsync(owner.AvailablePeers[guest.CurrentPeer.Id]).WaitAsync(TimeSpan.FromSeconds(15));
+        async Task<VpnInvitationAnswer?> Send((Guid Id, string Code) invitation)
+        {
+            answers.Clear();
+            Check(sender.Offer(identity, "Red", invitation.Code), "an invitation is offered to a connected contact");
+            await Wait(() => !answers.IsEmpty, "the invitation is answered");
+            return answers.Single();
+        }
+
+        var permissions = guest.PeerStore!.Permissions;
+        permissions.SetContactRule(ownerPin, PermissionCatalog.Vpn, PermissionEffect.Deny);
+        Check(await Send(first) == null && asked.IsEmpty && !guestZones.IsMember(first.Id), "a denied contact cannot invite nor disturb");
+        permissions.SetContactRule(ownerPin, PermissionCatalog.Vpn, null);
+        Check(await Send(first) == VpnInvitationAnswer.Declined && asked.Single() is { Capability: PermissionCatalog.Vpn } request &&
+            request.Detail!.Contains("Primera") && !guestZones.IsMember(first.Id), "by default the invitation names the network and can be declined");
+        accept = true;
+        Check(await Send(first) == VpnInvitationAnswer.Joined && asked.Count == 2 && guestZones.IsMember(first.Id) && automatic.IsEmpty, "an accepted invitation joins the network");
+        permissions.SetContactRule(ownerPin, PermissionCatalog.Vpn, PermissionEffect.Allow);
+        var second = Invite("Segunda");
+        Check(await Send(second) == VpnInvitationAnswer.Joined && asked.Count == 2 && guestZones.IsMember(second.Id) && automatic.Single() == null,
+            "an allowed contact adds this computer without asking and it is announced");
+        Check(!guest.PeerStore.Allows(ownerPin, PermissionCatalog.Input) && !guest.PeerStore.Allows(ownerPin, PermissionCatalog.DiskExplore) &&
+            !guest.PeerStore.Allows(ownerPin, PermissionCatalog.SpeedTest), "adding to networks grants nothing else");
+        // Un código dirigido a otro equipo no sirve aunque lo mande un contacto con permiso.
+        string stranger = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        Check(await receiver.DecideAsync(guest.AvailablePeers[owner.CurrentPeer.Id], "qzone1." + stranger, () => Task.CompletedTask, CancellationToken.None) == VpnInvitationAnswer.Failed,
+            "a forged invitation is ignored");
     }
 
     private static async Task ExerciseZoneWorkspaceAsync(string root)

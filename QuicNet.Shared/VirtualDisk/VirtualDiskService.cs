@@ -11,7 +11,7 @@ public sealed class VirtualDiskService : IDisposable
     public const long MaxFileBytes = 10L * 1024 * 1024 * 1024;
     private readonly object _gate = new();
     private readonly Func<string, bool> _trusted;
-    private readonly Func<string, bool> _administrator;
+    private readonly Func<string, bool> _explorer;
     private readonly string _store;
     private readonly string _journal;
     public IVirtualDiskDocuments? Documents { get; set; }
@@ -52,12 +52,12 @@ public sealed class VirtualDiskService : IDisposable
 
     internal static VirtualDiskService ForNode(QuicPunch.QuicPunch node) => new(node.NodeAppDataPath,
         hash => { try { return node.IsTrustedPeer(Convert.FromBase64String(hash)); } catch (FormatException) { return false; } },
-        hash => { try { return node.PeerStore?.IsAdministrator(Convert.FromBase64String(hash)) == true; } catch (FormatException) { return false; } });
+        hash => { try { return node.PeerStore?.Permission(Convert.FromBase64String(hash), QuicPunch.Permissions.PermissionCatalog.DiskExplore).Allowed == true; } catch (FormatException) { return false; } });
 
-    public VirtualDiskService(string storageDirectory, Func<string, bool> trusted, Func<string, bool> administrator)
+    public VirtualDiskService(string storageDirectory, Func<string, bool> trusted, Func<string, bool> explorer)
     {
         _trusted = trusted;
-        _administrator = administrator;
+        _explorer = explorer;
         Directory.CreateDirectory(storageDirectory);
         _store = System.IO.Path.Combine(storageDirectory, "virtual-disks.json");
         _journal = System.IO.Path.Combine(storageDirectory, "virtual-disk-uploads.json");
@@ -149,17 +149,17 @@ public sealed class VirtualDiskService : IDisposable
 
     private DiskReply ExecuteCore(string? actor, DiskRequest r, string? verifiedHash = null, CancellationToken token = default)
     {
-        bool admin = actor == null || _administrator(actor);
+        bool explores = actor == null || _explorer(actor);
         switch (r.Operation)
         {
             case "shares":
-                return new(true, CanExplore: admin, Shares: _shares.Values.Where(s => actor == null || s.Recipient == actor)
+                return new(true, CanExplore: explores, Shares: _shares.Values.Where(s => actor == null || s.Recipient == actor)
                     .Where(Active).Select(s => View(s, actor == null)).ToArray());
             case "audit":
                 if (actor != null) throw new UnauthorizedAccessException();
                 return new(true, Audit: _audit.ToArray());
             case "explore":
-                if (!admin) throw new UnauthorizedAccessException();
+                if (!explores) throw new UnauthorizedAccessException();
                 if (Documents != null)
                     return new(true, CanExplore: true, Entries: Documents.GetRoots());
                 if (string.IsNullOrEmpty(r.Path))
@@ -195,7 +195,7 @@ public sealed class VirtualDiskService : IDisposable
             case "grant-file":
             case "grant-deposit":
             {
-                if (!admin) throw new UnauthorizedAccessException();
+                if (!explores) throw new UnauthorizedAccessException();
                 bool singleFile = r.Operation == "grant-file";
                 bool uploadOnly = r.Operation == "grant-deposit";
                 if (uploadOnly && (actor != null || r.Writable || IsDocumentRoot(r.Path) || Documents != null && !r.Path.StartsWith(InboxPath + System.IO.Path.DirectorySeparatorChar, PathComparison)))
@@ -235,7 +235,7 @@ public sealed class VirtualDiskService : IDisposable
             }
             case "revoke":
             {
-                if (actor != null && (!admin || !_shares.TryGetValue(r.ShareId, out var owned) || owned.Recipient != actor)) throw new UnauthorizedAccessException();
+                if (actor != null && (!explores || !_shares.TryGetValue(r.ShareId, out var owned) || owned.Recipient != actor)) throw new UnauthorizedAccessException();
                 if (_shares.Remove(r.ShareId, out var old))
                 {
                     try { Save(); } catch { _shares.Add(old.Id, old); throw; }
@@ -450,7 +450,7 @@ public sealed class VirtualDiskService : IDisposable
     }
 
     private bool Active(StoredDiskShare share) => (share.ExpiresUtc == null || share.ExpiresUtc > DateTime.UtcNow) &&
-        _trusted(share.Recipient) && (!share.AdministratorGrant || _administrator(share.Recipient));
+        _trusted(share.Recipient) && (!share.AdministratorGrant || _explorer(share.Recipient));
 
     private StoredDiskShare Authorize(string? actor, Guid id, bool write = false)
     {

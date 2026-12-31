@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 using QuicNet.Protocols;
 using QuicNet.Settings;
 using QuicNet.WebUi.Modules;
@@ -38,13 +39,29 @@ public sealed partial class WebUiServer
     private readonly LanApiModule? _lanModule;
     internal void SetVpnZones(QuicNet.Vpn.VpnZoneWorkspace zones)
     {
-        if (_lanModule != null) _lanModule.Zones = zones;
+        if (_lanModule == null || _qcc == null) return;
+        _lanModule.Zones = zones;
+        var invitations = _lanModule.Invitations = new(_qcc, zones, _cts.Token);
+        invitations.Answered += (peer, zone, answer) => Notifications?.Publish("system", zone, answer switch
+        {
+            QuicNet.Vpn.VpnInvitationAnswer.Joined => $"{ContactName(peer)} ya está en la red.",
+            QuicNet.Vpn.VpnInvitationAnswer.Declined => $"{ContactName(peer)} no ha aceptado la invitación.",
+            QuicNet.Vpn.VpnInvitationAnswer.Failed => $"{ContactName(peer)} no ha podido unirse. Puede que la subred coincida con otra que ya usa su equipo.",
+            _ => $"La invitación no ha llegado a {ContactName(peer)}. Envíale el código."
+        }, "/vpn.html", Convert.ToHexString(peer.CertHash));
+        invitations.JoinedAutomatically += (peer, zone, error) => Notifications?.Publish("system", zone, error == null
+            ? $"{ContactName(peer)} ha añadido este equipo a su red, como le tienes permitido."
+            : $"No se ha podido entrar en la red de {ContactName(peer)}. {error}", "/vpn.html", Convert.ToHexString(peer.CertHash));
     }
+
+    private string ContactName(PeerInfo peer) => peer.TryGetCertificateHash(out var hash) && _qcc?.PeerStore?.TryGet(hash, out var saved) == true &&
+        !string.IsNullOrWhiteSpace(saved!.Name) ? saved.Name : peer.Name ?? "Un contacto";
     private readonly SpeedTestApiModule? _speedTestModule;
     private readonly PeerApiModule? _peerModule;
     private readonly AdminAccessApiModule? _adminModule;
+    private readonly PermissionsApiModule? _permissionsModule;
+    private readonly PoolsApiModule? _poolsModule;
     private readonly StatusApiModule? _statusModule;
-    private readonly QuicNet.Networking.LocalIpGeolocation? _geolocation;
     private readonly AppSettingsApiModule? _appSettingsModule;
     private readonly QuicNet.Presence.UserPresenceService? _presence;
     private readonly QuicNet.Notifications.ContactReviewNotifier? _contactReviews;
@@ -139,7 +156,13 @@ public sealed partial class WebUiServer
         public bool IsRead { get; init; }
     }
     public record ClipboardItem(string PeerId, string PeerName, string Text, DateTime Timestamp, bool IsMe);
-    public record PendingPetitionItem(Guid RequestId, Guid ProtocolId, string ProtocolName, string PeerName, Guid PeerId, TaskCompletionSource<HandshakeDecision> Tcs, bool Notify = true);
+    public record PendingPetitionItem(Guid RequestId, Guid ProtocolId, string ProtocolName, string PeerName, Guid PeerId, TaskCompletionSource<HandshakeDecision> Tcs, bool Notify = true)
+    {
+        public string? Detail { get; init; }
+        public string? Capability { get; init; }
+        /// <summary>La respuesta se puede guardar como permiso del contacto.</summary>
+        public bool CanRemember { get; init; }
+    }
     public record UserNotification(string Id, string Type, string Message, DateTime Timestamp);
 
     public static void AddNotification(string type, string message)
@@ -215,7 +238,9 @@ public sealed partial class WebUiServer
         _instance = this;
         _qcc.OnIncomingSessionRequested += (peer, protocol) =>
         {
-            if (protocol == _voiceHandler.ProtocolId && _qcc.HasAutomaticProtocolPermission(peer, protocol))
+            // Una llamada que se contesta sola se anuncia siempre, salvo que se haya permitido lo contrario.
+            if (protocol == _voiceHandler.ProtocolId && _qcc.IncomingSessionPermission(peer, protocol) == PermissionEffect.Allow &&
+                !_qcc.Allows(peer, PermissionCatalog.VoiceSilent))
                 Notifications.Publish("calls", peer.Name ?? "Llamada", "Llamada entrante", "/call.html", Convert.ToHexString(peer.CertHash),
                     playSound: true);
         };
@@ -225,6 +250,8 @@ public sealed partial class WebUiServer
         _lanModule = new LanApiModule();
         _speedTestModule = new SpeedTestApiModule(_qcc, _speedTestHandler, _hub, _cts);
         _peerModule = new PeerApiModule(_qcc, _chatHandler, _voiceHandler, _speedTestHandler, _preferences, _hub, _cts);
+        _permissionsModule = new(_qcc);
+        _poolsModule = new(_qcc);
         _adminModule = new(_qcc, _voiceHandler, (title, message, pin) => Notifications.Publish("system", title, message, "/", pin));
         Func<AppPreferences, Task>? startNode = null;
         if (startAfterOnboarding != null)
@@ -239,8 +266,7 @@ public sealed partial class WebUiServer
         }
         _onboarding = new(preferences, () => Notifications.Platform, startNode, _peerModule.SetDiscoveryAsync,
             qcc.TorCurrentPeer.Name ?? "", qcc.IdentityPending, previousProfile, previousVersion);
-        _geolocation = new();
-        _statusModule = new StatusApiModule(_qcc, _chatHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _geolocation, _presence, Notifications, _contactReviews);
+        _statusModule = new StatusApiModule(_qcc, _chatHandler, _voiceHandler, _preferences, _peerModule, _chatModule, _profileModule, _presence, Notifications, _contactReviews);
 
         _hub.GetStatusSnapshot = () => _statusModule.GetStatusObject();
         ConfigureUpdateSocket();
@@ -368,7 +394,7 @@ public sealed partial class WebUiServer
         _voiceModule?.Dispose();
         _diskModule?.Dispose();
         _adminModule?.Dispose();
-        _geolocation?.Dispose();
+        _lanModule?.Invitations?.Dispose();
         _contactReviews?.Dispose();
         Notifications?.Dispose();
         _presence?.Dispose();
@@ -657,6 +683,8 @@ public sealed partial class WebUiServer
             if (_lanModule != null && await _lanModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_speechModule != null && await _speechModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_speedTestModule != null && await _speedTestModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_permissionsModule != null && await _permissionsModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_poolsModule != null && await _poolsModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_adminModule != null && await _adminModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_peerModule != null && await _peerModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
 

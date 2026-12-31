@@ -353,6 +353,17 @@ namespace QuicPunchTests.Tests;
                     !batches.Any(e => e.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6))
                     throw new Exception("The streamed STUN catalog lost an address family.");
                 Console.WriteLine($"PASSED (streamed {batches.Count} fixture endpoints)");
+
+                // El catálogo completo de hoy se entrega desde la caché, sin volver a descargar ni resolver.
+                Array.Fill(StunGatherer.RemoteStunUrls, "http://127.0.0.1:9/unreachable");
+                var reused = new System.Collections.Concurrent.ConcurrentBag<IPEndPoint>();
+                await StunGatherer.StartBackgroundCatalogFetchAsync(batch =>
+                { foreach (var endpoint in batch) reused.Add(endpoint); }, catalogStop.Token);
+                var forced = await StunGatherer.GatherStunEndpoints(forceRefresh: true, ct: catalogStop.Token);
+                if (reused.Count == 0 || forced.Count != reused.Count)
+                    throw new Exception("A complete catalog from today was resolved again.");
+                Console.WriteLine("PASSED (today's catalog is reused)");
+                await CheckOfflinePacingAsync(catalogStop.Token);
             }
             finally
             {
@@ -360,11 +371,52 @@ namespace QuicPunchTests.Tests;
                 urls.CopyTo(StunGatherer.RemoteStunUrls, 0); seeds.CopyTo(StunGatherer.BuiltInStunHosts, 0);
                 StunGatherer.StunEndpointsCachePath = originalCache;
                 File.Delete(fixtureCache);
+                File.Delete(fixtureCache + ".complete");
             }
+
+            var probeIntervals = new[] { 0, 7, 8, 9, 10, 11, 12, 1000 }
+                .Select(probes => NatPinCoordinator.SamplingIntervalForUnanswered(probes).TotalSeconds).ToArray();
+            if (!probeIntervals.SequenceEqual([0d, 0, 3, 6, 12, 24, 30, 30]))
+                throw new Exception("Unanswered STUN probes did not slow down to the 30-second ceiling.");
+            Console.WriteLine("PASSED (unanswered probes slow down)");
 
             Console.WriteLine("==================================================");
             Console.WriteLine("   ALL NAT PIN COORDINATOR TESTS PASSED!          ");
             Console.WriteLine("==================================================");
             await Task.CompletedTask;
+        }
+
+        // Sin DNS espera cada vez más sin avanzar; al volver la red sigue por donde iba.
+        private static async Task CheckOfflinePacingAsync(CancellationToken ct)
+        {
+            var hosts = Enumerable.Range(0, 14).Select(i => ($"stun{i}.example.com", 3478)).ToArray();
+            var pauses = new List<double>();
+            var asked = new System.Collections.Concurrent.ConcurrentBag<string>();
+            int online = 0, resolved = 0, running = 0, peak = 0;
+            int left = await StunGatherer.ResolveHostsAsync(hosts, async (host, _) =>
+            {
+                asked.Add(host);
+                int now = Interlocked.Increment(ref running);
+                lock (hosts) peak = Math.Max(peak, now);
+                await Task.Yield();
+                Interlocked.Decrement(ref running);
+                if (Volatile.Read(ref online) == 0) return null;
+                return host == "stun1.example.com" ? [] : [IPAddress.Parse("93.184.216.34")];
+            }, endpoints => resolved += endpoints.Length, (delay, _) =>
+            {
+                pauses.Add(delay.TotalSeconds);
+                if (pauses.Count == 3) Volatile.Write(ref online, 1);
+                return Task.CompletedTask;
+            }, ct);
+            if (!pauses.SequenceEqual([10d, 20, 40]) || left != 0 || resolved != 13 || peak > 6 ||
+                asked.Count(host => host == "stun13.example.com") != 1)
+                throw new Exception("The offline STUN catalog did not slow down and resume.");
+
+            pauses.Clear();
+            left = await StunGatherer.ResolveHostsAsync(hosts, (_, _) => Task.FromResult<IPAddress[]?>(null), _ => { },
+                (delay, _) => { pauses.Add(delay.TotalSeconds); return Task.CompletedTask; }, ct);
+            if (left != hosts.Length || pauses.Max() != 300)
+                throw new Exception("A permanently offline catalog did not stay slow.");
+            Console.WriteLine("PASSED (offline catalog slows down and resumes)");
         }
     }

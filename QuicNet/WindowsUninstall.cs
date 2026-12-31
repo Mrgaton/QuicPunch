@@ -80,6 +80,12 @@ internal static class WindowsUninstall
             VerifyOwner(entry, exe);
             if (exe.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Mueve el ejecutable fuera del perfil, abre QuicNet y vuelve a intentarlo.");
+            // The driver is only of use to QuicNet. Without permission to remove it nothing is uninstalled.
+            if (Video.WindowsVirtualScreenDriver.Owned)
+            {
+                var removed = await Video.WindowsVirtualScreenDriver.RemoveAsync();
+                if (!removed.success) throw new InvalidOperationException(removed.message);
+            }
             // Move only this running image. A later installation at the original path is safe.
             string pending = Path.Combine(Path.GetDirectoryName(exe)!, $"QuicNet-{Guid.NewGuid():N}.tmp");
             using var cleanup = PrepareCleanup(pending);

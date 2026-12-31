@@ -14,6 +14,7 @@ public sealed class WatchControlHandler : QuicPunch.QuicPunch.IProtocolHandler, 
 
     public Guid ProtocolId { get; } = Guid.Parse("00000000-0000-0000-0000-000000000007");
     public string ProtocolName => "QuicWatch";
+    public string Capability => global::QuicPunch.Permissions.PermissionCatalog.Watch;
     public ushort StreamPriority => (ushort)QuicStreamPriority.Critical;
 
     private sealed class Session : IDisposable

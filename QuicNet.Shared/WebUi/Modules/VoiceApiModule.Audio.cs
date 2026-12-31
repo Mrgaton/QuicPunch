@@ -18,7 +18,7 @@ internal sealed partial class VoiceApiModule
         var audio = _voiceHandler.AudioService;
         if (path == "/api/voice/state" && req.HttpMethod == "GET")
         {
-            var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage13(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", _voiceHandler.AudioService.GetPeerBufferedAudioMs(c.Peer.Id), audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsRemoteScreenSharing, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, network = c.Network }).ToList();
+            var activeCalls = VoiceCallHandler.ActiveCalls.Values.Select(c => new global::QuicNet.Serialization.VoiceApiModuleMessage13(c.Peer.Id.ToString(), c.Peer.Name ?? "Peer", _voiceHandler.AudioService.GetPeerBufferedAudioMs(c.Peer.Id), audio.GetPeerVolume(c.Peer.Id), audio.GetPeerMuted(c.Peer.Id), c.IsOutboundMuted, c.IsRemoteScreenSharing, c.IsScreenShareAllowed, c.RemoteScreenEncoderCodecMask, c.RemoteScreenDecoderCodecMask) { startedAtUnixMs = new DateTimeOffset(c.StartedAtUtc).ToUnixTimeMilliseconds(), screenDecoderHardwarePreferenceMask = c.RemoteScreenDecoderHardwarePreferenceMask, screenCapabilitiesReceived = c.RemoteScreenCapabilitiesReceived, screenAudioSupported = c.SupportsOpusScreenAudio, receiveVideo = c.ReceiveVideo, remoteVideo = c.ReceiveVideo ? c.RemoteVideo : null, unwatchedVideo = c.UnwatchedVideo, network = c.Network }).ToList();
 
             var profile = _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile;
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage14(audio.IsMuted, audio.IsDeafened, audio.MasterVolume, audio.IsTestLoopback, audio.CurrentInputDeviceId ?? "default", audio.CurrentOutputDeviceId ?? "default", audio.BackendName, audio.IsCaptureRunning && audio.CaptureError == null, audio.IsPlaybackRunning && audio.PlaybackError == null, audio.CaptureError, audio.PlaybackError, _voiceHandler.AudioService.Bitrate, _voiceHandler.RequestedBitrate, VoiceCallHandler.IsLocalScreenSharing, profile != null, VoiceCallHandler.LocalScreenTargetPeerId, profile, NativeScreenSettings, activeCalls) { logicalCalls = _logicalCalls.Values.ToArray(), echoCancellation = audio.EchoCancellation }).ConfigureAwait(false);
@@ -78,8 +78,7 @@ internal sealed partial class VoiceApiModule
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             bool muted = doc.RootElement.TryGetProperty("muted", out var mutedEl) ? mutedEl.GetBoolean() : !audio.IsMuted;
-            audio.IsMuted = muted;
-            BroadcastVoiceState();
+            SetMuted(muted);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage26(true, audio.IsMuted)).ConfigureAwait(false);
             return true;
         }
@@ -87,8 +86,7 @@ internal sealed partial class VoiceApiModule
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             bool deafened = doc.RootElement.TryGetProperty("deafened", out var deafenedEl) ? deafenedEl.GetBoolean() : !audio.IsDeafened;
-            audio.IsDeafened = deafened;
-            BroadcastVoiceState();
+            SetDeafened(deafened);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage27(true, audio.IsDeafened)).ConfigureAwait(false);
             return true;
         }
@@ -190,11 +188,14 @@ internal sealed partial class VoiceApiModule
             Guid? attemptId = null;
             if (doc.RootElement.TryGetProperty("attemptId", out var attempt) && attempt.ValueKind != JsonValueKind.Null)
                 attemptId = attempt.ValueKind == JsonValueKind.String && Guid.TryParse(attempt.GetString(), out var parsed) ? parsed : Guid.Empty;
-            bool cancelled = peerId != Guid.Empty && WebUiServer.CancelPendingConnection(peerId, _voiceHandler.ProtocolId, attemptId);
-            bool hungUp = attemptId.HasValue ? cancelled : peerId != Guid.Empty && _voiceHandler.Hangup(peerId);
-            if (!attemptId.HasValue && peerId != Guid.Empty) _logicalCalls.TryRemove(peerId, out _);
-            BroadcastVoiceState();
-            WebUiServer.BroadcastStatusUpdate();
+            bool hungUp;
+            if (!attemptId.HasValue && peerId != Guid.Empty) hungUp = EndCall(peerId);
+            else
+            {
+                hungUp = peerId != Guid.Empty && WebUiServer.CancelPendingConnection(peerId, _voiceHandler.ProtocolId, attemptId);
+                BroadcastVoiceState();
+                WebUiServer.BroadcastStatusUpdate();
+            }
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage30(true, hungUp)).ConfigureAwait(false);
             return true;
         }

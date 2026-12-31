@@ -13,6 +13,7 @@ public sealed partial class ChatHandler
     internal const int MaxKnownHistoryIds = 8192;
     internal sealed record HistoryItem(string MsgId, string Sender, string Content, DateTime Timestamp, DateTime? ExpiresAtUtc, bool FromContact);
     internal event Action<PeerInfo, HistoryItem>? OnHistoryItemReceived;
+    internal event Action<PeerInfo>? OnHistoryCompleted;
     internal event Func<Guid, IReadOnlyList<string>>? OnGetKnownMessageIds;
 
     /// <summary>Removes where a shared file is stored on its owner's computer. Older versions kept it inside the message.</summary>
@@ -54,12 +55,24 @@ public sealed partial class ChatHandler
         session.SendJsonAsync(new global::QuicNet.Serialization.ChatSyncRequest("chat_sync_req", LocalCapabilities,
             PackKnownIds(OnGetKnownMessageIds?.Invoke(session.Peer.Id) ?? [])), ct);
 
-    private async Task SendHistoryAsync(ChatSession session, PeerInfo peer, JsonElement request, CancellationToken ct)
+    private async Task OpenConversationAsync(ChatSession session, CancellationToken ct)
     {
-        var known = UnpackKnownIds(request.TryGetProperty("have", out var have) && have.ValueKind == JsonValueKind.String ? have.GetString() : null);
+        try { await RequestHistoryAsync(session, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception ex) { QuicPunchLog.Recovered("Chat history request not sent", ex); }
+        if (!ct.IsCancellationRequested) await SynchronizeAvatarAsync(session, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendHistoryAsync(ChatSession session, HashSet<ulong> known, CancellationToken ct)
+    {
+        var peer = session.Peer;
+        int sent = 0;
         foreach (var item in OnGetHistoryForPeer?.Invoke(peer.Id) ?? [])
         {
             if (known.Contains(HistoryKey(item.MsgId))) continue;
+            ct.ThrowIfCancellationRequested();
+            if (++sent % 8 == 0) await Task.Yield();
+            await session.Replies.SendReceiptsAsync(session, ct).ConfigureAwait(false);
             bool mine = item.Sender == "Me";
             string sender = session.IsTor ? (mine ? session.SenderNameForTransport("Tor") : "Tor") : item.Sender;
             await session.SendJsonAsync(new global::QuicNet.Serialization.ChatHandlerMessage3("chat_sync_item", item.MsgId, sender,

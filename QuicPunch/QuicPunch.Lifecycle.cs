@@ -96,6 +96,7 @@ namespace QuicPunch
                 Directory.CreateDirectory(NodeAppDataPath);
                 PeerStore = global::QuicPunch.Helpers.PeerStore.OpenProfile(NodeAppDataPath);
                 PeerStore.ExplicitTrust = ExpectedPeerCerts;
+                AttachPermissions(PeerStore);
                 _automaticContactsStartedUtc = DateTime.UtcNow;
                 _reactivatedAutomaticContacts.Clear();
                 _pendingContactRouteProbes.Clear();

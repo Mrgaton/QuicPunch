@@ -6,54 +6,11 @@ using QuicPunch.Helpers;
 
 namespace QuicNet.WebUi.Modules;
 
-// Saved contacts: profile, trust, automatic permissions and removal.
+// Saved contacts: trust, connection preferences and removal.
 internal sealed partial class PeerApiModule
 {
     private async Task<bool> HandleSavedPeersRouteAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
-        if (path == "/api/peer/profile" && req.HttpMethod == "POST")
-        {
-            using var doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            byte[] hash = WebUiContext.ParseCertHash(doc.RootElement.GetProperty("certHash").GetString() ?? "");
-            string value = doc.RootElement.GetProperty("profile").GetString() ?? "";
-            var profile = value switch { "friend" => PeerProfile.Friend, "administrator" => PeerProfile.Administrator,
-                _ => throw new InvalidDataException("Unknown peer profile.") };
-            // Quitar la protección exige un código; bajar a Amigo siempre está permitido.
-            if (profile == PeerProfile.Administrator && _qcc.PeerStore?.TryGet(hash, out var current) == true &&
-                current!.Profile == PeerProfile.ProtectedAdministrator)
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Este administrador ya está protegido con verificación en dos pasos."), 409).ConfigureAwait(false);
-                return true;
-            }
-            if (_qcc.PeerStore?.SetProfile(hash, profile) != true)
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Guarda antes este contacto."), 404).ConfigureAwait(false);
-                return true;
-            }
-            _voiceHandler.VirtualDevices.RefreshAuthorization(hash);
-            WebUiServer.BroadcastStatusUpdate();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage4(true, value)).ConfigureAwait(false);
-            return true;
-        }
-
-        if (path == "/api/peer/automatic-permission" && req.HttpMethod == "POST")
-        {
-            using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            byte[] certHash = WebUiContext.ParseCertHash(doc.RootElement.GetProperty("certHash").GetString() ?? "");
-            string permission = doc.RootElement.GetProperty("permission").GetString() ?? "";
-            bool allowed = doc.RootElement.GetProperty("allowed").GetBoolean();
-            if (!PeerStore.SupportedAutomaticPermissions.Contains(permission)) throw new InvalidDataException("Unknown permission.");
-            if (_qcc.PeerStore == null || !_qcc.PeerStore.TryGet(certHash, out _))
-            {
-                await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "Guarda este contacto antes de darle permisos automáticos."), 404).ConfigureAwait(false);
-                return true;
-            }
-            _qcc.PeerStore.SetAutomaticPermission(certHash, permission, allowed);
-            WebUiServer.BroadcastStatusUpdate();
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage5(true, permission, allowed)).ConfigureAwait(false);
-            return true;
-        }
-
         if (path == "/api/peer/trust" && req.HttpMethod == "POST")
         {
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);

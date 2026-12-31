@@ -24,6 +24,7 @@ internal static class SharedJson
 [JsonSerializable(typeof(QuicNet.Protocols.VirtualDeviceSupport))]
 [JsonSerializable(typeof(QuicNet.Video.VirtualDeviceInstallResult))]
 [JsonSerializable(typeof(QuicNet.Protocols.RemoteInputClipboard))]
+[JsonSerializable(typeof(QuicNet.Protocols.RemoteInputCursor))]
 [JsonSerializable(typeof(QuicNet.Video.RemoteDesktopInput[]))]
 [JsonSerializable(typeof(QuicNet.Settings.AppPreferences))]
 [JsonSerializable(typeof(QuicNet.Watch.Domain.WatchWireMessage))]

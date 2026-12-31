@@ -12,10 +12,21 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
     // of clipping the entire width of the video to the bottom of the toolbar.
     private sealed class VideoLayer(MainActivity owner) : FrameLayout(owner)
     {
-        private readonly Paint _ring = new(PaintFlags.AntiAlias);
+        private static readonly float[] ArrowPoints = [.7f, 19.3f, 5.1f, 15.2f, 8, 22, 11.3f, 20.6f, 8.4f, 13.9f, 14.4f, 13.9f];
+        private readonly Paint _pointer = new(PaintFlags.AntiAlias) { StrokeJoin = Paint.Join.Round };
+        private readonly Android.Graphics.Path _arrow = Arrow();
         private NativeVideoOverlay[]? _overlays;
         private float _scale;
         private int _left, _top;
+
+        private static Android.Graphics.Path Arrow()
+        {
+            var path = new Android.Graphics.Path();
+            path.MoveTo(.7f, .7f);
+            for (int i = 0; i < ArrowPoints.Length; i += 2) path.LineTo(ArrowPoints[i], ArrowPoints[i + 1]);
+            path.Close();
+            return path;
+        }
 
         internal void SetOverlays(NativeVideoOverlay[]? overlays, double scale, int left, int top)
         {
@@ -45,23 +56,25 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
             foreach (var o in overlays)
             {
                 if (!o.cursor) continue;
-                float x = (float)(o.x + o.width / 2) * _scale - _left;
-                float y = (float)(o.y + o.height / 2) * _scale - _top;
-                _ring.SetStyle(Paint.Style.Stroke!);
-                _ring.Color = Color.Black;
-                _ring.StrokeWidth = 4 * _scale;
-                canvas.DrawCircle(x, y, 8 * _scale, _ring);
-                _ring.Color = o.outside ? Color.Yellow : Color.White;
-                _ring.StrokeWidth = 2 * _scale;
-                canvas.DrawCircle(x, y, 8 * _scale, _ring);
-                canvas.DrawPoint(x, y, _ring);
+                // The arrow of remote-gestures.js. Its tip is the top left corner of the overlay.
+                canvas.Save();
+                canvas.Translate((float)o.x * _scale - _left, (float)o.y * _scale - _top);
+                canvas.Scale((float)o.width * _scale / 16, (float)o.height * _scale / 24);
+                _pointer.SetStyle(Paint.Style.Fill!);
+                _pointer.Color = o.outside ? Color.Yellow : Color.White;
+                canvas.DrawPath(_arrow, _pointer);
+                _pointer.SetStyle(Paint.Style.Stroke!);
+                _pointer.Color = Color.Black;
+                _pointer.StrokeWidth = 1.4f;
+                canvas.DrawPath(_arrow, _pointer);
+                canvas.Restore();
             }
             canvas.RestoreToCount(saved);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _ring.Dispose();
+            if (disposing) { _pointer.Dispose(); _arrow.Dispose(); }
             base.Dispose(disposing);
         }
     }

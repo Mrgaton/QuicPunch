@@ -15,10 +15,13 @@ internal sealed record VpnZoneContact(string Identity, string Name);
 internal sealed record VpnZoneView(JsonElement Zone, bool Enabled, int Mtu, string LocalIdentity, bool Owned, string State, string? Error,
     int ConnectedPeers, string[] ConnectedMembers, VpnZoneRouting? Routing = null);
 internal sealed record VpnZoneWorkspaceView(VpnZoneView[] Zones, VpnZoneContact[] Contacts, string[] Suggestions, string? Error, bool RequiresAdmin);
-internal sealed record VpnZoneCommandResult(bool Success, Guid Id, VpnZoneWorkspaceView Workspace, string? Code = null);
+internal sealed record VpnZoneCommandResult(bool Success, Guid Id, VpnZoneWorkspaceView Workspace, string? Code = null, bool Delivering = false);
 internal sealed record VpnZoneMtuResult(bool Success, int Mtu, int MeasuredPeers, VpnZoneWorkspaceView Workspace);
 internal sealed record VpnZoneInvitation(Guid Id, string Owner, string Recipient, SignedVpnZone Revision);
-internal sealed record VpnZoneInvitationPreview(string Name, string Owner, string OwnerIdentity, string Subnet, string Address);
+internal sealed record VpnZoneInvitationPreview(string Name, string Owner, string OwnerIdentity, string Subnet, string Address)
+{
+    internal Guid Id { get; init; }
+}
 
 internal sealed class VpnZoneWorkspace
 {
@@ -225,11 +228,19 @@ internal sealed class VpnZoneWorkspace
         }
     }
 
-    internal VpnZoneInvitationPreview PreviewInvitation(string? code)
+    internal string ZoneName(Guid id) => Snapshot().FirstOrDefault(item => item.Zone.Id == id)?.Zone.Name ?? "";
+
+    internal bool IsMember(Guid id) => Snapshot().Any(item => item.Zone.Id == id &&
+        item.Zone.Members.Any(member => VpnZone.SameIdentity(member.Identity, LocalIdentity)));
+
+    /// <param name="sender">Quien la entrega, si llega por una conexión: solo vale si la red es suya.</param>
+    internal VpnZoneInvitationPreview PreviewInvitation(string? code, string? sender = null)
     {
         var (zone, invitation, member) = CheckInvitation(code, LocalIdentity, DateTimeOffset.UtcNow);
+        if (sender != null && !VpnZone.SameIdentity(invitation.Owner, sender))
+            throw new InvalidDataException("La invitación es de la red de otra persona.");
         string owner = zone.Members.Single(item => VpnZone.SameIdentity(item.Identity, invitation.Owner)).Name;
-        return new(zone.Name, owner, invitation.Owner[..12], zone.Subnet, member.Address);
+        return new(zone.Name, owner, invitation.Owner[..12], zone.Subnet, member.Address) { Id = zone.Id };
     }
 
     private (VpnZone Zone, VpnZoneInvitation Invitation, VpnZoneMember Member) CheckInvitation(string? code, string local, DateTimeOffset now)

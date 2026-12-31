@@ -79,6 +79,26 @@ internal static class WebUiStatusTests
             Check(result.RootElement.GetProperty("granted").GetBoolean(), "The request did not report the platform's permission result.");
         }
 
+        // El QR de una invitación sale hacia otra aplicación: solo un PNG y, con Tor activado, tras confirmarlo.
+        async Task<(HttpStatusCode Status, string Body)> ShareAsync(byte[] image)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/app/share-image");
+            request.Headers.Add("X-QuicPunch-CSRF", fixture.Server.CsrfToken);
+            request.Content = new StringContent(JsonSerializer.Serialize(new { image = Convert.ToBase64String(image) }), Encoding.UTF8, "application/json");
+            using var response = await client.SendAsync(request, deadline.Token);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync(deadline.Token));
+        }
+        byte[] png = [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        Check((await ShareAsync("<html>"u8.ToArray())).Status == HttpStatusCode.BadRequest && platform.Shared == null, "Something that is not a PNG was shared.");
+        var preferences = (AppPreferencesStore)typeof(WebUiServer).GetField("_preferences", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture.Server)!;
+        preferences.Update(p => p.TorEnabled = true);
+        var refused = await ShareAsync(png);
+        Check(refused.Status == HttpStatusCode.Conflict && refused.Body.Contains("\"share\"", StringComparison.Ordinal) && platform.Shared == null,
+            "With Tor enabled, the invitation left without the warning.");
+        preferences.Update(p => p.TorEnabled = false);
+        Check((await ShareAsync(png)).Status == HttpStatusCode.NoContent && platform.Shared!.AsSpan().SequenceEqual(png),
+            "The invitation image was not handed to the platform.");
+
         using (JsonDocument firewall = await GetAsync(client, "api/local-network/firewall", deadline.Token))
             Check(firewall.RootElement[0].GetProperty("defaultInboundAction").GetString() == "Block", "The firewall profile lost its effective inbound policy.");
         QuicNet.Networking.HostFirewallProfile Profile(string enabled, string inbound, string allowRules, string rule) =>
@@ -522,6 +542,8 @@ internal static class WebUiStatusTests
         public TaskCompletionSource NoticeDelivered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool DeliveredError { get; private set; }
         public bool Granted { get; private set; }
+        public byte[]? Shared { get; private set; }
+        public Task ShareImageAsync(byte[] image, string name) { Shared = image; return Task.CompletedTask; }
         public bool SupportsFirewallDiagnostics => true;
         public Task<QuicNet.Networking.HostFirewallProfile[]> ReadFirewallStatusAsync(CancellationToken token) =>
             Task.FromResult<QuicNet.Networking.HostFirewallProfile[]>([new("Private", "True", "Block", "True")]);

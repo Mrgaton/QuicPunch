@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using QuicPunch;
 using QuicPunch.Helpers;
+using QuicPunch.Permissions;
 using QuicNet.Protocols;
 using QuicNet.Serialization;
 using QuicNet.Settings;
@@ -204,13 +205,17 @@ internal sealed partial class PeerApiModule
             WebUiServer.LogEvent($"[SECURITY] Blocked {protocolName} request from untrusted peer {peerName}");
             return Task.FromResult(new HandshakeDecision(false, null, CancellationToken.None));
         }
-        if (_qcc.ProtocolHandlers.TryGetValue(request.ProtocolId, out var policyHandler) && policyHandler.IncomingSessionPolicy(peer) == false)
+        _qcc.ProtocolHandlers.TryGetValue(request.ProtocolId, out var handler);
+        string capability = request.Capability ?? QuicPunch.QuicPunch.CapabilityOf(handler, request.ProtocolId);
+        var permission = request.Capability != null ? _qcc.Permission(peer, capability).Effect : _qcc.IncomingSessionPermission(peer, request.ProtocolId);
+        bool sameCertificate = request.CertHash is { Length: > 0 } certHash && peer.TryGetCertificateHash(out var peerHash) &&
+            CryptographicOperations.FixedTimeEquals(certHash, peerHash);
+        if (permission == PermissionEffect.Deny)
+        {
+            WebUiServer.LogEvent($"[PERMISSION] Denied {protocolName} from {peerName}");
             return Task.FromResult(new HandshakeDecision(false, null, CancellationToken.None));
-
-        if (request.CertHash is { Length: > 0 } certHash &&
-            peer.TryGetCertificateHash(out var peerHash) &&
-            CryptographicOperations.FixedTimeEquals(certHash, peerHash) &&
-            _qcc.HasAutomaticProtocolPermission(peer, request.ProtocolId))
+        }
+        if (permission == PermissionEffect.Allow && sameCertificate)
         {
             WebUiServer.LogEvent($"[PERMISSION] Automatically accepted {protocolName} from {peerName}");
             return Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
@@ -225,7 +230,11 @@ internal sealed partial class PeerApiModule
 
         var tcs = new TaskCompletionSource<HandshakeDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool showNotice = WebUiServer.Instance?.Notifications?.AllowsInApp(request.ProtocolId == _voiceHandler.ProtocolId ? "calls" : "system", Convert.ToHexString(peer.CertHash)) ?? true;
-        PendingPetitions[request.Id] = new WebUiServer.PendingPetitionItem(request.Id, request.ProtocolId, protocolName, peerName, peerId, tcs, showNotice);
+        // Donde se pide un código, una respuesta rápida no puede dejar de pedirlo para siempre.
+        bool canRemember = sameCertificate && PermissionCatalog.Find(capability) != null && (request.Capability != null || handler?.UsesOwnSessionPermissions != true) &&
+            _qcc.PeerStore is { } store && store.TryGet(request.CertHash!, out _) && !store.NeedsCode(request.CertHash!, capability);
+        PendingPetitions[request.Id] = new WebUiServer.PendingPetitionItem(request.Id, request.ProtocolId, protocolName, peerName, peerId, tcs, showNotice)
+        { Detail = request.Detail, Capability = capability, CanRemember = canRemember };
         if (request.ProtocolId == _voiceHandler.ProtocolId)
         {
             WebUiServer.Instance?.Notifications?.RingIncomingCall(request.Id, Convert.ToHexString(peer.CertHash), tcs.Task);
@@ -233,7 +242,7 @@ internal sealed partial class PeerApiModule
                 Convert.ToHexString(peer.CertHash), request.Id.ToString("N"), playSound: false);
         }
         WebUiServer.LogEvent($"[PETITION] {protocolName} request from {peerName}");
-        _hub.Broadcast("petition_received", new global::QuicNet.Serialization.PeerApiModuleMessage2(request.Id.ToString(), peerId.ToString(), peerName, request.ProtocolId.ToString(), protocolName, showNotice));
+        _hub.Broadcast("petition_received", new global::QuicNet.Serialization.PeerApiModuleMessage2(request.Id.ToString(), peerId.ToString(), peerName, request.ProtocolId.ToString(), protocolName, showNotice, request.Detail, capability, canRemember));
         if (!tcs.Task.IsCompleted && !ct.IsCancellationRequested) request.ConfirmPending?.Invoke();
 
         var expiry = ct.Register(() =>
@@ -269,6 +278,15 @@ internal sealed partial class PeerApiModule
         return true;
     }
 
+    // Se guarda después de contestar: un fallo al escribir no deja a nadie esperando.
+    private void RememberAnswer(WebUiServer.PendingPetitionItem petition, bool accept, TimeSpan? duration)
+    {
+        if (!petition.CanRemember || petition.Capability == null || _qcc.PeerStore is not { } store ||
+            !_qcc.AvailablePeers.TryGetValue(petition.PeerId, out var peer) || !peer.TryGetCertificateHash(out var pin) || !store.TryGet(pin, out _)) return;
+        store.Permissions.SetContactRule(pin, petition.Capability, accept ? PermissionEffect.Allow : PermissionEffect.Deny, duration);
+        WebUiServer.LogEvent($"[PERMISSION] {petition.PeerName}: {petition.Capability} {(accept ? "allowed" : "denied")}{(duration == null ? "" : " for " + duration)}");
+    }
+
     public void ClearPeerPetitions(Guid peerId, Guid? protocolId = null)
     {
         foreach (var key in PendingPetitions.Where(pair => pair.Value.PeerId == peerId && (!protocolId.HasValue || pair.Value.ProtocolId == protocolId.Value)).Select(pair => pair.Key).ToList())
@@ -299,6 +317,16 @@ internal sealed partial class PeerApiModule
     {
         var result = StartTrackedProtocolConnection(peer, protocolId);
         return (result.Reused, result.InProgress);
+    }
+
+    internal Guid[] OutgoingCalls() => _outgoingVoice.Keys.ToArray();
+
+    /// <summary>Calls a contact with the same conditions as the interface.</summary>
+    internal void StartCall(Guid peerId)
+    {
+        if (!_qcc.AvailablePeers.TryGetValue(peerId, out var peer) || !_qcc.IsTrustedPeer(peer) || _qcc.IsConnectionPaused(peerId))
+            throw new InvalidOperationException("El contacto ya no está conectado.");
+        StartTrackedProtocolConnection(peer, _voiceHandler.ProtocolId);
     }
 
     private (bool Reused, bool InProgress, Guid? AttemptId) StartTrackedProtocolConnection(PeerInfo peer, Guid protocolId)
@@ -681,11 +709,14 @@ internal sealed partial class PeerApiModule
             using JsonDocument doc = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
             Guid requestId = WebUiContext.ParseGuid(doc.RootElement, "requestId");
             bool accept = doc.RootElement.TryGetProperty("accept", out var acceptEl) && acceptEl.GetBoolean();
+            string remember = doc.RootElement.TryGetProperty("remember", out var keep) && keep.ValueKind == JsonValueKind.String ? keep.GetString()! : "once";
+            if (remember is not ("once" or "hour" or "always")) throw new InvalidDataException("No se reconoce la duración del permiso.");
             if (!PendingPetitions.TryGetValue(requestId, out var petition) || !TryRespondToPetition(petition, accept))
             {
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage3(false, "La solicitud ya no existe o ha caducado."), 404).ConfigureAwait(false);
                 return true;
             }
+            if (remember != "once") RememberAnswer(petition, accept, remember == "hour" ? TimeSpan.FromHours(1) : null);
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.PeerApiModuleMessage11(true)).ConfigureAwait(false);
             return true;
         }
