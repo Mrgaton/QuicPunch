@@ -1,5 +1,5 @@
 globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyboard, fullKeyboard, field,
-    monitors, clipToggle, clipSend, clipReceive, stop, send, closeKeyboard, release, icon }) {
+    monitors, clipToggle, clipSend, clipReceive, stop, send, setScale, closeKeyboard, release, icon }) {
   const card = entry.cardEl;
   const layer = QP.el('div', 'remote-tools');
   layer.hidden = true;
@@ -9,8 +9,16 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
   const caption = QP.el('div', 'remote-caption');
   const shade = QP.el('div', 'remote-shade');
   const panel = QP.el('details', 'remote-panel');
-  panel.append(QP.el('summary', '', 'Opciones del puntero y el teclado'));
-  let menu;
+  const summary = QP.el('summary', '', 'Puntero y teclado');
+  summary.prepend(icon('pointer'));
+  summary.append(icon('chevron'));
+  panel.append(summary);
+  let menu, scaleSignature = '';
+  const scale = document.createElement('select');
+  const scaleRow = QP.el('label', 'remote-scale', 'Tamaño del texto y las ventanas');
+  scaleRow.hidden = true;
+  scaleRow.append(scale);
+  scale.addEventListener('change', () => setScale(Number(scale.value)));
   const row = QP.el('div', 'remote-keys');
   row.hidden = shade.hidden = panel.hidden = true;
   shade.append(panel);
@@ -48,7 +56,7 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     clearTimeout(idle);
     if (!expanded || pinned || !shade.hidden || layer.hidden) return;
     idle = setTimeout(() => {
-      if (drag || bar.querySelector(':focus-visible') || bar.matches(':focus-within') && matchMedia('(hover:hover)').matches) return;
+      if (drag || display === document.activeElement || bar.querySelector(':focus-visible') || bar.matches(':focus-within') && matchMedia('(hover:hover)').matches) return;
       expand(false);
     }, 4000);
   }
@@ -75,7 +83,7 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     menu?.removeEventListener('toggle', onMenuToggle);
     menu = next;
     menu.addEventListener('toggle', onMenuToggle);
-    menu.querySelector('.video-info').after(panel);
+    menu.querySelector('.video-info').after(scaleRow, panel);
   }
   function settings(open) {
     if (open) {
@@ -128,8 +136,87 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     const pad = gestures.trackpad;
     if (seen.has(pad)) return;
     seen.add(pad);
-    feedback(pad ? 'Trackpad · Desliza para mover, toca para hacer clic' : 'Directo · Mantén para clic derecho, pellizca para ampliar');
+    feedback(pad ? 'Trackpad · Toca para clic, con dos dedos para clic derecho' : 'Directo · Mantén para clic derecho, pellizca para ampliar');
   }
+  const quality = button('Pantalla, resolución y códec', () => { release(); closeKeyboard(); viewer.configure(); }, 'settings');
+  const switcher = QP.el('div', 'remote-display');
+  const display = document.createElement('select');
+  display.setAttribute('aria-label', 'Cambiar de pantalla');
+  switcher.append(icon('displays'), display);
+  let shownScreens, switching = false, installing = 0;
+  const isVirtual = id => !!id?.startsWith('virtual:');
+  function renderDisplays() {
+    const screens = viewer.screens;
+    // A shared desktop can also be cropped here without asking to change the sender's capture.
+    const local = !screens && !monitors.hidden;
+    if (local && monitors.parentNode !== switcher) switcher.append(monitors);
+    if (!local && monitors.parentNode !== crop) crop.append(monitors);
+    crop.hidden = local || monitors.hidden;
+    display.hidden = local;
+    switcher.hidden = !local && (!viewer.manageable || !screens);
+    switcher.title = local ? 'Recortar a una pantalla' : 'Cambiar de pantalla';
+    monitors.setAttribute('aria-label', 'Recortar a una pantalla');
+    if (!screens || screens === shownScreens) return;
+    shownScreens = screens;
+    display.replaceChildren(...screens.displays.map(item => new Option(
+      item.Width && item.Height && !isVirtual(item.Id) ? `${item.Name} · ${item.Width}×${item.Height}` : item.Name, item.Id)));
+    display.value = screens.current;
+  }
+  // The question is on the shared screen, so it can be answered from here like anything else there.
+  async function install() {
+    const attempt = ++installing;
+    display.value = viewer.screens.current;
+    try { await viewer.installScreen(); }
+    catch (error) { QP.toast(error.message, 'error'); return; }
+    QP.toast('Acepta la instalación en la ventana que se ha abierto en el equipo.');
+    // The question closes by itself after three minutes, and Windows takes its time to install.
+    for (const limit = Date.now() + 300_000; Date.now() < limit;) {
+      await new Promise(done => setTimeout(done, 2000));
+      if (attempt !== installing || !card.isConnected) return;
+      await viewer.check?.();
+      const state = viewer.screens?.virtual;
+      if (state === 'missing') { QP.toast('No se ha instalado la pantalla adaptada en ese equipo.', 'warning'); return; }
+      if (state !== 'ready') continue;
+      if (viewer.driving) await show(viewer.deviceScreen());
+      else QP.toast('Ya puedes elegir la pantalla adaptada a este dispositivo.', 'success');
+      return;
+    }
+  }
+  display.addEventListener('change', () => {
+    if (isVirtual(display.value) && viewer.screens?.virtual !== 'ready') void install();
+    else void show(isVirtual(display.value) ? viewer.deviceScreen() : display.value);
+  });
+  async function show(id) {
+    if (switching || !viewer.driving || id === viewer.screens?.current) return;
+    switching = display.disabled = true;
+    release();
+    closeKeyboard();
+    feedback('Cambiando de pantalla…');
+    try { await viewer.configure(id); }
+    catch (error) { QP.toast(error.message, 'error'); }
+    finally {
+      switching = display.disabled = false;
+      if (viewer.driving) {
+        display.value = viewer.screens?.current || '';
+        void viewer.check?.();
+        arm();
+      }
+    }
+  }
+  // Turning the phone turns the adapted screen too, once the page has taken its new size.
+  let turned = 0;
+  function onTurn() {
+    clearTimeout(turned);
+    if (!viewer.driving || !isVirtual(viewer.screens?.current)) return;
+    turned = setTimeout(() => {
+      const [width, height] = viewer.screens?.current.split(':')[1]?.split('x').map(Number) ?? [];
+      if (viewer.driving && isVirtual(viewer.screens?.current) && width > height !== screen.width > screen.height) {
+        closeKeyboard();
+        void show(viewer.deviceScreen());
+      }
+    }, 700);
+  }
+  screen.orientation?.addEventListener('change', onTurn);
   const gear = button('Opciones de la pantalla', () => settings(shade.hidden), 'more');
   gear.className = 'remote-menu-toggle';
   const special = button('Teclas', () => {
@@ -141,12 +228,12 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
   labelButton(keyboard, 'Teclado', 'keyboard');
   const halt = button('Detener control', stop, 'stop');
   halt.className = 'remote-halt';
-  bar.append(handle, keyboard, special, mode, gear, halt);
+  bar.append(handle, switcher, keyboard, special, mode, quality, gear, halt);
   bar.addEventListener('click', arm);
   bar.addEventListener('focusout', arm);
   shade.addEventListener('click', e => { if (e.target === shade) settings(false); });
   const speed = document.createElement('input');
-  speed.type = 'range'; speed.min = '0.25'; speed.max = '2'; speed.step = '0.05'; speed.value = '1';
+  speed.type = 'range'; speed.min = '0.25'; speed.max = '2'; speed.step = '0.05'; speed.value = String(gestures.sensitivity);
   speed.addEventListener('input', () => gestures.setSensitivity(speed.valueAsNumber));
   const speedLabel = QP.el('label', '', 'Velocidad del puntero');
   speedLabel.append(speed);
@@ -155,14 +242,21 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     pin.setAttribute('aria-pressed', String(pinned));
   });
   const opaque = button('Fondo sólido', () => opaque.setAttribute('aria-pressed', String(layer.classList.toggle('solid'))));
+  pin.setAttribute('aria-pressed', 'false');
+  opaque.setAttribute('aria-pressed', 'false');
   const help = QP.el('details', '');
   help.append(QP.el('summary', '', 'Gestos y atajos'), QP.el('p', '',
-    'Mantén un dedo para clic derecho. Arrastra en directo o toca dos veces y desliza en el segundo toque con trackpad. Desliza dos dedos arriba o abajo para usar la rueda. Pellizca para ampliar y, sin levantar los dedos, mueve la imagen. Arrastra la flecha para mover la barra.'));
+    'Con trackpad, desliza despacio para apuntar con precisión y rápido para cruzar la pantalla; toca con dos dedos para clic derecho, o toca dos veces y desliza en el segundo toque para arrastrar. En directo, mantén un dedo para clic derecho y desliza para arrastrar. Desliza dos dedos arriba o abajo para usar la rueda. Pellizca para ampliar y, sin levantar los dedos, mueve la imagen. Arrastra la flecha para mover la barra.'));
   const scroll = QP.el('div', 'remote-volume');
   scroll.append(button('Rueda ↑', () => gestures.scroll(-120)), button('Rueda ↓', () => gestures.scroll(120)));
   const crop = QP.el('label', 'remote-crop', 'Recorte local del vídeo');
   crop.append(monitors);
-  panel.append(button('Solo ver', () => viewer.pause()), button('Volver a la llamada', () => card.querySelector('.screen-fullscreen-btn').click()),
+  const watch = button('Solo ver', () => viewer.pause());
+  watch.prepend(icon('eye'));
+  const back = button('Volver a la llamada', () => card.querySelector('.screen-fullscreen-btn').click());
+  back.prepend(icon('phone'));
+  fullKeyboard.prepend(icon('keyboard'));
+  panel.append(watch, back,
     crop,
     speedLabel, scroll, fullKeyboard, clipToggle, clipSend, clipReceive, pin, opaque, help);
   fullKeyboard.addEventListener('click', () => settings(false));
@@ -204,9 +298,25 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     if (extended) for (let i = 1; i <= 12; i++) row.append(button('F' + i, () => stroke('F' + i, true)));
   }
   for (const control of [row, special, mode, handle]) control.addEventListener('mousedown', e => e.preventDefault());
+  // Changes the desktop of the other computer, unlike the zoom, which enlarges the picture received here.
+  function renderScale(scaling, busy) {
+    scaleRow.hidden = !viewer.driving || !scaling;
+    if (!scaling) return;
+    const signature = JSON.stringify([scaling.levels, scaling.percents]);
+    if (scaleSignature !== signature) {
+      scaleSignature = signature;
+      scale.replaceChildren(...['Normal', 'Grande', 'Máximo'].slice(0, scaling.levels).map((name, level) =>
+        new Option(scaling.percents ? `${name} · ${scaling.percents[level]} %` : name, String(level))));
+    }
+    scale.disabled = busy;
+    if (!busy) scale.value = String(scaling.level);
+  }
   let extendedKeys;
-  function render(extended) {
-    crop.hidden = monitors.hidden;
+  function render(extended, scaling, scaleBusy) {
+    renderScale(scaling, scaleBusy);
+    renderDisplays();
+    display.disabled = switching || scaleBusy;
+    quality.hidden = !viewer.manageable;
     if (layer.hidden === viewer.driving) {
       layer.hidden = !viewer.driving;
       panel.hidden = !viewer.driving;
@@ -267,7 +377,11 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     },
     destroy() {
       menu?.removeEventListener('toggle', onMenuToggle);
+      installing++;
+      clearTimeout(turned);
+      screen.orientation?.removeEventListener('change', onTurn);
       panel.remove();
+      scaleRow.remove();
       observer.disconnect();
       globalThis.visualViewport?.removeEventListener('resize', resize);
       window.removeEventListener('resize', resize);

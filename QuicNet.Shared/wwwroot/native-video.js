@@ -38,7 +38,7 @@ globalThis.QuicNetNativeVideo = (() => {
   }
   function layout() {
     const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open]');
-    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.screen-tile-vol-group[open] .screen-tile-volume-panel');
+    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover');
     const contactsCover = matchMedia('(max-width:760px)').matches && !!document.querySelector('#voiceDrawer:not([hidden])');
     const keepDecoding = contactsCover || !!document.querySelector('#screenShareSettingsModal:not(.hidden)');
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.is-tile-fullscreen');
@@ -73,7 +73,7 @@ globalThis.QuicNetNativeVideo = (() => {
         if (remoteTools) entry.remoteInput.refreshCursor();
         const controls = entry.cardEl.querySelectorAll(remoteTools
           ? '.remote-bar,.remote-shade > .remote-panel,.remote-caption,.remote-keys,.remote-cursor'
-          : '.screen-tile-user,.screen-tile-actions > *');
+          : entry.cardEl.classList.contains('has-edge-bar') ? '.screen-tile-header' : '.screen-tile-user,.screen-tile-actions > *');
         for (const el of [...controls, ...popovers]) {
           if (getComputedStyle(el).visibility !== 'visible') continue;
           const r = el.getBoundingClientRect();
@@ -138,8 +138,8 @@ globalThis.QuicNetNativeVideo = (() => {
     const description = document.getElementById('nativePlaybackDescription');
     const feedback = document.getElementById('nativePlaybackStatus');
     const presets = {
-      '0': [4, 'Lo ves casi al momento, pero se nota cualquier corte. Para controlar su equipo.'],
-      '80': [16, 'Tapa los cortes pequeños sin que se note el retardo. Recomendado.'],
+      '0': [4, 'Lo ves casi al momento, pero se nota cualquier corte. Al controlar su equipo se usa siempre.'],
+      '80': [16, 'Se adapta a la conexión: solo añade el retardo que hace falta para tapar los cortes pequeños. Recomendado.'],
       '350': [64, 'Tapa cortes más largos. Lo ves un poco por detrás de la voz.'],
       '5000': [96, 'Casi nunca se corta, pero va cinco segundos por detrás. Para ver algo juntos; la conversación sigue en directo.']
     };
@@ -300,7 +300,7 @@ globalThis.QuicNetNativeVideo = (() => {
   document.addEventListener('webkitfullscreenchange',schedule);
   document.addEventListener('focusin',schedule);
   document.addEventListener('focusout',schedule);
-  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.voice-menu-action,.screen-tile-vol-group,.screen-tile-actions > *,#view-voice,#voiceDrawer')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
+  new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.voice-menu-action,.screen-tile-actions > *,#view-voice,#voiceDrawer,.remote-input-banner')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
   QP.on('native_video_state',state);
   QP.on('native_video_capabilities',caps=>{snapshot.local=caps;});
   QP.on('screen_codec_capabilities',()=>{void refresh().catch(()=>{});});

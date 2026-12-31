@@ -93,19 +93,65 @@ The bitrate is always a ceiling. `rateControl` accepts:
   and NVENC support it. With any other encoder the capture uses `vbr`.
 
 Each encoder in `media-capabilities` lists its `RateControls` and `Presets`; the
-complexity slider moves through those presets. Keyframes are sent every 250–5000 ms and
-the rate buffer holds 16–250 ms.
+complexity slider moves through those presets. The rate buffer holds 16–250 ms.
+
+`keyFrameIntervalMs` 0, the default, sends keyframes only when a receiver asks, joins or
+loses data: at a fixed interval each one has to fit in the rate buffer, so a still image
+blurs and sharpens again every time. Native NVENC and Android MediaCodec support it. The
+FFmpeg process cannot be asked for a keyframe, so there 0 means every 2000 ms with a buffer
+of at least 200 ms, and receivers that cannot ask also get one every 2000 ms. Values from
+250 to 5000 ms set a fixed interval.
+
+When an administrator starts a capture without choosing, the sender tries the codecs that
+its GPU encodes and the receiver's GPU decodes, in the order AV1, HEVC, H.264, and captures
+the main monitor if there are several.
 
 A codec chosen by the user is not silently replaced because a recipient cannot decode
 it. The picker and the settings warn who will not see the video.
 
 Reception is configured independently. The low-latency, balanced and smooth
 presets use 0 ms / 4 units, 80 ms / 16 units and 350 ms / 64 units respectively.
+Up to 150 ms the value is a maximum that adapts to the network; see [Latency](#latency).
 The movie preset keeps 5 s in reserve.
 Custom playback supports 0–500 ms and 2–96 queued units. The decoder can run in
 automatic, hardware-only or software-only mode. Local preview bypasses the video
 buffer. Shared audio follows the selected buffer with a 40 ms minimum and
 its own clock. Microphone playout remains independent.
+
+## Virtual screen
+
+The capture source `virtual:1080x2400` asks for a desktop with that shape instead of a
+monitor. `FfmpegScreenEncoder` shows it before capturing and hides it when the capture
+stops, fails or changes to another source, so the monitors never stay off without a viewer.
+
+| System | How |
+| --- | --- |
+| Windows | `WindowsVirtualScreen` turns on the monitor of [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) as the only one. The change is not saved, so Windows goes back to its own arrangement. |
+| Linux, X11 | `X11VirtualScreen` gives the desktop the requested size and scales it to the main monitor, like `xrandr --scale-from`. No driver. Servers without scaling (Xvfb, most virtual ones) do not offer it. |
+| Linux, Wayland | Not available. |
+
+- **Shapes.** Windows refuses a monitor with more than 100 sizes, so the driver offers a
+  catalogue of 89: a short side of 1080 and ratios 2 % apart, both upright and lying.
+  `ScreenShape.Closest` picks the nearest one, within 1.5 % of the device.
+- **Guard.** Before changing anything a second process of QuicNet (`--virtual-screen guard`)
+  receives the previous arrangement through a pipe. If QuicNet dies, the pipe closes and the
+  guard restores the monitors.
+- **Driver.** The files in `native/virtual-screen` are embedded in the Windows build, signed by
+  their authors and unmodified. `install-virtual-screen` opens a question on the controlled
+  computer; only an accepted one starts the elevated `--virtual-screen install`, which copies
+  them to `%ProgramFiles%\QuicNet\virtual-screen`, writable only by administrators.
+- **Capabilities.** `VirtualScreen` is `ready`, `missing`, `asking` or absent. Older peers ignore it.
+- **Control.** Changing the screen restarts the capture. The peer that asked for the change while
+  controlling recovers the control without a new question, once and within 30 seconds.
+
+`ReopeningScreenReader` keeps a transmission alive when Windows takes the picture away: the
+administrator question, a locked computer or a rearranged graphics card. It reopens the capture
+with increasing timestamps. It gives up after 15 seconds, or 130 while the protected desktop is
+on screen, and ends the transmission if the monitor comes back with another size.
+
+`--test-virtual-screen` uses a fake driver. `--test-virtual-screen-live` switches the real
+monitors off for a few seconds and needs the driver; `--crash` checks the guard.
+`--setup-virtual-screen [--remove]` installs or removes it and shows the administrator question.
 
 ## Shared audio
 
@@ -142,9 +188,10 @@ a retransmission. Voice, screen audio and video are configured separately:
   `high`; anything else is rejected with 400. They are saved in the preferences.
 
 `medium` and `high` always add one or two levels. `auto` adds one from 0.5% loss and two
-from 3%, and goes down one level after 15 calm observations. For video, `auto` adds
-nothing while the path is congested, or when the receiver's buffer leaves enough time
-for a normal retransmission.
+from 3%, and goes down one level after 15 calm observations. For video on a route slower
+than 80 ms the limits are 0.05% and 0.4%, because there a retransmission always cuts the
+picture. For video, `auto` adds nothing while the path is congested, or when the receiver
+has a fixed margin (more than 150 ms) that leaves enough time for a normal retransmission.
 
 - **Voice:** the packet carries an Opus speech summary (DRED) of the previous 120 ms, in
   alternate packets with `medium` (about 17 kbps more) and in all with `high` (about 34).
@@ -218,9 +265,44 @@ On native QUIC with media streams negotiated, each video unit travels on a
 cancellable unidirectional stream. The receiver's buffer is advertised as an
 optional big-endian `uint16` in bytes 14–15 of the codec capability payload
 (`0x24`). A sender without the extension uses its existing deadline. Updated
-peers allow `250 ms + bufferMs` for video delivery and wait up to
-`max(20 ms, bufferMs)` for a predecessor. Keyframe recovery resumes playback when
-dependencies are missing. Shared audio keeps a separate transport budget.
+peers allow `250 ms + bufferMs + 2 RTT` for video delivery and wait up to
+`max(bufferMs, min(400 ms, 20 ms + 1.5 RTT))` for a predecessor, so a retransmission
+arrives in time on a distant route. A keyframe never waits. Keyframe recovery resumes
+playback when dependencies are missing. Shared audio keeps a separate transport budget.
+
+## Latency
+
+What a picture goes through, and what keeps each step short:
+
+1. **Capture.** With one monitor, `ddagrab` returns when Windows presents a change instead
+   of on a fixed grid (`paced_timeout` in `patch_ffmpeg.py`). A still picture repeats at the
+   requested cadence. Several monitors are composed on a grid.
+2. **Gate.** Before each capture `ScreenFlow.Ready()` checks the queue of the network. If it
+   is longer than 1.5 frames (at least 30 ms), nothing is captured until the excess drains:
+   waiting before the capture sends a recent picture, waiting after it sends an old one.
+3. **Encoding.** NVENC without B-frames. The rate buffer is at most 40 ms while this computer
+   is being controlled. Changing the rate does not restart the encoder with a keyframe.
+4. **Queue.** `VideoQueueMonitor` compares how long the acknowledgements of each unit take
+   with the fastest recent ones. The difference is what waits in the network. A unit that
+   was overtaken by later ones is a loss, not a queue.
+5. **Rate.** `ScreenBandwidthController` lowers the rate after 120 ms of lasting queue, to
+   what the network has really delivered, and raises it in small steps. Below a third of the
+   requested bitrate it lowers the FPS (down to 15) and then the bitrate (down to an eighth).
+6. **Transport.** One stream per unit, the oldest with the highest priority, plus the
+   [loss protection](#loss-protection).
+7. **Playback.** `VideoPlayoutClock` waits only for the variation of the network, up to the
+   chosen margin, and gives the delay back after a cut. A computer that is being controlled
+   is shown on arrival, whatever the preference is (except the movie preset).
+
+Steps 2, 3 and 5 need `WindowsScreenReader`. The FFmpeg process and Android MediaCodec keep
+their rate; the rest applies to them too. With several viewers the slowest one lowers the
+rate for everybody.
+
+`--test-screen-latency` checks a narrow and a lossy network. To compare a change, use
+`--benchmark-screen-latency [--network=lan|wifi|narrow|far|drop] [--seconds=14] [--trace]`:
+real QUIC over simulated networks with synthetic pictures, without GPU. The
+`--benchmark-screen-capture` option measures the capture and NVENC on the main monitor.
+Both need `--verbose` to print the table.
 
 
 ## Build and verification
@@ -238,6 +320,7 @@ python native/media/test_decoder.py --render
 dotnet run --project QuicPunchTests -c Release -- --test-native-video
 dotnet run --project QuicPunchTests -c Release -- --test-platform-video
 dotnet run --project QuicPunchTests -c Release -- --test-ffmpeg-screen
+dotnet run --project QuicPunchTests -c Release -- --test-screen-latency
 node scripts/test-web.mjs --web
 node scripts/test-web.mjs --browser
 ```

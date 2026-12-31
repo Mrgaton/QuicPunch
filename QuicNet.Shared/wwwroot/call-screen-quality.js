@@ -13,7 +13,8 @@
   const heights = [360, 480, 720, 1080, 1440, 2160, 4320];
   const rates = [15, 24, 30, 60, 90, 120, 144];
 
-  const gopSteps = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
+  // Zero sends a complete picture only when a receiver asks for one.
+  const gopSteps = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000, 0];
   const bufferSteps = [16, 25, 33, 50, 75, 100, 150, 200, 250];
   const efforts = ['speed', 'balanced', 'quality'];
   const own = { android: androidCapture, heights, rates, receivers,
@@ -151,12 +152,12 @@
     const first = clamp(center + (load > 1 ? -1 : load <= 0.5 && tight ? 1 : 0), 0, steps.length - 1);
     const last = clamp(first + (load > 2 || ample || steps.length <= 3 ? 0 : 1), first, steps.length - 1);
 
-    // Space full frames further apart on a tight budget. Size the buffer in
-    // frame periods, respecting FFmpeg's one-frame minimum and the UI steps.
-    const interval = tight ? 1500 : ample ? 500 : 1000;
-    const frames = (tight ? 2 : ample ? 1 : 1.5) + (rateControl === 'cbr' ? 0.5 : 0);
-    const gop = [nearestStep(gopSteps, interval), nearestStep(gopSteps, interval + 500)];
-    const buffer = [nearestStep(bufferSteps, frames * 1000 / fps), nearestStep(bufferSteps, (frames + 0.75) * 1000 / fps)];
+    // A periodic full frame has to fit in the buffer, so it looks worse than the still image it replaces and the
+    // picture blurs at every interval. Encoders that answer requests never need one; the others get room for it.
+    const onDemand = share.android || /^(h264|hevc)_(nvenc|mediacodec)$/.test(encoder.Id);
+    const gop = onDemand ? [gopSteps.indexOf(0), gopSteps.indexOf(0)] : [nearestStep(gopSteps, tight ? 3000 : 2000), nearestStep(gopSteps, tight ? 4000 : 3000)];
+    const buffer = onDemand ? [nearestStep(bufferSteps, tight ? 150 : 100), nearestStep(bufferSteps, tight ? 200 : 150)]
+      : [nearestStep(bufferSteps, 200), nearestStep(bufferSteps, 250)];
     return {
       bitrate: bitrateRange, quality: [quality - 2, quality + 2], effort: share.android ? null : [first, last], gop,
       // FfmpegScreenEncoder omits -bufsize for SVT-AV1 in variable mode.
@@ -188,8 +189,8 @@
       limitedBy: quality.limitedBy || [], lossy: quality.lossy || [], recommendedBitrate: recommended,
       profile: { ...size, fps: quality.fps, codec, encoder: encoder?.Id || config.encoder || 'auto',
         encoderPreset: presets.length ? effort : '', preset: presets.length ? config.preset || 'balanced' : effort || 'balanced', bitrate, rateControl,
-        quality: config.quality ?? automatic.quality ?? 23, keyFrameIntervalMs: config.keyFrameIntervalMs ?? automatic.keyFrameIntervalMs ?? 1000,
-        bufferMs: config.bufferMs ?? automatic.bufferMs ?? 50 }
+        quality: config.quality ?? automatic.quality ?? 23, keyFrameIntervalMs: config.keyFrameIntervalMs ?? automatic.keyFrameIntervalMs ?? 2000,
+        bufferMs: config.bufferMs ?? automatic.bufferMs ?? 100 }
     };
   }
 

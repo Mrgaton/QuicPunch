@@ -2,9 +2,9 @@
 // Every change is saved at once. While something is being shared, one bar offers to apply it.
 // The controls of "what is sent" edit currentShare(): our own screen, or the one we are asking a contact for.
 // roomState fields: screenShareConfig (written), voiceState, nativeCapabilities, nativeSharing, capturePickerSource,
-// codecPreviewTarget, settingsReturnToPicker, activeScreenTargetPeerId, mediaEvidence.
+// codecPreviewTarget, pickingSource, activeScreenTargetPeerId, mediaEvidence.
 (globalThis.QuicNetMedia ??= {}).createCallSettings = function({
-  roomState, androidCapture, captureBounds, quality, codecReceiverState, codecReception, onChange
+  roomState, androidCapture, captureBounds, quality, codecReceiverState, codecReception, onChange, refreshVoice
 }) {
   const { bitrates, gopSteps, bufferSteps, efforts, nearestStep, currentShare, planTransmission, planWarnings, encoderAdvice, encodersFor } = quality;
   const { screenCodecDefinitions, encoderHardware, encoderLabel } = QuicNetMedia.callCodecs;
@@ -24,6 +24,7 @@
   };
   const presetNotes = { speed: 'Rápido', balanced: 'Equilibrado', quality: 'Mejor imagen' };
   const number = (value, digits = 1) => value.toLocaleString('es', { maximumFractionDigits: digits });
+  const gopText = value => value ? `${number(value / 1000, 2)} s` : 'Solo si hace falta';
   const megabits = value => `${number(value / 1e6)} Mb/s`;
   const element = id => document.getElementById(id);
   const controls = key => document.querySelectorAll(`[data-media="${key}"]`);
@@ -32,7 +33,7 @@
 
   // --- One plan per surface ---
   function surfacePlan(surface) {
-    const picking = surface === 'picker' || roomState.settingsReturnToPicker;
+    const picking = surface === 'picker' || roomState.pickingSource;
     const source = picking ? roomState.capturePickerSource : null;
     const share = currentShare();
     const bounds = source?.Width && source?.Height ? { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true }
@@ -53,7 +54,7 @@
   // --- Changes ---
   function change(key, value, surface) {
     const { config } = currentShare(), { plan } = surfacePlan(surface);
-    if (roomState.nativeSharing && !roomState.settingsReturnToPicker) baseline ??= { ...config };
+    if (roomState.nativeSharing && !roomState.pickingSource) baseline ??= { ...config };
     if (['resolution', 'fps', 'bitrate'].includes(key) || key === 'content' && value === 'custom') {
       if (config.content !== 'custom')
         Object.assign(config, { content: 'custom', resolution: plan.resolution, fps: plan.profile.fps, bitrateExplicit: false });
@@ -81,7 +82,7 @@
   }
 
   function restoreEncoder() {
-    if (roomState.nativeSharing && !roomState.settingsReturnToPicker) baseline ??= { ...roomState.screenShareConfig };
+    if (roomState.nativeSharing && !roomState.pickingSource) baseline ??= { ...roomState.screenShareConfig };
     Object.assign(currentShare().config, defaults);
     saved();
   }
@@ -95,7 +96,7 @@
   // The stream keeps its own settings. Ask only after a change made here that differs from them.
   function pendingChanges() {
     const active = roomState.voiceState.nativeSettings;
-    if (!baseline || !roomState.nativeSharing || !active || roomState.settingsReturnToPicker) return false;
+    if (!baseline || !roomState.nativeSharing || !active || roomState.pickingSource) return false;
     const { plan } = surfacePlan('settings');
     const read = key => active[key[0].toUpperCase() + key.slice(1)] ?? active[key];
     return ['codec', 'width', 'height', 'fps', 'bitrate', 'rateControl', 'keyFrameIntervalMs', 'bufferMs']
@@ -161,7 +162,7 @@
 
   function renderCodecs(plan) {
     const host = element('screenCodecOptions'), share = currentShare(), { config } = share;
-    const target = roomState.settingsReturnToPicker ? roomState.codecPreviewTarget : null;
+    const target = roomState.pickingSource ? roomState.codecPreviewTarget : null;
     const rows = screenCodecDefinitions.map(({ name, label, note }) => {
       const encoder = encodersFor(name)[0];
       return { name, label, note, own: encoder ? encoderHardware(encoder) ? 'GPU' : 'CPU' : '',
@@ -226,7 +227,7 @@
     showHint('screenBitrateInput', hints.bitrate, index => number(bitrates[index] / 1e6), ' Mb/s');
     showHint('screenQualityInput', hints.quality, String);
     showHint('screenEffortInput', hints.effort, index => effortText(effort[index]));
-    showHint('screenGopInput', hints.gop, index => number(gopSteps[index] / 1000, 2), ' s');
+    showHint('screenGopInput', hints.gop, index => gopText(gopSteps[index]));
     showHint('screenBufferInput', hints.buffer, index => bufferSteps[index], ' ms');
   }
 
@@ -242,7 +243,7 @@
     setRange(element('screenQualityInput'), 1, 51, profile.quality, String(profile.quality));
     const effort = effortValues(plan), current = plan.preset || profile.preset, index = Math.max(0, effort.indexOf(current));
     setRange(element('screenEffortInput'), 0, effort.length - 1, index, effortText(current));
-    setSteps(element('screenGopInput'), gopSteps, profile.keyFrameIntervalMs, `${number(profile.keyFrameIntervalMs / 1000, 2)} s`);
+    setSteps(element('screenGopInput'), gopSteps, profile.keyFrameIntervalMs, gopText(profile.keyFrameIntervalMs));
     setSteps(element('screenBufferInput'), bufferSteps, profile.bufferMs, `${profile.bufferMs} ms`);
     renderHints(plan);
     element('screenEncoderReset').disabled = Object.entries(defaults).every(([key, value]) => key === 'encoder' || config[key] === value);
@@ -275,7 +276,7 @@
       setNotes('control', share.live ? '' : share.controlIssue);
       return;
     }
-    const source = surface === 'picker' || roomState.settingsReturnToPicker ? roomState.capturePickerSource?.Id
+    const source = surface === 'picker' || roomState.pickingSource ? roomState.capturePickerSource?.Id
       : roomState.nativeSharing ? roomState.voiceState.nativeSettings?.Source : '';
     const portal = roomState.nativeCapabilities?.ffmpeg?.captureBackend === 'wayland';
     const reason = portal ? 'En Wayland solo se puede ver la pantalla, no controlarla.' :
@@ -307,23 +308,15 @@
     if (!host) return;
     const calls = roomState.voiceState.activeCalls || [];
     host.hidden = !calls.length; element('callConnectionEmpty').hidden = calls.length > 0;
-    const rows = calls.map(call => [call.peerName || 'Contacto', connectionState(call.network), connectionDetail(call.network), protection(call.network)]);
+    const rows = calls.map(call => [call.peerName || 'Contacto', connectionState(call.network), connectionDetail(call.network)]);
     const signature = JSON.stringify(rows);
     if (host.dataset.rows === signature) return;
     host.dataset.rows = signature;
-    host.replaceChildren(...rows.map(([name, state, detail, applied]) => {
-      const row = QP.el('div', 'set-row connection-person'), copy = QP.el('span', 'set-copy');
+    host.replaceChildren(...rows.map(([name, state, detail]) => {
+      const row = QP.el('div', 'set-row'), copy = QP.el('span', 'set-copy');
       copy.append(QP.el('strong', '', name), QP.el('small', '', detail));
       const badge = QP.el('span', 'connection-status', state[1]); badge.dataset.state = state[0];
       row.append(copy, badge);
-      if (applied.length) {
-        const list = QP.el('dl', 'connection-applied');
-        for (const [media, text, active] of applied) {
-          const value = QP.el('dd', '', text); value.toggleAttribute('data-active', active);
-          list.append(QP.el('dt', '', media), value);
-        }
-        row.append(list);
-      }
       return row;
     }));
   }
@@ -345,33 +338,70 @@
       network.rebuiltVideo > 0 && `${number(network.rebuiltVideo, 0)} imágenes recuperadas de su vídeo`].filter(Boolean).join(' · ');
   }
 
-  // What protection costs: a short summary of the previous speech, whole copies of the screen sound, or spare parts of the video.
-  const extraText = (media, level) => media === 'video' ? `+${level === 1 ? 13 : 25} % de datos`
-    : media === 'voice' ? `+${17 * level} kb/s`
-    : `${level === 1 ? '1 copia' : level + ' copias'} · +${Math.round((screenAudio?.bitrate || 128000) / 1000 * level)} kb/s`;
-  const coverage = { voice: ['y rehace cortes de hasta 0,1 s', 'y aguanta mejor las conexiones muy malas'],
-    screenAudio: ['y aguanta un corte suelto', 'y aguanta dos cortes seguidos'] };
+  // --- Protection ---
+  // What each level costs: a short summary of the previous speech, whole copies of the screen sound, or spare parts of the video.
+  const protectionCost = {
+    voice: level => `+${17 * level} kb/s`,
+    screenAudio: level => `+${Math.round((screenAudio?.bitrate || 128000) / 1000 * level)} kb/s`,
+    video: level => `+${level === 1 ? 13 : 25} %`
+  };
 
-  // What is being added right now to what we send to one person.
-  function protection(network) {
-    if (!network) return [];
-    if (!network.redundancySupported) return [['Protección', 'Su versión no la admite', false]];
-    const sharing = roomState.nativeSharing || roomState.voiceState.isScreenSharing;
-    const pause = { queue: 'En pausa: la conexión va llena', retransmission: 'No hace falta: da tiempo a repetir lo perdido' }[network.videoPause];
-    const line = (label, media, level, note) => [label, level ? extraText(media, level) : note || 'Sin datos extra', level > 0];
-    return [line('Voz', 'voice', network.voiceProtection),
-      ...(sharing ? [line('Vídeo', 'video', network.videoParity, pause)] : []),
-      ...(sharing && roomState.voiceState.nativeSettings?.ShareAudio ? [line('Sonido', 'screenAudio', network.screenAudioCopies)] : [])];
+  // What is being added right now to what we send to one person: [tone, level from 0 to 2, state, reason].
+  function protectionState(media, call) {
+    const { network } = call, mode = redundancy[media];
+    if (media !== 'voice') {
+      const settings = roomState.voiceState.nativeSettings, target = roomState.voiceState.screenShareTargetPeerId;
+      if (!roomState.nativeSharing && !roomState.voiceState.isScreenSharing) return ['none', 0, 'Sin usar', 'no compartes la pantalla'];
+      if (media === 'screenAudio' && !(settings?.ShareAudio ?? settings?.shareAudio)) return ['none', 0, 'Sin usar', 'no compartes el sonido'];
+      if (call.screenShareAllowed === false || target && target !== call.peerId) return ['none', 0, 'Sin usar', 'no recibe tu pantalla'];
+    }
+    if (!network) return ['none', 0, 'Sin medidas', 'todavía'];
+    if (!network.redundancySupported) return ['none', 0, 'No disponible', 'su versión no la admite'];
+    if (mode === 'off') return ['off', 0, 'Desactivada', media === 'voice' ? 'solo se disimulan cortes muy breves' : 'lo que se pierda no se recupera'];
+    const level = { voice: network.voiceProtection, screenAudio: network.screenAudioCopies, video: network.videoParity }[media] || 0;
+    const losing = network.lossPercent >= 0.05;
+    if (level) return ['on', level, `Añadiendo ${protectionCost[media](level)}`,
+      mode !== 'auto' ? 'siempre, con o sin pérdidas' : losing ? `pierde un ${number(network.lossPercent)} %` : 'por pérdidas recientes'];
+    if (media === 'video' && network.videoPause === 'queue') return ['paused', 0, 'En pausa', 'la conexión va llena'];
+    if (media === 'video' && network.videoPause === 'retransmission') return ['idle', 0, 'No hace falta', 'da tiempo a repetir lo perdido'];
+    return ['idle', 0, 'Sin añadir nada', mode === 'auto' && !(network.lossPercent >= 0.5) ? 'no hay pérdidas' : ''];
   }
 
+  function protectionLine([tone, level, state, reason]) {
+    const line = QP.el('span', 'protection-state'), meter = QP.el('span', 'protection-meter'), text = QP.el('span');
+    line.dataset.tone = tone; meter.dataset.level = level; meter.setAttribute('aria-hidden', 'true');
+    meter.append(QP.el('i'), QP.el('i'));
+    text.append(QP.el('strong', '', state), reason ? ` · ${reason}` : '');
+    line.append(meter, text);
+    return line;
+  }
+
+  // One line per medium; a list by person only when they are not all in the same situation.
   function renderRedundancy() {
     if (!redundancy?.voice) return;
+    const calls = roomState.voiceState.activeCalls || [];
     for (const media of ['voice', 'screenAudio', 'video']) {
-      const mode = redundancy[media], video = media === 'video';
-      for (const input of document.querySelectorAll(`[data-redundancy="${media}"]`)) input.checked = input.value === mode;
-      setNote(`redundancy-${media}`, mode === 'off' ? media === 'voice' ? 'Solo se disimulan los cortes muy breves.' : 'Lo que se pierda no se recupera.' :
-        mode === 'auto' ? `Sin pérdidas no añade nada. Si las hay, hasta ${extraText(media, 2)}.` :
-        `Siempre añade ${extraText(media, mode === 'high' ? 2 : 1)}${video ? '' : ` ${coverage[media][mode === 'high' ? 1 : 0]}`}.`);
+      for (const input of document.querySelectorAll(`[data-redundancy="${media}"]`)) input.checked = input.value === redundancy[media];
+      for (const level of [1, 2]) {
+        const cost = document.querySelector(`[data-cost="${media}-${level}"]`);
+        if (cost && cost.textContent !== protectionCost[media](level)) cost.textContent = protectionCost[media](level);
+      }
+      const now = element(`protection-${media}`), people = element(`protection-${media}-people`);
+      if (!now) continue;
+      const states = calls.map(call => [call.peerName || 'Contacto', protectionState(media, call)]);
+      const signature = JSON.stringify(states);
+      if (now.dataset.states === signature) continue;
+      now.dataset.states = signature;
+      const same = new Set(states.map(([, state]) => JSON.stringify(state))).size < 2;
+      const active = states.filter(([, state]) => state[1]).length;
+      now.replaceChildren(...!states.length ? [] : [protectionLine(same ? states[0][1]
+        : active ? ['on', Math.max(...states.map(([, state]) => state[1])), `Añadiendo con ${active} de ${states.length}`, '']
+          : ['idle', 0, 'Sin añadir nada', ''])]);
+      people.hidden = same;
+      people.replaceChildren(...same ? [] : states.flatMap(([name, state]) => {
+        const value = QP.el('dd'); value.append(protectionLine(state));
+        return [QP.el('dt', '', name), value];
+      }));
     }
   }
 
@@ -393,15 +423,19 @@
 
   function render(pending = false) {
     const modal = element('screenShareSettingsModal'), picker = element('screenNativeCaptureModal');
-    if (picker && !picker.classList.contains('hidden')) { renderQuality('picker'); renderSound(); renderControl('picker'); }
-    if (!modal || modal.classList.contains('hidden')) return;
-    const plan = renderQuality('settings'), share = currentShare();
+    const picking = picker && !picker.classList.contains('hidden');
+    if (!picking && (!modal || modal.classList.contains('hidden'))) return;
+    const surface = picking ? 'picker' : 'settings', share = currentShare();
+    const plan = renderQuality(surface);
+    renderControl(surface);
+    if (share.simple) return;
     setNote('screenContentNote', contentNotes[share.config.content]);
     // Android picks its only encoder per codec, has no presets or CRF, and asks for the sound when sharing.
     for (const node of [element('screenEncoderRow'), element('screenEffortRow'), document.querySelector('input[name=screenRateControl][value=crf]')?.parentElement])
       if (node) node.hidden = share.android;
     setSteps(element('screenBitrateInput'), bitrates, plan.profile.bitrate, megabits(plan.profile.bitrate));
-    renderCodecs(plan); renderEncoder(plan); renderSound(); renderControl('settings'); renderApplyBar(pending); renderConnection(); renderRedundancy();
+    renderCodecs(plan); renderEncoder(plan); renderSound();
+    if (!picking) { renderApplyBar(pending); renderConnection(); renderRedundancy(); }
   }
 
   function init(apply) {
@@ -424,7 +458,7 @@
       input.dataset.dragging = 'true';
       const value = Number(input.value), plan = surfacePlan('settings').plan, effort = effortValues(plan);
       const text = { bitrate: () => megabits(bitrates[value]), quality: () => String(value), effort: () => effortText(effort[value]),
-        keyFrameIntervalMs: () => `${number(gopSteps[value] / 1000, 2)} s`, bufferMs: () => `${bufferSteps[value]} ms` }[input.dataset.media]();
+        keyFrameIntervalMs: () => gopText(gopSteps[value]), bufferMs: () => `${bufferSteps[value]} ms` }[input.dataset.media]();
       input.parentElement.querySelector('output').textContent = text; input.setAttribute('aria-valuetext', text);
       if (input.dataset.media === 'bitrate') renderHints(plan);
     });
@@ -442,7 +476,7 @@
   async function saveRedundancy(media, value) {
     const previous = redundancy;
     redundancy = { ...redundancy, [media]: value }; renderRedundancy();
-    try { redundancy = await post('/api/voice/redundancy', { [media]: value }); }
+    try { redundancy = await post('/api/voice/redundancy', { [media]: value }); void refreshVoice(); }
     catch (error) { redundancy = previous; QP.toast('No se pudo guardar la protección: ' + error.message, 'error'); }
     renderRedundancy();
   }

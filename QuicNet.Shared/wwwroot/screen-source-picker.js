@@ -2,16 +2,20 @@
 // getSources gives { sources, initial, message }: a message stands for a source that cannot be chosen from here.
 // With onStart the dialog stays open until it finishes; the text it returns, or its error, is shown there.
 async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?', action = 'Compartir', busy = action, waiting = 'Buscando pantallas y ventanas…',
-  previews = true, initialSource, getSources, onSources, onSelection, setCancel, onCancel, onEncodingSettings, onStart }) {
+  previews = true, initialSource, getSources, onSources, onSelection, setCancel, onStart }) {
   const byId = id => document.getElementById(id);
   const modal = byId('screenNativeCaptureModal'), gallery = byId('screenCaptureGallery'), search = byId('screenCaptureSearch');
   const status = byId('screenCaptureStatus'), start = byId('screenNativeCaptureStart'), problem = byId('screenCaptureError');
+  const reload = byId('screenCaptureRefresh'), reloadLabel = previews ? 'Actualizar lista' : 'Actualizar pantallas';
   if (!modal || !gallery || !search) throw new Error('No se pudo abrir el selector de captura.');
   const parallel = 4, refreshMs = 2000;
   const cards = new Map(), queue = [], loading = new Map();
   let selected = initialSource, sources = [], message = '', sending = false, closed = false, listing = 0, refreshTimer = null;
   start.disabled = true; start.textContent = action; problem.textContent = '';
   QP.setText('screenNativeCaptureTitle', title);
+  gallery.setAttribute('aria-label', previews ? 'Pantallas y ventanas' : 'Pantallas');
+  byId('screenCaptureDisplays').hidden = previews;
+  modal.toggleAttribute('data-remote', !previews);
 
   // --- Previews: a few at a time, and only of what is on screen ---
   const visible = new IntersectionObserver(entries => {
@@ -73,7 +77,7 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
       card.button.setAttribute('aria-selected', String(active)); card.button.tabIndex = active ? 0 : -1;
       if (active && focus) { card.button.focus({ preventScroll: true }); card.button.scrollIntoView({ block: 'nearest' }); }
     }
-    start.disabled = sending || !selected && !message;
+    start.disabled = sending || reload.disabled || !selected && !message;
     onSelection?.(sources.find(source => source.Id === selected) || null);
   }
   function render() {
@@ -99,7 +103,8 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
         cards.set(source.Id, { id: source.Id, kind, button, frame, visible: false, loaded: false, failed: false });
         grid.append(button); if (previews) visible.observe(button);
       }
-      group.append(QP.el('h3', '', title), grid); gallery.append(group);
+      if (previews) group.append(QP.el('h3', '', title));
+      group.append(grid); gallery.append(group);
     }
     search.hidden = !previews || !sources.length;
     status.textContent = matches.length ? '' : message ? message : query ? 'No hay nada con ese nombre.' : 'No se ha encontrado ninguna pantalla ni ventana.';
@@ -108,13 +113,16 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
   }
   // The screen of a contact is not looked at before it is shared: its shape and size tell one from another.
   function screenShape({ Width, Height, Id, Name }) {
-    const shape = QP.el('span', 'capture-shape', Id === 'desktop' ? 'Todas' : Name.match(/\d+/)?.[0] || '');
-    shape.style.aspectRatio = `${Width || 16} / ${Height || 9}`;
-    shape.classList.toggle('is-tall', Height > Width);
+    const shape = QP.el('span', 'capture-shape', Id === 'desktop' ? '' : Name.match(/\d+/)?.[0] || '');
+    const ratio = Width > 0 && Height > 0 ? Width / Height : 16 / 9;
+    shape.style.width = Math.min(80, 72 * ratio * 9 / 16) + '%';
+    shape.style.height = Math.min(72, 80 / ratio * 16 / 9) + '%';
     return shape;
   }
   async function refresh() {
     const version = ++listing;
+    reload.disabled = start.disabled = true;
+    reload.textContent = 'Actualizando…';
     if (!sources.length) status.textContent = waiting;
     try {
       const data = await getSources();
@@ -128,6 +136,13 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
       // The dialog opens on the empty gallery; the arrows continue from the selected source.
       if (document.activeElement === gallery && selected) select(selected, true);
     } catch (error) { if (!closed && version === listing) status.textContent = 'No se pudieron consultar las pantallas: ' + error.message; }
+    finally {
+      if (!closed && version === listing) {
+        reload.textContent = reloadLabel;
+        reload.disabled = false;
+        start.disabled = sending || !cards.has(selected) && !message;
+      }
+    }
   }
   function neighbour(key) {
     const buttons = [...cards.values()].map(card => card.button), current = cards.get(selected)?.button;
@@ -141,13 +156,14 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
   }
 
   modal.classList.remove('hidden');
+  modal.querySelector('.modal-body').scrollTop = 0;
   onSelection?.(null);
   search.value = ''; search.hidden = !previews;
   return new Promise(resolve => {
     async function confirm() {
-      if (sending || !selected && !message) return;
+      if (sending || reload.disabled || !cards.has(selected) && !message) return;
       if (!onStart) { done(selected); return; }
-      sending = start.disabled = true; start.textContent = busy; problem.textContent = '';
+      sending = reload.disabled = start.disabled = true; start.textContent = busy; problem.textContent = '';
       let failure;
       try {
         failure = await onStart(selected);
@@ -155,11 +171,11 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
         await refresh();
       } catch (error) { failure = error.message; }
       if (closed) return;
-      sending = false; start.textContent = action; problem.textContent = failure;
+      sending = reload.disabled = false; start.textContent = action; problem.textContent = failure;
       start.disabled = !selected && !message;
     }
     const actions = { screenNativeCaptureStart: confirm, screenNativeCaptureCancel: () => done('cancel'),
-      screenCaptureRefresh: refresh, screenCaptureEncodingBtn: () => { modal.classList.add('hidden'); onEncodingSettings(); } };
+      screenCaptureRefresh: refresh };
     function keydown(event) {
       if (closed || modal.classList.contains('hidden') || event.isComposing || !modal.contains(event.target)) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); done('cancel'); return; }
@@ -177,14 +193,17 @@ async function openNativeScreenSourcePicker({ title = '¿Qué quieres compartir?
     function done(choice) {
       if (closed) return;
       closed = true; setCancel(null);
-      if (choice === 'cancel') onCancel();
       stopPreviews(); cards.clear(); gallery.replaceChildren(); modal.classList.add('hidden');
       document.removeEventListener('keydown', keydown, true);
       search.oninput = null;
       for (const id of Object.keys(actions)) byId(id).onclick = null;
       resolve(choice);
     }
-    setCancel(() => done('cancel'));
+    setCancel(automatic => {
+      if (automatic && sending) return false;
+      done('cancel');
+      return true;
+    });
     document.addEventListener('keydown', keydown, true);
     search.oninput = render;
     for (const [id, action] of Object.entries(actions)) byId(id).onclick = action;

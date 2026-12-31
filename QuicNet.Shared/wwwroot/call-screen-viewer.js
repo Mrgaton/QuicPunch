@@ -22,14 +22,67 @@
     stopOwnedMicTest(true);
   });
 
+  // Full screen with a mouse: moving over the picture shows nothing; the bar comes down from the top edge.
+  function createEdgeBar(entry, body) {
+    const { cardEl: tile, headerEl: bar } = entry;
+    const fine = matchMedia('(hover:hover) and (pointer:fine)');
+    let timer, next = null, active = false;
+    const cancel = () => { clearTimeout(timer); next = null; };
+    const shown = () => tile.classList.contains('show-edge-bar');
+    function show(visible) {
+      cancel();
+      // Clicking a button leaves the focus in the bar, which would keep it open.
+      if (!visible && bar.contains(document.activeElement)) body.focus({ preventScroll: true });
+      tile.classList.toggle('show-edge-bar', visible);
+    }
+    function plan(visible, delay) {
+      if (next === visible) return;
+      cancel();
+      next = visible;
+      timer = setTimeout(() => {
+        next = null;
+        if (!visible && (bar.matches(':hover') || bar.querySelector('details[open]') ||
+            document.activeElement?.matches('input,select') && bar.contains(document.activeElement))) return;
+        show(visible);
+      }, delay);
+    }
+    tile.addEventListener('pointermove', event => {
+      if (!active || event.pointerType !== 'mouse') return;
+      const near = event.clientY <= 2 || shown() && bar.contains(event.target);
+      if (near === shown()) cancel();
+      else if (!near) plan(false, 700);
+      // The wait ignores a pointer on its way to a screen above; a pressed button is a drag.
+      else if (!event.buttons) plan(true, 120);
+    });
+    tile.addEventListener('pointerleave', event => {
+      if (!active || event.pointerType !== 'mouse') return;
+      if (shown()) plan(false, 700); else cancel();
+    });
+    bar.addEventListener('toggle', event => { if (active && !event.target.open && !bar.querySelector(':focus-visible')) plan(false, 700); }, true);
+    return {
+      get active() { return active; },
+      show,
+      // Long enough to read it, and to learn where it is.
+      announce() { if (active) { show(true); plan(false, 2500); } },
+      start() {
+        active = fine.matches && !entry.remoteInput?.mobile;
+        tile.classList.toggle('has-edge-bar', active);
+        this.announce();
+      },
+      stop() { cancel(); active = false; tile.classList.remove('has-edge-bar', 'show-edge-bar'); }
+    };
+  }
+
   function initScreenViewer(entry, body, infoButton, resetButton) {
+    const edgeBar = createEdgeBar(entry, body);
     const pointers = new Map();
     let tap;
     let zoom = 1, x = 0, y = 0;
     const canUseViewerGestures = () => !entry.remoteInput?.driving;
     const headerIsVisible = () => getComputedStyle(entry.headerEl).visibility === 'visible';
     const toggleHeader = visible => {
-      if (visible) {
+      if (edgeBar.active) edgeBar.show(!visible);
+      else if (visible) {
         entry.cardEl.classList.add('has-hidden-stream-header');
         for (const details of entry.headerEl.querySelectorAll('details[open]')) details.open = false;
       } else revealMediaLabels();
@@ -93,7 +146,7 @@
     }, { passive: false });
     body.addEventListener('pointerdown', event => {
       if (!canUseViewerGestures() || event.button !== 0 || pointers.size >= 2) return;
-      tap = pointers.size || entry.cardEl !== roomState.fullscreenTile ? null :
+      tap = pointers.size || entry.cardEl !== roomState.fullscreenTile || edgeBar.active && event.pointerType === 'mouse' ? null :
         { id: event.pointerId, x: event.clientX, y: event.clientY, visible: headerIsVisible() };
       body.focus({ preventScroll: true });
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -142,7 +195,7 @@
       } else return;
       event.preventDefault();
     });
-    return { reset, setInfo, toggleInfo, frameRect, adjust: (from, to, factor) => adjust(body.getBoundingClientRect(), from, to, factor), get zoom() { return zoom; } };
+    return { edgeBar, reset, setInfo, toggleInfo, frameRect, adjust: (from, to, factor) => adjust(body.getBoundingClientRect(), from, to, factor), get zoom() { return zoom; } };
   }
 
   function getOrInitScreenGrid() {
@@ -181,6 +234,13 @@
     if (pending) pending.hidden = pending.childElementCount === 0;
     const count = grid.querySelectorAll(':scope > :not(.hidden)').length;
     document.querySelector('.voice-stage')?.classList.toggle('has-video', count > 0);
+    // With a single video there is nothing to put aside.
+    const alone = activeScreenStreams.size < 2;
+    for (const stream of activeScreenStreams.values()) {
+      stream.theaterBtn.hidden = alone;
+      if (alone) stream.cardEl.classList.remove('theater-focused');
+    }
+    if (alone) grid.classList.remove('theater-mode');
     if (count === 0) {
       section.classList.add('hidden');
       grid.classList.remove('single-stream', 'theater-mode');
@@ -245,39 +305,17 @@
       transmissionBtn.addEventListener('click', () => openScreenSettingsModal(isLocal ? 'video' : 'playback', isLocal ? '' : normId));
       actions.append(transmissionBtn);
 
-      let muteBtn = null;
-      let volSlider = null;
-      let volGroup = null;
-      let volumeToggle = null;
-
+      // The sound of the video is set in the menu of whoever sends it, next to their voice.
+      let muteBtn = null, volSlider = null;
       if (!isLocal) {
-        volGroup = QP.el('details', 'screen-tile-vol-group');
-        volumeToggle = QP.el('summary', 'btn ghost sm icon-only-btn screen-volume-btn');
-        volumeToggle.title = 'Audio de la transmisión'; volumeToggle.setAttribute('aria-label', volumeToggle.title);
-        volumeToggle.append(voiceIcon('volume'));
-        muteBtn = document.createElement('button');
+        muteBtn = QP.el('button', 'screen-mute-btn');
         muteBtn.type = 'button';
-        muteBtn.className = 'btn ghost sm icon-only-btn screen-mute-btn';
-        muteBtn.replaceChildren(voiceIcon('volume'));
+        muteBtn.append(voiceIcon('volume'));
         muteBtn.title = 'Silenciar audio del vídeo'; muteBtn.setAttribute('aria-label', muteBtn.title);
-
         volSlider = document.createElement('input');
         volSlider.type = 'range';
-        volSlider.min = '0';
-        volSlider.max = '100';
-        volSlider.value = '100';
-        volSlider.className = 'screen-tile-volume';
-        volSlider.title = 'Volumen del vídeo'; volSlider.setAttribute('aria-label', volSlider.title);
-
-        const volumePanel = QP.el('div', 'screen-tile-volume-panel');
-        volumePanel.append(muteBtn, volSlider);
-        volGroup.append(volumeToggle, volumePanel);
-        volGroup.addEventListener('keydown', event => {
-          if (event.key !== 'Escape' || !volGroup.open) return;
-          event.preventDefault(); event.stopPropagation();
-          volGroup.open = false;
-          volumeToggle.focus();
-        });
+        volSlider.min = '0'; volSlider.max = '100'; volSlider.value = '100';
+        volSlider.setAttribute('aria-label', 'Volumen del vídeo');
       }
 
       const theaterBtn = document.createElement('button');
@@ -294,11 +332,7 @@
       fullscreenBtn.title = 'Pantalla completa'; fullscreenBtn.setAttribute('aria-label', fullscreenBtn.title);
       fullscreenBtn.addEventListener('click', () => toggleTileFullscreen(card));
 
-      if (volGroup) {
-        actions.append(volGroup, theaterBtn, fullscreenBtn);
-      } else {
-        actions.append(theaterBtn, fullscreenBtn);
-      }
+      actions.append(theaterBtn, fullscreenBtn);
 
       if (isLocal) {
         const stopBtn = document.createElement('button');
@@ -364,7 +398,8 @@
         audioSetup: null,
         audioFailed: false,
         volSlider,
-        muteBtn
+        muteBtn,
+        theaterBtn
       };
       entry.viewer = initScreenViewer(entry, body, infoButton, resetButton);
       entry.remoteInput = globalThis.QuicNetRemoteInput?.attach(entry, body, actions, () => toggleTileFullscreen(card), () => {
@@ -375,9 +410,7 @@
 
       if (muteBtn && volSlider) {
         const updateVolumeIcons = () => {
-          const silent = entry.audioMuted || entry.audioVolume === 0;
-          volumeToggle.replaceChildren(voiceIcon('volume', silent));
-          muteBtn.replaceChildren(voiceIcon('volume', silent));
+          muteBtn.replaceChildren(voiceIcon('volume', entry.audioMuted || entry.audioVolume === 0));
         };
         muteBtn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -386,7 +419,6 @@
           updateVolumeIcons();
           muteBtn.title = entry.audioMuted ? 'Reactivar audio del vídeo' : 'Silenciar audio del vídeo';
           muteBtn.setAttribute('aria-label', muteBtn.title);
-          muteBtn.classList.toggle('is-muted', entry.audioMuted);
           updateScreenAudioGain(entry);
           if (entry.audioContext && entry.audioContext.state === 'suspended') {
             entry.audioContext.resume().catch(() => {});
@@ -528,6 +560,7 @@
     body.removeAttribute('aria-description');
     const entry = activeScreenStreams.get(tile.dataset.streamPeerId);
     entry?.remoteInput?.pause();
+    entry?.viewer?.edgeBar.stop();
     entry?.viewer?.setInfo(tilePreviousInfo);
     entry?.viewer?.reset();
     const button = tile.querySelector('.screen-fullscreen-btn');
@@ -569,6 +602,7 @@
     button.title = 'Salir de pantalla completa'; button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'true'); button.replaceChildren(voiceIcon('close'));
     body.focus({ preventScroll: true });
+    viewer?.edgeBar.start();
     revealMediaLabels();
     if (setDesktopVideoFullscreen(true)) { roomState.tileFullscreenMode = 'desktop'; return; }
     if (globalThis.QuicNetRemoteInput?.isHosting) return;

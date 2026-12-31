@@ -11,14 +11,60 @@
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peerId, action, ...extra }) });
 
   // --- What the other computer offers ---
-  // Only the sender knows our role. Older senders and individual settings grants do not confirm administrator access.
+  // Only the sender knows what we may do there. Older senders and partial grants do not confirm full access.
   const canManage = caps => caps?.Sharing === true && caps.CanConfigure === true && caps.AdministersScreen === true;
-  const canStart = caps => !caps.Sharing && caps.CanStart && caps.CanConfigure && caps.Backend === 'native' && caps.Displays?.length > 0 && caps.Codecs?.length > 0;
+  const canStart = caps => !caps.Sharing && caps.CanStart && caps.CanConfigure && ['native', 'platform'].includes(caps.Backend) && caps.Displays?.length > 0 && caps.Codecs?.length > 0;
+  // A phone or headset: it has one screen and one encoder per codec. Versions that offer no rate modes cannot be changed from here.
+  const onDevice = caps => caps.Backend === 'platform';
+  const fixedOnDevice = caps => onDevice(caps) && !caps.RateControls?.length;
+
+  // --- A screen with the shape of this device ---
+  // The other computer moves its desktop there and turns its monitors off meanwhile. It answers with the closest shape it has.
+  const isVirtual = id => typeof id === 'string' && id.startsWith('virtual:');
+  function deviceScreen() {
+    // On a phone the page is what there is to fill; on a computer, its window can grow to the whole screen.
+    const own = matchMedia('(pointer: coarse)').matches ? { width: innerWidth, height: innerHeight } : screen;
+    const short = 1080, ratio = Math.min(2.39, Math.max(own.width, own.height) / Math.max(1, Math.min(own.width, own.height)));
+    const long = Math.round(short * ratio / 4) * 4;
+    return own.width > own.height ? `virtual:${long}x${short}` : `virtual:${short}x${long}`;
+  }
+  function virtualSource(id = deviceScreen()) {
+    const [Width, Height] = id.slice('virtual:'.length).split('x').map(Number);
+    return { Id: id, Name: 'Adaptada a este dispositivo', Width, Height, Kind: 'display' };
+  }
+
+  async function installVirtualScreen(peerId) {
+    const reply = await command(peerId, 'install-virtual-screen');
+    if (!reply.Success) throw new Error(reply.Error || reply.Code);
+  }
 
   async function remoteScreenState(peerId) {
     const reply = await command(peerId, 'capabilities').catch(() => null);
     const caps = reply?.Success ? reply.Capabilities : null;
-    return { manageable: canManage(caps), controlIssue: controlIssue(caps, peerId) };
+    let screens = null;
+    if (canManage(caps) && caps.Displays?.length > 1) {
+      try {
+        validate(caps);
+        const current = caps.Current.Source, virtual = caps.VirtualScreen ?? null;
+        const monitors = caps.Displays.filter(item => item.Id !== 'desktop');
+        // With a single monitor, that one and the whole desktop are the same.
+        const displays = monitors.length > 1 ? caps.Displays
+          : [{ ...(monitors.some(item => item.Id === current) ? monitors[0] : { ...monitors[0], Id: 'desktop' }), Name: 'Pantalla del equipo' }];
+        if (virtual) screens = { displays: [...displays, isVirtual(current) ? virtualSource(current) : virtualSource()], current, virtual };
+        else if (monitors.length > 1) screens = { displays, current, virtual };
+      } catch { /* The full picker reports invalid capabilities. */ }
+    }
+    return { manageIssue: manageIssue(caps, peerId), controlIssue: controlIssue(caps, peerId), screens };
+  }
+
+  // Empty when its quality can be changed from here.
+  function manageIssue(caps, peerId) {
+    const name = resolvePeerName(peerId);
+    return canManage(caps) ? '' : !caps ? `El equipo de ${name} no ha respondido. Puede que tenga una versión anterior de QuicNet.`
+      : fixedOnDevice(caps) ? `${name} tiene una versión anterior en su móvil: la calidad solo se puede cambiar allí.`
+      : !caps.Sharing ? `${name} ya no comparte su pantalla contigo.`
+      : QP.adminGuard.locked(peerId) ? 'Se abre con tu código.'
+      : `${name} no te permite cambiar lo que envía. Puede hacerlo en los permisos de tu contacto, con «Ajustar la transmisión».`;
   }
 
   // Empty when a request can be made, which includes senders that do not report it.
@@ -39,6 +85,7 @@
         !Array.isArray(displays) || displays.length > 17 || displays.some(item => !item || typeof item.Id !== 'string' || item.Id.length > 256 ||
           typeof item.Name !== 'string' || item.Name.length > 128 || item.Id !== 'desktop' && !item.Id.startsWith('display:')) ||
         !Number.isInteger(caps.MinQuality) || !Number.isInteger(caps.MaxQuality) || caps.MinQuality < 0 || caps.MaxQuality > 51 || caps.MaxQuality < caps.MinQuality ||
+        ![undefined, null, 'ready', 'missing', 'asking'].includes(caps.VirtualScreen) ||
         !(caps.MinBitrate >= 500000) || !(caps.MaxBitrate <= 100000000) || caps.MaxBitrate < caps.MinBitrate || !caps.Current)
       throw new Error('El otro equipo ha enviado opciones que no son válidas.');
   }
@@ -48,7 +95,7 @@
 
   function describe(peerId, caps, config) {
     // Senders from before the separate quality mode call it VBR.
-    const legacy = !caps.RateControls.includes('crf');
+    const legacy = !onDevice(caps) && !caps.RateControls.includes('crf');
     const modes = id => legacy ? constantQuality(id) ? ['cbr', 'crf'] : ['cbr'] : caps.RateControls.filter(mode => mode !== 'crf' || constantQuality(id));
     const encoders = caps.Backend === 'native' ? caps.Encoders.filter(id => id !== 'auto').map(id => ({ Id: id, Codec: encoderCodec(id), Available: true, RateControls: modes(id) }))
       : caps.Codecs.map(codec => ({ Id: 'auto', Codec: codec, Available: true, Hardware: true }));
@@ -60,9 +107,11 @@
       return [{ name: 'Este dispositivo', hardware: own?.hardware ?? null, software: own?.software ?? null, own: true },
         ...others.map(item => ({ name: item.Name.slice(0, 64), hardware: support(item.HardwareMask, id), software: support(item.SoftwareMask, id) }))];
     };
-    const { Width: width, Height: height } = caps.Current;
+    let { Width: width, Height: height } = caps.Current;
+    // A phone turns the chosen box to match how it is held, so its long side counts as the width.
+    if (onDevice(caps) || isVirtual(caps.Current.Source)) [width, height] = [Math.max(width, height), Math.min(width, height)];
     const scale = Math.max(1, Math.min(3840 / width, 2160 / height));
-    return { remote: true, live: caps.Sharing === true, peerId, name: resolvePeerName(peerId), caps, legacy, config, encoders, android: false,
+    return { remote: true, live: caps.Sharing === true, peerId, name: resolvePeerName(peerId), caps, legacy, config, encoders, android: onDevice(caps),
       heights: caps.Heights, rates: caps.FrameRates, controlIssue: controlIssue(caps, peerId), reception,
       // The size of a window or of a screen that is not listed is unknown: only its shape is.
       bounds: { width: width * scale, height: height * scale, exact: false, estimated: true },
@@ -73,8 +122,10 @@
         advertised: !!(person.hardware || person.software), accelerated: person.hardware === true })) };
   }
 
-  const boundsOf = (share, source) => source?.Width && source?.Height
-    ? { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true } : share.bounds;
+  // An upright screen turns the box, so its long side counts as the width.
+  const boundsOf = (share, source) => !source?.Width || !source?.Height ? share.bounds : isVirtual(source.Id)
+    ? { width: Math.max(source.Width, source.Height), height: Math.min(source.Width, source.Height), fps: source.RefreshRate, exact: true }
+    : { width: source.Width, height: source.Height, fps: source.RefreshRate, exact: true };
 
   // The sender takes a 16:9 box and keeps the shape of the screen inside it.
   function settingsFor(share, source) {
@@ -86,7 +137,9 @@
       Bitrate: within(profile.bitrate, caps.MinBitrate, caps.MaxBitrate), Encoder: profile.encoder, Preset: profile.preset,
       RateControl: share.legacy && profile.rateControl === 'crf' ? 'vbr' : profile.rateControl,
       Quality: within(profile.quality, caps.MinQuality, caps.MaxQuality),
-      KeyFrameIntervalMs: within(profile.keyFrameIntervalMs, caps.MinKeyFrameIntervalMs ?? 250, caps.MaxKeyFrameIntervalMs ?? 5000),
+      // Senders from before the frames on demand need an interval.
+      KeyFrameIntervalMs: profile.keyFrameIntervalMs === 0 ? caps.MinKeyFrameIntervalMs === 0 ? 0 : 2000
+        : within(profile.keyFrameIntervalMs, 250, caps.MaxKeyFrameIntervalMs ?? 5000),
       BufferMs: within(profile.bufferMs, caps.MinBufferMs ?? 16, caps.MaxBufferMs ?? 250), Source: source?.Id ?? null };
   }
 
@@ -109,31 +162,43 @@
   }
 
   // --- The dialog ---
-  async function openRemoteScreen(peerId, { live = false, resumeControl = false } = {}) {
+  async function openRemoteScreen(peerId, { live = false, resumeControl = false, switchTo = null } = {}) {
     if (roomState.remoteShare) return;
-    if (!await QP.adminGuard.ensure(peerId) || roomState.remoteShare) return;
+    if (!await QP.adminGuard.ensure(peerId, 'screen.view') || roomState.remoteShare) return;
     const name = resolvePeerName(peerId);
+    if (live && !switchTo) {
+      // Nothing of the dialog would work: say why instead of opening it.
+      const { manageIssue: issue } = await remoteScreenState(peerId);
+      if (roomState.remoteShare) return;
+      if (issue) { QP.toast(issue, 'warning'); return; }
+    }
     // Until its computer answers there is nothing to choose.
     const waiting = { remote: true, simple: true, peerId, name, config: savedConfig(), encoders: [], heights: [], rates: [], receivers: () => [], reception: () => [], controlIssue: '' };
     roomState.remoteShare = waiting;
-    let configured = false;
+    let active = true, configured = false, offered = [];
 
     async function getSources() {
       const reply = await command(peerId, 'capabilities').catch(() => null);
+      if (!active) throw new Error('Se cerró el selector de pantalla.');
       const caps = reply?.Success ? reply.Capabilities : null;
+      if (live && !canManage(caps)) throw new Error(manageIssue(caps, peerId));
       if (!caps || !canStart(caps) && !canManage(caps)) {
         roomState.remoteShare = { ...waiting, config: roomState.remoteShare?.config ?? waiting.config, controlIssue: controlIssue(caps, peerId) };
-        const own = !caps?.CanStart || caps.Backend !== 'native';
+        const own = !caps?.CanStart || !['native', 'platform'].includes(caps.Backend) || onDevice(caps) && !caps.Displays?.length;
         return { sources: [], message: own ? `${name} elegirá qué pantalla compartir y la calidad en su dispositivo.`
-          : `Tienes permiso para ver la pantalla de ${name}: se mostrará su escritorio completo.` };
+          : `Tienes permiso para ver la pantalla de ${name}: se mostrará su pantalla principal.` };
       }
       validate(caps);
       const share = describe(peerId, caps, roomState.remoteShare?.config ?? waiting.config);
       const sources = (caps.Displays ?? []).map(({ Id, Name, Width, Height, RefreshRate }) => ({ Id, Name, Width, Height, RefreshRate, Kind: 'display' }));
+      const virtual = caps.VirtualScreen === 'ready' && virtualSource([switchTo, share.live && caps.Current.Source].find(isVirtual) || undefined);
+      if (virtual) sources.push(virtual);
+      offered = sources;
+      const wanted = isVirtual(share.config.source) && virtual ? virtual.Id : share.config.source;
       if (share.live && !configured) share.config = currentConfig(share, sources.find(source => source.Id === caps.Current.Source));
       configured = true;
       roomState.remoteShare = share;
-      return { sources, initial: share.live ? caps.Current.Source : sources.some(source => source.Id === share.config.source) ? share.config.source : null,
+      return { sources, initial: share.live ? caps.Current.Source : sources.some(source => source.Id === wanted) ? wanted : caps.Current.Source,
         message: sources.length ? '' : `${name} comparte lo que ha elegido en su equipo. Puedes cambiar la calidad.` };
     }
 
@@ -143,27 +208,37 @@
         void (control ? globalThis.QuicNetRemoteInput?.requestWithCapture(peerId) : requestScreen(peerId));
         return;
       }
-      const source = share.caps.Displays?.find(item => item.Id === id);
+      const source = offered.find(item => item.Id === id);
+      const previous = isVirtual(share.caps.Current.Source) ? virtualSource(share.caps.Current.Source) : offered.find(item => item.Id === share.caps.Current.Source);
+      const scale = resumeControl && globalThis.QuicNetRemoteInput?.scaleForSwitch(peerId, previous, source);
       const reply = await command(peerId, share.live ? 'configure' : control ? 'start-control' : 'start', { revision: share.caps.Revision, settings: settingsFor(share, source) });
       if (reply.Code === 'Conflict') return { retry: `Las opciones de ${name} han cambiado. Revísalas y vuelve a intentarlo.` };
       if (!reply.Success) throw new Error(reply.Error || reply.Code);
       if (id && share.config.source !== id) { share.config.source = id; QuicNetMedia.callChoices.write(configKey, share.config); }
-      return { control };
+      return { control, scale };
     }
 
     let done = null;
     try {
-      const choice = await openPicker({
-        title: live ? `Lo que te envía ${name}` : `¿Qué quieres ver de ${name}?`, action: live ? 'Aplicar' : 'Pedir pantalla', busy: live ? 'Aplicando…' : 'Pidiendo…',
-        waiting: `Consultando el equipo de ${name}…`, previews: false, getSources,
-        onStart: async id => { done = await send(id) ?? {}; return done.retry; }
-      });
-      if (choice === 'cancel' || !done) return;
-    } finally { roomState.remoteShare = null; }
-    if (live) QP.toast('Cambios aplicados', 'success');
+      if (switchTo) {
+        const { sources, initial } = await getSources();
+        if (!live || !sources.some(source => source.Id === switchTo)) throw new Error('Esa pantalla ya no está disponible.');
+        if (initial === switchTo || document.hidden || !globalThis.QuicNetRemoteInput?.controls(peerId)) return;
+        done = await send(switchTo);
+        if (done.retry) throw new Error(done.retry);
+      } else {
+        const choice = await openPicker({
+          title: live ? `Lo que te envía ${name}` : `¿Qué quieres ver de ${name}?`, action: live ? 'Aplicar' : 'Pedir pantalla', busy: live ? 'Aplicando…' : 'Pidiendo…',
+          waiting: `Consultando el equipo de ${name}…`, previews: false, getSources,
+          onStart: async id => { done = await send(id) ?? {}; return done.retry; }
+        });
+        if (choice === 'cancel' || !done) return;
+      }
+    } finally { active = false; roomState.remoteShare = null; }
+    if (live && !switchTo) QP.toast('Cambios aplicados', 'success');
     if ((done.control || live && resumeControl) && !document.hidden && document.body.dataset.page === 'voice')
-      await globalThis.QuicNetRemoteInput?.requestCurrent(peerId);
+      await globalThis.QuicNetRemoteInput?.requestCurrent(peerId, done.scale);
   }
 
-  return { openRemoteScreen, remoteScreenState };
+  return { openRemoteScreen, remoteScreenState, installVirtualScreen, deviceScreen };
 };

@@ -30,7 +30,6 @@
   let micTestRevision = 0;
   let voiceStateRevision = 0;
   const participantCards = new Map();
-  let settingsReturnToPicker = false;
   let codecPreviewTarget = null;
 
   let fullscreenTile = null;
@@ -74,7 +73,7 @@
     fullscreenTile?.classList.remove('has-hidden-stream-header');
     clearTimeout(mediaIdleTimer);
     mediaIdleTimer = setTimeout(() => {
-      if (!room.querySelector('.voice-person-menu[open], .screen-tile-vol-group[open]')) room.classList.add('is-media-idle');
+      if (!room.querySelector('.voice-person-menu[open]')) room.classList.add('is-media-idle');
     }, 3000);
   }
 
@@ -112,11 +111,6 @@
     for (const event of ['pointermove', 'pointerdown', 'pointerup', 'keydown', 'focusin', 'wheel', 'scroll']) document.addEventListener(event, revealMediaLabels, { passive: true, capture: true });
     document.addEventListener('toggle', event => {
       if (!event.target.closest?.('.has-hidden-stream-header') || event.target.open) revealMediaLabels();
-    }, true);
-    document.addEventListener('click', event => {
-      for (const volume of document.querySelectorAll('.screen-tile-vol-group[open]')) {
-        if (!volume.contains(event.target)) volume.open = false;
-      }
     }, true);
     revealMediaLabels();
     document.getElementById('view-voice').addEventListener('keydown', event => {
@@ -223,7 +217,7 @@
     get screenShareConfig() { return screenShareConfig; }, set screenShareConfig(value) { screenShareConfig = value; },
     get remoteShare() { return remoteShare; }, set remoteShare(value) { remoteShare = value; },
     get nativeSharing() { return nativeSharing; },
-    get settingsReturnToPicker() { return settingsReturnToPicker; },
+    get pickingSource() { return !!cancelNativeSourcePicker; },
     get capturePickerSource() { return capturePickerSource; },
     get mediaEvidencePromise() { return mediaEvidencePromise; }, set mediaEvidencePromise(value) { mediaEvidencePromise = value; },
     get mediaEvidence() { return mediaEvidence; }, set mediaEvidence(value) { mediaEvidence = value; },
@@ -261,7 +255,7 @@
   });
   const { screenTransmission, cameraTransmission, selectedEncoder, refreshMediaEvidence } = screenQuality;
   const { initCallSettings, renderCallSettings, connectionSummary, connectionState, loadCallPreferences } = QuicNetMedia.createCallSettings({
-    roomState, androidCapture, captureBounds, quality: screenQuality, codecReceiverState, codecReception, onChange: renderMediaSettings
+    roomState, androidCapture, captureBounds, quality: screenQuality, codecReceiverState, codecReception, onChange: renderMediaSettings, refreshVoice
   });
   const { renderCaptureSetup, checkCaptureSetup, captureIssue } = QuicNetMedia.createCaptureSetup({
     roomState, screenEncoderAvailable, continueScreenStart, loadNativeCapabilities, refreshScreenCodecCapabilities
@@ -273,7 +267,7 @@
     stopScreenShare, resetScreenAudioPlayback, updateScreenAudioGain, updateDecoderWarningForStream,
     closeScreenSettingsModal, closeRemoteScreen
   });
-  const { openRemoteScreen, remoteScreenState } = QuicNetMedia.createRemoteScreen({
+  const { openRemoteScreen, remoteScreenState, installVirtualScreen, deviceScreen } = QuicNetMedia.createRemoteScreen({
     roomState, normalizePeerId, resolvePeerName, openPicker: openSourcePicker, planTransmission: screenQuality.planTransmission,
     requestScreen: requestPeerScreenShare
   });
@@ -381,29 +375,42 @@
   // The same dialog chooses our screen and asks for a contact's. Over a full screen video it has to be part of its tile.
   async function openSourcePicker(options) {
     const modal = document.getElementById('screenNativeCaptureModal'), opener = document.activeElement;
+    if (cancelNativeSourcePicker) return 'cancel';
+    const panel = document.getElementById('mediaVideoPanel'), hidden = panel.classList.contains('hidden');
+    const slot = document.createComment('Ajustes de vídeo');
+    panel.before(slot);
+    document.getElementById('screenCaptureQuality').append(panel);
+    panel.classList.remove('hidden');
+    panel.setAttribute('role', 'group');
+    panel.removeAttribute('aria-labelledby');
     const anchor = document.createComment('Elegir pantalla');
     if (fullscreenTile) { modal.before(anchor); fullscreenTile.append(modal); }
     try {
       return await openNativeScreenSourcePicker({ ...options,
         onSelection: source => { capturePickerSource = source; renderMediaSettings(); },
-        setCancel: cancel => { cancelNativeSourcePicker = cancel; },
-        onCancel: () => {
-          const nested = settingsReturnToPicker;
-          settingsReturnToPicker = false;
-          if (nested && remoteShare) closeScreenSettingsModal();
-        },
-        onEncodingSettings: () => {
-          settingsReturnToPicker = true;
-          openScreenSettingsModal('video');
+        setCancel: cancel => {
+          cancelNativeSourcePicker = cancel && (automatic => {
+            // The old tile can disappear before the new encoder acknowledges Apply.
+            if (!cancel(automatic) && anchor.isConnected) anchor.replaceWith(modal);
+          });
         }
       });
     } finally {
+      slot.replaceWith(panel);
+      panel.classList.toggle('hidden', hidden);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', 'mediaVideoTab');
       if (anchor.isConnected) anchor.replaceWith(modal);
       if (remoteShare) capturePickerSource = null;
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     }
   }
-  function closeRemoteScreen() { if (remoteShare) cancelNativeSourcePicker?.(); }
+  // Changes what a contact is sending. Its encoder restarts, so the control that was in use has to be asked for again.
+  function configureStream(peerId, switchTo = null) {
+    const remote = activeScreenStreams.get(normalizePeerId(peerId))?.remoteInput;
+    return openRemoteScreen(peerId, { live: true, switchTo, resumeControl: !!remote && (remote.mobile ? remote.driving : !!remote.approved) });
+  }
+  function closeRemoteScreen() { if (remoteShare) cancelNativeSourcePicker?.(true); }
 
   async function startNativeScreenShare(targetPeerId, cancelled, { usePortal = false, forControl = false } = {}) {
     nativeStartPending = true;
@@ -510,12 +517,6 @@
         event.preventDefault(); event.stopImmediatePropagation();
         if (closePeerMenu()) return;
         if (closeCallDialog(fullscreenTile)) return;
-        const volume = fullscreenTile.querySelector('.screen-tile-vol-group[open]');
-        if (volume) {
-          volume.open = false;
-          volume.querySelector('summary').focus();
-          return;
-        }
         if (remote?.back()) return;
         if (remote?.mobile || !remote?.pause()) exitTileFullscreen();
       }
@@ -1228,6 +1229,9 @@
         QP.paintAvatar?.(avatar, peer, voiceStatus, 'voice-call');
         const name = QP.el('strong', 'voice-participant-name', peer.name);
         const status = QP.el('span', 'voice-participant-status live-badge');
+        const watch = QP.el('button', 'voice-participant-watch'); watch.type = 'button';
+        watch.append(voiceIcon('screen'), QP.el('span'));
+        watch.addEventListener('click', () => toggleVideoReception(peer.id));
         const meta = QP.el('span', 'voice-participant-meta');
         const flags = QP.el('div', 'voice-participant-flags');
         const menu = document.createElement('details'); menu.className = 'voice-person-menu';
@@ -1242,14 +1246,18 @@
           const button = document.createElement('button'); button.type = 'button'; button.className = 'voice-menu-action';
           button.append(voiceIcon(icon), QP.el('span', '', label));
           if (toggle) button.setAttribute('aria-pressed', 'false');
-          button.addEventListener('click', () => { if (!toggle) menu.open = false; handler(peer.id); }); panel.append(button); return button;
+          button.addEventListener('click', () => { if (!toggle) menu.open = false; handler?.(peer.id); }); panel.append(button); return button;
         };
         const mute = action('headphones', 'Silenciar a esta persona', togglePeerMute, true);
         const outbound = action('mic', 'Dejar de enviar mi voz', toggleOutboundMute, true);
         const screen = action('screen', 'Permitir que vea mi vídeo', togglePeerScreenShare, true);
         const divider = QP.el('div', 'voice-menu-divider'); panel.append(divider);
-        const receive = action('screen', 'Dejar de ver su vídeo', toggleVideoReception);
+        const receive = action('screen-off', 'Dejar de ver su vídeo', toggleVideoReception);
         receive.hidden = true;
+        if (androidCapture && QP.bindMicrophoneOffer) {
+          const mic = action('mic', 'Enviar mi micrófono al PC');
+          QP.bindMicrophoneOffer(mic, peer.id);
+        }
         const devices = action('camera', 'Usar su cámara o micrófono', peerId => {
           summary.focus({preventScroll:true});
           QP.openVirtualDevices(peerId);
@@ -1269,15 +1277,11 @@
         // There is nothing to control until the screen can be seen. The dialog above also offers to ask for both at once.
         const requestControl = action('pointer', 'Solicitar control remoto', () => getStream()?.remoteInput?.request());
         const playback = action('settings', 'Cómo veo su vídeo', () => { summary.focus(); openScreenSettingsModal('playback', normalizePeerId(peer.id)); });
-        const configure = action('screen', 'Pantalla y calidad de envío', peerId => {
-          const remote = getStream()?.remoteInput;
-          openRemoteScreen(peerId, { live: true, resumeControl: !!remote?.mobile && remote.driving });
-        });
-        configure.setAttribute('aria-label', 'Pantalla y calidad de envío · Cambiar lo que me envía');
+        const configure = action('settings', 'Pantalla, resolución y códec', peerId => configureStream(peerId));
+        configure.setAttribute('aria-label', 'Pantalla, resolución y códec · Cambiar lo que me envía');
         const zoom = action('focus', 'Ajustar imagen', () => getStream()?.viewer.reset());
-        // On touch screens the sound of the video has no control of its own, so it joins the voice here.
-        const videoVolume = QP.el('label', 'voice-person-volume'), videoLevel = QP.el('output', '');
-        videoVolume.append(voiceIcon('screen'), QP.el('span', '', 'Pantalla'), videoLevel);
+        const videoVolume = QP.el('div', 'voice-person-volume'), videoLevel = QP.el('output', '');
+        const videoLabel = QP.el('span', '', 'Pantalla');
         const showLevel = () => { const stream = getStream(); if (stream) videoLevel.textContent = stream.volSlider.value + ' %'; };
         videoVolume.addEventListener('input', showLevel, true); // The slider keeps its events to itself.
         sound.append(videoVolume);
@@ -1297,35 +1301,40 @@
           requestControl.querySelector('span').textContent = remote?.approved ? 'Controlar' : 'Solicitar control remoto';
           zoom.hidden = !remote?.mobile || !(stream.viewer.zoom > 1);
           if (!zoom.hidden) zoom.querySelector('span').textContent = `Ajustar imagen · ${Math.round(stream.viewer.zoom * 100)} %`;
-          videoVolume.hidden = !remote?.mobile;
-          videoVolume.querySelector('input')?.remove();
-          if (remote?.mobile) videoLevel.before(stream.volSlider);
+          // A camera sends no sound of its own.
+          videoVolume.hidden = !stream || stream.kind === 'camera';
+          videoVolume.replaceChildren(...(stream ? [stream.muteBtn, videoLabel, stream.volSlider, videoLevel] : []));
           showLevel();
           const paused = voiceState.activeCalls?.some(c => c.peerId === peer.id && c.receiveVideo === false);
           receive.hidden = !stream && !paused;
           receive.disabled = videoReceptionPending.has(peer.id);
+          receive.querySelector('use').setAttribute('href', paused ? '#voice-icon-screen-in' : '#voice-icon-screen-off');
           receive.querySelector('span').textContent = paused ? 'Volver a recibir su vídeo' : 'Dejar de ver su vídeo';
           playback.hidden = !stream;
-          details.hidden = !stream || !!remote?.mobile;
+          details.hidden = !stream || !!remote?.mobile || stream.viewer.edgeBar.active;
           streamInfo.hidden = !remote?.mobile;
           feature.hidden = !remote?.mobile || !!fullscreenTile || activeScreenStreams.size < 2;
           if (!feature.hidden) feature.querySelector('span').textContent = stream.cardEl.closest('.theater-mode') ? 'Mostrar todos los vídeos' : 'Destacar este vídeo';
           if (!streamInfo.hidden) streamInfo.textContent = stream.codecBadge.textContent;
-          configure.hidden = true;
+          configure.hidden = stream?.kind !== 'screen' || !remote;
+          showManageIssue(remote?.manageIssue);
           if (!menu.open) return;
           positionPeerMenu(menu);
           if (stream?.kind !== 'screen') return;
-          const { manageable, controlIssue } = await remoteScreenState(peer.id);
-          remote?.setIssue(controlIssue);
+          const { manageIssue, controlIssue, screens } = await remoteScreenState(peer.id);
+          remote?.setIssue(controlIssue, manageIssue, screens);
           if (menu.open && menu.isConnected && revision === menuRevision && activeScreenStreams.get(normalizePeerId(peer.id)) === stream) {
-            configure.hidden = !manageable; showControlIssue(controlIssue);
+            showManageIssue(manageIssue); showControlIssue(controlIssue);
             positionPeerMenu(menu);
           }
         };
         // Grey but still pressable, so that it can say why.
-        const showControlIssue = issue => { requestControl.setAttribute('aria-disabled', String(!!issue)); requestControl.title = issue || ''; };
+        const explain = (button, issue) => { button.setAttribute('aria-disabled', String(!!issue)); button.title = issue || ''; };
+        const showControlIssue = issue => explain(requestControl, issue);
+        // Typing the code is part of opening it, so a closed access is not an obstacle.
+        const showManageIssue = issue => explain(configure, QP.adminGuard.locked(peer.id) ? '' : issue);
         menu.addEventListener('toggle', () => {
-          if (!menu.open) { configure.hidden = true; return; }
+          if (!menu.open) return;
           QP.updateVirtualDeviceAction?.(devices);
           document.querySelectorAll('.voice-person-menu[open]').forEach(other => { if (other !== menu) other.open = false; });
           void updateVideoActions();
@@ -1336,13 +1345,17 @@
         retry.addEventListener('click', () => { startCall(id); cancel.focus({preventScroll:true}); });
         cancel.addEventListener('click', () => void hangup(id, { restoreFocus: true }));
         callActions.append(retry, cancel);
-        card.append(menu, avatar, name, status, flags, meta, callActions); host.append(card);
-        entry = { card, menu, updateVideoActions, avatar, name, status, meta, flags, heading, connection, summary, mute, outbound, screen, slider, value, callActions, retry, cancel }; participantCards.set(peer.id, entry);
+        card.append(menu, avatar, name, status, watch, flags, meta, callActions); host.append(card);
+        entry = { card, menu, updateVideoActions, avatar, name, status, watch, meta, flags, heading, connection, summary, mute, outbound, screen, slider, value, callActions, retry, cancel }; participantCards.set(peer.id, entry);
       }
       entry.name.textContent = peer.name; entry.heading.textContent = peer.name;
       QP.paintAvatar?.(entry.avatar, peer, voiceStatus, 'voice-call');
       const focusWasInActions = entry.callActions.contains(document.activeElement);
       entry.menu.hidden = entry.flags.hidden = entry.meta.hidden = !!operation;
+      const current = voiceState.activeCalls?.find(item => item.peerId === peer.id);
+      const unwatched = !operation && current?.receiveVideo === false ? current.unwatchedVideo : null;
+      entry.card.classList.toggle('is-unwatched', !!unwatched);
+      entry.watch.hidden = !unwatched;
       entry.callActions.hidden = !operation;
       entry.card.classList.toggle('is-outgoing', !!operation);
       entry.card.classList.toggle('is-waiting', !!operation && operation.state !== 'failed' && operation.state !== 'cancelling');
@@ -1364,7 +1377,7 @@
       entry.status.removeAttribute('aria-live');
       entry.summary.setAttribute('aria-label', 'Opciones de ' + peer.name);
       entry.summary.title = 'Opciones de ' + peer.name;
-      const network = voiceState.activeCalls?.find(item => item.peerId === peer.id)?.network;
+      const network = current?.network;
       const connectionText = network ? connectionSummary(network) : Number.isFinite(peer.ping) ? `${Math.round(peer.ping)} ms` : '';
       if (entry.connection.textContent !== connectionText) entry.connection.textContent = connectionText;
       // The card only speaks about the connection when it can explain a problem.
@@ -1375,12 +1388,15 @@
       const speaking = !call?.reconnecting && talkingPeers.has(peer.id);
       entry.avatar.classList.toggle('talking', speaking);
       entry.card.classList.toggle('is-speaking', speaking);
-      const label = call?.reconnecting ? 'Reconectando…' : speaking ? 'Hablando' : 'En llamada';
+      const label = call?.reconnecting ? 'Reconectando…' : speaking ? 'Hablando' :
+        unwatched ? unwatched === 'camera' ? 'Tiene la cámara encendida' : 'Está compartiendo pantalla' : 'En llamada';
+      entry.watch.querySelector('span').textContent = unwatched === 'camera' ? 'Ver su cámara' : 'Ver su pantalla';
       if (entry.status.textContent !== label) entry.status.textContent = label;
       entry.mute.querySelector('span').textContent = (localPeerMutes.get(peer.id) ? 'Volver a oír a ' : 'Silenciar a ') + peer.name;
       entry.outbound.querySelector('span').textContent = (localOutboundMutes.get(peer.id) ? 'Enviar mi voz a ' : 'Dejar de enviar mi voz a ') + peer.name;
       entry.mute.setAttribute('aria-pressed', String(!!localPeerMutes.get(peer.id)));
       entry.outbound.setAttribute('aria-pressed', String(!!localOutboundMutes.get(peer.id)));
+      entry.screen.hidden = !(nativeSharing || screenStream || voiceState.isScreenSharing) && localScreenAllowed.get(peer.id) !== false;
       entry.screen.setAttribute('aria-pressed', String(localScreenAllowed.get(peer.id) !== false));
       const flagState = [!!localPeerMutes.get(peer.id), !!localOutboundMutes.get(peer.id), localScreenAllowed.get(peer.id) === false];
       if (entry.flags.dataset.state !== String(flagState)) {
@@ -1939,7 +1955,7 @@
     const modal = document.getElementById('screenShareSettingsModal');
     if (!modal) return;
     // Capture help and the source picker need the window on top, even from Settings.
-    if (pendingScreenStart || settingsReturnToPicker) embedMediaSettings(false);
+    if (pendingScreenStart) embedMediaSettings(false);
     playbackSettingsOpener = settingsPageAnchor ? null : document.activeElement;
     syncOpusPreference();
     setVoiceDrawer(false);
@@ -1975,12 +1991,7 @@
       localSettingsAnchor.replaceWith(modal);
       localSettingsAnchor = null;
     }
-    if (settingsReturnToPicker) {
-      settingsReturnToPicker = false;
-      document.getElementById('screenNativeCaptureModal')?.classList.remove('hidden');
-      renderMediaSettings();
-      requestAnimationFrame(() => document.getElementById('screenCaptureEncodingBtn')?.focus());
-    } else if (playbackSettingsOpener?.isConnected) playbackSettingsOpener.focus({ preventScroll: true });
+    if (playbackSettingsOpener?.isConnected) playbackSettingsOpener.focus({ preventScroll: true });
     playbackSettingsOpener = null;
     if (QP.currentPage === 'settings' && document.getElementById('settings-media')?.checkVisibility()) embedMediaSettings(true);
   }
@@ -2224,7 +2235,11 @@
     const stream = createOrUpdateScreenTile(normId, (isLocal ? 'Tú' : peerName) + (data.kind === 'camera' ? ' · Cámara' : ' · Pantalla'), data.width || 1280, data.height || 720, data.codecId ?? 1, data.fps || 30, isLocal, data.kind);
     if (stream) stream.streamId = data.streamId;
     if (stream?.remoteInput && data.kind !== 'camera') {
-      stream.remoteInput.check = async () => stream.remoteInput.setIssue((await remoteScreenState(data.peerId)).controlIssue);
+      const remote = stream.remoteInput;
+      remote.check = async () => { const state = await remoteScreenState(data.peerId); remote.setIssue(state.controlIssue, state.manageIssue, state.screens); };
+      remote.configure = id => configureStream(data.peerId, id);
+      remote.installScreen = () => installVirtualScreen(data.peerId);
+      remote.deviceScreen = deviceScreen;
       void stream.remoteInput.check();
     }
     void participantCards.get(data.peerId)?.updateVideoActions();

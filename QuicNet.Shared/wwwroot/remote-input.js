@@ -11,9 +11,13 @@ globalThis.QuicNetRemoteInput = (() => {
   const android = /Android/i.test(navigator.userAgent);
   let clipboardPermission, clipboardConsent, clipboardToggle, clipboardSend, clipboardReceive;
   let lastClipboard = null, pendingClipboard = null, watchClipboard = false, nativeClipboard = false;
-  let queue = [], sending = false, flushTimer = 0;
+  let queue = [], sending = false, flushTimer = 0, lastFlush = -Infinity;
+  // The other computer accepts a limited number of events per second, and a fast touch screen reports many more.
+  const flushInterval = 16;
   const viewers = new Set();
   let pendingDrive = null;
+  let scaleTimer = 0;
+  let scalePreference = null, restoreScale = false;
 
   function post(action, data = {}) {
     return QP.api(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -28,7 +32,10 @@ globalThis.QuicNetRemoteInput = (() => {
     const oldId = session?.id, wasClipboardActive = clipboardActive();
     session = data.session;
     if (pendingDrive !== session?.id) pendingDrive = null;
+    clearTimeout(scaleTimer); scaleTimer = 0;
     if (oldId !== session?.id) {
+      scalePreference = null;
+      restoreScale = false;
       clearTimeout(flushTimer); flushTimer = 0; queue = []; driving?.pause(false);
     }
     if (oldId !== session?.id || !clipboardActive()) {
@@ -36,6 +43,7 @@ globalThis.QuicNetRemoteInput = (() => {
     }
     if (dialog.open && (session?.active || !session?.incoming || dialog.dataset.requestId !== session.id)) dialog.close();
     banner.hidden = !session || !!document.fullscreenElement && !session.incoming;
+    banner.classList.toggle('is-incoming', !!session?.incoming);
     if (session) {
       status.textContent = session.incoming
         ? session.active ? `${session.peerName} controla tu equipo${android ? '' : ' · Mantén Ctrl + Alt + F12 para detener'}`
@@ -45,23 +53,76 @@ globalThis.QuicNetRemoteInput = (() => {
       stop.textContent = session.active ? 'Detener control' : session.incoming ? 'Rechazar' : 'Cancelar solicitud';
     }
     renderClipboard();
+    applySwitchScale();
     if ((!wasClipboardActive || oldId !== session?.id) && clipboardActive() && !nativeClipboard)
       void readClipboard(false);
   }
 
+  const controls = peerId => session?.active && !session.incoming && session.peerId === peerId;
+  // Keep the original choice across encoder restarts. Rounding at every hop would drift on the way back.
+  function scaleForSwitch(peerId, previous, next) {
+    if (!controls(peerId)) return null;
+    const scaling = session.scaling, virtual = next?.Id?.startsWith('virtual:');
+    // A computer thinks of a monitor on a desk: on a phone its text would be tiny. This choice stays in that screen.
+    if (!scalePreference && virtual && matchMedia('(pointer: coarse)').matches) scalePreference = { level: 2, target: null, automatic: true };
+    if (scalePreference?.automatic) return virtual ? scalePreference : null;
+    if (!scalePreference && !scaling?.level) return null;
+    const span = display => display?.Width > 0 && display.Height > 0
+      ? Math.max(display.Width / innerWidth, display.Height / innerHeight) : null;
+    const basis = scalePreference ?? { level: scaling.level, percent: scaling.percents?.[scaling.level], source: previous };
+    const from = span(basis.source), to = span(next);
+    return { ...basis, target: basis.percent && from && to ? basis.percent * to / from : null };
+  }
+
+  function applySwitchScale() {
+    if (!restoreScale || !session?.active || !session.scaling || document.hidden) return;
+    restoreScale = false;
+    const { levels, percents, level } = session.scaling, target = scalePreference.target;
+    const nearest = target && percents ? percents.reduce((best, value, index) =>
+      Math.abs(value - target) < Math.abs(percents[best] - target) ? index : best, 0)
+      : Math.min(levels - 1, scalePreference.level);
+    if (nearest !== level) void setScale(nearest, true);
+  }
+
+  // The other computer answers with the size it has ended up with, which arrives as a new state.
+  async function setScale(level, restoring = false) {
+    if (!session?.active || !session.scaling || scaleTimer) return;
+    if (!restoring) scalePreference = null;
+    const id = session.id;
+    const failed = message => {
+      if (session?.id !== id) return;
+      clearTimeout(scaleTimer); scaleTimer = 0;
+      for (const viewer of viewers) viewer.render();
+      QP.toast(message, 'error');
+    };
+    scaleTimer = setTimeout(failed, 6000, 'El otro equipo no ha respondido al cambio de tamaño.');
+    for (const viewer of viewers) viewer.render();
+    try { await post('scale', { id, level }); }
+    catch (error) { failed(error.message); }
+  }
+
   const clipboardActive = () => !!session?.active && !!session.clipboardAllowed && !!session.clipboardEnabled;
   const clipboardCanToggle = () => !!session?.active && session.fullKeyboard && (session.incoming || session.clipboardAllowed);
+  // Each computer switches its own side; text only travels once both have.
+  const clipboardOwn = () => !!(session?.incoming ? session.clipboardAllowed : session?.clipboardEnabled);
   function renderClipboard() {
     clipboardToggle.hidden = !clipboardCanToggle();
-    clipboardToggle.setAttribute('aria-pressed', String(!!(session?.incoming ? session.clipboardAllowed : session?.clipboardEnabled)));
+    clipboardToggle.setAttribute('aria-pressed', String(clipboardOwn()));
+    clipboardToggle.textContent = !clipboardOwn() ? 'Compartir portapapeles'
+      : clipboardActive() ? 'Portapapeles compartido' : 'Portapapeles permitido';
+    clipboardToggle.title = 'Copiar texto en un equipo y pegarlo en el otro durante este control';
     clipboardSend.hidden = !clipboardActive();
     clipboardReceive.hidden = !clipboardActive() || pendingClipboard == null;
     for (const viewer of viewers) viewer.render();
   }
   async function setClipboard() {
     if (!clipboardCanToggle()) return;
-    const enabled = !(session.incoming ? session.clipboardAllowed : session.clipboardEnabled);
-    await act('clipboard-toggle', { id: session.id, enabled });
+    const id = session.id, enabled = !clipboardOwn();
+    await act('clipboard-toggle', { id, enabled });
+    if (session?.id !== id || clipboardOwn() !== enabled) return;
+    QP.toast(!enabled ? 'Portapapeles sin compartir.'
+      : clipboardActive() ? 'Portapapeles compartido: lo que copies en un equipo se puede pegar en el otro.'
+        : `Permitido. ${session.peerName} tiene que activar «Portapapeles» en su visor; hasta entonces no se comparte nada.`, 'info');
   }
   async function sendClipboard(text, force = false) {
     if (!clipboardActive() || !text || text.length > 8192 || !force && text === lastClipboard) return;
@@ -114,10 +175,15 @@ globalThis.QuicNetRemoteInput = (() => {
 
   // Only an explicit local request may enter control when approval and video
   // arrive. A status refresh or a restored session must never start driving.
-  function requested(data) {
+  function requested(data, scale = null) {
     update(data);
     if (!data.session || session?.id !== data.session.id || session.incoming || document.hidden) return;
     pendingDrive = session.id;
+    if (scale) {
+      scalePreference = scale;
+      restoreScale = true;
+      applySwitchScale();
+    }
     for (const viewer of viewers) viewer.videoReady();
   }
 
@@ -133,10 +199,16 @@ globalThis.QuicNetRemoteInput = (() => {
 
   function enqueue(input) {
     if (!session?.active || session.incoming) return;
-    if (input.kind === 'move' && queue.at(-1)?.kind === 'move') queue[queue.length - 1] = input;
+    const previous = queue.at(-1);
+    const delta = input.kind === 'scroll' && previous?.kind === 'scroll' ? previous.delta + input.delta : 0;
+    if (input.kind === 'move' && previous?.kind === 'move') queue[queue.length - 1] = input;
+    else if (delta && Math.abs(delta) <= 480) queue[queue.length - 1] = { ...input, delta };
     else queue.push(input);
     if (queue.length > 64) { endOutgoing(); return; }
-    if (!flushTimer && !sending) flushTimer = setTimeout(flush, 24);
+    scheduleFlush();
+  }
+  function scheduleFlush() {
+    if (!flushTimer && !sending) flushTimer = setTimeout(flush, Math.max(0, flushInterval - (performance.now() - lastFlush)));
   }
 
   async function flush() {
@@ -145,8 +217,8 @@ globalThis.QuicNetRemoteInput = (() => {
     const id = session.id;
     sending = true;
     try {
-      while (session?.id === id && queue.length)
-        await post('input', { id, inputs: queue.splice(0, 16) });
+      lastFlush = performance.now();
+      await post('input', { id, inputs: queue.splice(0, 16) });
     } catch (error) {
       if (session?.id === id) {
         QP.toast(error.message, 'error');
@@ -154,7 +226,7 @@ globalThis.QuicNetRemoteInput = (() => {
       }
     } finally {
       sending = false;
-      if (queue.length && !flushTimer) flushTimer = setTimeout(flush, 24);
+      if (queue.length) scheduleFlush();
     }
   }
 
@@ -162,11 +234,12 @@ globalThis.QuicNetRemoteInput = (() => {
     const mobile = android || matchMedia("(pointer:coarse)").matches;
     if (entry.isLocal) return null;
     const control = QP.el('button', 'btn ghost sm screen-input-btn');
-    const stopControl = QP.el('button', 'btn danger sm screen-input-btn', 'Detener control');
-    const keyboard = QP.el('button', 'btn ghost sm screen-input-btn', 'Teclado');
+    const stopControl = QP.el('button', 'btn danger sm screen-input-btn');
+    const keyboard = QP.el('button', 'btn ghost sm screen-input-btn');
     const fullKeyboard = QP.el('button', 'btn ghost sm screen-input-btn', 'Teclado completo');
     fullKeyboard.title = 'Enviar atajos · Ctrl + Alt + Mayús + Escape para salir del modo';
-    const authorized = QP.el('span', 'remote-authorized', 'Control autorizado');
+    const quality = QP.el('button', 'btn ghost sm screen-input-btn');
+    const authorized = QP.el('span', 'remote-authorized');
     const monitors = QP.el('select', 'screen-input-monitors');
     monitors.setAttribute('aria-label', 'Pantalla remota');
     const clipToggle = QP.el('button', 'btn ghost sm screen-input-btn', 'Portapapeles');
@@ -178,21 +251,36 @@ globalThis.QuicNetRemoteInput = (() => {
     field.setAttribute('autocorrect', 'off');
     field.inputMode = 'text';
     field.placeholder = 'Escribir en el equipo remoto';
-    for (const button of [control, stopControl, keyboard, fullKeyboard, clipToggle, clipSend, clipReceive]) button.type = 'button';
-    actions.append(control, keyboard, fullKeyboard, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
-    let gestures, tools;
+    for (const button of [control, quality, stopControl, keyboard, fullKeyboard, clipToggle, clipSend, clipReceive]) button.type = 'button';
+    actions.append(control, quality, keyboard, fullKeyboard, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
+    // Buttons with an icon say what they do in their title.
+    const describe = (button, label, glyph, title = label) => {
+      button.title = title;
+      button.setAttribute('aria-label', label);
+      if (!button.firstChild) button.append(icon(glyph));
+    };
+    describe(quality, 'Pantalla, resolución y códec', 'settings', 'Pantalla, resolución y códec que te envía');
+    describe(keyboard, 'Teclado', 'keyboard', 'Escribir en el equipo remoto');
+    let gestures, tools, announced;
     let pointer = null, showKeyboard = false, captureKeys = false, monitor = null, monitorList = null, monitorSignature = '';
     const heldKeys = new Set();
 
     if (mobile) {
       entry.cardEl.classList.add('has-touch-input');
       entry.headerEl.querySelector('.screen-tile-meta').append(authorized);
-    }
+    } else control.before(authorized);
     const viewer = {
       mobile,
       // Why the sender could not be controlled now. `check` asks it again, since it may have changed.
       issue: '', check: null,
-      setIssue(text) { if (viewer.issue !== text) { viewer.issue = text; viewer.render(); } },
+      // Why its picture could not be changed from here; unknown until it answers. `configure` opens the dialog.
+      manageIssue: null, screens: null, configure() {}, installScreen() {}, deviceScreen() {},
+      get manageable() { return entry.kind !== 'camera' && (viewer.manageIssue === '' || viewer.manageIssue != null && !!QP.adminGuard?.locked(entry.peerId)); },
+      setIssue(text, manageIssue = null, screens = null) {
+        if (viewer.issue === text && viewer.manageIssue === manageIssue && JSON.stringify(viewer.screens) === JSON.stringify(screens)) return;
+        viewer.screens = screens;
+        viewer.issue = text; viewer.manageIssue = manageIssue; viewer.render();
+      },
       request() { control.click(); },
       get approved() { return session?.active && !session.incoming && session.peerId === entry.peerId; },
       videoReady() {
@@ -204,6 +292,7 @@ globalThis.QuicNetRemoteInput = (() => {
       bindMenu(menu) { tools?.bindMenu(menu); },
       back() { return viewer.driving && tools?.back(); },
       refreshCursor() { gestures?.project(false, false); },
+      pointerAt(position) { gestures?.report(position); },
       refreshStats() { if (viewer.driving) tools?.stats(); },
       get driving() { return driving === viewer; },
       get monitor() { return monitor; },
@@ -223,25 +312,22 @@ globalThis.QuicNetRemoteInput = (() => {
         control.classList.toggle('is-request', !ours);
         control.setAttribute('aria-disabled', String(!ours && !!viewer.issue));
         const label = viewer.driving ? 'Solo ver' : approved ? 'Controlar' : ours ? 'Esperando permiso…' : 'Solicitar control';
-        if (mobile) {
-          control.title = !ours && viewer.issue || label;
-          control.setAttribute('aria-label', label);
-          control.setAttribute('aria-pressed', String(!!approved));
-          if (!control.firstChild) control.append(icon('pointer'));
-        } else { control.textContent = viewer.driving ? 'Vista y zoom' : label; control.title = !ours && viewer.issue || ''; }
+        describe(control, label, 'pointer', !ours && viewer.issue || label);
+        control.setAttribute('aria-pressed', String(mobile ? !!approved : viewer.driving));
+        quality.hidden = !viewer.manageable;
         keyboard.hidden = !viewer.driving || session?.keyboardAvailable === false;
         fullKeyboard.hidden = keyboard.hidden || !session?.fullKeyboard;
         fullKeyboard.setAttribute('aria-pressed', String(captureKeys));
-        authorized.hidden = !approved;
+        authorized.textContent = approved ? 'Control autorizado' : 'Esperando permiso…';
+        authorized.hidden = mobile ? !approved : !ours || viewer.driving;
+        // The answer may arrive while the bar is hidden.
+        const state = ours ? approved ? 'approved' : 'asked' : '';
+        if (state && announced !== state) entry.viewer.edgeBar.announce();
+        announced = state;
         entry.cardEl.classList.toggle('has-remote-permission', !!approved && mobile);
         if (mobile && ours && entry.cardEl.isConnected && entry.kind !== 'camera' && !entry.cardEl.closest('[hidden]')) banner.hidden = true;
         stopControl.hidden = !ours;
-        const stopLabel = approved ? 'Detener control' : 'Cancelar solicitud';
-        if (mobile) {
-          stopControl.title = stopLabel;
-          stopControl.setAttribute('aria-label', stopLabel);
-          if (!stopControl.querySelector('svg')) stopControl.replaceChildren(icon('stop'));
-        } else stopControl.textContent = stopLabel;
+        describe(stopControl, approved ? 'Detener control' : 'Cancelar solicitud', 'stop');
         if (keyboard.hidden) showKeyboard = false;
         field.hidden = !viewer.driving || !showKeyboard;
         const nextMonitors = approved ? session.monitors ?? null : null;
@@ -267,7 +353,7 @@ globalThis.QuicNetRemoteInput = (() => {
         clipSend.hidden = !approved || !clipboardActive();
         clipReceive.hidden = !approved || !clipboardActive() || pendingClipboard == null;
         entry.cardEl.classList.toggle('is-driving-screen', viewer.driving);
-        tools?.render(!!session?.fullKeyboard);
+        tools?.render(!!session?.fullKeyboard, approved ? session.scaling : null, !!scaleTimer);
         viewer.videoReady();
       },
       pause(release = true) {
@@ -321,7 +407,7 @@ globalThis.QuicNetRemoteInput = (() => {
         feedback: text => tools.feedback(text)
       });
       tools = createRemoteToolbar({ entry, viewer, body, gestures, keyboard, fullKeyboard, field, monitors,
-        clipToggle, clipSend, clipReceive, stop: endOutgoing, send: enqueue, closeKeyboard, release: releaseInput, icon });
+        clipToggle, clipSend, clipReceive, stop: endOutgoing, send: enqueue, setScale, closeKeyboard, release: releaseInput, icon });
       window.addEventListener('blur', deactivate);
       window.addEventListener('orientationchange', deactivate);
     }
@@ -348,7 +434,10 @@ globalThis.QuicNetRemoteInput = (() => {
       driving = viewer;
       viewer.render();
       body.focus({ preventScroll: true });
+      // Opening control may have opened the access with code that changing the picture needs.
+      if (!viewer.manageable) void viewer.check?.();
     }
+    quality.addEventListener('click', () => viewer.configure());
     stopControl.addEventListener('click', endOutgoing);
     keyboard.addEventListener('click', () => {
       if (!viewer.driving) return;
@@ -563,6 +652,10 @@ globalThis.QuicNetRemoteInput = (() => {
       else void act(session.active ? 'stop' : 'decline', { id: session.id });
     });
     QP.on('remote_input_state', update);
+    QP.on('remote_input_cursor', item => {
+      if (!session?.active || session.incoming || item.id !== session.id) return;
+      for (const viewer of viewers) if (viewer.approved) viewer.pointerAt({ x: item.x, y: item.y });
+    });
     QP.on('remote_input_clipboard', item => {
       if (!clipboardActive() || item.id !== session.id) return;
       pendingClipboard = lastClipboard = item.text;
@@ -594,9 +687,13 @@ globalThis.QuicNetRemoteInput = (() => {
     }, 1500);
   });
 
-  async function requestCurrent(peerId) {
-    if (busy || capturePending) return;
-    if (!await QP.adminGuard.ensure(peerId)) return;
+  // A second press while the first is on its way must not look like a dead button.
+  const stillWaiting = () => QP.toast('Sigo esperando a que el otro equipo responda a la primera solicitud.', 'info');
+
+  async function requestCurrent(peerId, scale = null) {
+    if (capturePending) return stillWaiting();
+    if (busy) return;
+    if (!await QP.adminGuard.ensure(peerId, 'input')) return;
     if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
     if (busy || capturePending || document.hidden) return;
     busy = true;
@@ -605,19 +702,20 @@ globalThis.QuicNetRemoteInput = (() => {
       // permission again on the current stream, without starting a new capture.
       if (session) update(await QP.api(endpoint));
       if (session) return QP.toast('Ya hay una solicitud o sesión de control remoto.', 'warning');
-      requested(await post('request', { peerId }));
+      requested(await post('request', { peerId }), scale);
     } catch (error) { QP.toast(error.message, 'error'); }
     finally { busy = false; }
   }
 
   async function requestWithCapture(peerId) {
     if (QP.returnToLive && !await QP.returnToLive(peerId)) return QP.toast('Vuelve al directo antes de solicitar control.', 'error');
-    if (capturePending || busy) return;
+    if (capturePending) return stillWaiting();
+    if (busy) return;
     if (session) {
       QP.toast('Ya hay una solicitud o sesión de control remoto.', 'warning');
       return;
     }
-    if (!await QP.adminGuard.ensure(peerId) || capturePending) return;
+    if (!await QP.adminGuard.ensure(peerId, 'screen.view', 'input') || capturePending) return;
     QP.toast('Solicitando control remoto. El contacto puede tener que autorizar la captura en su dispositivo.');
     capturePending = true;
     try { requested(await post('request-with-capture', { peerId })); }
@@ -625,5 +723,5 @@ globalThis.QuicNetRemoteInput = (() => {
     finally { capturePending = false; }
   }
 
-  return { attach, requestCurrent, requestWithCapture, get isHosting() { return !!session?.incoming; } };
+  return { attach, requestCurrent, requestWithCapture, controls, scaleForSwitch, get isHosting() { return !!session?.incoming; } };
 })();

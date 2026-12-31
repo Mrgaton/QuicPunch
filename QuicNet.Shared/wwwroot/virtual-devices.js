@@ -31,6 +31,23 @@
     const receiver = window.__qp_capabilities?.capabilities?.virtualDevices?.available === true;
     let revision = -1, session = null, sending = false, editing = null;
     const receiving = () => session?.phase === 'active' && !session.incoming;
+    function updateMicrophone(button) {
+      const current = session?.incoming && session.microphone && !session.camera && session.peerId === button.dataset.sendMicrophone;
+      button.hidden = !!session && (!current || session.phase === 'pending');
+      const label = button.querySelector('span') || button;
+      label.textContent = current ? 'Dejar de enviar mi micrófono' : 'Enviar mi micrófono al PC';
+    }
+    QP.bindMicrophoneOffer = (button, peerId) => {
+      button.dataset.sendMicrophone = peerId;
+      updateMicrophone(button);
+      button.addEventListener('click', async () => {
+        if (session) {
+          if (session.incoming && session.microphone && !session.camera && session.peerId === peerId) respond('stop');
+          return;
+        }
+        if (await QP.adminGuard.ensure(peerId, 'microphone.lend') && !session) await send({action:'share-microphone', peerId});
+      });
+    };
     QP.updateVirtualDeviceAction = button => {
       const current = receiving() && session.peerId === button.dataset.peerId;
       button.hidden = !receiver || (!!session && !current);
@@ -84,7 +101,9 @@
       if (!Number.isInteger(status?.revision) || status.revision <= revision) return;
       revision = status.revision;
       const temporaryMicrophone = session?.defaultMicrophone === true && !session.incoming;
+      const wasActive = session?.phase === 'active' && session.id === status.session?.id;
       session = status.session;
+      for (const button of document.querySelectorAll('[data-send-microphone]')) updateMicrophone(button);
       updatePreview();
       open.hidden = !receiver || (!!session && !receiving());
       edit.hidden = !receiving();
@@ -95,7 +114,7 @@
         // The settings overlay makes the session bar inert until it closes.
         if (!session?.incoming && open.closest('.modal-backdrop:not(.hidden)')) byId('closeScreenModalBtn').click();
       }
-      const pending = session?.incoming && session.phase === 'pending';
+      const pending = session?.phase === 'pending';
       if (!pending && consent.open) consent.close();
       bar.hidden = !session || pending;
       if (!session) {
@@ -105,19 +124,25 @@
       }
       const s = session;
       if (pending) {
-        byId('virtualConsentCopy').textContent = s.peerName + ' quiere usar ' + media(s) +
-          ' de este dispositivo en aplicaciones de su PC. Puedes detener el acceso en cualquier momento.';
+        byId('virtualConsentTitle').textContent = s.incoming ? 'Compartir dispositivos' : 'Recibir micrófono';
+        byId('virtualDeviceAccept').textContent = s.incoming ? 'Compartir' : 'Recibir';
+        byId('virtualConsentCopy').textContent = s.incoming ? s.peerName + ' quiere usar ' + media(s) +
+          ' de este dispositivo en aplicaciones de su PC. Puedes detener el acceso en cualquier momento.' :
+          s.peerName + ' quiere enviar su micrófono a este PC. Las aplicaciones que usen CABLE Output podrán oírlo.';
         if (!consent.open) consent.showModal();
         return;
       }
       const active = s.phase === 'active';
+      if (active && !wasActive && s.incoming && s.microphone && !s.camera)
+        QP.toast('Compartes el micrófono con ' + s.peerName + '. Silenciar la llamada no detiene este envío.', 'info');
       bar.dataset.sharing = String(s.incoming);
       byId('virtualDeviceState').textContent = active
         ? (s.incoming ? 'Compartiendo con ' : 'Recibiendo de ') + s.peerName
-        : s.incoming && s.administrator ? 'Acceso automático de ' + s.peerName
+        : s.incoming && s.automatic ? 'Acceso automático de ' + s.peerName
         : ({connecting:'Conectando con ', waiting:'Esperando a ', starting:'Preparando dispositivos con '})[s.phase] + s.peerName;
       byId('virtualDeviceDetail').textContent = s.incoming
-        ? (active ? (s.administrator ? 'Acceso de administrador a ' : 'Acceso a ') + media(s) : 'Preparando ' + media(s) + '…')
+        ? (active ? ('Acceso a ' + media(s)).replace('a el ', 'al ') :
+          s.phase === 'waiting' ? 'Esperando a que el PC acepte tu micrófono.' : 'Preparando ' + media(s) + '…')
         : active ? [s.camera && 'OBS Virtual Camera',
           s.microphone && ('CABLE Output' + (s.defaultMicrophone ? ' (micrófono predeterminado de Windows)' : ''))].filter(Boolean).join(' · ')
         : s.phase === 'waiting' ? 'Solicitud para usar ' + media(s) + '. En Android, abre QuicNet y permite el acceso si el sistema lo pide.'
@@ -176,7 +201,7 @@
         (microphone.disabled && !support.microphoneInstall);
       recheck.hidden = !!installing || !needsManualSetup;
       showHelp(installing ? progressMessage() : peer.options.length === 1 && !peer.value ? 'Añade un contacto de confianza para solicitar acceso.' :
-        camera.disabled && microphone.disabled ? '' : 'Si eres administrador en el dispositivo de origen, QuicNet acepta automáticamente. El sistema puede pedir permisos.');
+        camera.disabled && microphone.disabled ? '' : 'El otro equipo decide según los permisos que te haya dado. Su sistema puede pedir además los suyos.');
       validate();
     }
     function progressMessage() {
@@ -315,7 +340,7 @@
         return QP.toast('Detén la sesión de dispositivos actual antes de iniciar otra.', 'warning');
       if (!receiver || sending || open.disabled || picker.open) return;
       if (current) peerId = current.peerId;
-      else if (peerId && !await QP.adminGuard.ensure(peerId)) return;
+      else if (peerId && !await QP.adminGuard.ensure(peerId, 'camera', 'microphone')) return;
       const origin = QP.currentPage;
       open.disabled = true;
       try {
