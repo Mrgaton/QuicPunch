@@ -43,7 +43,6 @@ internal static class Program
         new("--test-notifications", _ => NotificationTests.RunAsync()),
         new("--test-tray-menu", _ => TrayMenuTests.RunAsync()),
         new("--test-onboarding", _ => OnboardingTests.RunAsync(), SupportsLoopback: true),
-        new("--test-geolocation", _ => GeolocationTests.RunAsync(), SupportsLoopback: true),
         new("--test-updates", _ => AutoUpdateTests.RunAsync()),
         new("--test-core-logs", _ => CoreErrorReporterTests.RunAsync()),
         new("--test-connection-diagnosis", _ => ConnectionDiagnosisTests.RunAsync()),

@@ -10,7 +10,7 @@ trap 'rm -rf -- "$run"' EXIT
 mkdir -p "$run/source"
 # Build on the Linux filesystem: NTFS/network mounts are slow for compiler trees.
 tar -C "$repo" --exclude=bin --exclude=obj --exclude='.codex-*' --exclude=.git --exclude=.artifacts --exclude=node_modules --exclude='*.pdb' --exclude='*.dbg' -cf - \
-  QuicNet QuicNet.Shared QuicNet.Geolocation QuicNet.Routing QuicPunch QuicPunch.Vpn QuicPunch.NativeBuilder QuicPunch.AndroidProbe/native QuicNet.ReleaseTools native/media Release.props QuicPunch.slnx scripts | tar -C "$run/source" -xf -
+  QuicNet QuicNet.Shared QuicNet.Routing QuicPunch QuicPunch.Vpn QuicPunch.NativeBuilder QuicPunch.AndroidProbe/native QuicNet.ReleaseTools native/media Release.props QuicPunch.slnx scripts | tar -C "$run/source" -xf -
 # The publisher waits for this before changing files in the repository.
 touch "$output/.sources-copied"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1

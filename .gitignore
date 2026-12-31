@@ -414,7 +414,6 @@ CMakeUserPresets.json
 *.sync-conflict-*
 .stfolder/
 .stversions/
-.catalog-prepare.lock
 /UdpPunchHoleTest.zip
 /UdpPunchHoleTest.rar
 /UdpPunchHoleTest.7z

@@ -12,6 +12,4 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(QuicNet.Networking.HostFirewallProfile[]))]
 [JsonSerializable(typeof(QuicNet.Presence.UserPresence))]
 [JsonSerializable(typeof(QuicPunch.Multiplexer.QuicPeerMultiplexer.UserPresence), TypeInfoPropertyName = "PeerUserPresence")]
-[JsonSerializable(typeof(QuicNet.Networking.PeerLocation))]
-[JsonSerializable(typeof(QuicNet.Networking.GeolocationStatus))]
 internal partial class SharedJsonContext : JsonSerializerContext { }
