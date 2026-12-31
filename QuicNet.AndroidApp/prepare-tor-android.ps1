@@ -11,30 +11,35 @@ $archive = Join-Path ([IO.Path]::GetTempPath()) ("quicpunch-tor-" + [guid]::NewG
 $nativeDirectory = if ($Abi -eq 'x86_64') { 'bin/native' } else { 'native' }
 $destination = Join-Path $PSScriptRoot "../QuicPunch.AndroidProbe/$nativeDirectory/$Abi/libtor.so"
 
-try {
-    Invoke-SecureDownload -Uri $uri -OutFile $archive
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $torLock.archiveSha256) {
-        throw 'Tor Android archive SHA-256 verification failed.'
-    }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+# The executable is pinned by hash: one already prepared is the same one a new download would give.
+if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ieq $torLock.librarySha256.$Abi) {
+    Write-Host "Tor $version for Android $Abi is already prepared."
+} else {
     try {
-        $entry = $zip.GetEntry("jni/$Abi/libtor.so")
-        if ($null -eq $entry) { throw "Tor Android archive has no $Abi executable." }
-        $binary = $entry.Open()
+        Invoke-SecureDownload -Uri $uri -OutFile $archive
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $torLock.archiveSha256) {
+            throw 'Tor Android archive SHA-256 verification failed.'
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         try {
-            if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($binary)) -ine $torLock.librarySha256.$Abi) {
-                throw "Tor Android executable SHA-256 verification failed for $Abi."
-            }
-        } finally { $binary.Dispose() }
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
+            $entry = $zip.GetEntry("jni/$Abi/libtor.so")
+            if ($null -eq $entry) { throw "Tor Android archive has no $Abi executable." }
+            $binary = $entry.Open()
+            try {
+                if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($binary)) -ine $torLock.librarySha256.$Abi) {
+                    throw "Tor Android executable SHA-256 verification failed for $Abi."
+                }
+            } finally { $binary.Dispose() }
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
+        }
+        finally { $zip.Dispose() }
+        Write-Host "Tor $version for Android $Abi prepared at $destination"
     }
-    finally { $zip.Dispose() }
-    Write-Host "Tor $version for Android $Abi prepared at $destination"
-}
-finally {
-    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
+    finally {
+        if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
+    }
 }
 
 $bundleVersion = $torLock.expertBundleVersion
