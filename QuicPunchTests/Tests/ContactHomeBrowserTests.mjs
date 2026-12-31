@@ -23,24 +23,20 @@ try {
   await page.evaluate(hashes=>{
     const peer=(id,extra)=>({id,certHash:hashes[id],canonicalId:'identity-'+id,name:'Mismo nombre',isSaved:true,isTrusted:true,isQuicConnected:false,networkType:'Static',...extra});
     window.homeSnapshot={...QP.state.status,tor:{desiredEnabled:true,isStarted:true},peers:[],discoveredPeers:[],savedPeers:[
-      peer('first',{name:'Ana',lastConnectedUtc:'2026-10-16T12:00:00Z',lastUsedUtc:'2026-10-18T18:00:00Z',usageCount:9,locationIsHistorical:true,location:{status:'located',city:'Barcelona',country:'España',countryCode:'ES'}}),
+      peer('first',{name:'Ana',lastConnectedUtc:'2026-10-16T12:00:00Z',lastUsedUtc:'2026-10-18T18:00:00Z',usageCount:9}),
       peer('second',{lastConnectedUtc:'2026-10-18T12:00:00Z',usageCount:2}),
-      peer('third',{usageCount:0,isTor:true,location:{status:'located',city:'No mostrar esta ciudad'}})]};
+      peer('third',{usageCount:0,isTor:true,onionAddress:'a'.repeat(56)+'.onion'})]};
     window.pushHome=()=>{QP.state.status=homeSnapshot;QP.emit('status_updated',homeSnapshot);};pushHome();
   },hashes);
   const card=id=>page.locator(`#homeContacts [data-contact-key="${hashes[id]}"]`);
   const keys=async()=>(await page.locator('#homeContacts .contact-card').evaluateAll(cards=>cards.map(c=>c.dataset.contactKey))).map(hash=>Object.keys(hashes).find(id=>hashes[id]===hash));
   assert.deepEqual(await keys(),['first','second','third']);
-  assert.equal(await card('first').locator('.ci .country-flag').getAttribute('alt'),'España');
   assert.equal(await card('first').locator('.ci-avatar').getAttribute('data-user-presence'),'offline');
   assert.equal(await card('first').locator('.ci-avatar').evaluate(avatar=>getComputedStyle(avatar).outlineStyle),'none');
   assert.equal(await card('third').locator('.ci-avatar').evaluate(avatar=>getComputedStyle(avatar).outlineStyle),'solid');
   assert.equal(await card('third').locator('.contact-identity-network').textContent(),'Tor');
   assert.match(await card('third').locator('.ci').getAttribute('aria-description'),/Identidad Tor/);
-  assert.doesNotMatch(await card('first').locator('.contact-location').getAttribute('title'),/Barcelona/);
-  assert.match(await card('first').locator('.contact-location').getAttribute('title'),/última IP observada/);
   assert.match(await card('first').locator('.contact-last-used').textContent(),/Último uso/);
-  assert.equal(await page.getByText('No mostrar esta ciudad').count(),0);
   const controls = id => page.locator(`#homeContactDetail[data-contact-key="${hashes[id]}"], #homeContacts .contact-card:not(:has(.contact-select))[data-contact-key="${hashes[id]}"]`);
   await card('second').getByRole('button', {name:'Seleccionar a Mismo nombre'}).press('Enter');
   await controls('second').getByRole('button', {name:'Ajustes de Mismo nombre'}).waitFor();
@@ -62,7 +58,6 @@ try {
   assert.ok(await edit.evaluate(button => button === document.activeElement));
   const auto = controls('first').getByRole('switch',{name:'Conexión automática'});
   const continuous = controls('first').getByRole('switch',{name:'Búsqueda continua por WAN'});
-  const administrator = controls('first').getByRole('switch',{name:'Administrador'});
   assert.equal(await continuous.isDisabled(),true);
   await page.evaluate(() => {
     window.contactRequests = [];
@@ -70,7 +65,7 @@ try {
     window.previousContactStatus = QP.getStatus;
     QP.getStatus = async () => { pushHome(); return homeSnapshot; };
     QP.api = async (path, options) => {
-      if (!['/api/toggle-saved-peer-autoconnect','/api/peer/profile','/api/connect-saved-peer'].includes(path))
+      if (!['/api/toggle-saved-peer-autoconnect','/api/connect-saved-peer'].includes(path))
         return previousContactApi(path, options);
       const {certHash, ...changes} = JSON.parse(options.body);
       contactRequests.push({path, certHash, ...changes});
@@ -82,35 +77,29 @@ try {
   await page.waitForFunction(()=>document.querySelector('.contact-settings:not([hidden]) input[type=checkbox]').checked);
   await continuous.press('Space');
   await page.waitForFunction(()=>contactRequests.length === 2);
-  await administrator.press('Space');
-  const confirmation = page.getByRole('dialog',{name:/^Hacer administrador a /});
-  await confirmation.getByRole('button',{name:'Cancelar',exact:true}).click();
-  await controls('first').locator('.contact-setting input[id^="contact-setting-administrator-"]:not([aria-disabled])').waitFor();
-  assert.equal(await administrator.isChecked(),false);
-  assert.equal(await page.evaluate(()=>contactRequests.length),2);
-  await administrator.press('Space');
-  // Sin verificación hay que pedirlo aparte y asumirlo antes de que el botón se active.
-  await confirmation.getByRole('button',{name:'Prefiero no usar verificación'}).click();
-  const unprotected = confirmation.getByRole('button',{name:'Conceder sin verificación'});
-  assert.ok(await unprotected.isDisabled());
-  await confirmation.getByRole('checkbox').check();
-  await unprotected.click();
+  // Los permisos se abren en su ficha y el foco vuelve al botón.
+  const permissions = panel.getByRole('button',{name:'Permisos de Ana'});
+  assert.match(await permissions.textContent(),/Contacto/);
+  await permissions.press('Enter');
+  const sheet = page.getByRole('dialog',{name:'Permisos de Ana'});
+  await sheet.getByLabel('Perfil').waitFor();
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({state:'hidden'});
+  assert.ok(await permissions.evaluate(button => button === document.activeElement));
   await connect.click();
-  await page.waitForFunction(()=>contactRequests.length === 4);
+  await page.waitForFunction(()=>contactRequests.length === 3);
   assert.deepEqual(await page.evaluate(()=>contactRequests),[
     {path:'/api/toggle-saved-peer-autoconnect',certHash:hashes.first,autoConnect:true},
     {path:'/api/toggle-saved-peer-autoconnect',certHash:hashes.first,autoConnect:true,continuousWanSearch:true},
-    {path:'/api/peer/profile',certHash:hashes.first,profile:'administrator'},
     {path:'/api/connect-saved-peer',certHash:hashes.first}
   ]);
-  assert.equal(await administrator.isChecked(),true);
-  await administrator.press('Escape');
+  await permissions.press('Escape');
   assert.equal(await settings.getAttribute('aria-expanded'),'false');
   assert.ok(await settings.evaluate(button=>button === document.activeElement));
   await card('third').locator('.contact-select').click();
   await controls('third').getByRole('button',{name:/^Ajustes de /}).click();
   assert.equal(await controls('third').getByRole('switch',{name:'Búsqueda continua por WAN'}).count(),0);
-  await controls('third').getByText('Dirección Tor y puertos').waitFor();
+  assert.match(await controls('third').locator('.contact-endpoint').textContent(), /\.onion$/, 'The edit row must show the saved address');
   const remove = controls('third').getByRole('button',{name:'Eliminar contacto'});
   const deleteDialog = page.getByRole('dialog',{name:'¿Eliminar el contacto guardado?'});
   await page.evaluate(() => {
@@ -165,12 +154,10 @@ try {
     await page.setViewportSize({width,height:900});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Home overflow at '+width);
     if (width <= 390) {
-      const [identity, location, activity] = await Promise.all(
-        ['.ci', '.contact-location', '.contact-last-used']
+      const [identity, activity] = await Promise.all(
+        ['.ci', '.contact-last-used']
           .map(selector=>card('first').locator(selector).boundingBox())
       );
-      assert.ok(location.x >= identity.x && location.x + location.width <= identity.x + identity.width,
-        'Country flag should sit inside the identity at '+width);
       assert.ok(activity.y >= identity.y && activity.y + activity.height <= identity.y + identity.height,
         'Last use should sit inside the identity at '+width);
       assert.equal(await card('first').locator('.contact-card-connection').count(), 0);

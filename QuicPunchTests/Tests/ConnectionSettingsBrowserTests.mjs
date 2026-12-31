@@ -44,9 +44,9 @@ try {
   await page.locator('#wanConnectionDetails summary').click();
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Clipboard unavailable');}}}));
   await page.locator('#copyWanInline').click();
-  assert.equal(await page.locator('#wanTokenBox').isVisible(),true);
+  assert.equal(await page.locator('#ownCode').isVisible(),true);
   await page.evaluate(async()=>{await refreshDashboard();});
-  assert.equal(await page.evaluate(()=>getSelection().toString()),'QP://'+'INVITACION-DE-PRUEBA-'.repeat(15));
+  assert.equal(await page.locator('#ownCode').evaluate(field=>field.value.slice(field.selectionStart,field.selectionEnd)),'QP://'+'INVITACION-DE-PRUEBA-'.repeat(15));
   await page.keyboard.press('Escape');
   await page.locator('#homeWanToggleBtn').click();
   await page.waitForFunction(()=>!document.getElementById('homeWanToggleBtn').disabled);
@@ -148,10 +148,10 @@ try {
     for (const service of ['wan', 'tor']) {
       const trigger = page.locator(`[data-connection-code="${service}"]`);
       await trigger.press('Enter');
-      await page.locator('#' + service + 'TokenBox').waitFor();
+      await page.locator(`[data-own-network=${service}][aria-pressed=true]`).waitFor();
       assert.deepEqual(await cardGeometry(), closedCards, 'Opening a code must leave both cards in place');
       await page.keyboard.press('Escape');
-      await page.locator('#connectionCodeDialog').waitFor({state:'hidden'});
+      await page.locator('#addContactDialog').waitFor({state:'hidden'});
       assert.ok(await trigger.evaluate(el => el === document.activeElement));
     }
     await page.locator('#wanConnectionDetails summary').click();

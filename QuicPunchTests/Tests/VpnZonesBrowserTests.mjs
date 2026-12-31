@@ -74,7 +74,7 @@ try {
       item.owned = false;
       workspace.zones.push(item);
     }
-    return route.fulfill({json: {success: true, id: item.zone.id, workspace, code}});
+    return route.fulfill({json: {success: true, id: item.zone.id, workspace, code, delivering: data.action === 'invite'}});
   });
 
   let restartRequests = 0;
@@ -126,7 +126,7 @@ try {
   await page.getByRole('button', {name: 'Invitar', exact: true}).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', {name: 'Generar invitación'}).click();
-  assert.match(await page.getByLabel('Código para compartir con el dispositivo invitado').inputValue(), /^qzone1\./);
+  assert.match(await page.getByLabel('Código, por si no le llega').inputValue(), /^qzone1\./);
   await page.keyboard.press('Escape');
   await dialog.waitFor({state: 'detached'});
   await page.getByRole('button', {name: 'Editar IP'}).last().click();

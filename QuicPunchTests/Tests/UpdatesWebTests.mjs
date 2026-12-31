@@ -128,4 +128,40 @@ status={...status,Stage:'available',Channel:'beta',LatestChannel:'stable',Latest
 assert.match(nodes.get('mobileUpdateDetail').textContent,/Estable/,'Beta subscribers see a stable promotion mislabeled as beta');
 status={...status,LatestChannel:'beta'};await poll();
 assert.match(nodes.get('mobileUpdateDetail').textContent,/Beta/);
+// The offer made at startup counts down, can be postponed and closes when the server ends it.
+const dialogs=[];
+const element=(tag,className,text)=>({tag,textContent:text||'',children:[],listeners:{},open:false,
+ setAttribute(){},addEventListener(name,fn){this.listeners[name]=fn;},append(...items){this.children.push(...items);},
+ showModal(){this.open=true;dialogs.push(this);},remove(){},close(){if(!this.open)return;this.open=false;this.listeners.close?.();}});
+sandbox.window.QP.el=element;
+sandbox.window.QP.button=(label,style,handler)=>({...element('button','',label),click:handler});
+sandbox.document.body={append(){}};
+const texts=dialog=>dialog.children.map(child=>child.textContent).join(' | ');
+const buttons=dialog=>dialog.children.at(-1).children;
+const commands=()=>calls.map(([command])=>command);
+status={...status,Stage:'ready',Platform:'win-x64',LatestVersion:'1.3.0',LatestBuild:5,CurrentBuild:4,RestartInSeconds:10};
+await poll();
+assert.match(texts(dialogs[0]),/QuicNet 1\.3\.0.*reiniciará.*Actualizando en 10 segundos/);
+status={...status,RestartInSeconds:1};
+await poll();
+assert.equal(dialogs.length,1,'One dialog follows the whole countdown');
+assert.match(texts(dialogs[0]),/Actualizando en 1 segundo(?!s)/);
+const unchanged=calls.length;
+status={...status,RestartInSeconds:null};
+await poll();
+assert.equal(dialogs[0].open,false);
+assert.equal(calls.length,unchanged,'Ending on the server must not postpone');
+status={...status,RestartInSeconds:10};
+await poll();
+dialogs[1].close();
+assert.equal(commands().at(-1),'updates.postpone','Escape or «Ahora no» postpones');
+await poll();
+assert.equal(dialogs.length,2,'A late tick does not reopen a dismissed offer');
+status={...status,RestartInSeconds:null};await poll();
+status={...status,RestartInSeconds:10};await poll();
+const postponedCount=commands().filter(command=>command==='updates.postpone').length;
+buttons(dialogs[2])[1].click();
+await new Promise(r=>setImmediate(r));
+assert.equal(commands().at(-1),'updates.install');
+assert.equal(commands().filter(command=>command==='updates.postpone').length,postponedCount,'Installing now does not postpone');
 console.log('PASS updates: actual release channel labels, global PC/Android notices, installation, progress, retry and settings');

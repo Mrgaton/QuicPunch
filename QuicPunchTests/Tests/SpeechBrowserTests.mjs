@@ -3,6 +3,25 @@ import {launchBrowser, startPreviewServer, closeBrowserFixture} from '../Fixture
 // The recognizer is replaced by one that says how much audio it received; no model is needed.
 
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+
+// Model a microphone stopping 60 ms into an unfinished block.
+const blocks = [];
+let processor;
+runInNewContext(readFileSync(new URL('../../QuicNet.Shared/wwwroot/speech-capture.js', import.meta.url), 'utf8'), {
+  sampleRate:16000,
+  AudioWorkletProcessor:class { port = {postMessage:message => blocks.push(message)}; },
+  registerProcessor:(_, Capture) => { processor = new Capture(); }
+});
+processor.process([[new Float32Array(1600).fill(.25)]]);
+processor.process([[new Float32Array(960).fill(.5)]]);
+processor.port.onmessage({data:'flush'});
+assert.deepEqual(blocks.map(block => block.tail?.length ?? block.length), [1600, 960]);
+assert.equal(blocks[1].type, 'flushed');
+assert.equal(blocks[1].tail.at(-1), .5);
+assert.equal(processor.process([[new Float32Array(640)]]), false);
+
 const server = startPreviewServer(['--chat']);
 const recognizer = `onmessage = ({data}) => {
   if (data.type === 'load') setTimeout(() => postMessage({type:'ready', engine:data.engine === 'cpu' ? 'wasm' : 'webgpu'}), 50);
@@ -12,17 +31,25 @@ let browser;
 try {
   const url = await server.ready;
   browser = await launchBrowser();
-  const context = await browser.newContext({viewport:{width:1100, height:800}, locale:'es-ES'}), page = await context.newPage(), errors = [], uploads = [];
+  const context = await browser.newContext({viewport:{width:1100, height:800}, locale:'es-ES',
+    userAgent:'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36'}),
+    page = await context.newPage(), errors = [], uploads = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.method() === 'POST' && (request.postDataBuffer()?.length || 0) > 2000) uploads.push(request.url()); });
   await page.route('**/speech-worker.js', route => route.fulfill({contentType:'application/javascript', headers:{'cross-origin-embedder-policy':'require-corp'}, body:recognizer}));
   // A microphone that alternates speech-like noise and silence.
   await page.addInitScript(() => {
-    window.speaking = true; window.openMicrophones = 0; window.requests = [];
+    window.speaking = true; window.openMicrophones = 0; window.requests = []; window.tails = [];
     const send = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
-      if (message.type === 'transcribe') requests.push({language:message.language, context:message.context?.length || 0});
+      if (message.type === 'transcribe') requests.push({language:message.language, context:message.context?.length || 0, samples:message.pcm.length});
       return send.call(this, message, transfer);
+    };
+    window.AudioWorkletNode = class extends AudioWorkletNode {
+      constructor(...args) {
+        super(...args);
+        this.port.addEventListener('message', ({data}) => { if (data.type === 'flushed') tails.push(data.tail.length); });
+      }
     };
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable:true, value:async () => {
       if (window.denyMicrophone) throw new DOMException('no', 'NotAllowedError');
@@ -65,6 +92,8 @@ try {
   await input.press('Enter');
   await page.waitForFunction(count => document.querySelectorAll('.message-row').length > count, before);
   assert.match(await page.locator('.message-row').last().textContent(), /texto reconocido/);
+  const last = await page.evaluate(() => ({samples:requests.at(-1).samples, tail:tails.at(-1)}));
+  assert.equal(last.samples % 1600, last.tail, 'Sending must include the final block from the microphone');
   assert.equal(await bar.isVisible(), false);
   // Silence writes nothing, and leaving the conversation turns the microphone off.
   await page.evaluate(() => { speaking = false; });
@@ -122,7 +151,10 @@ try {
   await panel.getByLabel('Modelo', {exact:true}).selectOption('light');
   await panel.getByRole('button', {name:'Descargar 430 MB'}).click();
   await panel.getByText('En uso.').waitFor();
-  await panel.getByLabel('Modelo', {exact:true}).selectOption('full');
+  await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
+  await page.evaluate(() => SpeechOptions.open()); await panel.waitFor();
+  assert.equal(await panel.getByLabel('Modelo', {exact:true}).inputValue(), 'full');
+  await panel.getByText('Ahora usas Ligero.', {exact:false}).waitFor();
   await panel.getByRole('button', {name:'Usar este modelo'}).click();
   await panel.getByText('En uso.').waitFor();
   await panel.getByRole('button', {name:'Borrar'}).click();
@@ -146,6 +178,53 @@ try {
   assert.match(await page.locator('#speechState').textContent(), /sin conexión/);
   await page.locator('#speechConfigure').click(); await panel.waitFor();
   await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
+
+  // Feedback uses the same local recognizer and keeps the text as an editable draft.
+  const feedbackPosts = [];
+  await page.route('**/api/app/feedback', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({json:{errors:[], limit:5}});
+    feedbackPosts.push(route.request().postDataJSON());
+    await route.fulfill({status:200, json:{ok:true}});
+  });
+  await page.locator('#settings-tab-feedback').click();
+  await page.getByRole('button', {name:'Idioma y opciones de dictado'}).click();
+  await panel.getByLabel('Idioma que hablas').selectOption('es');
+  await page.keyboard.press('Escape'); await panel.waitFor({state:'detached'});
+
+  const feedback = page.locator('#feedbackMessage'), feedbackBar = page.locator('#feedbackDictation');
+  await feedback.fill('Antes  después');
+  await feedback.evaluate(node => node.setSelectionRange(6, 6));
+  await page.evaluate(() => { speaking = true; });
+  await page.locator('#feedbackDictate').click(); await feedbackBar.waitFor();
+  await page.waitForTimeout(500);
+  await feedbackBar.getByRole('button', {name:'Listo'}).click();
+  await feedbackBar.waitFor({state:'hidden'});
+  const comment = 'Antes texto reconocido después';
+  assert.equal(await feedback.inputValue(), comment);
+  assert.equal(await page.textContent('#feedbackCount'), `${comment.length} / 1000`);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('quicnet.feedbackDraft')), comment);
+  assert.equal(await page.evaluate(() => requests.at(-1).language), 'es');
+  assert.deepEqual(feedbackPosts, []);
+  await page.locator('#sendFeedback').click();
+  await page.locator('#feedbackStatus').filter({hasText:'Comentario recibido'}).waitFor();
+  assert.deepEqual(feedbackPosts, [{message:comment}]);
+
+  // A nearly full comment keeps the typed text on both sides of the cursor.
+  await feedback.fill('x'.repeat(990) + ' fin');
+  await feedback.evaluate(node => node.setSelectionRange(990, 990));
+  await page.locator('#feedbackDictate').click(); await feedbackBar.waitFor();
+  await page.waitForTimeout(500);
+  await feedbackBar.getByRole('button', {name:'Listo'}).click();
+  await feedbackBar.waitFor({state:'hidden'});
+  assert.equal(await feedback.inputValue(), 'x'.repeat(990) + ' texto fin');
+  assert.equal(await page.textContent('#feedbackCount'), '1000 / 1000');
+
+  await page.locator('#feedbackDictate').click(); await feedbackBar.waitFor();
+  await page.locator('#settings-tab-media').click();
+  assert.equal(await page.evaluate(() => openMicrophones), 0);
+  assert.equal(await feedbackBar.isVisible(), false);
+  assert.deepEqual(uploads, [], 'Dictation audio must stay on the device');
+
   await page.locator('#speechRemove').click(); await page.locator('dialog[open]').getByRole('button', {name:'Borrar', exact:true}).click();
   await page.locator('#speechDownload').waitFor(); assert.equal(await page.locator('#speechRemove').isVisible(), false);
   await page.locator('#speechDownload').click(); await page.locator('#speechProgress').waitFor();

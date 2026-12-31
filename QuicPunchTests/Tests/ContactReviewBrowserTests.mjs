@@ -35,10 +35,9 @@ try {
   assert.equal(await newContact.count(), 1);
 
   await page.evaluate(() => QP.navigate('/settings.html?section=contacts'));
-  const advancedReview = page.locator('[data-subtab="tab-untrusted-peers"]');
-  assert.equal(await page.locator('#untrustedTabCount').textContent(), '1');
-  await advancedReview.click();
-  await page.locator('#untrustedPeers tr').filter({hasText:'Dispositivo nuevo'}).waitFor();
+  await page.locator('#savedPeersBody .saved-contact').first().waitFor();
+  assert.equal(await page.locator('#settings-contacts [data-contact-key]').filter({hasText:'Dispositivo nuevo'}).count(), 0,
+    'Contacts awaiting review belong to the home page only');
   await page.evaluate(() => QP.navigate('/'));
 
   eligible = true;

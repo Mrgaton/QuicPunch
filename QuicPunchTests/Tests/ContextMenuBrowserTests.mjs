@@ -82,7 +82,7 @@ try {
 
   // Calls
   await page.goto(callUrl + 'call.html'); await page.locator('.screen-tile').first().waitFor();
-  await right(page.locator('.screen-tile').first(), 'Pantalla completa', 'Destacar este vídeo', 'Ajustes de lo que recibo'); await dismiss();
+  await right(page.locator('.screen-tile').first(), 'Pantalla completa', 'Silenciar audio del vídeo', 'Ajustes de lo que recibo'); await dismiss();
   await right(page.locator('.voice-self-tile'), 'Silenciar micrófono', 'Activar cámara', 'Finalizar todas las llamadas'); await dismiss();
   await page.locator('.voice-participant:not(.voice-self-tile):visible').first().click({button:'right'});
   await page.locator('.voice-person-menu[open] .voice-person-popover').waitFor();

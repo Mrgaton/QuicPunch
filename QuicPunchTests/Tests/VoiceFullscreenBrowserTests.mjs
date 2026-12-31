@@ -67,11 +67,12 @@ try {
   };
   const wakeControls=async()=>{
    if(await header.isVisible()) return;
-   if(mode==='native') await page.mouse.move(20, page.viewportSize().height / 2);
+   if(mode==='native') {await page.mouse.move(page.viewportSize().width/2,0);await header.waitFor();}
    else await media.tap();
   };
   // Touch screens keep the zoom in the participant menu, where there is room for it.
   const resetZoom=async()=>{
+   await wakeControls();
    if(mode==='native')return reset.click();
    await tile.getByLabel('Opciones de Ana').click();
    await tile.getByRole('button',{name:/^Ajustar imagen/}).click();
@@ -111,52 +112,56 @@ try {
    const body=await media.boundingBox(),exit=await button.boundingBox();
    assert.ok(exit.y>=0&&exit.y+exit.height<=viewport.height,'Exit control leaves the viewport');
    assert.ok(Math.abs(body.x)<1&&Math.abs(body.y)<1&&Math.abs(body.width-viewport.width)<1&&Math.abs(body.height-viewport.height)<1,'The video viewport must stay fixed as controls hide');
-   assert.equal(await tile.locator('.screen-tile-codec').isVisible(),false,'Codec details remain optional in fullscreen');
+   if(mode!=='native')assert.equal(await tile.locator('.screen-tile-codec').isVisible(),false,'Codec details remain optional in fullscreen');
    assert.equal(await tile.evaluate(el=>getComputedStyle(el).boxShadow),'none','Speaking must not illuminate fullscreen video');
   }
   await assertExpanded();
-  if(mode==='native') await media.hover();
-  await tapVideo();
-  assert.equal(await header.isVisible(),false,'A stationary click or tap immediately hides the controls');
-  await tapVideo();
-  assert.equal(await header.isVisible(),true,'A second click or tap shows the controls');
+  if(mode==='native'){
+   assert.equal(await tile.locator('.screen-tile-codec').isVisible(),true,'The bar includes the video details');
+   await page.mouse.move(cx,400);
+   await header.waitFor({state:'hidden'});
+   await page.mouse.move(cx,300,{steps:4});await tapVideo();
+   await page.waitForTimeout(250);
+   assert.equal(await header.isVisible(),false,'Moving or clicking over the picture does not bring the bar back');
+   await page.mouse.down();await page.mouse.move(cx,0,{steps:4});await page.waitForTimeout(250);
+   assert.equal(await header.isVisible(),false,'A drag that reaches the edge is not a request for the bar');
+   await page.mouse.up();
+   await wakeControls();
+   await page.mouse.move(cx,20);await page.waitForTimeout(900);
+   assert.equal(await header.isVisible(),true,'The bar stays while the pointer is on it');
+  }else{
+   await tapVideo();
+   assert.equal(await header.isVisible(),false,'A stationary tap immediately hides the controls');
+   await tapVideo();
+   assert.equal(await header.isVisible(),true,'A second tap shows the controls');
+  }
   await media.press('Space');
   assert.equal(await header.isVisible(),false,'The focused viewer can hide the controls with Space');
   await media.press('Space');
   assert.equal(await header.isVisible(),true,'Space can also show the controls again');
-  if(mode==='native'){
-  const audio=tile.getByLabel('Audio de la transmisión');
-  const volume=tile.getByRole('slider',{name:'Volumen del vídeo',includeHidden:true});
-  assert.equal(await volume.isVisible(),false,'Volume starts collapsed');
-  const toolbarBefore=await header.boundingBox();
-  await audio.click();
-  assert.equal(await volume.isVisible(),true);
-  assert.deepEqual(await header.boundingBox(),toolbarBefore,'Opening the slider must not resize the header');
+  assert.equal(await tile.locator('.screen-theater-btn').isVisible(),false,'There is nothing to put aside in fullscreen');
+  assert.equal(await tile.getByLabel('Audio de la transmisión').count(),0);
+  await tile.getByLabel('Opciones de Ana').click();
+  const volume=tile.getByRole('slider',{name:'Volumen del vídeo'});
+  await volume.waitFor();
+  assert.equal(await tile.locator('.voice-person-volume input:visible').count(),2,'One level for the voice and one for the screen');
   await volume.fill('55');
-  assert.equal(await volume.inputValue(),'55');
+  assert.equal(await tile.locator('.voice-person-volume output').last().textContent(),'55 %');
   await tile.getByRole('button',{name:'Silenciar audio del vídeo'}).click();
-  assert.equal(await tile.getByRole('button',{name:'Reactivar audio del vídeo'}).isVisible(),true);
+  await tile.getByRole('button',{name:'Reactivar audio del vídeo'}).click();
   await page.keyboard.press('Escape');
   assert.equal(await volume.isVisible(),false);
-  assert.equal(await button.getAttribute('aria-pressed'),'true','Escape closes volume before fullscreen');
-  }else{
-   const menu=tile.getByLabel('Opciones de Ana'),volume=tile.getByRole('slider',{name:'Volumen del vídeo'});
-   assert.equal(await tile.getByLabel('Audio de la transmisión').isVisible(),false);
-   await menu.click();
-   assert.equal(await tile.locator('.voice-person-volume input:visible').count(),2,'One level for the voice and one for the screen');
-   await volume.fill('55');
-   assert.equal(await tile.locator('.voice-person-volume output').last().textContent(),'55 %');
-   await menu.click();
-  }
+  assert.equal(await button.getAttribute('aria-pressed'),'true','Escape closes the menu before fullscreen');
   await page.screenshot({path:`.artifacts/voice-fullscreen/${mode}-portrait.png`});
   const portrait=await waitForLayout(remote,l=>l?.visible&&l.width===390&&l.y>250&&l.clipWidth===390);
   assert.equal(portrait.clipHeight,portrait.height,'Maximized video must escape the inline scroll container');
   await waitForLayout('local',l=>l?.visible===false);
+  if(mode==='native')await page.mouse.move(200,400);
   await media.focus();
-  await page.waitForFunction(()=>document.getElementById('view-voice').classList.contains('is-media-idle'));
-  assert.equal(await header.isVisible(),false,'The identity and actions must collapse on idle');
+  if(mode!=='native')await page.waitForFunction(()=>document.getElementById('view-voice').classList.contains('is-media-idle'));
+  await header.waitFor({state:'hidden'});
   await wakeControls();
-  assert.equal(await tile.locator('.screen-tile-name').isVisible(),true,'Fullscreen identity returns on movement');
+  assert.equal(await tile.locator('.screen-tile-name').isVisible(),true,'Fullscreen identity returns when asked for');
   await page.setViewportSize({width:844,height:390});await assertExpanded();
   const fitted=await waitForLayout(remote,l=>l?.visible&&l.width>600&&l.height===390&&l.clipY===0&&l.overlays?.length>0);
 
@@ -180,7 +185,8 @@ try {
    await cdp.detach();
   }
   assert.match(await reset.textContent(),/^[12]\d\d%$/);
-  assert.equal(await header.isVisible(),true,'Panning and pinching keep the controls visible');
+  if(mode==='native')await wakeControls();
+  else assert.equal(await header.isVisible(),true,'Panning and pinching keep the controls visible');
   await page.setViewportSize({width:360,height:844});
   const rows=await tile.locator('.screen-tile-actions > :visible').evaluateAll(nodes=>nodes.map(el=>Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(rows).size,1,'The fullscreen toolbar fits on one line with zoom and Solicitar control');
@@ -193,7 +199,9 @@ try {
   assert.equal(await tile.getByRole('button',{name:'Cómo veo su vídeo'}).isVisible(),true);
   await options.click();
   await page.setViewportSize({width:844,height:390});
+  await wakeControls();
   const activeLayout=await waitForLayout(remote,l=>l?.zoom>1.5&&l.clipWidth===844&&l.clipHeight===390&&l.overlays?.length>0);
+  if(mode==='native')await page.mouse.move(422,300);
   await page.waitForFunction(()=>!document.querySelector('.is-tile-fullscreen .screen-tile-header').checkVisibility({visibilityProperty:true}));
   const idleLayout=await waitForLayout(remote,l=>l?.clipHeight===390&&!l.overlays?.length);
   for(const key of ['x','y','width','height','zoom']) assert.equal(idleLayout[key],activeLayout[key],'Auto-hide must not shift the zoomed video');

@@ -38,6 +38,7 @@ try {
             const call=voiceState.activeCalls.find(c=>c.peerId===body.peerId);
             call.receiveVideo=body.enabled;
             call.remoteVideo=body.enabled?{streamId:'resumed',width:1280,height:720,kind:'screen'}:null;
+            call.unwatchedVideo=body.enabled?null:'screen';
             return {success:true,remoteSupported:true};
           }
           if(path==='/api/voice/test-mic')return {success:true,isTestLoopback:body.enabled};
@@ -58,6 +59,7 @@ try {
         return roomOriginalApi(path,options);
       };
       renderVoice();
+      window.roomFixtureCalls=kind=>voiceState.activeCalls.map((c,i)=>i?c:{...c,unwatchedVideo:kind});
     },render:renderVoice,vad:onVoiceVad,state:patch=>onVoiceStateUpdated({...voiceState,...patch}),settings:()=>openScreenSettingsModal('audio'),
     stream(){createOrUpdateScreenTile('10000000-0000-0000-0000-000000000000','Ana · Pantalla',1280,720,1,30,false);},
     localStream(){createOrUpdateScreenTile('local','Tú · Pantalla',1280,720,1,30,true);},
@@ -186,8 +188,16 @@ try {
   await remoteTile.waitFor({state:'detached'});
   assert.equal(await localTile.count(),1);
   const participant=page.locator(`[data-call-peer-id="${peerId}"]`);
-  await participant.locator('summary').click();
-  await menu.getByRole('button',{name:'Volver a recibir su vídeo'}).click();
+  const watch=participant.getByRole('button',{name:'Ver su pantalla'});
+  await watch.waitFor();
+  assert.equal(await participant.locator('.voice-participant-status').textContent(),'Está compartiendo pantalla');
+  await page.evaluate(()=>testRoom.state({activeCalls:roomFixtureCalls('camera')}));
+  await participant.getByRole('button',{name:'Ver su cámara'}).waitFor();
+  await page.evaluate(()=>testRoom.state({activeCalls:roomFixtureCalls(null)}));
+  assert.equal(await participant.locator('.voice-participant-watch').isVisible(),false,'Nothing to watch once it stops');
+  assert.equal(await participant.locator('.voice-participant-status').textContent(),'En llamada');
+  await page.evaluate(()=>testRoom.state({activeCalls:roomFixtureCalls('screen')}));
+  await watch.click();
   await remoteTile.waitFor({state:'visible'});
   assert.deepEqual(await page.evaluate(()=>roomRequests.filter(r=>r.path.endsWith('/receive')).map(r=>r.body)),
     [{peerId,enabled:false},{peerId,enabled:true}]);
@@ -286,8 +296,8 @@ try {
   await page.waitForFunction(()=>document.getElementById('screenShareSettingsModal').classList.contains('hidden'));
   await page.evaluate(()=>QP.navigate('voice'));await page.evaluate(()=>testRoom.setup());
   await page.setViewportSize({width:390,height:844});await page.evaluate(()=>testRoom.setup());
-  await page.evaluate(()=>{const banner=document.createElement('div');banner.id='roomTestBanner';banner.className='connection-notice';banner.style.height='90px';document.getElementById('spaContainer').before(banner);});
-  await assertRoomFits('live banner');await page.evaluate(()=>document.getElementById('roomTestBanner').remove());
+  await page.evaluate(()=>{const notice=document.getElementById('connectionNotice');notice.classList.remove('hidden');notice.style.height='90px';});
+  await assertRoomFits('live banner');await page.evaluate(()=>{const notice=document.getElementById('connectionNotice');notice.classList.add('hidden');notice.style.height='';});
   assert.equal(await page.locator('#voiceStartCallBtn').getAttribute('aria-expanded'),'false','Contacts must leave all media space available by default');
   await page.click('#voiceStartCallBtn');await page.fill('#voiceContactSearch','Sofía');
   assert.equal(await page.locator('.voice-contact').count(),1);

@@ -176,7 +176,7 @@ try {
       ['profile', '#profileSave'],
       ['notifications', '#noticeInApp'],
       ['connection', '#routerPortsMode'],
-      ['contacts', '#connectedPeers button'],
+      ['contacts', '#savedPeersBody [data-permissions]'],
       ['diagnostics', '[data-net-chart="congestion"]']
     ]) {
       await page.goto(url + 'settings.html?section=' + section);

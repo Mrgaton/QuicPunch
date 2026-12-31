@@ -69,10 +69,9 @@ try {
   await editor.waitFor({state:'hidden'});
   assert.equal(saves, 2, 'One failed attempt and one explicit retry');
   await page.waitForFunction(() => document.activeElement.id === 'addSavedPeerBtn');
-  await page.locator('#savedPeersBody .saved-contact').first().getByRole('button', {name:'Editar'}).click();
+  await page.locator('#savedPeersBody .saved-contact').first().getByRole('button', {name:/^Más opciones de /}).click();
+  await page.getByRole('menuitem', {name:'Editar conexión', exact:true}).click();
   const existingEditor = page.getByRole('dialog', {name:'Editar contacto', exact:true});
-  assert.equal(await existingEditor.getByLabel('Tipo de puerto').isVisible(), false);
-  await existingEditor.getByText('Opciones avanzadas de conexión', {exact:true}).press('Enter');
   assert.equal(await existingEditor.getByLabel('Tipo de puerto').isVisible(), true);
   await existingEditor.getByRole('button', {name:'Cancelar', exact:true}).click();
 

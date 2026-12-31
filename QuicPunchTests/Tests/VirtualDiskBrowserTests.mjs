@@ -14,9 +14,10 @@ try {
  const connectedPeers = [], mounts = [];
  let delayedRefresh;
  let removalBusy = true;
- await page.route('**/api/peer/automatic-permission',async route=>{
-   automaticPermission=route.request().postDataJSON();
-   await route.fulfill({json:{success:true}});
+ await page.route('**/api/permissions/contact',async route=>{
+   const body=route.request().postDataJSON();
+   if(body.action)automaticPermission=body;
+   await route.fulfill({json:{success:true,items:[{id:'disk.connect',effect:automaticPermission?.effect||'ask'}]}});
  });
  const share={id:'00000000-0000-0000-0000-000000000123',name:'Documentos <img src=x>',recipient:'test',root:'C:\\Documentos',writable:true,allowDelete:false};
  await page.route('**/api/virtual-disk/**',async route=>{
@@ -144,7 +145,7 @@ try {
  await page.locator('#diskPersonFilter').selectOption({index:1});
  await page.locator('#diskAutomatic').check();
  await page.waitForFunction(()=>document.getElementById('diskStatus').textContent.includes('sin confirmación'));
- assert.deepEqual(automaticPermission,{certHash:share.recipient,permission:'virtual-disk',allowed:true});
+ assert.deepEqual(automaticPermission,{certHash:share.recipient,action:'rule',capability:'disk.connect',effect:'allow'});
  await page.getByRole('button',{name:'Editar acceso',exact:true}).click();
  assert.equal(await page.locator('#diskAccessPermission').inputValue(),'deposit');
  assert.ok(await page.locator('#diskAccessPermission').isDisabled());

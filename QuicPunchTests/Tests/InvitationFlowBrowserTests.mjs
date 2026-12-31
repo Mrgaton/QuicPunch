@@ -22,13 +22,17 @@ try {
     }
     await invitation.waitFor();
     if (picker) assert.equal(await page.locator('#' + picker).isVisible(), false);
-    assert.equal(await page.locator('#invitationShare').isVisible(), true);
+    assert.equal(await page.locator('#invitationShare').isVisible(), false);
+    await invitation.getByRole('button',{name:'Mi código',exact:true}).click();
     await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.copied=text}}));
     await invitation.getByRole('button',{name:'Copiar invitación WAN'}).click();
     assert.equal(await page.evaluate(()=>window.copied), 'QP://PREVIEW-INVITATION-NOT-A-REAL-TOKEN');
+    await invitation.getByRole('button',{name:'Tor',exact:true}).click();
     assert.equal(await invitation.getByRole('button',{name:'Copiar invitación Tor'}).isDisabled(),true);
+    await invitation.getByRole('button',{name:'WAN',exact:true}).click();
     assert.ok(await invitation.evaluate(d=>d.scrollWidth<=d.clientWidth));
     assert.equal(new URL(page.url()).pathname, '/' + path);
+    await invitation.getByRole('button',{name:'Añadir a alguien'}).click();
     await invitation.locator('#connectTokenBtn').click();
     assert.match(await invitation.locator('#connectFeedback').innerText(), /Pega una invitación/);
     await page.keyboard.press('Escape');

@@ -30,7 +30,6 @@ try {
   await page.locator('#profileSaveStatus').filter({hasText:'Nombre guardado'}).waitFor();
   assert.equal(customName,'Mi nuevo nombre');
   await page.locator('#settings-tab-contacts').click();
-  await page.locator('[data-subtab="tab-saved-peers"]').click();
   const savedRows = page.locator('#savedPeersBody > li');
   const identities = savedRows.locator('.identity-mark');
   await identities.first().waitFor();
@@ -38,8 +37,7 @@ try {
     'A contact with a QUIC tunnel and unknown presence is still connected');
   assert.equal(await identities.nth(1).locator('.ci-avatar').getAttribute('data-user-presence'), 'offline',
     'A contact without a QUIC tunnel or current announcement is offline');
-  assert.equal(await page.locator('#advancedContacts > summary').count(), 0);
-  assert.ok(await page.locator('.contact-connection-details').evaluate(details => details.open));
+  assert.equal(await page.locator('#settings-contacts summary').count(), 0, 'Fixed categories must not be collapsible');
   assert.equal(await savedRows.first().locator('.identity-fingerprint').count(), 0);
   await identities.first().focus();
   await page.keyboard.press('Enter');
@@ -50,7 +48,7 @@ try {
   await identity.waitFor({state: 'hidden'});
   assert.ok(await identities.first().evaluate(button => document.activeElement === button));
   const sections=await page.locator('[data-settings-section]').evaluateAll(tabs=>tabs.map(tab=>tab.dataset.settingsSection));
-  assert.deepEqual(sections,['profile','notifications','media','startup','updates','privacy','feedback','connection','contacts','diagnostics']);
+  assert.deepEqual(sections,['profile','notifications','media','startup','updates','privacy','permissions','contacts','feedback','connection','diagnostics']);
   assert.deepEqual(await page.locator('#settingsCategory option').evaluateAll(options=>options.map(option=>option.value)),sections);
   assert.deepEqual(await page.locator('[data-settings-panel]').evaluateAll(panels=>panels.map(panel=>panel.dataset.settingsPanel)).then(panels=>panels.sort()),[...sections].sort());
   for(const section of sections) {
@@ -58,7 +56,7 @@ try {
     assert.equal(await page.locator('[data-settings-panel]:visible').getAttribute('id'),'settings-'+section);
     assert.equal(await page.locator('#settings-tab-'+section).getAttribute('aria-selected'),'true');
   }
-  await page.goBack();await page.locator('#settings-contacts').waitFor();
+  await page.goBack();await page.locator('#settings-connection').waitFor();
   await page.goForward();await page.locator('#settings-diagnostics').waitFor();
   await page.reload();await page.locator('#settings-diagnostics').waitFor();
   await page.locator('#settings-tab-profile').focus();await page.keyboard.press('ArrowDown');
@@ -73,7 +71,9 @@ try {
   await savedVolume;
   assert.equal(settings.notifications.volume, 61, 'Volume changed by keyboard was not saved');
   const feedbackPosts = [];
+  let recentErrors = [];
   await page.route('**/api/app/feedback', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({json: {errors: recentErrors, limit: 5}});
     feedbackPosts.push(route.request().postDataJSON());
     if (feedbackPosts.length === 1) {
       await route.fulfill({status: 503, json: {success: false, error: 'Servidor no disponible'}});
@@ -137,6 +137,31 @@ try {
   assert.equal(await feedback.inputValue(), '');
   assert.equal(await page.evaluate(() => sessionStorage.getItem('quicnet.feedbackDraft')), null);
   assert.deepEqual(feedbackPosts, [{message: draft}, {message: draft}]);
+  // Recent errors: off by default, reviewed as they will be sent, and only the selected ones leave.
+  const attach = page.getByRole('switch', {name: 'Adjuntar errores recientes'}), errorList = page.locator('#feedbackErrorList');
+  assert.ok(await attach.isDisabled(), 'Without errors there is nothing to attach');
+  recentErrors = Array.from({length: 7}, (_, i) => ({id: 'e' + i, source: ['web', 'app', 'crash'][i % 3], title: 'Fallo ' + i,
+    text: `Fallo ${i}\n  at <b>send</b> (app.js:${i}:1)`, at: Date.now() - i * 60000, count: i + 1}));
+  await page.locator('#settings-tab-updates').click();
+  await page.locator('#settings-tab-feedback').click();
+  await page.waitForFunction(() => !document.getElementById('feedbackAttachErrors').disabled);
+  assert.ok(!await attach.isChecked() && !await errorList.isVisible(), 'Errors must not be attached without asking');
+  await attach.click();
+  const checks = errorList.getByRole('checkbox');
+  assert.equal(await errorList.locator('input:checked').count(), 3);
+  await errorList.getByText('Ver traza').first().click();
+  assert.equal(await errorList.locator('pre').first().textContent(), recentErrors[0].text);
+  await checks.nth(3).check(); await checks.nth(4).check();
+  assert.ok(await checks.nth(5).isDisabled(), 'The limit of attached errors is not applied');
+  await checks.nth(0).uncheck(); await checks.nth(2).uncheck();
+  assert.ok(await checks.nth(5).isEnabled());
+  assert.match(await page.textContent('#feedbackErrorsHelp'), /Se enviarán 3 de 7/);
+  await feedback.fill(draft);
+  await page.locator('#sendFeedback').click();
+  await feedbackStatus.filter({hasText: 'Comentario recibido'}).waitFor();
+  assert.deepEqual(feedbackPosts.at(-1), {message: draft, errors: ['e1', 'e3', 'e4']});
+  await errorList.waitFor({state: 'hidden'});
+  assert.ok(!await attach.isChecked(), 'The next comment must ask again');
   for(const theme of ['dark']) {
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
     for(const width of [2048,1280,844,390,320]) {
@@ -147,20 +172,21 @@ try {
         await page.locator('#settings-'+section).waitFor();
         assert.equal(await page.locator('[data-settings-panel]:visible').count(),1);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${section} overflows at ${width}`);
-        if (section === 'contacts' || section === 'diagnostics') {
-          const group = section === 'contacts' ? 'peerdir' : 'diagtabs';
+        if (section === 'contacts') {
+          await page.locator('#savedPeersBody').getByRole('button', {name: /^Permisos de /}).first().click();
+          const sheet = page.getByRole('dialog', {name: /^Permisos de /});
+          await sheet.locator('.permission-row').first().waitFor();
+          assert.ok(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth),
+            `Contact permissions overflow at ${width}`);
+          await page.keyboard.press('Escape');
+          await sheet.waitFor({state: 'hidden'});
+        }
+        if (section === 'diagnostics') {
           assert.ok(await page.locator(`#settings-${section} .subtabs-bar`).evaluate(bar => bar.scrollWidth <= bar.clientWidth),
             `${section} hides category buttons in a horizontal scroller at ${width}`);
-          for (const tab of await page.locator(`[data-group="${group}"]`).all()) {
+          for (const tab of await page.locator(`[data-group="diagtabs"]`).all()) {
             await tab.click();
             assert.ok(await page.locator('#' + await tab.getAttribute('data-subtab')).isVisible());
-            if (await tab.getAttribute('data-subtab') === 'tab-saved-peers') {
-              const permissions = page.locator('#savedPeersBody .peer-permissions > summary').first();
-              await permissions.click();
-              assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-                `Expanded contact permissions overflow at ${width}`);
-              await permissions.click();
-            }
           }
         }
         if (section === 'diagnostics' && width <= 680) {
@@ -177,7 +203,6 @@ try {
   await page.evaluate(()=>QP.navigate('settings'));
   await page.locator('#settings-profile').waitFor();
   await page.goto(url+'settings.html?section=unknown');await page.locator('#settings-profile').waitFor();
-  await page.goto(url+'settings.html?section=geolocation');await page.locator('#settings-profile').waitFor();
   assert.equal(await page.locator('#settingsCategory').inputValue(),'profile');
   assert.deepEqual(errors,[]);
   console.log('PASS settings categories: profile default, all sections, keyboard, history, reload, safe fallback and 320–2048px dark layouts');

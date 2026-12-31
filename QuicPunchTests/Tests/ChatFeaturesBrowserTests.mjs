@@ -16,6 +16,10 @@ try {
     {peerId:bob,msgId:'b',message:'Después de medianoche',timestampMs:200,sender:'Tú',time:'00:01',isMe:true}
   ];
   for (const client of [page,viewer]) await client.route('**/api/chat/messages?**', route => route.fulfill({json:{messages:history.filter(m=>m.peerId===new URL(route.request().url()).searchParams.get('peerId')),nextBefore:null}}));
+  for (const client of [page,viewer]) await client.route('**/api/chat/previews?**', route => {
+    const peers = new URL(route.request().url()).searchParams.get('peers').split(',');
+    return route.fulfill({json:{messages:history.filter(m=>peers.includes(m.peerId)),nextBefore:null}});
+  });
   await page.goto(url+'chat.html?peer='+alice);
   await viewer.goto(url+'chat.html?peer='+alice);
   const rows = () => page.locator('#chatPeers .dm-peer-name .ci-name').allTextContents();

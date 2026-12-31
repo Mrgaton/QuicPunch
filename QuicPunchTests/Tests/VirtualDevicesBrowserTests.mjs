@@ -255,14 +255,14 @@ try {
   await page.click('#virtualDeviceAccept');
   await page.waitForSelector('#virtualDeviceBar');
   assert.deepEqual(sent.at(-1),{action:'accept',id:'next'});
-  await emit({...incoming,id:'admin',administrator:true,phase:'starting'});
+  await emit({...incoming,id:'admin',automatic:true,phase:'starting'});
   assert(await page.isHidden('#virtualDeviceConsent'));
   assert.match(await page.textContent('#virtualDeviceState'),/Acceso automático de Ana/);
   assert.match(await page.textContent('#virtualDeviceDetail'),/Preparando el micrófono/);
   assert(await page.isVisible('#virtualDeviceStop'));
-  await emit({...incoming,id:'admin',administrator:true,phase:'active'});
+  await emit({...incoming,id:'admin',automatic:true,phase:'active'});
   assert(await page.isHidden('#virtualDeviceConsent'));
-  assert.match(await page.textContent('#virtualDeviceDetail'),/administrador/);
+  assert.match(await page.textContent('#virtualDeviceDetail'),/Acceso al micrófono/);
   await page.evaluate(() => QP.emit('virtual_devices',{revision:1,session:null}));
   assert(await page.isVisible('#virtualDeviceBar'));
   assert(await page.locator('#virtualDeviceBar').evaluate(el => el.scrollWidth <= el.clientWidth));
