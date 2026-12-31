@@ -274,9 +274,9 @@ body[data-page=dashboard], .workspace-top > .topbar { background-image:none; }
   /* Firefox can leave a newly focused SVG partly under the navigation. */
   .net-chart svg { scroll-margin-block-end: var(--mobile-nav-height); }
   .nav { gap: 3px; align-items: stretch; }
-  /* Keep icons aligned when a label wraps on a narrow phone. */
+  /* A label that wraps would lift its icon. One weight, because the bold one does not fit at 320px in wide fonts. */
   .nav-link { position: relative; min-height: 48px; padding: 3px 1px; gap: 3px; border-radius: 9px; justify-content: center; }
-  .nav-label { font-size: 11px; line-height: 1.2; width: 100%; text-align: center; overflow-wrap: anywhere; }
+  .nav-label { font-size: 11px; line-height: 1.2; width: 100%; text-align: center; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nav-link .icon { width: 20px; height: 20px; }
   .nav-link .peer-attention-count { position: absolute; top: 0; right: 0; padding: 0 3px; font-size: 9px; min-height: 17px; }
   #chatUnreadNavCount {

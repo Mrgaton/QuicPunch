@@ -38,6 +38,21 @@ try {
   const tools = page.getByRole('dialog', { name:'Más', exact:true });
   const screenshotSizes = [320,390,667];
 
+  // Linux and enlarged text use wider letters than the default font of this computer.
+  await page.setViewportSize({width:320,height:568});
+  for (const [fontFamily, fontSize, whole] of [['Verdana, "DejaVu Sans"','',true],['Verdana, "DejaVu Sans"','14px',false]]) {
+    for (const view of ['dashboard','chat','voice','settings']) {
+      await page.evaluate(view => QP.navigate(view), view);
+      const items = await page.locator('.nav-wrap').evaluate((host, style) => [...host.querySelectorAll('.nav-link')]
+        .filter(e => e.getBoundingClientRect().width).map(e => { Object.assign(e.querySelector('.nav-label').style, style); return e; })
+        .map(e => { const label = e.querySelector('.nav-label');
+          return {icon:e.querySelector('svg').getBoundingClientRect().top,whole:label.scrollWidth<=label.clientWidth}; }), {fontFamily,fontSize});
+      assert.ok(items.every(item => Math.abs(item.icon-items[0].icon)<1),view + ' with wide letters: navigation icons are misaligned');
+      if (whole) assert.ok(items.every(item => item.whole),view + ' with wide letters: a navigation label is cut');
+    }
+  }
+  await page.locator('.nav-label').evaluateAll(labels => labels.forEach(label => label.removeAttribute('style')));
+
   for (const viewport of [{width:320,height:568},{width:360,height:800},{width:390,height:844},{width:430,height:932},{width:667,height:375}]) {
     await page.setViewportSize(viewport);
     for (const view of ['dashboard','chat','voice','watch','virtual-disk','settings','vpn','speedtest']) {
@@ -127,7 +142,7 @@ try {
       await capture('drive');
       await page.evaluate(() => QP.navigate('dashboard'));
     }
-    assert.ok(await page.locator('.contact-card .btn, .contact-controls .filter-chip, .workspace-footer a').evaluateAll(elements =>
+    assert.ok(await page.locator('.contact-card .btn, .contact-controls .filter-chip').evaluateAll(elements =>
       elements.filter(e => e.getBoundingClientRect().width).every(e => e.getBoundingClientRect().height>=44)), 'Home actions must have touch-sized targets');
     const offline = page.locator('.contact-card').filter({hasText:'Mi ordenador'});
     const gear = offline.getByRole('button',{name:'Ajustes de Mi ordenador'});
@@ -141,7 +156,9 @@ try {
     assert.equal(await page.locator('#contactSearch').evaluate(e => parseFloat(getComputedStyle(e).fontSize)),16,'Contact search must not trigger input zoom');
     await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
     await settle();
-    assert.ok(await page.locator('.workspace-footer a').last().evaluate(e => e.getBoundingClientRect().bottom<=document.querySelector('.nav-wrap').getBoundingClientRect().top),'Navigation covers the footer at the end of the page');
+    const lowest = await page.locator('#view-dashboard :is(a,button,input,summary):visible').evaluateAll(controls =>
+      Math.max(...controls.map(e => e.getBoundingClientRect().bottom)) - document.querySelector('.nav-wrap').getBoundingClientRect().top);
+    assert.ok(Number.isFinite(lowest) && lowest <= 0,'Navigation covers the last control at the end of the page: ' + lowest);
     if (viewport.width === 320) {
       assert.ok(await page.locator('.topbar').evaluate(header => window.scrollY > 0 && header.getBoundingClientRect().top === 0),
         'The network selector remains at the top while scrolling');

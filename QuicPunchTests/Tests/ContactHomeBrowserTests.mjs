@@ -16,7 +16,7 @@ try {
     await page.locator('#homeContacts[aria-busy=true] .contact-skeleton').waitFor();
     assert.equal(await page.locator('#contactSearchStatus').textContent(),'Cargando contactos…');
   } finally { resumeStartup(); }
-  await page.waitForFunction(()=>QP.state.status&&QP.isWsConnected);
+  await page.waitForFunction(()=>window.QP?.state.status&&QP.isWsConnected);
   assert.equal(await page.locator('#homeContacts').getAttribute('aria-busy'),'false');
   assert.equal(await page.locator('.contact-skeleton').count(),0);
   const hashes=Object.fromEntries(['first','second','third'].map((id,index)=>[id,Buffer.alloc(32,index+1).toString('base64')]));
