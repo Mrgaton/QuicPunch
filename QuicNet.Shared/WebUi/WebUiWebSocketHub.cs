@@ -289,6 +289,10 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
     public Func<object>? GetStatusSnapshot { get; set; }
     public Func<QuicNet.Updates.UpdateStatus?>? GetUpdateSnapshot { get; set; }
     public Func<string, JsonElement, Task<object>>? ExecuteCommand { get; set; }
+    // While somebody controls another computer these arrive with every touch. A request for each of them would cost a phone
+    // much more than the message, and none may hold the ones behind it.
+    internal Func<JsonElement, Task>? ForwardRemoteInput { get; set; }
+    internal Action<JsonElement>? MoveVideoCursor { get; set; }
     private readonly Channel<bool> _stateChanges = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
     private long _statusVersion = 1, _updateVersion = 1;
     internal void NotifyStatusChanged() { Interlocked.Increment(ref _statusVersion); _stateChanges.Writer.TryWrite(true); }
@@ -565,6 +569,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
             string? type = kind.GetString();
             if (type == "client_log") { if (root.TryGetProperty("data", out var diagnostic)) client.Diagnostics.Accept(diagnostic); return; }
             if (type == "ping") { await client.SendTextAsync("{\"type\":\"pong\"}", _cts.Token); return; }
+            if (type == "video_cursor") { if (root.TryGetProperty("data", out var cursor)) MoveVideoCursor?.Invoke(cursor); return; }
             if (type == "live_pause") { client.SetLiveRequest(null); return; }
             if (type == "live_request")
             {
@@ -592,6 +597,12 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
             if (!root.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.String)
                 throw new ArgumentException("Falta el comando.");
             string name = command.GetString()!;
+            if (name == "remote-input" && ForwardRemoteInput is { } forward)
+            {
+                // It reads the message before waiting for the network, so the buffer can take the next one.
+                _ = ReplyAsync(client, id, forward(root.GetProperty("data")));
+                return;
+            }
             object result = name == "status.get" ? GetStatusSnapshot?.Invoke() ?? throw new InvalidOperationException("Estado no disponible.")
                 : ExecuteCommand != null ? await ExecuteCommand(name, root.TryGetProperty("data", out var data) ? data : default)
                 : throw new ArgumentException("Comando desconocido.");
@@ -602,6 +613,19 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
             if (id != null)
                 await client.SendTextAsync(JsonSerializer.Serialize(new global::QuicNet.Serialization.WebSocketReply("response", id, false, error: ex.Message), WebUiContext.JsonOptions), _cts.Token);
         }
+    }
+
+    private async Task ReplyAsync(ClientConnection client, string id, Task work)
+    {
+        try
+        {
+            string? error = null;
+            try { await work.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_cts.IsCancellationRequested) { error = ex.Message; }
+            await client.SendTextAsync(JsonSerializer.Serialize(new global::QuicNet.Serialization.WebSocketReply("response", id, error == null, error: error),
+                WebUiContext.JsonOptions), _cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException) { }
     }
 
     public void Broadcast(string eventType, object data)

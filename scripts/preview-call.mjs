@@ -72,6 +72,8 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
     }
     return { Success: true, Code: 'Completed', Capabilities: { Version: 1, Revision: remote.revision, Sharing: remote.live, CanStart: true, CanConfigure: true, AdministersScreen: remote.live, Backend: 'native',
       Codecs: ['h264', 'hevc'], Encoders: ['h264_nvenc', 'hevc_nvenc', 'libx264'], Heights: [720, 1080, 1440, 2160, 4320], FrameRates: [5, 10, 15, 24, 30, 60, 120, 144],
+      EncoderPresets: { h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'], hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+        libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'] },
       Presets: ['speed', 'balanced', 'quality'], RateControls: ['cbr', 'vbr', 'crf'], ...limits, Current: remote.current, HeightLimit: remote.current.Height,
       Displays: [{ Id: 'desktop', Name: 'Todas las pantallas', Width: 3640, Height: 1920 }, { Id: 'display:1', Name: 'Pantalla 1 · principal', Width: 2560, Height: 1440, RefreshRate: 60 },
         { Id: 'display:2', Name: 'Pantalla 2', Width: 1080, Height: 1920, RefreshRate: 60 }],

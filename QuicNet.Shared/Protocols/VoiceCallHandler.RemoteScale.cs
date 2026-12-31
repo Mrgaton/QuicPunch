@@ -51,6 +51,12 @@ internal sealed partial class VoiceCallHandler
             {
                 done = level == null || scale.Apply(level.Value, () => CanScale(session));
                 if (CanScale(session)) scaling = scale.Read();
+                // Windows takes a while to describe a screen that has just appeared, such as the adapted one.
+                for (int attempt = 0; scaling == null && attempt < 20 && CanScale(session); attempt++)
+                {
+                    await Task.Delay(500).ConfigureAwait(false);
+                    if (CanScale(session)) scaling = scale.Read();
+                }
             }
             catch (Exception ex)
             {

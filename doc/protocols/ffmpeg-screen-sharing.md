@@ -95,6 +95,12 @@ The bitrate is always a ceiling. `rateControl` accepts:
 Each encoder in `media-capabilities` lists its `RateControls` and `Presets`; the
 complexity slider moves through those presets. The rate buffer holds 16–250 ms.
 
+When a contact configures the capture, `EncoderPresets` in the capabilities gives the same
+list for each encoder, `EncoderPreset` in the current settings is the one in use, chosen or
+automatic, and sending it back chooses one. `PresetFor` ignores a preset of another encoder.
+With a peer that does not send the list, the interface offers the three levels of `Preset`
+and says which preset of the encoder each one means.
+
 `keyFrameIntervalMs` 0, the default, sends keyframes only when a receiver asks, joins or
 loses data: at a fixed interval each one has to fit in the rate buffer, so a still image
 blurs and sharpens again every time. Native NVENC and Android MediaCodec support it. The
@@ -136,6 +142,18 @@ stops, fails or changes to another source, so the monitors never stay off withou
 - **Guard.** Before changing anything a second process of QuicNet (`--virtual-screen guard`)
   receives the previous arrangement through a pipe. If QuicNet dies, the pipe closes and the
   guard restores the monitors.
+- **Somebody at the computer.** `WindowsLocalPresence` listens to the physical mouse and keyboard
+  while the screen is on. A key or 600 counts of mouse movement within a second bring the monitors
+  back, end the remote control and leave the contact watching the main monitor. Injected input,
+  including that of the contact, carries no device and does not count. Only that something was
+  pressed is known, never which key. The first 1.5 seconds are ignored, because the devices
+  connected to the monitors come back with them. Only Windows.
+- **Silent viewer.** While the screen is on, a viewer that says nothing about the video for
+  60 seconds (`ViewerSilence`) loses it, even if its call looks connected. From half of that time
+  it is sent a key frame every 5 seconds, so one that can still see the picture answers.
+- **Refusals.** Windows rejects every change while it is locked. `VirtualScreen` tries again each
+  second until the monitors are back, and extends the desktop to all of them if the previous
+  arrangement is no longer valid.
 - **Driver.** The files in `native/virtual-screen` are embedded in the Windows build, signed by
   their authors and unmodified. `install-virtual-screen` opens a question on the controlled
   computer; only an accepted one starts the elevated `--virtual-screen install`, which copies

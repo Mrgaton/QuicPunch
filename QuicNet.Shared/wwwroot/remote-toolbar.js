@@ -8,17 +8,48 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
   bar.setAttribute('aria-label', 'Control remoto');
   const caption = QP.el('div', 'remote-caption');
   const shade = QP.el('div', 'remote-shade');
-  const panel = QP.el('details', 'remote-panel');
-  const summary = QP.el('summary', '', 'Puntero y teclado');
-  summary.prepend(icon('pointer'));
-  summary.append(icon('chevron'));
-  panel.append(summary);
+  // What is used while controlling, at the top of the participant menu and in sight. The rest waits in "Más opciones".
+  const panel = QP.el('section', 'remote-panel');
+  panel.tabIndex = -1;
+  panel.setAttribute('aria-label', 'Control remoto');
   let menu, scaleSignature = '';
-  const scale = document.createElement('select');
-  const scaleRow = QP.el('label', 'remote-scale', 'Tamaño del texto y las ventanas');
+  // A choice between two or three things, all of them visible.
+  function segments(label, pick) {
+    const row = QP.el('div', 'remote-choice'), group = QP.el('div', 'remote-segments');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', label);
+    group.addEventListener('keydown', e => {
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const items = [...group.children], next = items[(items.indexOf(document.activeElement) + step + items.length) % items.length];
+      next.focus();
+      next.click();
+    });
+    row.append(QP.el('span', '', label), group);
+    return { row,
+      options(list) {
+        group.replaceChildren(...list.map(([text, note], index) => {
+          const b = QP.el('button', '', text);
+          b.type = 'button';
+          b.setAttribute('role', 'radio');
+          if (note) b.append(QP.el('small', '', note));
+          b.addEventListener('click', () => { if (b.getAttribute('aria-checked') !== 'true') pick(index); });
+          return b;
+        }));
+      },
+      select(index, busy = false) {
+        [...group.children].forEach((b, i) => {
+          b.setAttribute('aria-checked', String(i === index));
+          b.tabIndex = i === index ? 0 : -1;
+          b.disabled = busy;
+        });
+      } };
+  }
+  const scale = segments('Tamaño del texto y las ventanas', level => setScale(level));
+  const scaleRow = scale.row;
+  scaleRow.classList.add('remote-scale');
   scaleRow.hidden = true;
-  scaleRow.append(scale);
-  scale.addEventListener('change', () => setScale(Number(scale.value)));
   const row = QP.el('div', 'remote-keys');
   row.hidden = shade.hidden = panel.hidden = true;
   shade.append(panel);
@@ -83,7 +114,7 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     menu?.removeEventListener('toggle', onMenuToggle);
     menu = next;
     menu.addEventListener('toggle', onMenuToggle);
-    menu.querySelector('.video-info').after(scaleRow, panel);
+    menu.querySelector('.voice-zoom').after(scaleRow, panel);
   }
   function settings(open) {
     if (open) {
@@ -92,13 +123,12 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     }
     shade.hidden = !open;
     if (menu) menu.open = open;
-    else panel.open = open;
     gear.setAttribute('aria-expanded', String(open));
     body.inert = open;
     if (open) {
       const container = menu?.querySelector('.voice-person-popover') ?? panel;
       container.scrollTop = 0;
-      panel.querySelector('summary').focus({ preventScroll: true });
+      panel.focus({ preventScroll: true });
     }
     position();
     expand(true);
@@ -122,15 +152,21 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     position();
   });
   handle.addEventListener('lostpointercapture', () => { drag = null; arm(); });
-  const mode = button('Usar trackpad', () => {
+  function changeMode() {
     release();
     gestures.toggle();
     updateMode();
     showHint();
-  });
+  }
+  const mode = button('Usar trackpad', changeMode);
+  const pointing = segments('El dedo funciona como', changeMode);
+  pointing.options([['Toque directo'], ['Trackpad']]);
   function updateMode() {
     labelButton(mode, gestures.trackpad ? 'Usar toque directo' : 'Usar trackpad', gestures.trackpad ? 'pointer' : 'touch');
     mode.setAttribute('aria-pressed', String(gestures.trackpad));
+    pointing.select(gestures.trackpad ? 1 : 0);
+    // With direct touch the pointer is always under the finger.
+    speedLabel.hidden = !gestures.trackpad;
   }
   function showHint() {
     const pad = gestures.trackpad;
@@ -235,30 +271,57 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
   const speed = document.createElement('input');
   speed.type = 'range'; speed.min = '0.25'; speed.max = '2'; speed.step = '0.05'; speed.value = String(gestures.sensitivity);
   speed.addEventListener('input', () => gestures.setSensitivity(speed.valueAsNumber));
-  const speedLabel = QP.el('label', '', 'Velocidad del puntero');
-  speedLabel.append(speed);
-  const pin = button('Fijar barra', () => {
+  const speedLabel = QP.el('label', 'remote-speed');
+  speedLabel.append(QP.el('span', '', 'Velocidad del puntero'), speed);
+  // A row with its switch, and below what it is for.
+  function option(control, name, note) {
+    control.className = 'remote-switch';
+    const text = QP.el('span', '', name);
+    if (note) text.append(QP.el('small', '', note));
+    control.setAttribute('aria-label', name);
+    control.replaceChildren(text);
+    return control;
+  }
+  const pin = option(button('', () => {
     pinned = !pinned;
     pin.setAttribute('aria-pressed', String(pinned));
-  });
-  const opaque = button('Fondo sólido', () => opaque.setAttribute('aria-pressed', String(layer.classList.toggle('solid'))));
+  }), 'Fijar barra', 'No se pliega sola');
+  const opaque = option(button('', () => opaque.setAttribute('aria-pressed', String(layer.classList.toggle('solid')))),
+    'Fondo sólido', 'La barra deja de ser transparente');
+  pin.removeAttribute('title');
+  opaque.removeAttribute('title');
   pin.setAttribute('aria-pressed', 'false');
   opaque.setAttribute('aria-pressed', 'false');
-  const help = QP.el('details', '');
-  help.append(QP.el('summary', '', 'Gestos y atajos'), QP.el('p', '',
-    'Con trackpad, desliza despacio para apuntar con precisión y rápido para cruzar la pantalla; toca con dos dedos para clic derecho, o toca dos veces y desliza en el segundo toque para arrastrar. En directo, mantén un dedo para clic derecho y desliza para arrastrar. Desliza dos dedos arriba o abajo para usar la rueda. Pellizca para ampliar y, sin levantar los dedos, mueve la imagen. Arrastra la flecha para mover la barra.'));
-  const scroll = QP.el('div', 'remote-volume');
-  scroll.append(button('Rueda ↑', () => gestures.scroll(-120)), button('Rueda ↓', () => gestures.scroll(120)));
-  const crop = QP.el('label', 'remote-crop', 'Recorte local del vídeo');
-  crop.append(monitors);
+  option(fullKeyboard, 'Teclado completo', 'Con un teclado conectado al móvil, envía también Ctrl, Alt y Win');
+  option(clipToggle, 'Portapapeles', 'Lo que copies en un equipo se pega en el otro');
+  const wheel = QP.el('div', 'voice-zoom'), wheelKeys = QP.el('div', 'voice-stepper');
+  wheelKeys.append(button('Rueda arriba', () => gestures.scroll(-120)), button('Rueda abajo', () => gestures.scroll(120)));
+  wheelKeys.firstChild.textContent = '↑';
+  wheelKeys.lastChild.textContent = '↓';
+  wheel.append(QP.el('span', '', 'Rueda del ratón'), wheelKeys);
+  const crop = QP.el('label', 'remote-crop');
+  crop.append(QP.el('span', '', 'Ver solo una pantalla'), monitors);
+  const help = QP.el('dl', 'remote-help');
+  for (const [gesture, result] of [
+    ['Clic derecho', 'Toca con dos dedos. En toque directo, mantén uno'],
+    ['Arrastrar', 'Toca dos veces y desliza. En toque directo, solo desliza'],
+    ['Rueda', 'Desliza dos dedos arriba o abajo'],
+    ['Ampliar y mover', 'Pellizca y, sin levantar los dedos, mueve la imagen'],
+    ['Mover la barra', 'Arrastra su flecha']])
+    help.append(QP.el('dt', '', gesture), QP.el('dd', '', result));
+  const more = QP.el('details', 'remote-more'), moreTitle = QP.el('summary', '', 'Gestos y más opciones');
+  moreTitle.append(icon('chevron'));
+  more.append(moreTitle, help, wheel, fullKeyboard, pin, opaque);
   const watch = button('Solo ver', () => viewer.pause());
   watch.prepend(icon('eye'));
   const back = button('Volver a la llamada', () => card.querySelector('.screen-fullscreen-btn').click());
   back.prepend(icon('phone'));
-  fullKeyboard.prepend(icon('keyboard'));
-  panel.append(watch, back,
-    crop,
-    speedLabel, scroll, fullKeyboard, clipToggle, clipSend, clipReceive, pin, opaque, help);
+  const leave = QP.el('div', 'remote-leave');
+  leave.append(watch, back);
+  const clipboard = QP.el('div', 'remote-clipboard');
+  clipSend.className = clipReceive.className = '';
+  clipboard.append(clipSend, clipReceive);
+  panel.append(crop, pointing.row, speedLabel, clipToggle, clipboard, more, leave);
   fullKeyboard.addEventListener('click', () => settings(false));
 
   function clearModifiers() {
@@ -305,11 +368,10 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     const signature = JSON.stringify([scaling.levels, scaling.percents]);
     if (scaleSignature !== signature) {
       scaleSignature = signature;
-      scale.replaceChildren(...['Normal', 'Grande', 'Máximo'].slice(0, scaling.levels).map((name, level) =>
-        new Option(scaling.percents ? `${name} · ${scaling.percents[level]} %` : name, String(level))));
+      scale.options(['Normal', 'Grande', 'Máximo'].slice(0, scaling.levels).map((name, level) =>
+        [name, scaling.percents && scaling.percents[level] + ' %']));
     }
-    scale.disabled = busy;
-    if (!busy) scale.value = String(scaling.level);
+    scale.select(scaling.level, busy);
   }
   let extendedKeys;
   function render(extended, scaling, scaleBusy) {
@@ -327,7 +389,6 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
       } else {
         body.inert = false;
         if (menu) menu.open = false;
-        panel.open = false;
         clearTimeout(idle);
         clearTimeout(hintTimer);
         hint = '';

@@ -78,6 +78,14 @@
   border-radius: 99px;
   background: var(--recommended);
 }
+/* Nobody chose the value: it is what will be used now. */
+#mediaVideoPanel .set-range[data-automatic] output::after {
+  content: 'automático';
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+}
 #mediaVideoPanel input.has-hint {
   --heatmap: linear-gradient(to right, #f46670, #ff984e,
     #f4d15d max(var(--hint-start) * 0.6, var(--hint-start) - 10%),

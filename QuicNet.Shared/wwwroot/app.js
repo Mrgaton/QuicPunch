@@ -452,7 +452,7 @@
   function rejectPendingRequests() {
     for (const pending of pendingRequests.values()) {
       clearTimeout(pending.timer);
-      pending.reject(new Error('Se perdió la conexión con QuicNet. Comprueba el estado antes de reintentar.'));
+      pending.reject(Object.assign(new Error('Se perdió la conexión con QuicNet. Comprueba el estado antes de reintentar.'), { disconnected: true }));
     }
     pendingRequests.clear();
   }
@@ -484,8 +484,8 @@
   });
 
   function wsRequest(command, data = {}) {
-    const rejected = message => { const error = new Error(message); reportError(error, 'WebSocket ' + command, 'warn'); return Promise.reject(error); };
-    if (!isConnected || activeSocket?.readyState !== WebSocket.OPEN) return rejected('Reconectando con QuicNet. Inténtalo de nuevo en unos segundos.');
+    const rejected = (message, disconnected = false) => { const error = Object.assign(new Error(message), { disconnected }); reportError(error, 'WebSocket ' + command, 'warn'); return Promise.reject(error); };
+    if (!isConnected || activeSocket?.readyState !== WebSocket.OPEN) return rejected('Reconectando con QuicNet. Inténtalo de nuevo en unos segundos.', true);
     if (pendingRequests.size >= 64) return rejected('Hay demasiadas operaciones pendientes.');
     const id = String(++requestId);
     return new Promise((resolve, reject) => {
@@ -494,6 +494,13 @@
       try { activeSocket.send(JSON.stringify({ type: 'request', id, command, data })); }
       catch (error) { clearTimeout(timer); pendingRequests.delete(id); reportError(error, 'Enviar WebSocket ' + command); reject(error); }
     });
+  }
+
+  // For what is replaced by the next message, such as a position: there is no answer. False when nobody received it.
+  function wsNotify(type, data) {
+    if (!isConnected || activeSocket?.readyState !== WebSocket.OPEN) return false;
+    try { activeSocket.send(JSON.stringify({ type, data })); return true; }
+    catch { return false; }
   }
 
   function receiveStatus(status) {
@@ -896,7 +903,7 @@
   window.QP = {
     api, el, clear, canonicalId, shortId, initials, paintAvatar, fmtBytes, peerMeta, peerInConnectionMode, trusted, findPeer,
     button, closeButton, toast, copy, setText, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
-    sendBinary, navigate, requestSync, reconnect, getStatus, wsRequest, reportError, state,
+    sendBinary, navigate, requestSync, reconnect, getStatus, wsRequest, wsNotify, reportError, state,
     get capabilities() { return capabilities; },
     get currentPage() { return currentPage; },
     get isWsConnected() { return isConnected; }

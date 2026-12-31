@@ -466,6 +466,13 @@ public static class ScreenShareTests
         var before = VirtualScreen.Shared;
         var driver = new VirtualScreenTests.FakeDriver { Current = "missing", Source = "display:" + primary.Id };
         VirtualScreen.Shared = new(driver);
+        // Whoever uses this computer during the test must not take part in it.
+        Action? somebody = null;
+        var watch = emitter.WatchLocalPresence;
+        emitter.WatchLocalPresence = noticed => { somebody = noticed; return null; };
+        string? told = null;
+        void Listen(RemoteInputStatus status) => told = status.message ?? told;
+        viewer.RemoteInputChanged += Listen;
         emitter.GetPlatformScreenCapture = null;
         emitter.StartRemotePlatformScreen = null;
         emitter.SetPlatformRemoteInput(null, 0);
@@ -478,9 +485,9 @@ public static class ScreenShareTests
             var caps = await Capabilities();
             return await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", caps.Revision, caps.Current with { Width = 1920, Height = 1080, Source = source });
         }
-        async Task Until(Func<Task<bool>> condition, string message)
+        async Task Until(Func<Task<bool>> condition, string message, int seconds = 5)
         {
-            for (int attempt = 0; attempt < 100; attempt++) { if (await condition()) return; await Task.Delay(50); }
+            for (long end = Environment.TickCount64 + seconds * 1000; Environment.TickCount64 < end;) { if (await condition()) return; await Task.Delay(50); }
             throw new Exception(message);
         }
         Task Controlled(string message) => Until(() => Task.FromResult(viewer.GetRemoteInputStatus().session is { active: true } &&
@@ -526,6 +533,63 @@ public static class ScreenShareTests
             if (driver.Calls.Count != 2) throw new Exception("The monitors came back while turning the device.");
             if (!(await Move("desktop")).Success || driver.Calls[^1] != "restore before") throw new Exception("The monitors did not come back.");
 
+            // Somebody sits at the computer: its monitors come back, the control ends and the contact goes on watching.
+            async Task Restored(string message, long since, int limit)
+            {
+                string expected = VoiceCallHandler.DefaultScreenSource(ScreenCaptureInventory.Displays()), state = "";
+                // The monitors do not wait for the next capture, which takes several seconds to agree on a codec here.
+                await Until(() => Task.FromResult(!VirtualScreen.Shared.Shown && driver.Calls[^1] == "restore before"), message);
+                long restored = Environment.TickCount64 - since;
+                if (restored > limit) throw new Exception($"{message} They took {restored} ms.");
+                try
+                {
+                    await Until(async () =>
+                    {
+                        string? source = (await Capabilities()).Current.Source;
+                        state = $"shown {VirtualScreen.Shared.Shown}, last {driver.Calls[^1]}, sharing {VoiceCallHandler.IsLocalScreenSharing} {source}, expected {expected}";
+                        return !VirtualScreen.Shared.Shown && driver.Calls[^1] == "restore before" && VoiceCallHandler.IsLocalScreenSharing && source == expected;
+                    }, message, 20);
+                }
+                catch (Exception ex) { throw new Exception($"{ex.Message} ({state})"); }
+                if (viewer.GetRemoteInputStatus().session != null || emitter.GetRemoteInputStatus().session != null) throw new Exception("The control went on after " + message);
+            }
+            if (!(await Move("virtual:1080x2400")).Success) throw new Exception("The screen could not be used again.");
+            await Until(() => Task.FromResult(viewer.GetRemoteInputStatus().session == null), "The control of the previous picture did not end.");
+            await viewer.RequestRemoteInputAsync(emitterPeer.Id);
+            await Until(() => Task.FromResult(emitter.GetRemoteInputStatus().session != null), "The control was not requested.");
+            if (emitter.GetRemoteInputStatus().session is { active: false } pending) await emitter.RespondRemoteInputAsync(pending.id, true, confirmed: true);
+            await Controlled("The control did not start.");
+            somebody!();
+            await Task.Delay(300);
+            if (!VirtualScreen.Shared.Shown) throw new Exception("The devices that reconnect with the monitors were taken for a person.");
+            await Task.Delay(1500);
+            long noticed = Environment.TickCount64;
+            somebody();
+            await Restored("The person at the computer was left without monitors.", noticed, 3000);
+            if (told?.Contains("monitores") != true) throw new Exception("The viewer was not told why: " + told);
+
+            // The viewer is still connected and does not show anything: nobody is looking.
+            var call = VoiceCallHandler.ActiveCalls[viewerPeer.Id];
+            var (capabilities, silence) = (call.NativeVideoCapabilities, emitter.ViewerSilence);
+            call.NativeVideoCapabilities = new(true, "fixture", 0, 0, [], receiveReportVersion: 1);
+            emitter.ViewerSilence = TimeSpan.FromSeconds(3);
+            try
+            {
+                if (!(await Move("virtual:1080x2400")).Success) throw new Exception("The screen could not be used again.");
+                await Task.Delay(1000);
+                if (!VirtualScreen.Shared.Shown) throw new Exception("The viewer was given up too soon.");
+                await Restored("A frozen viewer kept the monitors off.", Environment.TickCount64, 5000);
+            }
+            finally { (call.NativeVideoCapabilities, emitter.ViewerSilence) = (capabilities, silence); }
+
+            // The chosen preset of the encoder arrives, and the one in use is reported when nobody chooses.
+            var tuned = await Capabilities();
+            if (tuned.EncoderPresets?[tuned.Current.Encoder].Contains(tuned.Current.EncoderPreset!) != true) throw new Exception("The preset in use was not reported.");
+            string preset = tuned.EncoderPresets[tuned.Current.Encoder][1];
+            var applied = await viewer.RequestScreenControlAsync(emitterPeer.Id, "configure", tuned.Revision,
+                tuned.Current with { Width = 1920, Height = 1080, EncoderPreset = preset });
+            if (!applied.Success || applied.Capabilities?.Current.EncoderPreset != preset) throw new Exception("The preset did not reach the encoder: " + applied.Error);
+
             if (!(await Move("virtual:1080x2400")).Success) throw new Exception("The screen could not be used again.");
             await emitter.ScreenEncoder.StopAsync();
             if (driver.Calls[^1] != "restore before" || VirtualScreen.Shared.Shown) throw new Exception("The end of the capture left the monitors off.");
@@ -535,6 +599,8 @@ public static class ScreenShareTests
             await emitter.ScreenEncoder.StopAsync();
             await VoiceCallHandler.StopScreenShareAsync();
             emitter.ConfirmVirtualScreen = null;
+            emitter.WatchLocalPresence = watch;
+            viewer.RemoteInputChanged -= Listen;
             VirtualScreen.Shared = before;
             Rule(QuicPunch.Permissions.PermissionCatalog.ScreenView, null);
             Rule(QuicPunch.Permissions.PermissionCatalog.ScreenConfigure, null);
@@ -686,10 +752,10 @@ public static class ScreenShareTests
         private sealed class TestInputDevice(TestPlatformCapture platform) : IRemoteInputDevice, IRemoteDisplayScale
         {
             public IRemoteDisplayScale DisplayScale => this;
-            RemoteInputScaling IRemoteDisplayScale.Read()
+            RemoteInputScaling? IRemoteDisplayScale.Read()
             {
-                Interlocked.Increment(ref platform.ScaleReads);
-                return new(platform.Scale, 3, [100, 150, 175]);
+                // Windows does not know the sizes of a screen that has just appeared.
+                return Interlocked.Increment(ref platform.ScaleReads) <= 2 ? null : new(platform.Scale, 3, [100, 150, 175]);
             }
             bool IRemoteDisplayScale.Apply(int level, Func<bool> permitted)
             {

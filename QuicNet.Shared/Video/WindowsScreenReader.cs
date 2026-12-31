@@ -71,8 +71,7 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
 
     public async Task ReadAsync(Func<EncodedScreenFrame, Task> output, CancellationToken ct)
     {
-        string preset = _options.EncoderPreset is { Length: > 0 } explicitPreset ? explicitPreset :
-            _options.Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" };
+        string preset = _options.PresetFor("h264_nvenc")!;
         // The hardware-only smoke test supplies no displays and generates its own GPU surface.
         var handle = qpv_screen_open(_regions, _regions.Length, _options.CodecId, Width, Height, _options.Fps,
             _options.Bitrate, _options.KeyFrameIntervalMs, _options.BufferMs, preset, _options.RateControl == "cbr" ? 0 : 1,

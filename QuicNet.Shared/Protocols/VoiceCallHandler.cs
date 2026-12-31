@@ -685,7 +685,10 @@ namespace QuicNet.Protocols
                             break;
                         case FrameTypeScreenReception:
                             if (payload != null && session.ReceiveReception(payload) is { } reception)
+                            {
+                                ViewerSeen(session);
                                 OnScreenReception?.Invoke(reception);
+                            }
                             break;
                         case FrameTypeScreenDecoderProbe:
                             if (payload is { Length: > 0 and < 65536 })

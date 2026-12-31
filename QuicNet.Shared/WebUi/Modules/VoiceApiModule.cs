@@ -37,6 +37,7 @@ internal sealed partial class VoiceApiModule : IDisposable
     }
     private readonly ConcurrentDictionary<Guid, long> _lastPeerMeterTicks = new();
     private readonly ConcurrentDictionary<Guid, LogicalVoiceCall> _logicalCalls = new();
+    private readonly VideoNews _videoNews = new();
 
     public ConcurrentQueue<(string PeerId, string SignalType)> CallSignals { get; } = new();
 
@@ -56,6 +57,8 @@ internal sealed partial class VoiceApiModule : IDisposable
         }
         _hub = hub;
         _voiceHandler.SessionStateChanged += UpdateLogicalCall;
+        _hub.ForwardRemoteInput = ForwardRemoteInputAsync;
+        _hub.MoveVideoCursor = MoveVideoCursor;
         _voiceHandler.RemoteInputChanged += status => _hub.Broadcast("remote_input_state", status);
         _voiceHandler.VirtualDevices.Changed += status =>
         {
@@ -115,6 +118,7 @@ internal sealed partial class VoiceApiModule : IDisposable
         _voiceHandler.OnCallEnded += peer =>
         {
             CancelPortalStart(peer.Id);
+            _videoNews.Stopped(peer.Id);
             _ = NativeVideoRuntime.Instance.StopAsync(peer.Id.ToString());
             if (_voiceHandler.PlatformScreenProfile != null && (VoiceCallHandler.ActiveCalls.IsEmpty || _platformTarget == peer.Id))
                 _ = StopPlatformCaptureAsync(Interlocked.Read(ref _platformGeneration));
@@ -125,6 +129,7 @@ internal sealed partial class VoiceApiModule : IDisposable
                 BroadcastVoiceState();
                 return;
             }
+            _videoNews.Forget(peer.Id);
             string peerId = peer.Id.ToString();
             CallSignals.Enqueue((peerId, "call-ended"));
             WebUiServer.LogEvent($"[VOICE] Call ended with {peer.Name}");
@@ -158,13 +163,15 @@ internal sealed partial class VoiceApiModule : IDisposable
         _voiceHandler.OnScreenShareStarted += (peer, width, height, codecId, fps) =>
         {
             var kind = VoiceCallHandler.ActiveCalls.TryGetValue(peer.Id, out var session) ? session.RemoteVideoKind : "screen";
-            WebUiServer.Instance?.Notifications?.Publish("screen", peer.Name ?? "Vídeo", kind == "camera" ? "Ha activado su cámara." : "Ha empezado a compartir su pantalla.", "/call.html", Convert.ToHexString(peer.CertHash));
+            if (_videoNews.Started(peer.Id, kind, session?.RequestingVideo == true))
+                WebUiServer.Instance?.Notifications?.Publish("screen", peer.Name ?? "Vídeo", kind == "camera" ? "Ha activado su cámara." : "Ha empezado a compartir su pantalla.", "/call.html", Convert.ToHexString(peer.CertHash));
             WebUiServer.LogEvent($"[VOICE] {peer.Name} started {kind} video ({width}x{height}, codec: {codecId}, {fps} fps)");
             _hub.Broadcast("screen_share_started", new global::QuicNet.Serialization.VoiceApiModuleMessage8(peer.Id.ToString(), peer.Name, width, height, codecId, fps, kind, session?.RemoteVideo?.streamId));
         };
 
         _voiceHandler.OnScreenShareStopped += peer =>
         {
+            _videoNews.Stopped(peer.Id);
             _ = NativeVideoRuntime.Instance.StopAsync(peer.Id.ToString());
             WebUiServer.LogEvent($"[VOICE] {peer.Name} stopped screen sharing");
             _hub.Broadcast("screen_share_stopped", new global::QuicNet.Serialization.VoiceApiModuleMessage3(peer.Id.ToString(), peer.Name));

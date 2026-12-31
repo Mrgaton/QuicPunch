@@ -1279,13 +1279,33 @@
         const playback = action('settings', 'Cómo veo su vídeo', () => { summary.focus(); openScreenSettingsModal('playback', normalizePeerId(peer.id)); });
         const configure = action('settings', 'Pantalla, resolución y códec', peerId => configureStream(peerId));
         configure.setAttribute('aria-label', 'Pantalla, resolución y códec · Cambiar lo que me envía');
-        const zoom = action('focus', 'Ajustar imagen', () => getStream()?.viewer.reset());
+        const zoom = QP.el('div', 'voice-zoom'), zoomKeys = QP.el('div', 'voice-stepper');
+        const zoomKey = (text, label, apply) => {
+          const button = QP.el('button', '', text); button.type = 'button'; button.setAttribute('aria-label', label);
+          button.addEventListener('click', () => { const stream = getStream(); if (stream) { apply(stream); renderZoom(); } });
+          zoomKeys.append(button); return button;
+        };
+        const zoomBy = factor => stream => {
+          const box = stream.cardEl.querySelector('.screen-tile-body').getBoundingClientRect();
+          const at = stream.remoteInput?.zoomPoint?.() ?? { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          stream.viewer.adjust(at, at, factor);
+        };
+        const zoomOut = zoomKey('−', 'Alejar la imagen', zoomBy(1 / 1.25));
+        const zoomReset = zoomKey('100 %', 'Ajustar imagen', stream => stream.viewer.reset());
+        zoomKey('+', 'Ampliar la imagen', zoomBy(1.25));
+        zoom.append(QP.el('span', '', 'Zoom de la imagen'), zoomKeys);
+        const renderZoom = () => {
+          const level = getStream()?.viewer?.zoom ?? 1, text = Math.round(level * 100) + ' %';
+          zoomReset.textContent = text;
+          zoomReset.setAttribute('aria-label', 'Ajustar imagen · ' + text);
+          zoomOut.setAttribute('aria-disabled', String(level <= 1));
+        };
         const videoVolume = QP.el('div', 'voice-person-volume'), videoLevel = QP.el('output', '');
         const videoLabel = QP.el('span', '', 'Pantalla');
         const showLevel = () => { const stream = getStream(); if (stream) videoLevel.textContent = stream.volSlider.value + ' %'; };
         videoVolume.addEventListener('input', showLevel, true); // The slider keeps its events to itself.
         sound.append(videoVolume);
-        connection.after(streamInfo, configure, requestScreen, requestControl, zoom, playback, feature, details);
+        connection.after(streamInfo, zoom, configure, requestScreen, requestControl, playback, feature, details);
         videoVolume.hidden = zoom.hidden = requestControl.hidden = true;
         details.hidden = playback.hidden = configure.hidden = true;
         const hangupButton = action('hangup', 'Finalizar esta llamada', hangup); hangupButton.classList.add('is-danger');
@@ -1299,8 +1319,8 @@
           requestControl.hidden = !remote || stream.kind === 'camera' || remote.driving;
           showControlIssue(remote?.issue);
           requestControl.querySelector('span').textContent = remote?.approved ? 'Controlar' : 'Solicitar control remoto';
-          zoom.hidden = !remote?.mobile || !(stream.viewer.zoom > 1);
-          if (!zoom.hidden) zoom.querySelector('span').textContent = `Ajustar imagen · ${Math.round(stream.viewer.zoom * 100)} %`;
+          zoom.hidden = !remote?.mobile;
+          renderZoom();
           // A camera sends no sound of its own.
           videoVolume.hidden = !stream || stream.kind === 'camera';
           videoVolume.replaceChildren(...(stream ? [stream.muteBtn, videoLabel, stream.volSlider, videoLevel] : []));

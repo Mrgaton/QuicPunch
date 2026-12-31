@@ -286,6 +286,12 @@ globalThis.createRemoteGestures = function ({ body, entry, geometry, point, trac
     reset() { cancel(); cursor = reported = null; project(); },
     setSensitivity(value) { sensitivity = value; remember(); },
     report(position) { reported = position; adopt(); },
+    /** Where the pointer is drawn, or null when the finger is the pointer. */
+    get place() {
+      if (!trackpad || !cursor || marker.hidden || marker.classList.contains('outside')) return null;
+      const { rect } = geometry();
+      return { x: rect.left + rect.width * cursor.x, y: rect.top + rect.height * cursor.y };
+    },
     scroll(delta) {
       const box = body.getBoundingClientRect();
       const p = trackpad ? target() : point({clientX: box.left + box.width / 2, clientY: box.top + box.height / 2}, true);

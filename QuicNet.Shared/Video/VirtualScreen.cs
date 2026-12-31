@@ -83,14 +83,14 @@ internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessSta
     private string? _snapshot, _source;
     private Process? _guard;
     private IReadOnlyList<CaptureDisplay> _displays = [];
-    private int _installing;
+    private int _installing, _retrying;
 
     internal static VirtualScreen Shared { get; set; } = new(
         OperatingSystem.IsWindows() ? new WindowsVirtualScreen() : new X11VirtualScreen(), GuardCommand);
 
     /// <summary>The status of the driver, or "asking" while the person at this computer decides and Windows installs it.</summary>
     internal string? Status => Volatile.Read(ref _installing) != 0 ? "asking" : driver.Status;
-    internal bool Shown { get { lock (_gate) return _snapshot != null; } }
+    internal bool Shown => Volatile.Read(ref _snapshot) != null;
 
     /// <summary>The monitors of the computer, also while they are off.</summary>
     internal IReadOnlyList<CaptureDisplay> Displays()
@@ -120,7 +120,7 @@ internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessSta
             try { return _source = driver.Show(shape); }
             catch
             {
-                HideCore();
+                HideOrRetry();
                 throw;
             }
         }
@@ -128,8 +128,44 @@ internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessSta
 
     internal void Hide()
     {
-        lock (_gate) HideCore();
+        lock (_gate) HideOrRetry();
     }
+
+    // Windows refuses any change while it shows the lock screen or an administrator confirmation. Nobody may be left without
+    // monitors for that, so it is tried until it works or until somebody asks for the virtual screen again.
+    private void HideOrRetry()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { HideCore(); return; }
+            catch (Exception error)
+            {
+                Log(error.Message);
+                if (attempt == 2) break;
+                Thread.Sleep(200);
+            }
+        }
+        if (Interlocked.Exchange(ref _retrying, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(RetryDelay).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        if (_snapshot == null || _source != null) return;
+                        try { HideCore(); return; }
+                        catch (Exception) { }
+                    }
+                }
+            }
+            finally { Volatile.Write(ref _retrying, 0); }
+        });
+    }
+
+    internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     private void HideCore()
     {

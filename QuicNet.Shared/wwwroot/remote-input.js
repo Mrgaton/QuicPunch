@@ -218,9 +218,13 @@ globalThis.QuicNetRemoteInput = (() => {
     sending = true;
     try {
       lastFlush = performance.now();
-      await post('input', { id, inputs: queue.splice(0, 16) });
+      const data = { id, inputs: queue.splice(0, 16) };
+      // The open connection answers at once. A request for each movement leaves a phone with pauses that are noticed.
+      await (QP.isWsConnected ? QP.wsRequest('remote-input', data) : post('input', data));
     } catch (error) {
-      if (session?.id === id) {
+      // It is not known what arrived, so nothing may stay pressed. The next events travel as requests until it is back.
+      if (error.disconnected && session?.id === id) queue.unshift({ kind: 'release' });
+      else if (session?.id === id) {
         QP.toast(error.message, 'error');
         endOutgoing();
       }
@@ -292,6 +296,7 @@ globalThis.QuicNetRemoteInput = (() => {
       bindMenu(menu) { tools?.bindMenu(menu); },
       back() { return viewer.driving && tools?.back(); },
       refreshCursor() { gestures?.project(false, false); },
+      zoomPoint() { return viewer.driving ? gestures?.place : null; },
       pointerAt(position) { gestures?.report(position); },
       refreshStats() { if (viewer.driving) tools?.stats(); },
       get driving() { return driving === viewer; },

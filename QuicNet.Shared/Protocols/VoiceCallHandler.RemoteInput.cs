@@ -61,6 +61,8 @@ internal sealed partial class VoiceCallHandler
         internal bool ClipboardWriteInProgress;
         internal Guid Lease;
         internal long Deadline = Environment.TickCount64 + (long)RemoteInputRequestDuration.TotalMilliseconds;
+        // Asking Windows for its monitors takes over a millisecond, too much for every packet of a moving pointer.
+        internal long CaptureChecked = long.MinValue / 2;
         internal long RateWindow;
         internal int EventsInWindow;
         internal int MovesInWindow;
@@ -125,14 +127,21 @@ internal sealed partial class VoiceCallHandler
                 _controlledSwitch = (call, Environment.TickCount64 + 30_000);
     }
 
-    private bool RemoteInputAvailable(RemoteInputSession session)
+    /// <param name="moving">For the events of a pointer: the monitors may have been checked a moment ago.</param>
+    private bool RemoteInputAvailable(RemoteInputSession session, bool moving = false)
     {
         if (!IsCurrentInputCall(session.Call) || Environment.TickCount64 >= session.Deadline) return false;
         if (!session.Incoming) return session.Call.IsRemoteScreenSharing && session.Call.RemoteVideoKind == "screen";
         var permission = _qcc.Permission(session.Call.Peer, PermissionCatalog.Input);
         if (permission.Blocked || session.Automatic && !permission.Allowed) return false;
+        long now = Environment.TickCount64;
+        if (moving && now - session.CaptureChecked < 400)
+            return IsLocalScreenSharing && LocalVideoKind == "screen" && CanReceiveLocalScreen(session.Call) &&
+                (_platformRemoteInput != null || ScreenEncoder.Profile?.Generation == session.Generation && NativeScreenSettings is { AllowControl: true });
         var capture = GetRemoteInputCapture(session.Call);
-        return capture.HasValue && capture.Value.Generation == session.Generation && capture.Value.Area == session.Area;
+        if (!capture.HasValue || capture.Value.Generation != session.Generation || capture.Value.Area != session.Area) return false;
+        session.CaptureChecked = now;
+        return true;
     }
 
     internal async Task RequestRemoteInputWithCaptureAsync(Guid peerId)
@@ -211,7 +220,7 @@ internal sealed partial class VoiceCallHandler
 
     internal void StopRemoteInput(Guid id) => EndRemoteInput(id: id);
 
-    private void EndRemoteInput(VoiceCallSession? call = null, bool? incoming = null, Guid? id = null)
+    private void EndRemoteInput(VoiceCallSession? call = null, bool? incoming = null, Guid? id = null, string? reason = null)
     {
         RemoteInputSession session;
         lock (_remoteInputGate)
@@ -221,7 +230,7 @@ internal sealed partial class VoiceCallHandler
             session = current;
             ClearRemoteInput(session);
         }
-        _ = SendRemoteInputAsync(session.Call, new("end", session.Id));
+        _ = SendRemoteInputAsync(session.Call, new("end", session.Id, reason: reason));
     }
 
     private void ClearRemoteInput(RemoteInputSession session, string? message = null)
@@ -360,10 +369,11 @@ internal sealed partial class VoiceCallHandler
                         "unsupported" => "El contacto debe compartir una pantalla compatible con el control remoto.",
                         "declined" => "El contacto ha rechazado la solicitud de control.",
                         "busy" => "El contacto ya tiene una solicitud o sesión de control.",
+                        "local" => "Alguien está usando ese equipo, así que sus monitores se han vuelto a encender. Puedes seguir viéndolo y pedir el control otra vez.",
                         _ => null
                     });
                 }
-                else if (!RemoteInputAvailable(session))
+                else if (!RemoteInputAvailable(session, moving: packet.action == "input"))
                 {
                     ClearRemoteInput(session);
                     reply = new("end", packet.id);
@@ -385,7 +395,11 @@ internal sealed partial class VoiceCallHandler
                     if (packet.action == "heartbeat")
                     {
                         RenewRemoteInputLease(session);
-                        if (session.Incoming) reply = new("heartbeat", session.Id, session.Lease);
+                        if (session.Incoming)
+                        {
+                            ViewerSeen(call);
+                            reply = new("heartbeat", session.Id, session.Lease);
+                        }
                     }
                     else if (packet.action == "cursor" && !session.Incoming && packet is { x: >= 0 and <= 1, y: >= 0 and <= 1 })
                         RemoteCursorReceived?.Invoke(new(session.Id, packet.x.Value, packet.y.Value));
@@ -456,16 +470,18 @@ internal sealed partial class VoiceCallHandler
         while (true)
         {
             await Task.Delay(session.Incoming ? 200 : 1000).ConfigureAwait(false);
-            bool ended;
+            bool ended, emergencyStop;
             lock (_remoteInputGate)
             {
                 if (_remoteInput != session) return;
-                bool emergencyStop = session.Lease != Guid.Empty && session.Host?.StopRequested == true;
+                emergencyStop = session.Lease != Guid.Empty && session.Host?.StopRequested == true;
                 ended = emergencyStop || !RemoteInputAvailable(session);
                 if (ended) ClearRemoteInput(session, session.Lease == Guid.Empty ? "La solicitud de control ha caducado." : null);
             }
             if (ended)
             {
+                // Whoever stops it from here also wants to see this computer.
+                if (emergencyStop) Volatile.Write(ref _localPresence, 1);
                 await SendRemoteInputAsync(session.Call, new("end", session.Id)).ConfigureAwait(false);
                 return;
             }

@@ -76,6 +76,7 @@ try {
    if(mode==='native')return reset.click();
    await tile.getByLabel('Opciones de Ana').click();
    await tile.getByRole('button',{name:/^Ajustar imagen/}).click();
+   await tile.getByLabel('Opciones de Ana').click(); // The menu stays open, to go on changing the zoom.
   };
   await waitForLayout(remote,l=>l?.visible);
   assert.equal(await page.locator('#screenShareGlobalLiveBadge').isVisible(),false);
@@ -227,15 +228,11 @@ try {
   await waitForLayout(remote,l=>l?.visible===true);
   await options.click();
   await tile.getByRole('button',{name:'Cambiar lo que me envía'}).click();
-  const picker=tile.locator('#screenNativeCaptureModal'),settings=tile.locator('#screenShareSettingsModal');
+  const picker=tile.locator('#screenNativeCaptureModal');
   await picker.waitFor({state:'visible'});
   await waitForLayout(remote,l=>l?.visible===false);
-  await picker.getByRole('button',{name:'Más ajustes'}).click();
-  await settings.waitFor({state:'visible'});
-  assert.equal(await settings.locator('[data-media=codec][value=h264]').isChecked(),true);
-  await page.keyboard.press('Escape');
-  await picker.waitFor({state:'visible'});
-  await picker.locator('#screenCaptureFpsSelect').selectOption('30');
+  assert.equal(await picker.locator('[data-media=codec][value=h264]').isChecked(),true);
+  await picker.locator('#screenFpsSelect').selectOption('30');
   await picker.getByRole('button',{name:'Aplicar'}).click();
   await picker.waitFor({state:'detached'});
   assert.equal(await page.locator('#screenNativeCaptureModal').count(),1,'The dialog returns to its place');

@@ -66,13 +66,13 @@ try {
   assert.match(await plan.textContent(),/^1280×720 · 30 FPS · H\.264 con tu GPU · hasta 4 Mb\/s$/);
   assert.equal(await note.textContent(),'Ajustado a lo que puede recibir Luis.');
   await page.locator('[data-source-id=desktop]').click();
-  await page.locator('#screenCaptureResolutionSelect').selectOption('native');
-  await page.locator('#screenCaptureFpsSelect').selectOption('120');
+  await page.locator('#screenResolutionSelect').selectOption('native');
+  await page.locator('#screenFpsSelect').selectOption('120');
   assert.ok(await modal.locator('[data-media=content][value=custom]').isChecked(),'A manual size or rate is a custom quality');
   assert.match(await plan.textContent(),/^2560×1440 · 120 FPS/);
   await modal.locator('[data-media=content][value=detail]').check();
   assert.match(await plan.textContent(),/^2560×1440 · 30 FPS/);
-  await page.locator('#screenCaptureSound input').check();
+  await modal.locator('[data-media=shareAudio]').check();
   const saved = await page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')));
   assert.deepEqual([saved.content,saved.shareAudio],['detail',true]);
   assert.ok(await modal.isVisible(),'Changing the quality must not start sharing');

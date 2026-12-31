@@ -10,7 +10,7 @@ namespace QuicNet.Protocols;
 internal sealed record ScreenTransmissionSettings(string Codec = "h264", int Width = 1920, int Height = 1080,
     int Fps = 60, int Bitrate = 12_000_000, string Encoder = "auto", string Preset = "balanced",
     string RateControl = "cbr", int Quality = 23, int KeyFrameIntervalMs = 1000, int BufferMs = 50,
-    string? Source = null);
+    string? Source = null, string? EncoderPreset = null);
 internal sealed record ScreenControlRequest(Guid RequestId, string Action, long Revision = 0, ScreenTransmissionSettings? Settings = null);
 internal sealed record ScreenControlReceiver(string Name, bool IsRequester, uint? HardwareMask, uint? SoftwareMask);
 internal sealed record ScreenControlCapabilities(int Version, long Revision, string Backend, bool Sharing,
@@ -19,7 +19,7 @@ internal sealed record ScreenControlCapabilities(int Version, long Revision, str
     int MinQuality, int MaxQuality, int MinKeyFrameIntervalMs, int MaxKeyFrameIntervalMs, int MinBufferMs, int MaxBufferMs,
     ScreenControlReceiver[]? Receivers = null, bool AdministersScreen = false,
     ScreenCaptureSource[]? Displays = null, int? HeightLimit = null, string? ControlIssue = null,
-    string? VirtualScreen = null);
+    string? VirtualScreen = null, Dictionary<string, string[]>? EncoderPresets = null);
 internal sealed record ScreenControlReply(Guid RequestId, bool Success, string Code, string? Error = null,
     ScreenControlCapabilities? Capabilities = null);
 
@@ -81,6 +81,8 @@ internal sealed partial class VoiceCallHandler
             !ScreenEncoderOptions.ValidKeyFrameInterval(settings.KeyFrameIntervalMs) || settings.BufferMs is < 16 or > 250 ||
             settings.Preset is not ("speed" or "balanced" or "quality") || !ScreenEncoderOptions.RateControls.Contains(settings.RateControl))
             throw new ArgumentException("Invalid screen transmission settings.");
+        if (settings.EncoderPreset is { Length: > 0 } preset && !ScreenEncoderOptions.PresetsFor(settings.Encoder).Contains(preset))
+            throw new ArgumentException("Preset is not supported by the selected encoder.");
     }
 
     public bool CompleteBrowserScreenUpdate(Guid requestId, bool success) =>
@@ -102,17 +104,25 @@ internal sealed partial class VoiceCallHandler
         var id = Guid.NewGuid();
         var completion = new TaskCompletionSource<ScreenControlReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         _screenReplies[(peerId, id)] = completion;
+        bool video = IsScreenStartAction(action) || action == "configure", answered = false;
+        if (video) session.BeginVideoRequest();
         try
         {
             await session.SendFrameAsync(FrameTypeScreenControlRequest,
                 JsonSerializer.SerializeToUtf8Bytes(new ScreenControlRequest(id, action, revision, settings), QuicNet.Serialization.SharedJson.Options), linked.Token).ConfigureAwait(false);
-            return await completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            var reply = await completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            answered = reply.Success;
+            return reply;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && !session.CancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException("El peer no respondió al control de pantalla; puede necesitar actualizar su aplicación.");
         }
-        finally { _screenReplies.TryRemove((peerId, id), out _); }
+        finally
+        {
+            _screenReplies.TryRemove((peerId, id), out _);
+            if (video) session.EndVideoRequest(answered);
+        }
     }
 
     private void ReceiveScreenControlReply(PeerInfo peer, byte[] payload)
@@ -344,7 +354,7 @@ internal sealed partial class VoiceCallHandler
     internal static ScreenEncoderOptions WithProfile(ScreenEncoderOptions previous, ScreenTransmissionSettings settings) =>
         previous with { Source = settings.Source ?? previous.Source, Codec = settings.Codec, Width = settings.Width,
             Height = settings.Height, Fps = settings.Fps, Bitrate = settings.Bitrate, Encoder = settings.Encoder,
-            Preset = settings.Preset, EncoderPreset = null, RateControl = settings.RateControl, Quality = settings.Quality,
+            Preset = settings.Preset, EncoderPreset = settings.EncoderPreset, RateControl = settings.RateControl, Quality = settings.Quality,
             KeyFrameIntervalMs = settings.KeyFrameIntervalMs, BufferMs = settings.BufferMs };
 
     private async Task<ScreenControlCapabilities> GetScreenControlCapabilitiesAsync(PeerInfo peer, CancellationToken ct)
@@ -362,6 +372,8 @@ internal sealed partial class VoiceCallHandler
             var current = native ? new ScreenTransmissionSettings(options.Codec, options.Width, options.Height, options.Fps,
                 options.Bitrate, options.Encoder, options.Preset, options.RateControl, options.Quality, options.KeyFrameIntervalMs, options.BufferMs) : _browserScreenSettings;
             if (native && ScreenEncoder.Profile is { } profile) current = current with { Width = profile.Width, Height = profile.Height, Fps = profile.Fps, Encoder = profile.Encoder };
+            // The real one, also when nobody chose it. An older viewer sends it back with the rest, or only knows the level.
+            if (native && current.Encoder != "auto") current = current with { EncoderPreset = options.PresetFor(current.Encoder) };
             if (!native && IsLocalScreenSharing)
                 current = current with { Width = LocalScreenWidth, Height = LocalScreenHeight, Fps = LocalScreenFps };
             var codecs = native ? encoders.Select(e => e.Codec).Distinct().ToArray() :
@@ -398,7 +410,8 @@ internal sealed partial class VoiceCallHandler
                 AdministersScreen: canConfigure && IsLocalScreenSharing && LocalVideoKind == "screen" &&
                     session != null && Allows(peer, PermissionCatalog.ScreenView), Displays: displays, HeightLimit: native ? options.Height : null,
                 ControlIssue: session == null ? null : RemoteControlIssue(session, platform),
-                VirtualScreen: chooseDisplay ? OfferedVirtualScreen : null);
+                VirtualScreen: chooseDisplay ? OfferedVirtualScreen : null,
+                EncoderPresets: native ? encoders.DistinctBy(e => e.Id).ToDictionary(e => e.Id, e => e.Presets) : null);
         }
     }
 
@@ -524,6 +537,7 @@ internal sealed partial class VoiceCallHandler
             if (OnLocalNativeScreenFrame != null) await OnLocalNativeScreenFrame.Invoke(codecId, packet).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
         lock (_screenSettingsLock) { _nativeScreenOptions = options; _remoteCaptureOwner = remoteOwner; _screenSettingsRevision++; _remoteCaptureRevocationQueued = 0; }
+        if (ScreenShape.IsVirtual(options.Source)) GuardVirtualScreen();
         // The sound follows the picture through every profile change. Only the person at this computer can authorize it.
         if (options.ShareAudio && remoteOwner == null && LocalVideoKind == "screen") await ShareSystemAudioAsync().ConfigureAwait(false);
         OnLocalScreenControlChanged?.Invoke();

@@ -7,7 +7,7 @@
   roomState, androidCapture, captureBounds, quality, codecReceiverState, codecReception, onChange, refreshVoice
 }) {
   const { bitrates, gopSteps, bufferSteps, efforts, nearestStep, currentShare, planTransmission, planWarnings, encoderAdvice, encodersFor } = quality;
-  const { screenCodecDefinitions, encoderHardware, encoderLabel } = QuicNetMedia.callCodecs;
+  const { screenCodecDefinitions, encoderHardware, encoderLabel, automaticPreset } = QuicNetMedia.callCodecs;
   // null follows the recommendation for the codec, size and rate in use.
   const defaults = { codecExplicit: false, encoder: '', encoderPreset: '', preset: null, rateControl: 'vbr', quality: null,
     keyFrameIntervalMs: null, bufferMs: null };
@@ -18,9 +18,9 @@
     custom: 'Tú decides el tamaño, los FPS y los datos.'
   };
   const rateNotes = {
-    cbr: 'Gasta siempre lo mismo, aunque la imagen no se mueva.',
-    vbr: 'Gasta menos cuando la imagen está quieta. Recomendado.',
-    crf: 'Mantiene la misma calidad y gasta lo que haga falta, sin pasar del máximo.'
+    cbr: 'Manda el bitrate: gasta siempre el máximo que has puesto, aunque la imagen no se mueva.',
+    vbr: 'Manda el bitrate: apunta al máximo que has puesto y gasta menos con la imagen quieta. La calidad sale de ahí, no se elige. Recomendado.',
+    crf: 'Manda la calidad: mantiene el CRF que elijas y gasta lo que haga falta, sin pasar del bitrate máximo.'
   };
   const presetNotes = { speed: 'Rápido', balanced: 'Equilibrado', quality: 'Mejor imagen' };
   const number = (value, digits = 1) => value.toLocaleString('es', { maximumFractionDigits: digits });
@@ -48,7 +48,12 @@
       `hasta ${megabits(profile.bitrate)}`].join(' · ');
   }
 
-  function effortText(value) { return presetNotes[value] || value.replace(/^p(?=\d$)/, 'P'); }
+  const presetText = value => value.replace(/^p(?=\d$)/, 'P');
+  // The three levels of an older computer hide which preset it uses, so it is said next to them.
+  function effortText(value, encoder) {
+    const real = presetNotes[value] && encoder ? automaticPreset(encoder.Id, value) : '';
+    return !presetNotes[value] ? presetText(value) : real && !presetNotes[real] ? `${presetNotes[value]} (${presetText(real)})` : presetNotes[value];
+  }
   function effortValues(plan) { return plan.presets.length ? plan.presets : efforts; }
 
   // --- Changes ---
@@ -226,7 +231,7 @@
     const effort = effortValues(plan);
     showHint('screenBitrateInput', hints.bitrate, index => number(bitrates[index] / 1e6), ' Mb/s');
     showHint('screenQualityInput', hints.quality, String);
-    showHint('screenEffortInput', hints.effort, index => effortText(effort[index]));
+    showHint('screenEffortInput', hints.effort, index => effortText(effort[index], plan.encoder));
     showHint('screenGopInput', hints.gop, index => gopText(gopSteps[index]));
     showHint('screenBufferInput', hints.buffer, index => bufferSteps[index], ' ms');
   }
@@ -242,9 +247,15 @@
     element('screenQualityRow').hidden = plan.profile.rateControl !== 'crf';
     setRange(element('screenQualityInput'), 1, 51, profile.quality, String(profile.quality));
     const effort = effortValues(plan), current = plan.preset || profile.preset, index = Math.max(0, effort.indexOf(current));
-    setRange(element('screenEffortInput'), 0, effort.length - 1, index, effortText(current));
+    setRange(element('screenEffortInput'), 0, effort.length - 1, index, effortText(current, plan.encoder));
+    setNote('screenEffortNote', `Hacia la derecha comprime mejor, a cambio de más trabajo para ${currentShare().remote ? 'su' : 'tu'} equipo` +
+      (plan.presets.length > 3 ? `: ${effortText(effort[0])} es lo más rápido y ${effortText(effort.at(-1))} lo que mejor comprime.` : '.'));
     setSteps(element('screenGopInput'), gopSteps, profile.keyFrameIntervalMs, gopText(profile.keyFrameIntervalMs));
     setSteps(element('screenBufferInput'), bufferSteps, profile.bufferMs, `${profile.bufferMs} ms`);
+    // Nobody has chosen these: the value is the one that will be used, and it changes with the size, the rate and the codec.
+    for (const [id, chosen] of [['screenEffortInput', effort.includes(config.encoderPreset) || config.preset], ['screenGopInput', config.keyFrameIntervalMs != null],
+      ['screenBufferInput', config.bufferMs != null], ['screenQualityInput', config.quality != null], ['screenBitrateInput', config.content === 'custom' && config.bitrateExplicit]])
+      element(id).parentElement.toggleAttribute('data-automatic', !chosen);
     renderHints(plan);
     element('screenEncoderReset').disabled = Object.entries(defaults).every(([key, value]) => key === 'encoder' || config[key] === value);
   }
@@ -457,7 +468,8 @@
       if (!input) return;
       input.dataset.dragging = 'true';
       const value = Number(input.value), plan = surfacePlan('settings').plan, effort = effortValues(plan);
-      const text = { bitrate: () => megabits(bitrates[value]), quality: () => String(value), effort: () => effortText(effort[value]),
+      input.parentElement.removeAttribute('data-automatic');
+      const text = { bitrate: () => megabits(bitrates[value]), quality: () => String(value), effort: () => effortText(effort[value], plan.encoder),
         keyFrameIntervalMs: () => gopText(gopSteps[value]), bufferMs: () => `${bufferSteps[value]} ms` }[input.dataset.media]();
       input.parentElement.querySelector('output').textContent = text; input.setAttribute('aria-valuetext', text);
       if (input.dataset.media === 'bitrate') renderHints(plan);

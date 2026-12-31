@@ -1,6 +1,6 @@
 // Control plane only. Compressed media and decoded pixels never cross this bridge.
 globalThis.QuicNetNativeVideo = (() => {
-  const streams = new Map(), geometry = new Map(), updates = new Map(), sending = new Set();
+  const streams = new Map(), geometry = new Map(), cursors = new Map(), updates = new Map(), sending = new Set();
   let controlling = '';
   let snapshot = {local:{available:false,decoders:[]},peers:[],streams:[]}, scheduled=false, pendingRefresh=null;
   function schedule() { if(scheduled)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;layout();}); }
@@ -82,9 +82,17 @@ globalThis.QuicNetNativeVideo = (() => {
             cursor:el.classList.contains('remote-cursor'), outside:el.classList.contains('outside') });
         }
       }
-      const signature=JSON.stringify(value);if(geometry.get(peer)===signature)continue;
-      geometry.set(peer,signature);
-      queueLayout(value);
+      // The pointer moves with every touch. By itself it is one small message, not a layout of the whole video.
+      const cursor = value.overlays?.find(o => o.cursor), place = cursor && JSON.stringify(cursor);
+      const time = performance.timeOrigin + performance.now();
+      const moved = place !== cursors.get(peer);
+      const alone = !cursor || !moved || QP.wsNotify('video_cursor', { peerId: peer, x: cursor.x, y: cursor.y,
+        width: cursor.width, height: cursor.height, outside: cursor.outside, time });
+      cursors.set(peer, place);
+      const signature = JSON.stringify(value, (key, item) => item?.cursor === true ? 'cursor' : item);
+      if (alone && geometry.get(peer) === signature) continue;
+      geometry.set(peer, signature);
+      queueLayout({ ...value, cursorTime: time });
     }
   }
   function state(data){
@@ -294,6 +302,7 @@ globalThis.QuicNetNativeVideo = (() => {
     if (entry.headerEl) observer.unobserve(entry.headerEl);
     streams.delete(peer);
     geometry.delete(peer);
+    cursors.delete(peer);
     queueLayout({peerId: peer, x: 0, y: 0, width: 1, height: 1, visible: false});
   }
   addEventListener('resize',schedule);addEventListener('scroll',schedule,true);document.addEventListener('visibilitychange',schedule);document.addEventListener('fullscreenchange',schedule);

@@ -7,7 +7,7 @@ namespace QuicNet.Video;
 internal sealed class WindowsVirtualScreen : IVirtualScreenDriver
 {
     private const uint AllPaths = 1, ActivePaths = 2, PathActive = 1, NoMode = 0xffffffff;
-    private const uint Apply = 0x80, UseSupplied = 0x20, AllowChanges = 0x400, SaveToDatabase = 0x200, SavedArrangement = 0xf;
+    private const uint Apply = 0x80, UseSupplied = 0x20, AllowChanges = 0x400, SaveToDatabase = 0x200, SavedArrangement = 0xf, Extend = 4;
 
     public string? Status => !OperatingSystem.IsWindows() || !Environment.UserInteractive ? null
         : Find() != null ? "ready" : WindowsVirtualScreenDriver.Available ? "missing" : null;
@@ -41,7 +41,13 @@ internal sealed class WindowsVirtualScreen : IVirtualScreenDriver
     public void Restore(string snapshot)
     {
         int result = SetDisplayConfig(0, null, 0, null, Apply | SavedArrangement);
-        if (result != 0) throw new InvalidOperationException($"Windows no ha podido recuperar los monitores (error {result}).");
+        // Another monitor may have been connected or turned off meanwhile, and Windows has nothing saved for the ones that are
+        // there now. Any monitor is better than none, so all of them are turned on.
+        if (result != 0 || !Query(ActivePaths).Paths.Any(path => !IsVirtual(path)))
+        {
+            int extended = SetDisplayConfig(0, null, 0, null, Apply | Extend);
+            if (result != 0 && extended != 0) throw new InvalidOperationException($"Windows no ha podido recuperar los monitores (error {result}).");
+        }
         Detach();
     }
 

@@ -71,6 +71,18 @@ internal sealed record ScreenEncoderOptions
         _ when encoder.EndsWith("_amf", StringComparison.Ordinal) => ["speed", "balanced", "quality"],
         _ => []
     };
+    /// <summary>The preset this encoder works with: the chosen one, or the one that stands for the general level. automaticPreset
+    /// in call-codecs.js has the same table.</summary>
+    internal string? PresetFor(string encoder) => EncoderPreset is { Length: > 0 } chosen && PresetsFor(encoder).Contains(chosen) ? chosen : encoder switch
+    {
+        "libx264" => Preset switch { "speed" => "ultrafast", "quality" => "fast", _ => "veryfast" },
+        "libx265" => Preset == "quality" ? "fast" : "ultrafast",
+        "libvpx-vp9" => Preset == "quality" ? "6" : "8",
+        "libsvtav1" => Preset switch { "speed" => "12", "quality" => "8", _ => "10" },
+        _ when encoder.EndsWith("_nvenc", StringComparison.Ordinal) => Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" },
+        _ when encoder.EndsWith("_amf", StringComparison.Ordinal) => Preset,
+        _ => null
+    };
 }
 
 internal sealed record ScreenEncoderCapability(string Id, string Codec, bool Available, string? Reason)
@@ -212,35 +224,35 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
             args.AddRange(["-force_key_frames", FormattableString.Invariant($"expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+{keyFrameMs / 1000.0}))")]);
         if (encoder.EndsWith("_nvenc", StringComparison.Ordinal))
         {
-            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } nvencPreset ? nvencPreset : options.Preset switch { "speed" => "p1", "quality" => "p5", _ => "p3" },
+            args.AddRange(["-preset", options.PresetFor(encoder)!,
                 "-tune", "ull", "-rc", rateControl == "cbr" ? "cbr" : "vbr", "-rc-lookahead", "0", "-zerolatency", "1", "-forced-idr", "1"]);
             if (rateControl == "crf") args.AddRange(["-cq", Number(Math.Max(1, options.Quality))]); // Zero means automatic.
         }
         else if (encoder == "libx264")
         {
-            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } x264Preset ? x264Preset : options.Preset switch { "quality" => "fast", "balanced" => "veryfast", _ => "ultrafast" },
+            args.AddRange(["-preset", options.PresetFor(encoder)!,
                 "-tune", "zerolatency"]);
             if (rateControl == "crf") args.AddRange(["-crf", Number(options.Quality)]);
         }
         else if (encoder == "libx265")
         {
-            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } x265Preset ? x265Preset : options.Preset == "quality" ? "fast" : "ultrafast", "-tune", "zerolatency",
+            args.AddRange(["-preset", options.PresetFor(encoder)!, "-tune", "zerolatency",
                 "-x265-params", "log-level=error:pools=2:frame-threads=1"]);
             if (rateControl == "crf") args.AddRange(["-crf", Number(options.Quality)]);
         }
         else if (encoder == "libvpx-vp9")
-            args.AddRange(["-deadline", "realtime", "-cpu-used", options.EncoderPreset is { Length: > 0 } vp9Preset ? vp9Preset : options.Preset == "quality" ? "6" : "8", "-row-mt", "1", "-lag-in-frames", "0",
+            args.AddRange(["-deadline", "realtime", "-cpu-used", options.PresetFor(encoder)!, "-row-mt", "1", "-lag-in-frames", "0",
                 // libvpx only keeps a constant rate when the minimum matches the maximum.
                 .. rateControl == "cbr" ? new[] { "-minrate", Number(options.Bitrate) } : []]);
         else if (encoder == "libsvtav1")
         {
             // SVT-AV1 rejects a ceiling with a variable rate.
             if (rateControl != "cbr") args.RemoveRange(args.IndexOf("-maxrate"), 4);
-            args.AddRange(["-preset", options.EncoderPreset is { Length: > 0 } av1Preset ? av1Preset : options.Preset switch { "speed" => "12", "quality" => "8", _ => "10" }, "-svtav1-params", rateControl == "cbr" ? "lp=2:rc=2:pred-struct=1" : "lp=2:rc=1:pred-struct=2"]);
+            args.AddRange(["-preset", options.PresetFor(encoder)!, "-svtav1-params", rateControl == "cbr" ? "lp=2:rc=2:pred-struct=1" : "lp=2:rc=1:pred-struct=2"]);
         }
         else if (encoder.EndsWith("_amf", StringComparison.Ordinal))
         {
-            args.AddRange(["-usage", "ultralowlatency", "-quality", options.EncoderPreset is { Length: > 0 } amfPreset ? amfPreset : options.Preset, "-rc", rateControl == "cbr" ? "cbr" : "vbr_latency", "-preanalysis", "0"]);
+            args.AddRange(["-usage", "ultralowlatency", "-quality", options.PresetFor(encoder)!, "-rc", rateControl == "cbr" ? "cbr" : "vbr_latency", "-preanalysis", "0"]);
             if (options.Codec == "hevc") args.AddRange(["-header_insertion_mode", "idr"]);
         }
         return args;

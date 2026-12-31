@@ -7,13 +7,14 @@
     return ({ libx264: 'h264', libx265: 'hevc', 'libvpx-vp9': 'vp9', libsvtav1: 'av1' })[id] || id.split('_')[0];
   }
 
-  // Presets go from the fastest to the one that compresses most; this is the one used when none is chosen.
+  // Presets go from the fastest to the one that compresses most; this is the one used when none is chosen. Without a list,
+  // the encoder is trusted to have it. ScreenEncoderOptions.PresetFor has the same table.
   function automaticPreset(encoder, priority, presets) {
     const level = ['speed', 'balanced', 'quality'].indexOf(priority);
     const value = /_nvenc$/.test(encoder) ? ['p1', 'p3', 'p5'] : encoder === 'libx264' ? ['ultrafast', 'veryfast', 'fast'] :
       encoder === 'libx265' ? ['ultrafast', 'ultrafast', 'fast'] : encoder === 'libvpx-vp9' ? ['8', '8', '6'] :
       encoder === 'libsvtav1' ? ['12', '10', '8'] : ['speed', 'balanced', 'quality'];
-    return presets.includes(value[level]) ? value[level] : '';
+    return !presets || presets.includes(value[level]) ? value[level] : '';
   }
 
   function encoderLabel(id) {

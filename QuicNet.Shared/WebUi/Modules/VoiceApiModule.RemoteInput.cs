@@ -13,6 +13,24 @@ namespace QuicNet.WebUi.Modules;
 /// <summary>Remote keyboard and mouse control.</summary>
 internal sealed partial class VoiceApiModule
 {
+    // Reads everything before its first wait: the message belongs to a buffer that is used again.
+    private Task ForwardRemoteInputAsync(JsonElement json)
+    {
+        try
+        {
+            var inputs = WebUiContext.ReadJsonValue<RemoteDesktopInput[]>(json.GetProperty("inputs"))
+                ?? throw new ArgumentException("Faltan las entradas remotas.");
+            return _voiceHandler.ForwardRemoteInputAsync(WebUiContext.ParseGuid(json, "id"), inputs);
+        }
+        catch (Exception ex) { return Task.FromException(ex); }
+    }
+
+    private static void MoveVideoCursor(JsonElement json)
+    {
+        if (json.Deserialize(NativeVideoJsonContext.Default.NativeVideoCursor) is { peerId: not null } cursor)
+            NativeVideoRuntime.Instance.MoveCursor(cursor);
+    }
+
     private async Task<bool> HandleRemoteInputRouteAsync(string path, HttpListenerRequest req, HttpListenerResponse resp)
     {
         if (path == "/api/voice/remote-input/accessibility" && req.HttpMethod == "POST")
@@ -50,9 +68,7 @@ internal sealed partial class VoiceApiModule
                         await _voiceHandler.ForwardRemoteInputAsync(WebUiContext.ParseGuid(json, "id"), null).ConfigureAwait(false);
                         break;
                     case "input":
-                        var inputs = WebUiContext.ReadJsonValue<RemoteDesktopInput[]>(json.GetProperty("inputs"))
-                            ?? throw new ArgumentException("Faltan las entradas remotas.");
-                        await _voiceHandler.ForwardRemoteInputAsync(WebUiContext.ParseGuid(json, "id"), inputs).ConfigureAwait(false);
+                        await ForwardRemoteInputAsync(json).ConfigureAwait(false);
                         break;
                     case "scale":
                         await _voiceHandler.SetRemoteScaleAsync(WebUiContext.ParseGuid(json, "id"), json.GetProperty("level").GetInt32()).ConfigureAwait(false);

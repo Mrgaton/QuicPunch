@@ -36,6 +36,16 @@ internal sealed partial class VoiceCallHandler
         private volatile string? _unwatchedVideo;
         // What the contact is sharing while this device has chosen not to watch it.
         internal string? UnwatchedVideo { get => ReceiveVideo ? null : _unwatchedVideo; set => _unwatchedVideo = value; }
+        // A request of this device for the contact's video, until a moment after its answer.
+        private int _videoRequests;
+        private long _videoRequestedUntil;
+        internal bool RequestingVideo => Volatile.Read(ref _videoRequests) > 0 || Environment.TickCount64 < Volatile.Read(ref _videoRequestedUntil);
+        internal void BeginVideoRequest() => Interlocked.Increment(ref _videoRequests);
+        internal void EndVideoRequest(bool answered)
+        {
+            if (answered) Volatile.Write(ref _videoRequestedUntil, Environment.TickCount64 + 10_000);
+            Interlocked.Decrement(ref _videoRequests);
+        }
         public bool IsRemoteScreenSharing => ReceiveVideo && RemoteVideo != null;
         public string RemoteVideoKind => RemoteVideo?.kind ?? "screen";
         public byte RemoteScreenCodecId => RemoteVideo?.codecId ?? 1;

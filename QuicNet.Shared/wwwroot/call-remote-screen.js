@@ -86,6 +86,8 @@
           typeof item.Name !== 'string' || item.Name.length > 128 || item.Id !== 'desktop' && !item.Id.startsWith('display:')) ||
         !Number.isInteger(caps.MinQuality) || !Number.isInteger(caps.MaxQuality) || caps.MinQuality < 0 || caps.MaxQuality > 51 || caps.MaxQuality < caps.MinQuality ||
         ![undefined, null, 'ready', 'missing', 'asking'].includes(caps.VirtualScreen) ||
+        caps.EncoderPresets != null && (typeof caps.EncoderPresets !== 'object' || Object.keys(caps.EncoderPresets).length > 32 ||
+          !Object.values(caps.EncoderPresets).every(list => texts(list, 16, 16))) ||
         !(caps.MinBitrate >= 500000) || !(caps.MaxBitrate <= 100000000) || caps.MaxBitrate < caps.MinBitrate || !caps.Current)
       throw new Error('El otro equipo ha enviado opciones que no son válidas.');
   }
@@ -97,7 +99,9 @@
     // Senders from before the separate quality mode call it VBR.
     const legacy = !onDevice(caps) && !caps.RateControls.includes('crf');
     const modes = id => legacy ? constantQuality(id) ? ['cbr', 'crf'] : ['cbr'] : caps.RateControls.filter(mode => mode !== 'crf' || constantQuality(id));
-    const encoders = caps.Backend === 'native' ? caps.Encoders.filter(id => id !== 'auto').map(id => ({ Id: id, Codec: encoderCodec(id), Available: true, RateControls: modes(id) }))
+    const encoders = caps.Backend === 'native' ? caps.Encoders.filter(id => id !== 'auto').map(id => ({ Id: id, Codec: encoderCodec(id), Available: true, RateControls: modes(id),
+        // Older senders only take three levels.
+        Presets: caps.EncoderPresets?.[id] ?? [] }))
       : caps.Codecs.map(codec => ({ Id: 'auto', Codec: codec, Available: true, Hardware: true }));
     const local = QuicNetNativeVideo.snapshot.local, call = roomState.voiceState.activeCalls?.find(item => normalizePeerId(item.peerId) === normalizePeerId(peerId));
     const others = (Array.isArray(caps.Receivers) ? caps.Receivers.slice(0, 32) : []).filter(item => item && typeof item.Name === 'string' && item.IsRequester !== true);
@@ -135,6 +139,7 @@
     const height = covering ?? heights.at(-1), within = (value, low, high) => Math.max(low, Math.min(high, value));
     return { ...caps.Current, Codec: profile.codec, Width: height * 16 / 9, Height: height, Fps: profile.fps,
       Bitrate: within(profile.bitrate, caps.MinBitrate, caps.MaxBitrate), Encoder: profile.encoder, Preset: profile.preset,
+      ...(caps.EncoderPresets ? { EncoderPreset: profile.encoderPreset || null } : {}),
       RateControl: share.legacy && profile.rateControl === 'crf' ? 'vbr' : profile.rateControl,
       Quality: within(profile.quality, caps.MinQuality, caps.MaxQuality),
       // Senders from before the frames on demand need an interval.
@@ -153,10 +158,10 @@
   // A transmission in progress may have been chosen by somebody else: the dialog then shows what it is sending.
   function currentConfig(share, source) {
     const { Current: current } = share.caps, wanted = settingsFor(share, source), height = share.caps.HeightLimit ?? current.Height;
-    if (['Codec', 'Encoder', 'Fps', 'Bitrate', 'RateControl', 'KeyFrameIntervalMs', 'BufferMs'].every(key => wanted[key] === current[key]) && wanted.Height === height)
+    if (['Codec', 'Encoder', 'Fps', 'Bitrate', 'RateControl', 'KeyFrameIntervalMs', 'BufferMs', ...(share.caps.EncoderPresets ? ['EncoderPreset'] : ['Preset'])].every(key => wanted[key] === current[key]) && wanted.Height === height)
       return share.config;
     return { ...share.config, content: 'custom', resolution: String(height), fps: current.Fps, bitrate: current.Bitrate, bitrateExplicit: true,
-      codec: current.Codec, codecExplicit: true, encoder: current.Encoder, encoderPreset: '', preset: current.Preset ?? null,
+      codec: current.Codec, codecExplicit: true, encoder: current.Encoder, encoderPreset: current.EncoderPreset ?? '', preset: current.Preset ?? null,
       rateControl: share.legacy && current.RateControl === 'vbr' ? 'crf' : current.RateControl ?? 'vbr', quality: current.Quality ?? null,
       keyFrameIntervalMs: current.KeyFrameIntervalMs ?? null, bufferMs: current.BufferMs ?? null };
   }

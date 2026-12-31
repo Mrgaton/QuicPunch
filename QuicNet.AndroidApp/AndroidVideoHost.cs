@@ -12,30 +12,49 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
     // of clipping the entire width of the video to the bottom of the toolbar.
     private sealed class VideoLayer(MainActivity owner) : FrameLayout(owner)
     {
-        private static readonly float[] ArrowPoints = [.7f, 19.3f, 5.1f, 15.2f, 8, 22, 11.3f, 20.6f, 8.4f, 13.9f, 14.4f, 13.9f];
-        private readonly Paint _pointer = new(PaintFlags.AntiAlias) { StrokeJoin = Paint.Join.Round };
-        private readonly Android.Graphics.Path _arrow = Arrow();
         private NativeVideoOverlay[]? _overlays;
+        private CursorView? _cursor;
+        private double _cursorTime = double.MinValue;
         private float _scale;
         private int _left, _top;
 
-        private static Android.Graphics.Path Arrow()
+        internal void SetOverlays(NativeVideoLayout layout, int left, int top)
         {
-            var path = new Android.Graphics.Path();
-            path.MoveTo(.7f, .7f);
-            for (int i = 0; i < ArrowPoints.Length; i += 2) path.LineTo(ArrowPoints[i], ArrowPoints[i + 1]);
-            path.Close();
-            return path;
+            var controls = layout.overlays?.Where(o => !o.cursor).ToArray();
+            bool moved = _scale != (float)layout.scale || _left != left || _top != top;
+            (_scale, _left, _top) = ((float)layout.scale, left, top);
+            if (moved || !(_overlays ?? []).SequenceEqual(controls ?? []))
+            {
+                _overlays = controls;
+                Invalidate();
+            }
+            // A layout waits its turn, so the pointer may already be further on.
+            if (layout.cursorTime < _cursorTime) return;
+            _cursorTime = layout.cursorTime;
+            var pointer = layout.overlays?.Cast<NativeVideoOverlay?>().LastOrDefault(o => o!.Value.cursor);
+            if (pointer is { } o) Place(o.x, o.y, o.width, o.height, o.outside);
+            else if (_cursor != null) _cursor.Visibility = ViewStates.Gone;
         }
 
-        internal void SetOverlays(NativeVideoOverlay[]? overlays, double scale, int left, int top)
+        internal void MoveCursor(NativeVideoCursor cursor)
         {
-            if (_overlays == null && overlays == null) return;
-            _overlays = overlays;
-            _scale = (float)scale;
-            _left = left;
-            _top = top;
-            Invalidate();
+            // The layout decides whether there is a pointer at all.
+            if (cursor.time < _cursorTime || _cursor is not { Visibility: ViewStates.Visible }) return;
+            _cursorTime = cursor.time;
+            Place(cursor.x, cursor.y, cursor.width, cursor.height, cursor.outside);
+        }
+
+        private void Place(double x, double y, double width, double height, bool outside)
+        {
+            if (_cursor == null) AddView(_cursor = new CursorView(owner), new LayoutParams(1, 1));
+            int w = Math.Max(1, (int)Math.Ceiling(width * _scale)), h = Math.Max(1, (int)Math.Ceiling(height * _scale));
+            if (_cursor.LayoutParameters is not { } size || size.Width != w || size.Height != h)
+                _cursor.LayoutParameters = new LayoutParams(w, h);
+            _cursor.SetOutside(outside);
+            // Only moves what is already drawn: neither the video nor the page is painted again.
+            _cursor.TranslationX = (float)x * _scale - _left;
+            _cursor.TranslationY = (float)y * _scale - _top;
+            _cursor.Visibility = ViewStates.Visible;
         }
 
         protected override void DispatchDraw(Canvas canvas)
@@ -47,35 +66,79 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
             }
             int saved = canvas.Save();
             foreach (var o in overlays)
-            {
-                if (o.cursor) continue;
                 canvas.ClipOutRect((float)o.x * _scale - _left, (float)o.y * _scale - _top,
                     (float)(o.x + o.width) * _scale - _left, (float)(o.y + o.height) * _scale - _top);
-            }
             base.DispatchDraw(canvas);
-            foreach (var o in overlays)
-            {
-                if (!o.cursor) continue;
-                // The arrow of remote-gestures.js. Its tip is the top left corner of the overlay.
-                canvas.Save();
-                canvas.Translate((float)o.x * _scale - _left, (float)o.y * _scale - _top);
-                canvas.Scale((float)o.width * _scale / 16, (float)o.height * _scale / 24);
-                _pointer.SetStyle(Paint.Style.Fill!);
-                _pointer.Color = o.outside ? Color.Yellow : Color.White;
-                canvas.DrawPath(_arrow, _pointer);
-                _pointer.SetStyle(Paint.Style.Stroke!);
-                _pointer.Color = Color.Black;
-                _pointer.StrokeWidth = 1.4f;
-                canvas.DrawPath(_arrow, _pointer);
-                canvas.Restore();
-            }
             canvas.RestoreToCount(saved);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { _pointer.Dispose(); _arrow.Dispose(); }
+            if (disposing) _cursor?.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    // The arrow of remote-gestures.js, with its tip in the top left corner.
+    private sealed class CursorView : View
+    {
+        private static readonly float[] ArrowPoints = [.7f, 19.3f, 5.1f, 15.2f, 8, 22, 11.3f, 20.6f, 8.4f, 13.9f, 14.4f, 13.9f];
+        private readonly Paint _paint = new(PaintFlags.AntiAlias) { StrokeJoin = Paint.Join.Round };
+        private readonly Android.Graphics.Path _arrow = new();
+        private bool _outside;
+
+        internal CursorView(MainActivity owner) : base(owner)
+        {
+            Clickable = Focusable = false;
+            ImportantForAccessibility = ImportantForAccessibility.No;
+            _arrow.MoveTo(.7f, .7f);
+            for (int i = 0; i < ArrowPoints.Length; i += 2) _arrow.LineTo(ArrowPoints[i], ArrowPoints[i + 1]);
+            _arrow.Close();
+        }
+
+        internal void SetOutside(bool outside)
+        {
+            if (_outside == outside) return;
+            _outside = outside;
+            Invalidate();
+        }
+
+        protected override void OnDraw(Canvas canvas)
+        {
+            canvas.Scale(Width / 16f, Height / 24f);
+            _paint.SetStyle(Paint.Style.Fill!);
+            _paint.Color = _outside ? Color.Yellow : Color.White;
+            canvas.DrawPath(_arrow, _paint);
+            _paint.SetStyle(Paint.Style.Stroke!);
+            _paint.Color = Color.Black;
+            _paint.StrokeWidth = 1.4f;
+            canvas.DrawPath(_arrow, _paint);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { _paint.Dispose(); _arrow.Dispose(); }
+            base.Dispose(disposing);
+        }
+    }
+
+    // One object for every movement. Creating one each time leaves the garbage collector of Android work that is noticed.
+    private sealed class CursorMover(AndroidVideoHost host) : Java.Lang.Object, Java.Lang.IRunnable
+    {
+        private NativeVideoCursor? _next;
+        private int _queued;
+
+        internal void Move(NativeVideoCursor cursor)
+        {
+            Volatile.Write(ref _next, cursor);
+            if (Interlocked.Exchange(ref _queued, 1) == 0) host.PostCursor(this);
+        }
+
+        public void Run()
+        {
+            Interlocked.Exchange(ref _queued, 0);
+            if (Interlocked.Exchange(ref _next, null) is { } cursor && host._slots.TryGetValue(cursor.peerId, out var slot))
+                slot.Container?.MoveCursor(cursor);
         }
     }
 
@@ -109,6 +172,12 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
     }
     private readonly Dictionary<string,Slot> _slots=[];
     private bool _nativeInitialized;
+    private CursorMover? _mover;
+
+    private void PostCursor(CursorMover mover) => root.Post(mover);
+
+    public void MoveCursor(NativeVideoCursor cursor) =>
+        LazyInitializer.EnsureInitialized(ref _mover, () => new CursorMover(this)).Move(cursor);
     private Task<T> UI<T>(Func<T> action)
     {
         var done=new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,7 +224,7 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
         int top = (int)Math.Round((layout.y + Math.Clamp(layout.clipY, 0, layout.height)) * scale);
         int cw = Math.Max(1, (int)Math.Round((layout.clipWidth < 0 ? layout.width : Math.Clamp(layout.clipWidth, 0, layout.width)) * scale));
         int ch = Math.Max(1, (int)Math.Round((layout.clipHeight < 0 ? layout.height : Math.Clamp(layout.clipHeight, 0, layout.height)) * scale));
-        container.SetOverlays(layout.overlays, scale, left, top);
+        container.SetOverlays(layout, left, top);
         if (container.LayoutParameters is not FrameLayout.LayoutParams bounds ||
             bounds.Width != cw || bounds.Height != ch || bounds.LeftMargin != left || bounds.TopMargin != top)
             container.LayoutParameters = new FrameLayout.LayoutParams(cw, ch) { LeftMargin = left, TopMargin = top };

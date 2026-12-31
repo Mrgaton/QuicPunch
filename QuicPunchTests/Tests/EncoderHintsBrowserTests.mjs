@@ -33,8 +33,9 @@ try {
   assert.equal(await hint('Bitrate'), 'Recomendado 10–18 Mb/s');
   assert.equal(await hint('Quality'), 'Recomendado 21–25');
   assert.equal(await hint('Effort'), 'Recomendado P3–P4');
-  assert.equal(await hint('Buffer'), 'Recomendado 25–33 ms');
-  const initialGop = await hint('Gop');
+  // NVENC answers when a receiver asks for a whole picture, so it never needs to send one at intervals.
+  assert.equal(await hint('Buffer'), 'Recomendado 100–150 ms');
+  assert.equal(await hint('Gop'), 'Recomendado Solo si hace falta');
 
   // Preview the lowest bitrate during a drag without saving it until release.
   const bitrate = page.locator('#screenBitrateInput');
@@ -47,16 +48,15 @@ try {
   });
   assert.deepEqual(await saved(), before);
   assert.deepEqual(await band(), initialBand, 'The recommendation must stay put during a drag');
-  assert.notEqual(await hint('Gop'), initialGop);
+  assert.equal(await hint('Buffer'), 'Recomendado 150–200 ms');
   assert.equal(await hint('Quality'), 'Recomendado 34–38');
   await bitrate.dispatchEvent('change');
   assert.equal((await saved()).bitrate, 500000);
   await bitrate.fill('10'); // 12 Mb/s
-  assert.equal(await hint('Gop'), initialGop);
+  assert.equal(await hint('Buffer'), 'Recomendado 100–150 ms');
   await select('Fps', '30');
   assert.equal(await hint('Bitrate'), 'Recomendado 8–12 Mb/s');
   assert.notDeepEqual(await band(), initialBand);
-  assert.equal(await hint('Buffer'), 'Recomendado 50–75 ms');
   const fullSize = await hint('Quality');
   await select('Resolution', '720');
   assert.equal(await hint('Bitrate'), 'Recomendado 4–6 Mb/s');
@@ -68,6 +68,7 @@ try {
   assert.notEqual(await hint('Quality'), h264);
   await select('Encoder', 'libx265');
   assert.match(await hint('Effort'), /ultrafast/);
+  assert.match(await hint('Gop'), / s$/, 'x265 cannot be asked for one');
   assert.equal(await page.locator('#screenQualityInput').inputValue(), '4');
   assert.equal((await saved()).quality, 4);
   await page.setViewportSize({ width: 320, height: 740 });

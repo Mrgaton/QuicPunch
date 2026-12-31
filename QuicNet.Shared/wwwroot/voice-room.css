@@ -515,33 +515,56 @@ body:has(.remote-input-banner.is-incoming:not([hidden])) #view-voice .screen-til
 #view-voice .remote-tools.at-bottom .remote-caption { bottom:59px; top:auto; }
 #view-voice .remote-shade { position:absolute; inset:0; pointer-events:auto; }
 #view-voice .remote-shade > .remote-panel { top:59px; right:0; width:min(320px,100%); max-height:calc(100% - 59px); padding:10px; overflow:auto; overscroll-behavior:contain; pointer-events:auto; }
-#view-voice .voice-person-popover :is(.remote-panel,.remote-scale) { color:var(--text); font-size:13px; }
-#view-voice .voice-person-popover :is(.remote-panel :is(button,select,summary,label),.remote-scale,.remote-scale select) {
-  width:100%; min-height:44px; height:auto; display:block; padding:10px!important; margin:0; background:none;
-  border:0; border-radius:8px; color:inherit; font:inherit; text-align:left; white-space:normal;
+/* The part of the participant menu that belongs to the control. */
+#view-voice .remote-panel { outline:none; color:var(--text); font-size:13px; }
+#view-voice .remote-panel[hidden],#view-voice .voice-person-popover .remote-panel [hidden],#view-voice .voice-person-popover .remote-scale[hidden],#view-voice .voice-zoom[hidden] { display:none; }
+#view-voice .voice-zoom { display:flex; align-items:center; gap:10px; min-height:44px; margin-block:5px; padding-left:10px; font-size:13px; }
+#view-voice .voice-zoom > span { flex:1; }
+#view-voice .voice-stepper,#view-voice .remote-segments { display:flex; padding:3px; gap:3px; border-radius:11px; background:var(--surface-2); border:1px solid var(--line); }
+#view-voice .voice-person-popover :is(.voice-stepper,.remote-segments) button {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:46px; min-height:44px; margin:0; padding:4px 8px!important;
+  border:0; border-radius:8px; background:none; color:var(--text-strong); font:inherit; font-weight:550; line-height:1.25; cursor:pointer; touch-action:manipulation;
 }
-#view-voice .voice-person-popover .remote-panel :is(summary,button) {
-  display:flex; gap:10px; align-items:center; justify-content:flex-start; margin-block:6px; cursor:pointer;
-  background:var(--surface-2); border:1px solid var(--line-strong); color:var(--text-strong); font-weight:550;
+#view-voice .voice-stepper button { font-size:17px!important; }
+#view-voice .voice-stepper button:nth-child(2):nth-last-child(2) { min-width:66px; font-size:13px!important; font-variant-numeric:tabular-nums; }
+#view-voice .voice-stepper button[aria-disabled=true] { opacity:.4; }
+#view-voice .voice-person-popover :is(.voice-stepper,.remote-segments) button:is(:hover,:active):not([aria-checked=true]) { background:var(--surface-3); }
+#view-voice .remote-choice,#view-voice .remote-crop,#view-voice .remote-speed { display:block; margin-block:10px; font-size:13px; }
+#view-voice :is(.remote-choice,.remote-crop,.remote-speed) > span { display:block; padding:0 10px 6px; }
+#view-voice .remote-segments button { flex:1; }
+#view-voice .remote-segments small { font-size:11px; font-weight:400; color:var(--muted); }
+#view-voice .voice-person-popover .remote-segments button[aria-checked=true] { background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent-border); color:var(--accent); }
+#view-voice .remote-segments button[aria-checked=true] small { color:inherit; }
+#view-voice .remote-segments button:disabled { opacity:.6; }
+#view-voice .remote-panel select { width:100%; min-height:44px; margin:0; background:var(--surface-3); color:var(--text-strong); }
+#view-voice .remote-speed input { display:block; width:calc(100% - 20px)!important; margin:0 10px!important; accent-color:var(--accent); }
+#view-voice .voice-person-popover .remote-panel .remote-switch {
+  display:flex; align-items:center; gap:12px; width:100%; min-height:48px; height:auto; margin:0; padding:8px 10px!important;
+  background:none; border:0; border-radius:9px; color:var(--text); font:inherit; text-align:left; white-space:normal; cursor:pointer;
 }
-#view-voice .voice-person-popover .remote-panel :is(summary,button):is(:hover,:active) { background:var(--surface-3); }
-#view-voice .voice-person-popover .remote-panel summary::-webkit-details-marker { display:none; }
-#view-voice .remote-panel .voice-icon { width:18px; height:18px; }
-#view-voice .remote-panel > summary svg:last-child { margin-left:auto; }
-#view-voice .remote-panel[open] > summary svg:last-child { transform:rotate(180deg); }
-#view-voice .voice-person-popover .remote-panel button[aria-pressed=true] { border-color:var(--accent-border); background:var(--accent-soft); }
-#view-voice .remote-panel button[aria-pressed]::after {
-  content:''; margin-left:auto; flex:none; width:24px; height:14px; border-radius:10px;
-  background:radial-gradient(circle at 7px 50%,var(--surface) 4px,transparent 5px) var(--muted);
+#view-voice .voice-person-popover .remote-panel .remote-switch:is(:hover,:active) { background:var(--surface-2); }
+#view-voice .remote-switch span { flex:1; }
+#view-voice .remote-switch small { display:block; margin-top:2px; color:var(--muted); font-size:12px; font-weight:400; line-height:1.35; }
+#view-voice .remote-switch::after {
+  content:''; flex:none; width:36px; height:21px; border-radius:11px;
+  background:radial-gradient(circle at 10.5px 50%,#fff 7px,transparent 8px) var(--muted);
 }
-#view-voice .remote-panel button[aria-pressed=true]::after { background:radial-gradient(circle at 17px 50%,var(--surface) 4px,transparent 5px) var(--accent); }
-#view-voice .voice-person-popover :is(.remote-crop,.remote-scale) select { margin-top:6px; }
-#view-voice .voice-person-popover .remote-scale[hidden] { display:none; }
-#view-voice .voice-person-popover .remote-scale select { background:var(--surface-3); color:var(--accent); }
-#view-voice .voice-person-popover .remote-panel select { background:var(--surface-3); color:var(--accent); }
-#view-voice .remote-panel input { display:block; height:44px; width:100%; margin:0; accent-color:var(--accent); }
-#view-voice .remote-volume { display:flex; align-items:center; gap:6px; }
-#view-voice .remote-volume button { flex:1; }
+#view-voice .remote-switch[aria-pressed=true]::after { background:radial-gradient(circle at 25.5px 50%,#fff 7px,transparent 8px) var(--accent); }
+#view-voice :is(.remote-clipboard,.remote-leave) { display:flex; gap:8px; }
+#view-voice .remote-clipboard:not(:has(button:not([hidden]))) { display:none; }
+#view-voice .voice-person-popover :is(.remote-clipboard,.remote-leave) button {
+  flex:1; display:flex; align-items:center; justify-content:center; gap:8px; min-height:44px; height:auto; margin:5px 0; padding:8px!important;
+  background:var(--surface-2); border:1px solid var(--line); border-radius:9px; color:var(--text-strong); font:inherit; font-weight:550; white-space:normal; cursor:pointer;
+}
+#view-voice .voice-person-popover :is(.remote-clipboard,.remote-leave) button:is(:hover,:active) { background:var(--surface-3); border-color:var(--line-strong); }
+#view-voice .remote-panel .voice-icon { flex:none; width:18px; height:18px; }
+#view-voice .voice-person-popover .remote-more > summary { display:flex; align-items:center; min-height:44px; padding:0 10px; color:var(--text); list-style:none; cursor:pointer; }
+#view-voice .remote-more > summary::-webkit-details-marker { display:none; }
+#view-voice .remote-more > summary .voice-icon { margin-left:auto; }
+#view-voice .remote-more[open] > summary .voice-icon { transform:rotate(180deg); }
+#view-voice .remote-help { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 12px; margin:2px 10px 10px; font-size:12px; line-height:1.4; }
+#view-voice .remote-help dt { color:var(--text-strong); font-weight:550; }
+#view-voice .remote-help dd { margin:0; color:var(--muted); }
 #view-voice .remote-keys { bottom:0; left:0; right:0; overflow-y:hidden; }
 /* The tip of the arrow is the pointer position. AndroidVideoHost draws the same shape over the native video. */
 #view-voice .remote-cursor { pointer-events:none; position:absolute; width:16px; height:24px; }

@@ -20,7 +20,12 @@ internal sealed record NativePlaybackOptions(int bufferMs = 80, int maxQueueFram
 }
 // Local presentation geometry only. Overlays never travel to a peer.
 internal readonly record struct NativeVideoOverlay(double x, double y, double width, double height, bool cursor, bool outside);
-internal sealed record NativeVideoLayout(string peerId, double x, double y, double width, double height, bool visible, double scale = 1, double clipX = 0, double clipY = 0, double clipWidth = -1, double clipHeight = -1, double zoom = 1, bool fullScreen = false, bool keepDecoding = false, NativeVideoOverlay[]? overlays = null, bool camera = false)
+/// <summary>
+/// The pointer drawn over a video, in the same coordinates as the overlays. It moves with every touch, so it does not go
+/// through the layout, which has to redraw the video. The time orders it with the one that a layout brings.
+/// </summary>
+internal sealed record NativeVideoCursor(string peerId, double x, double y, double width, double height, bool outside, double time);
+internal sealed record NativeVideoLayout(string peerId, double x, double y, double width, double height, bool visible, double scale = 1, double clipX = 0, double clipY = 0, double clipWidth = -1, double clipHeight = -1, double zoom = 1, bool fullScreen = false, bool keepDecoding = false, NativeVideoOverlay[]? overlays = null, bool camera = false, double cursorTime = 0)
 {
     // Clip controls to the native child window, in physical pixels.
     internal IEnumerable<(int Left, int Top, int Right, int Bottom)> Controls(NativeVideoViewport area)
@@ -66,6 +71,8 @@ internal interface INativeVideoHost
     Task<nint> SurfaceAsync(string peerId, bool probe = false);
     Task LayoutAsync(NativeVideoLayout layout);
     Task ReleaseAsync(string peerId);
+    /// <summary>Only where the pointer is drawn above the page. It must return at once: a newer position is already on its way.</summary>
+    void MoveCursor(NativeVideoCursor cursor) { }
     string? HardwareComponent(int codecId, int width, int height);
     bool SupportsLowLatency(string component, int codecId) => false;
     VideoPerformanceProfile[] DecoderPerformanceProfiles() => [];
@@ -297,6 +304,13 @@ internal sealed class NativeVideoRuntime : IDisposable
         finally { NativeMedia.qpv_close(handle); }
     }
 
+    internal void MoveCursor(NativeVideoCursor cursor)
+    {
+        if (!double.IsFinite(cursor.x + cursor.y + cursor.width + cursor.height + cursor.time) || Math.Abs(cursor.x) > 32768 ||
+            Math.Abs(cursor.y) > 32768 || cursor.width is <= 0 or > 256 || cursor.height is <= 0 or > 256) return;
+        if (_receivers.ContainsKey(cursor.peerId)) _host?.MoveCursor(cursor);
+    }
+
     internal async Task LayoutAsync(NativeVideoLayout layout)
     {
         await _lifecycle.WaitAsync().ConfigureAwait(false);
@@ -304,7 +318,7 @@ internal sealed class NativeVideoRuntime : IDisposable
         if (_host == null) return;
         if (layout.peerId != "local" && !Guid.TryParse(layout.peerId, out _)) throw new ArgumentException("Pista inválida.");
         if (!double.IsFinite(layout.x + layout.y + layout.width + layout.height + layout.scale +
-                layout.clipX + layout.clipY + layout.clipWidth + layout.clipHeight + layout.zoom) ||
+                layout.clipX + layout.clipY + layout.clipWidth + layout.clipHeight + layout.zoom + layout.cursorTime) ||
             layout.width < 0 || layout.height < 0 || layout.width > 1e12 || layout.height > 1e12 ||
             Math.Abs(layout.x) > 1e12 || Math.Abs(layout.y) > 1e12 || layout.scale is < .25 or > 8 || layout.zoom < 1)
             throw new ArgumentException("Geometría inválida.");
@@ -908,6 +922,7 @@ internal sealed class NativeVideoRuntime : IDisposable
 [JsonSerializable(typeof(NativePlaybackOptions))]
 [JsonSerializable(typeof(NativeVideoCapabilities))]
 [JsonSerializable(typeof(NativeVideoLayout))]
+[JsonSerializable(typeof(NativeVideoCursor))]
 [JsonSerializable(typeof(NativeVideoState[]))]
 [JsonSerializable(typeof(NativeVideoFixture[]))]
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive=true)]

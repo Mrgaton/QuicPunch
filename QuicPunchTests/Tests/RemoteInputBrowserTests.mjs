@@ -9,7 +9,13 @@ let browser;
 try {
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 430, height: 860 }, isMobile: true, hasTouch: true });
-  const errors = [], posts = [];
+  const errors = [], posts = [], cursors = [], waiting = new Set();
+  let overHttp = 0;
+  const received = (data, live = false) => {
+    posts.push(data);
+    if (data.action === 'input' && !live) overHttp++;
+    for (const check of waiting) check(data);
+  };
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
     window.testClipboard = '';
@@ -22,6 +28,15 @@ try {
   await page.routeWebSocket(/.*/, socket => {
     const upstream = socket.connectToServer();
     upstream.onMessage(message => { if (live) socket.send(message); });
+    // The input travels on this connection: a request for each movement leaves a phone with pauses.
+    socket.onMessage(message => {
+      const packet = typeof message === 'string' ? JSON.parse(message) : {};
+      if (packet.type === 'video_cursor') cursors.push(packet.data);
+      else if (packet.command === 'remote-input') {
+        received({ action: 'input', ...packet.data }, true);
+        socket.send(JSON.stringify({ type: 'response', id: packet.id, success: true, data: {} }));
+      } else upstream.send(message);
+    });
   });
   let state = { revision: 0, session: null };
   const setup = `window.showTestScreen = () => {
@@ -34,7 +49,7 @@ try {
   await page.route('**/api/voice/remote-input', async route => {
     if (route.request().method() === 'POST') {
       const data = route.request().postDataJSON();
-      posts.push(data);
+      received(data);
       if (data.action === 'request' || data.action === 'request-with-capture') state = {
         revision: state.revision + 1, session: { id, peerId, peerName: 'Ana', active: false, incoming: false }
       };
@@ -52,12 +67,12 @@ try {
     await page.evaluate(value => QP.emit('remote_input_state', value), state);
   };
   const notice = (incoming, active, automatic = false) => ({ id, peerId, peerName: 'Ana', incoming, active, automatic });
-  const inputRequest = async kind => (await page.waitForResponse(response => {
-    const request = response.request();
-    return request.method() === 'POST' &&
-    request.url().endsWith('/api/voice/remote-input') &&
-      request.postDataJSON().inputs?.some(event => event.kind === kind);
-  })).request().postDataJSON();
+  const inputRequest = kind => new Promise((resolve, reject) => {
+    const finish = (settle, value) => { clearTimeout(timer); waiting.delete(check); settle(value); };
+    const check = data => { if (data.inputs?.some(event => event.kind === kind)) finish(resolve, data); };
+    const timer = setTimeout(() => finish(reject, new Error('Nobody received the input: ' + kind)), 15000);
+    waiting.add(check);
+  });
   const url = await server.ready;
   await page.goto(url + 'call.html');
   await page.waitForFunction(() => window.showTestScreen);
@@ -156,7 +171,17 @@ try {
   await page.waitForTimeout(80);
   assert.deepEqual(inputs(), [], 'A pinch must not send a remote press');
   await settings.tap();
-  await tile.getByRole('button', { name: /^Ajustar imagen/ }).tap();
+  const zoomLevel = tile.getByRole('button', { name: /^Ajustar imagen/ });
+  await zoomLevel.tap();
+  assert.equal(await zoomLevel.textContent(), '100 %');
+  // The zoom can also be changed without a pinch, and it is always there to be found.
+  await tile.getByRole('button', { name: 'Ampliar la imagen' }).tap();
+  assert.equal(await zoomLevel.textContent(), '125 %');
+  await page.waitForFunction(() => document.querySelector('.screen-tile-body.is-zoomed'));
+  await tile.getByRole('button', { name: 'Alejar la imagen' }).tap();
+  assert.equal(await zoomLevel.textContent(), '100 %');
+  if (process.env.QUICNET_SHOTS) await page.screenshot({ path: process.env.QUICNET_SHOTS + '/remote-menu.png' });
+  await settings.evaluate(button => button.click());
   const downAt = inputs().length;
   await touch('touchStart', [215,430]);
   await touch('touchCancel');
@@ -268,7 +293,11 @@ try {
   assert.ok(sent > 10 && sent / ((Date.now() - burst) / 1000) < 70, 'Movement is paced: ' + sent);
 
   await cursorAt(0.5);
+  const layoutsBefore = layouts.length, cursorsBefore = cursors.length;
   const moved = (await slide(80, 140, 6, 16)).at(-1);
+  assert.ok(cursors.length > cursorsBefore, 'Android must hear about the pointer');
+  assert.equal(layouts.length, layoutsBefore, 'Moving the pointer must not send the whole layout again');
+  assert.equal(overHttp, 0, 'The input must not need a request for each movement');
   const projected = layouts.findLast(l => l.peerId === peerId && l.visible && l.overlays?.some(o => o.cursor));
   assert.ok(projected && projected.clipY === 0 && projected.clipHeight === projected.height, 'Android must display video behind the toolbar');
   const padRequest = inputRequest('up');
@@ -312,27 +341,33 @@ try {
     if (await action('Mostrar controles').isVisible()) await action('Mostrar controles').tap();
     await settings.click();
   };
-  const size = tile.getByRole('combobox', { name: 'Tamaño del texto y las ventanas' });
+  const size = tile.getByRole('radiogroup', { name: 'Tamaño del texto y las ventanas' }), sizes = size.getByRole('radio');
+  const chosenSize = () => size.locator('[aria-checked=true]').textContent();
   await toggleSettings();
   assert.equal(await size.count(), 0, 'A computer that offers no sizes shows no option');
   await emit({ ...state.session, scaling: { level: 0, levels: 3, percents: [100, 150, 175] } });
-  assert.deepEqual(await size.locator('option').allTextContents(), ['Normal · 100 %', 'Grande · 150 %', 'Máximo · 175 %']);
-  const sizeBox = await size.boundingBox();
+  assert.deepEqual(await sizes.allTextContents(), ['Normal100 %', 'Grande150 %', 'Máximo175 %']);
+  const sizeBox = await sizes.first().boundingBox();
   assert.ok(sizeBox.height >= 44 && sizeBox.x >= 0 && sizeBox.x + sizeBox.width <= 430, 'The size must be easy to touch');
   if (process.env.REMOTE_SCALE_SHOT) await page.screenshot({ path: process.env.REMOTE_SCALE_SHOT });
-  await size.selectOption({ label: 'Grande · 150 %' });
-  await page.waitForFunction(() => document.querySelector('.remote-scale select').disabled);
+  await sizes.nth(1).tap();
+  await page.waitForFunction(() => document.querySelector('.remote-scale button').disabled);
   assert.deepEqual(posts.findLast(post => post.action === 'scale'), { action: 'scale', id, level: 1 });
   await emit({ ...state.session, scaling: { level: 1, levels: 3, percents: [100, 150, 175] } });
-  assert.deepEqual([await size.isDisabled(), await size.inputValue()], [false, '1']);
-  await size.selectOption('2');
+  assert.deepEqual([await sizes.first().isDisabled(), await chosenSize()], [false, 'Grande150 %']);
+  await sizes.nth(2).tap();
   await emit({ ...state.session });
-  assert.equal(await size.inputValue(), '1', 'A size the other computer did not apply is not shown as chosen');
+  assert.equal(await chosenSize(), 'Grande150 %', 'A size the other computer did not apply is not shown as chosen');
   await emit({ ...state.session, scaling: null });
   assert.equal(await size.count(), 0, 'Without permission the option goes away');
   await toggleSettings();
   await toggleSettings();
-  await tile.getByText('Puntero y teclado', { exact: true }).click();
+  assert.equal(await tile.getByRole('radio', { name: 'Toque directo' }).getAttribute('aria-checked'), 'true');
+  assert.equal(await tile.getByRole('slider', { name: 'Velocidad del puntero' }).isVisible(), false, 'With direct touch the pointer has no speed');
+  await tile.getByRole('radio', { name: 'Trackpad' }).tap();
+  await tile.getByRole('slider', { name: 'Velocidad del puntero' }).waitFor();
+  if (process.env.QUICNET_SHOTS) await page.screenshot({ path: process.env.QUICNET_SHOTS + '/remote-menu-trackpad.png' });
+  await tile.getByRole('radio', { name: 'Toque directo' }).tap();
   await toggleSettings();
   await tile.getByRole('combobox', { name: 'Recortar a una pantalla' }).selectOption({ label: 'Pantalla 2' });
   const selectedMonitor = inputRequest('up');
@@ -341,6 +376,11 @@ try {
   assert.ok(Math.abs(monitorPoint.x - 0.75) < 0.02, 'The selected monitor must map into the original desktop');
 
   await toggleSettings();
+  await tile.getByText('Gestos y más opciones', { exact: true }).click();
+  if (process.env.QUICNET_SHOTS) {
+    await tile.getByRole('button', { name: 'Volver a la llamada' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.QUICNET_SHOTS + '/remote-menu-more.png' });
+  }
   await tile.getByRole('button', { name: 'Teclado completo', exact: true }).click();
   const physicalDown = inputRequest('keydown'), physicalUp = inputRequest('keyup');
   await page.keyboard.press('Control+a');
@@ -363,10 +403,11 @@ try {
   const quality = bar.getByRole('button', { name: 'Pantalla, resolución y códec', exact: true });
   assert.equal(await quality.isVisible(), false, 'Without permission the bar does not offer it');
   const current = { Codec: 'hevc', Width: 1920, Height: 1080, Fps: 60, Bitrate: 10000000, Encoder: 'hevc_nvenc', Preset: 'balanced',
-    RateControl: 'vbr', Quality: 23, KeyFrameIntervalMs: 0, BufferMs: 100, Source: 'display:1' };
+    RateControl: 'vbr', Quality: 23, KeyFrameIntervalMs: 0, BufferMs: 100, Source: 'display:1', EncoderPreset: 'p4' };
+  const nvenc = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'];
   await page.route('**/api/voice/screen-share/remote', route => route.fulfill({ json: { Success: true, Capabilities: { Version: 1, Revision: 3,
     Backend: 'native', Sharing: true, CanStart: true, CanConfigure: true, AdministersScreen: true, Codecs: ['h264', 'hevc'], Encoders: ['h264_nvenc', 'hevc_nvenc'],
-    Heights: [720, 1080, 1440], FrameRates: [30, 60], MinBitrate: 500000, MaxBitrate: 100000000, Presets: ['balanced'], RateControls: ['cbr', 'vbr', 'crf'],
+    Heights: [720, 1080, 1440], FrameRates: [30, 60], MinBitrate: 500000, MaxBitrate: 100000000, Presets: ['balanced'], EncoderPresets: { h264_nvenc: nvenc, hevc_nvenc: nvenc }, RateControls: ['cbr', 'vbr', 'crf'],
     MinQuality: 0, MaxQuality: 51, MinKeyFrameIntervalMs: 0, MaxKeyFrameIntervalMs: 5000, MinBufferMs: 16, MaxBufferMs: 250, Current: current, HeightLimit: 1080,
     Displays: [{ Id: 'desktop', Name: 'Todas las pantallas', Width: 5760, Height: 1080 }, { Id: 'display:1', Name: 'Pantalla 1 · principal', Width: 1920, Height: 1080 }] } } }));
   await toggleSettings();
@@ -376,15 +417,29 @@ try {
   await quality.tap();
   const picker = tile.locator('#screenNativeCaptureModal');
   await picker.locator('[data-source-id="display:1"][aria-selected=true]').waitFor();
-  await picker.getByRole('button', { name: 'Más ajustes' }).click();
-  if (process.env.QUICNET_SHOTS) await page.screenshot({ path: process.env.QUICNET_SHOTS + '/remote-picker.png' });
-  const encoding = tile.locator('#screenShareSettingsModal');
+  const encoding = picker.locator('#mediaVideoPanel'), effort = encoding.locator('#screenEffortRow');
+  // A computer that lists its presets offers all of them, and says which one is in use.
+  assert.deepEqual(await effort.locator('input').evaluate(input => [input.min, input.max, input.value]), ['0', '6', '3']);
+  assert.equal(await effort.locator('output').textContent(), 'P4');
+  if (process.env.QUICNET_SHOTS) {
+    await effort.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.QUICNET_SHOTS + '/remote-picker.png' });
+  }
   assert.equal(await encoding.locator('[data-media=codec][value=hevc]').isVisible(), true, 'The codec can be chosen from the control');
   assert.equal(await encoding.locator('output[for=screenGopInput]').textContent(), 'Solo si hace falta');
-  await page.keyboard.press('Escape');
   await picker.getByRole('button', { name: 'Cancelar' }).click();
   await picker.waitFor({ state: 'detached' });
   await bar.waitFor();
+
+  // Losing the connection with the application for a moment does not end the control, but nothing may stay pressed.
+  await page.evaluate(() => {
+    const real = QP.wsRequest;
+    QP.wsRequest = () => { QP.wsRequest = real; return Promise.reject(Object.assign(new Error('Fixture'), { disconnected: true })); };
+  });
+  const recovered = inputRequest('release');
+  await body.tap();
+  await recovered;
+  assert.equal(await bar.isVisible(), true);
 
   if (await action('Plegar controles').isVisible()) await action('Plegar controles').tap();
   await touch('touchStart', [215,430]);

@@ -48,7 +48,12 @@ try {
  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('qp_screen_config')||'{}'));
  assert.equal(await page.locator('.call-settings details').count(),0,'Settings must not hide controls inside disclosures');
  assert.equal(await effortText.textContent(),'P3');
+ // The value in use is always shown, and it says when nobody has chosen it.
+ const automatic=()=>effort.evaluate(input=>input.parentElement.hasAttribute('data-automatic'));
+ assert.equal(await automatic(),true);
+ assert.match(await page.locator('#screenEffortNote').textContent(),/P1 es lo más rápido y P7 lo que mejor comprime/);
  await effort.fill('5');assert.equal(await effortText.textContent(),'P6');assert.equal((await saved()).encoderPreset,'p6');
+ assert.equal(await automatic(),false);
  assert.ok(await bar.isHidden(),'There is nothing to apply before sharing');
  await page.locator('[data-media=rateControl][value=crf]').check();
  assert.ok(await page.locator('#screenQualityRow').isVisible());
@@ -61,18 +66,12 @@ try {
  assert.equal(await page.locator('#screenCaptureReceivers').count(),0,'Receiver inventory belongs only in video settings');
  assert.equal(starts.length,0,'Opening the source picker must not start capture');
  await page.locator('.capture-source-card').filter({hasText:'Editor de prueba'}).click();
- await page.locator('#screenCaptureEncodingBtn').click();
- assert.ok(await page.locator('#screenShareSettingsModal').isVisible());
- assert.equal(await page.locator('#screenNativeCaptureModal').isHidden(),true);
- assert.ok((await page.locator('.call-settings').boundingBox()).width > 900,'Settings must use a spacious dialog');
- await page.locator('#screenFpsSelect').selectOption('30');await page.locator('#closeScreenModalBtn').click();
- await page.locator('#screenNativeCaptureModal').waitFor();
- assert.match(await page.locator('#screenCaptureQuality [data-plan]').textContent(),/30 FPS/);
+ const inPicker=page.locator('#screenNativeCaptureModal');
+ assert.equal(await inPicker.locator('#screenEffortRow output').textContent(),'P6','The picker shows the same settings');
+ await inPicker.locator('#screenFpsSelect').selectOption('30');
+ assert.match(await inPicker.locator('[data-plan]').textContent(),/30 FPS/);
  assert.equal(await page.locator('#screenCaptureGallery [aria-selected=true]').getAttribute('data-source-id'),'hwnd:42');
  assert.equal(starts.length,0,'Editing encoder settings must preserve the picker without starting capture');
- await page.locator('#screenCaptureEncodingBtn').click();await page.keyboard.press('Escape');
- await page.locator('#screenNativeCaptureModal').waitFor();
- assert.equal(await page.locator('#screenCaptureGallery [aria-selected=true]').getAttribute('data-source-id'),'hwnd:42');
  await page.locator('#screenNativeCaptureStart').click();
  await page.waitForFunction(()=>document.querySelector('.is-local-stream'));
  assert.equal(starts[0].source,'hwnd:42');assert.equal(starts[0].encoderPreset,'p6');

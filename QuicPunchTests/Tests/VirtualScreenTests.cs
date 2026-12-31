@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Xml.Linq;
 using QuicNet.Video;
+using QuicNet.WebUi.Modules;
 
 namespace QuicPunchTests.Tests;
 
@@ -16,6 +17,7 @@ internal static class VirtualScreenTests
     {
         internal readonly List<string> Calls = [];
         internal bool Fail;
+        internal int Refusals;
         internal string Source = "display:virtual";
         internal string Current = "ready";
         public string? Status => Current;
@@ -31,7 +33,11 @@ internal static class VirtualScreenTests
             Calls.Add(shape.ToString());
             return Fail ? throw new InvalidOperationException("no") : Source;
         }
-        public void Restore(string snapshot) => Calls.Add("restore " + snapshot);
+        public void Restore(string snapshot)
+        {
+            if (Refusals > 0) { Refusals--; throw new InvalidOperationException("locked"); }
+            Calls.Add("restore " + snapshot);
+        }
     }
 
     private sealed class FakeReader(int width, int frames, bool ends) : IScreenVideoReader
@@ -98,8 +104,70 @@ internal static class VirtualScreenTests
         }
     }
 
+    // Windows refuses every change while it shows its lock screen. The monitors come back as soon as it can be done.
+    private static async Task StubbornAsync()
+    {
+        var shape = new ScreenShape(1080, 2400);
+        var driver = new FakeDriver();
+        var screen = new VirtualScreen(driver) { RetryDelay = TimeSpan.FromMilliseconds(50) };
+        async Task Hidden(string message)
+        {
+            for (int attempt = 0; attempt < 100 && screen.Shown; attempt++) await Task.Delay(20);
+            Check(!screen.Shown && driver.Calls.Count(call => call == "restore before") == 1, message);
+        }
+        screen.Show(shape);
+        driver.Refusals = 6;
+        screen.Hide();
+        Check(screen.Shown, "The refusal was taken for a success.");
+        await Hidden("The monitors stayed off after the first refusals.");
+
+        // Asked for again in the meantime: the pending restoration must not take it away.
+        driver.Calls.Clear();
+        screen.Show(shape);
+        driver.Refusals = 3;
+        screen.Hide();
+        screen.Show(shape);
+        await Task.Delay(200);
+        Check(screen.Shown && !driver.Calls.Contains("restore before"), "An old restoration turned off the screen that is in use.");
+        screen.Hide();
+        await Hidden("The monitors did not come back.");
+    }
+
+    private static void Presence()
+    {
+        var meter = new LocalPresenceMeter();
+        Check(!meter.Moved(200, 0) && !meter.Moved(200, 400) && !meter.Moved(200, 5000), "A bump on the desk is not a person.");
+        Check(!meter.Moved(200, 5300) && meter.Moved(200, 5600), "Somebody shaking the mouse was not noticed.");
+        Check(new LocalPresenceMeter().Moved(5000, 0), "A fast movement was not noticed.");
+    }
+
+    // Turning the phone, changing the codec or a recovered call are the same video for whoever is watching it.
+    private static void News()
+    {
+        long now = 0;
+        var news = new VideoNews(() => now);
+        Guid ana = Guid.NewGuid(), luis = Guid.NewGuid();
+        Check(news.Started(ana, "screen", requested: false), "A new video was not announced.");
+        news.Stopped(ana);
+        now += 5000;
+        Check(!news.Started(ana, "screen", requested: false) && news.Started(luis, "screen", requested: false), "A restart was announced as another video.");
+        news.Stopped(ana);
+        Check(news.Started(ana, "camera", requested: false), "A camera after a screen is another video.");
+        news.Stopped(ana);
+        now += 60_000;
+        Check(news.Started(ana, "camera", requested: false), "A video of another moment was not announced.");
+        news.Forget(ana);
+        Check(!news.Started(ana, "camera", requested: true), "What this device asks for needs no announcement.");
+        news.Forget(ana);
+        Check(news.Started(ana, "camera", requested: false), "The next call starts from nothing.");
+    }
+
     public static async Task RunAsync()
     {
+        Presence();
+        News();
+        await StubbornAsync();
+
         Check(ScreenShape.TryParse("virtual:1080x2400", out var phone) && phone == new ScreenShape(1080, 2400) && phone.ToString() == "virtual:1080x2400",
             "The shape did not survive the source.");
         foreach (string? wrong in new[] { null, "", "desktop", "virtual:", "virtual:1080", "virtual:1080x2400x1", "virtual:-1080x2400", "virtual:100x100", "virtual:1000x9000", "virtual:400x2000" })
