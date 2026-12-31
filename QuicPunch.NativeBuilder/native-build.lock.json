@@ -1,6 +1,6 @@
 {
   "msQuicRepository": "https://github.com/microsoft/msquic.git",
-  "msQuicCommit": "d9c912419f6e80f2ace5e8aa64ac2fd7fd831e9d",
+  "msQuicCommit": "26aef1155cc92466bd1d9e462343737dc1dcb36a",
   "openSslRepository": "https://github.com/openssl/openssl.git",
   "openSslCommit": "e6d19b7ea82019f3b12f1dc6c291e4d7bda36e39",
   "openSslVersion": "4.1.1",

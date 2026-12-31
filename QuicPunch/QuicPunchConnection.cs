@@ -30,7 +30,7 @@ namespace QuicPunch
             ushort peerPort, Guid connectionGuid, CancellationToken mainCt, byte[]? passwordHash = null,
             Func<IPEndPoint, IPEndPoint>? translate = null, Func<IPEndPoint, long?>? lanTimestamp = null,
             Func<IPAddress, bool>? isOnLocalLink = null, IPAddress? alternateLanAddress = null,
-            bool? opensPathsFirst = null, Action? peerMasks = null)
+            bool? opensPathsFirst = null, ProbeCapabilities? capabilities = null)
         {
             try
             {
@@ -51,7 +51,7 @@ namespace QuicPunch
                 Task<(UdpClient? Socket, IPEndPoint? Endpoint)> primary = ReceivePrimary();
                 Task<(UdpClient? Socket, IPEndPoint? Endpoint)>? birthday = passwordHash == null ? null :
                     SearchPortsAsync(opensPathsFirst ?? !AmIServer(ownPeer, remotePeer), nudp, connectionGuid, ownPeer, remotePeer,
-                        remoteCandidates, peerPort, passwordHash, translate, peerMasks, punchCts.Token, claim);
+                        remoteCandidates, peerPort, passwordHash, translate, capabilities, punchCts.Token, claim);
                 (UdpClient? Socket, IPEndPoint? Endpoint) nominated = (null, null);
                 try
                 {
@@ -82,7 +82,7 @@ namespace QuicPunch
                 async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> ReceivePrimary() =>
                     (nudp, await ReceiveHoleLoopAsync(nudp, connectionGuid, ownPeer, remotePeer, passwordHash,
                         punchCts.Token, lanTimestamp, localTargets.Length > 0 ? isOnLocalLink : null,
-                        dualStack ? ep => alternate = ep : null, peerMasks, claim: claim).ConfigureAwait(false));
+                        dualStack ? ep => alternate = ep : null, capabilities, claim: claim).ConfigureAwait(false));
 
                 if (remoteEndpoint == null)
                 {
@@ -134,13 +134,13 @@ namespace QuicPunch
                         $"{remoteCandidates?.Count ?? 0} candidato(s), puerto {peerPort}");
             }
 
-            bool peerMasks = false;
+            var capabilities = new ProbeCapabilities(qc?.LocalPathSupport() ?? PathSupport.None);
             (bool Success, UdpClient? client, IPEndPoint? remoteEndpoint, IPEndPoint? alternate) udpResult;
             try
             {
                 udpResult = await OpenPortCore(ownPeer, nudp, remotePeer, remoteCandidates, peerPort, connectionGuid, openPortLinkedCts.Token,
                     routeKey.Bytes, translate, lanTimestamp, qc == null ? null : qc.Discovery.IsOnLocalLink,
-                    qc?.GetAlternateLanAddress(remotePeer), agreement?.OpensPathsFirst ?? !isServer, () => peerMasks = true)
+                    qc?.GetAlternateLanAddress(remotePeer), agreement?.OpensPathsFirst ?? !isServer, capabilities)
                     .WaitAsync(openPortLinkedCts.Token);
             }
             catch (OperationCanceledException)
@@ -167,9 +167,14 @@ namespace QuicPunch
                 () => qc?.IsTrustedPeer(remotePeer)==true,agreement);
 
             // Both sides have verified a probe of the other one, so both reach the same conclusion.
-            using var maskKey = peerMasks && MsQuicBridgeTransport.MaskSupported
+            using var maskKey = capabilities.PeerMasks && MsQuicBridgeTransport.MaskSupported
                 ? new ProbeKey(ConnectivityProbe.MaskKey(routeKey.Bytes)) : null;
             QuicPunchLog.Info($"[QUIC] Headers {(maskKey != null ? "masked with the key of this attempt" : "not masked: one of the two versions does not support it")}.");
+
+            // From here on the sockets belong to the link; QUIC only sees this device.
+            var paths = capabilities.UsesPaths && qc != null
+                ? new Multipath.MultipathLink(nudp, udpResult.remoteEndpoint, udpResult.alternate, routeKey.Bytes, isServer, qc.PathHost()) : null;
+            QuicPunchLog.Info($"[PATHS] {(paths != null ? "Several paths at once" : "A single path")} (this device: {capabilities.Paths}, peer: {capabilities.PeerPaths}).");
 
             QuicConnection? connection = null;
             QuicStream? stream = null;
@@ -184,14 +189,14 @@ namespace QuicPunch
             {
                 if (isServer)
                 {
-                    (connection, stream) = await TryRunServer(localPort, ownCertificate, remotePeer.CertHash, nudp, linkedCts.Token, async () =>
+                    (connection, stream) = await TryRunBridgeServer(localPort, ownCertificate, remotePeer.CertHash, paths == null ? nudp : null, linkedCts.Token, async () =>
                     {
                         if (qc != null)
                         {
                             QuicPunchLog.Info($"[QUIC SERVER] Bound listener on port {localPort}. Sending QUIC_READY signal to client...");
                             await qc.SendQuicReadyAsync(remotePeer, connectionGuid, (ushort)localPort, QuicPunch.TransportType.Wan, linkedCts.Token, routeKey.Bytes, controlRoute).ConfigureAwait(false);
                         }
-                    }, auth, maskKey?.Bytes).ConfigureAwait(false);
+                    }, auth, maskKey?.Bytes, paths).ConfigureAwait(false);
                 }
                 else
                 {
@@ -217,13 +222,16 @@ namespace QuicPunch
                         }
                     }
 
-                    (connection, stream) = await ConnectVerifiedPathsAsync(udpResult.remoteEndpoint, udpResult.alternate,
+                    (connection, stream) = paths != null
+                        ? await TryRunBridgeClient(udpResult.remoteEndpoint, ownCertificate, remotePeer.CertHash, 0, null, linkedCts.Token, NoServerName, auth, maskKey?.Bytes, paths).ConfigureAwait(false)
+                        : await ConnectVerifiedPathsAsync(udpResult.remoteEndpoint, udpResult.alternate,
                         target => TryRunClient(target, ownCertificate, remotePeer.CertHash, localPort, nudp, linkedCts.Token, authentication: auth, mask: maskKey?.Bytes),
                         linkedCts.Token).ConfigureAwait(false);
                 }
 
                 if (connection != null && stream != null)
                 {
+                    paths?.Activate();
                     var connectedEndpoint = connection.RemoteEndPoint is IPEndPoint actual
                         ? EndpointAddressCodec.Normalize(actual) : udpResult.remoteEndpoint;
                     QuicPunchLog.Info($"[SUCCESS] QUIC connection established with {remotePeer.Name ?? "Peer"} ({connectedEndpoint})! Path MTU: {connection.PathMtu} bytes");
@@ -261,11 +269,12 @@ namespace QuicPunch
             }
             finally
             {
-                try { nudp?.Dispose(); } catch { }
+                if (paths == null) try { nudp?.Dispose(); } catch { }
             }
 
             if (connection == null || stream == null)
             {
+                if (paths != null) await paths.DisposeAsync().ConfigureAwait(false);
                 if (connection != null)
                     try { await connection.DisposeAsync().ConfigureAwait(false); } catch { }
 
@@ -293,7 +302,7 @@ namespace QuicPunch
             UdpClient udp, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
             byte[]? passwordHash, CancellationToken token, Func<IPEndPoint, long?>? lanTimestamp = null,
             Func<IPAddress, bool>? isOnLocalLink = null, Action<IPEndPoint>? verifiedAlternate = null,
-            Action? peerMasks = null, int bufferSize = 65536, PathClaim? claim = null)
+            ProbeCapabilities? capabilities = null, int bufferSize = 65536, PathClaim? claim = null)
         {
             if (passwordHash == null) return null;
             var challenges = new Dictionary<IPEndPoint, Guid>();
@@ -324,14 +333,14 @@ namespace QuicPunch
                         if (!ConnectivityProbe.TryVerify(receiveBuffer.AsSpan(0, bytesRead), connectionGuid,
                             ownPeer, remotePeer, passwordHash, out var challenge, out var echo))
                             continue;
-                        if (peerMasks != null && ConnectivityProbe.AnnouncesMask(challenge, passwordHash)) peerMasks();
+                        capabilities?.Read(challenge, passwordHash);
 
                         var senderEp = EndpointAddressCodec.Normalize((IPEndPoint)result.RemoteEndPoint);
                         if (!challenges.TryGetValue(senderEp, out var expectedEcho))
                         {
                             // Bound memory even if an authenticated peer advertises many paths.
                             if (challenges.Count >= 64) continue;
-                            expectedEcho = ConnectivityProbe.NewChallenge(passwordHash);
+                            expectedEcho = ConnectivityProbe.NewChallenge(passwordHash, paths: capabilities?.Paths ?? PathSupport.None);
                             challenges.Add(senderEp, expectedEcho);
                         }
                         bool verifiedReturnPath = echo == expectedEcho;
@@ -753,16 +762,22 @@ namespace QuicPunch
 
         private static async Task<(QuicConnection?, QuicStream?)> TryRunBridgeServer(
             int localPort, PqIdentity ownCertificate, byte[] peerCertHash,
-            UdpClient? holePunchUdp, CancellationToken token, Func<Task>? onListening, PeerAuthentication? authentication, byte[]? mask)
+            UdpClient? holePunchUdp, CancellationToken token, Func<Task>? onListening, PeerAuthentication? authentication, byte[]? mask, Multipath.MultipathLink? paths)
         {
             MsQuicBridgeTransport? native = null;
             try
             {
-                native = MsQuicBridgeTransport.Create(ownCertificate, peerCertHash, authentication: authentication, mask: mask);
+                native = MsQuicBridgeTransport.Create(ownCertificate, peerCertHash, authentication: authentication, mask: mask, paths: paths);
                 // A probe socket must release the port before MsQuic owns it.
                 holePunchUdp?.Dispose();
                 holePunchUdp = null;
-                native.Listen((ushort)localPort);
+                if (paths == null) native.Listen((ushort)localPort);
+                else
+                {
+                    paths.OpenLocal();
+                    native.ListenLocal();
+                    await paths.AttachAsync(native, token).ConfigureAwait(false);
+                }
                 if (onListening != null) await onListening().ConfigureAwait(false);
                 await native.WaitConnectedAsync(token).ConfigureAwait(false);
                 var connection = QuicConnection.FromTransport(native);
@@ -770,6 +785,7 @@ namespace QuicPunch
                 byte[] preface=new byte[1];
                 await stream.ReadExactlyAsync(preface, token).ConfigureAwait(false);
                 if (stream.Id!=4 || preface[0]!=0) throw new InvalidDataException("Unexpected control stream.");
+                native.OwnsPaths = true;
                 return (connection, stream);
             }
             catch
@@ -795,7 +811,7 @@ namespace QuicPunch
 
         private static async Task<(QuicConnection?, QuicStream?)> TryRunBridgeClient(
             IPEndPoint targetPeer, PqIdentity ownCertificate, byte[] peerCertHash,
-            int localPort, UdpClient? holePunchUdp, CancellationToken token, string targetHost, PeerAuthentication? authentication, byte[]? mask)
+            int localPort, UdpClient? holePunchUdp, CancellationToken token, string targetHost, PeerAuthentication? authentication, byte[]? mask, Multipath.MultipathLink? paths)
         {
             int delayMs = 50;
             holePunchUdp?.Dispose();
@@ -804,13 +820,19 @@ namespace QuicPunch
                 MsQuicBridgeTransport? native = null;
                 try
                 {
-                    native = MsQuicBridgeTransport.Create(ownCertificate, peerCertHash, targetPeer, targetHost, authentication, mask);
-                    native.Connect(targetPeer, (ushort)localPort);
+                    native = MsQuicBridgeTransport.Create(ownCertificate, peerCertHash, targetPeer, targetHost, authentication, mask, paths);
+                    if (paths == null) native.Connect(targetPeer, (ushort)localPort);
+                    else
+                    {
+                        native.Connect(paths.OpenLocal(), 0);
+                        await paths.AttachAsync(native, token).ConfigureAwait(false);
+                    }
                     await native.WaitConnectedAsync(token).ConfigureAwait(false);
                     var connection = QuicConnection.FromTransport(native);
                     var stream = await connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, token).ConfigureAwait(false);
                     await stream.WriteAsync(new byte[] { 0 }, token).ConfigureAwait(false);
                     await stream.FlushAsync(token).ConfigureAwait(false);
+                    native.OwnsPaths = true;
                     return (connection, stream);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -831,11 +853,11 @@ namespace QuicPunch
         }
         public static Task<(QuicConnection? Connection, QuicStream? Stream)> TryRunServer(
             int localPort, PqIdentity ownCertificate, byte[] peerCertificate, UdpClient? holePunchUdp, CancellationToken token, Func<Task>? onListening = null, PeerAuthentication? authentication = null, byte[]? mask = null) =>
-            TryRunBridgeServer(localPort, ownCertificate, peerCertificate, holePunchUdp, token, onListening, authentication, mask);
+            TryRunBridgeServer(localPort, ownCertificate, peerCertificate, holePunchUdp, token, onListening, authentication, mask, null);
 
         public static Task<(QuicConnection? Connection, QuicStream? Stream)> TryRunClient(
             IPEndPoint targetPeer, PqIdentity ownCertificate, byte[] peerCertificate, int localPort, UdpClient? holePunchUdp, CancellationToken token, string targetHost = NoServerName, PeerAuthentication? authentication = null, byte[]? mask = null) =>
-            TryRunBridgeClient(targetPeer, ownCertificate, peerCertificate, localPort, holePunchUdp, token, targetHost, authentication, mask);
+            TryRunBridgeClient(targetPeer, ownCertificate, peerCertificate, localPort, holePunchUdp, token, targetHost, authentication, mask, null);
 
         public static async Task<string> RunAndroidNativeSelfTestAsync(PqIdentity identity, CancellationToken cancellationToken = default)
         {

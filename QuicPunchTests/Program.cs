@@ -34,6 +34,7 @@ internal static class Program
         new("--test-nat-search", _ => NatSearchTests.RunAsync(), Description: "Port search against simulated NATs, and QUIC masking"),
         new("--test-nat-lab", NatSearchTests.RunLabAsync, Description: "One of the two nodes of scripts/test-nat-lab.sh, behind real Linux NATs"),
         new("--test-quic-migration", QuicMigrationTests.RunAsync, Description: "Moves a live client between two addresses of this host; scripts/test-quic-migration.sh runs it with lost addresses and a closed NAT"),
+        new("--test-multipath", MultipathTests.RunAsync, Description: "One connection over Wi-Fi and mobile data; --throughput compares its cost"),
         new("--test-voice-mobility", VoiceMobilityTests.RunAsync),
         new("--test-virtual-devices", _ => VirtualDeviceTests.RunAsync()),
         new("--test-watch-reliability", _ => WatchReliabilityTests.RunAsync(), SupportsLoopback: true),

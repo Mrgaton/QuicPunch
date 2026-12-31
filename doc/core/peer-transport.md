@@ -76,6 +76,8 @@ Los intentos de continuación utilizan `SessionRetryDelay = 250 ms`, espera expo
 
 `OnSessionStateChanged` informa `Connected`, `Reconnecting`, `Recovered` y `Closed`, con el peer, protocolo e identificador lógico. Los observadores no deben bloquear; sus excepciones se aíslan del transporte. `HasLogicalProtocolSession` incluye las sesiones suspendidas durante su ventana válida.
 
+Cuando un equipo tiene varias redes, la conexión puede usarlas a la vez y no llega a perderse al caer una: ver [varias conexiones a internet](multipath.md). Lo que sigue se aplica a las conexiones con un solo camino.
+
 La librería observa `NetworkChange.NetworkAddressChanged`; el host también puede llamar a `NotifyNetworkChangedAsync` cuando cambie la ruta. Android utiliza el callback de red predeterminada de `ConnectivityManager`. El aviso reinicia las esperas de transporte, despierta los reintentos, cancela negociaciones antiguas, descarta las muestras STUN de la interfaz anterior y reconstruye la señalización WAN. Se conserva la identidad del nodo. Una conexión todavía operativa se prueba antes de dejar que el heartbeat la cierre; el aviso por sí solo no destruye todas las sesiones.
 
 `--test-session-recovery` verifica dos protocolos independientes sobre QUIC nativo, reemplazo del túnel sin repetir consentimiento ni bytes, aislamiento de autorizaciones, caducidad, revocación durante el corte y detección de peers silenciosos aunque las escrituras funcionen. Los cierres normales permiten consumir respuestas ya enviadas antes de cancelar lecturas; el drenaje tiene un plazo común de dos segundos. Las pruebas de IP móvil real siguen siendo necesarias para medir Wi-Fi/datos, NAT y restricciones del operador.

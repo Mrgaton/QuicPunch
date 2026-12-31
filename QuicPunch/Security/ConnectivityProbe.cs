@@ -9,6 +9,23 @@ internal sealed class ProbeKey(byte[] bytes) : IDisposable
     public void Dispose() => CryptographicOperations.ZeroMemory(bytes);
 }
 
+/// <summary>Whether a device can use several paths at once, and whether it gains anything from it.</summary>
+internal enum PathSupport : byte { None, Supported, Wanted }
+
+/// <summary>What each side can do, exchanged inside the probes.</summary>
+internal sealed class ProbeCapabilities(PathSupport paths)
+{
+    internal PathSupport Paths => paths;
+    internal volatile bool PeerMasks;
+    internal volatile PathSupport PeerPaths;
+    internal bool UsesPaths => paths != PathSupport.None && PeerPaths != PathSupport.None && (paths == PathSupport.Wanted || PeerPaths == PathSupport.Wanted);
+    internal void Read(Guid challenge, byte[] secret)
+    {
+        if (ConnectivityProbe.AnnouncesMask(challenge,secret)) PeerMasks = true;
+        if (ConnectivityProbe.AnnouncedPaths(challenge,secret) is var announced and not PathSupport.None) PeerPaths = announced;
+    }
+}
+
 // Only the signed negotiation carries the ML-KEM ciphertext. Each probe
 // authenticates the connection, both root pins, lifetime and return challenge.
 // A valid probe permits a TLS attempt only.
@@ -19,10 +36,13 @@ internal static class ConnectivityProbe
     // A challenge is random. When this device can mask QUIC, its second half is derived from the first one with the
     // secret of the attempt: the peer recognises it, and versions that do not know it still see a random number.
     private static readonly byte[] MaskLabel = "QuicNet/mask/1"u8.ToArray();
-    internal static Guid NewChallenge(byte[] secret, bool? masks = null)
+    // The support for several paths goes the same way, in the second half of that first number.
+    private static readonly byte[] PathsLabel = "QuicNet/paths/1"u8.ToArray();
+    internal static Guid NewChallenge(byte[] secret, bool? masks = null, PathSupport paths = PathSupport.None)
     {
         Span<byte> challenge = stackalloc byte[16];
         RandomNumberGenerator.Fill(challenge);
+        if (paths != PathSupport.None) PathsTag(secret,challenge[..4],paths).CopyTo(challenge[4..]);
         if (masks ?? MsQuicBridgeTransport.MaskSupported) MaskTag(secret,challenge[..8]).CopyTo(challenge[8..]);
         return new Guid(challenge);
     }
@@ -32,6 +52,16 @@ internal static class ConnectivityProbe
         challenge.TryWriteBytes(bytes);
         return CryptographicOperations.FixedTimeEquals(bytes[8..],MaskTag(secret,bytes[..8]));
     }
+    internal static PathSupport AnnouncedPaths(Guid challenge, byte[] secret)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        challenge.TryWriteBytes(bytes);
+        foreach (var support in (ReadOnlySpan<PathSupport>)[PathSupport.Supported, PathSupport.Wanted])
+            if (CryptographicOperations.FixedTimeEquals(bytes[4..8],PathsTag(secret,bytes[..4],support))) return support;
+        return PathSupport.None;
+    }
+    private static ReadOnlySpan<byte> PathsTag(byte[] secret, ReadOnlySpan<byte> random, PathSupport support) =>
+        Helpers.Sha3Crypto.Hmac256(secret,[.. PathsLabel, (byte)support, .. random]).AsSpan(0,4);
     private static ReadOnlySpan<byte> MaskTag(byte[] secret, ReadOnlySpan<byte> random) =>
         Helpers.Sha3Crypto.Hmac256(secret,[.. MaskLabel, .. random]).AsSpan(0,8);
     internal static byte[] MaskKey(byte[] secret) => Helpers.Sha3Crypto.Hmac256(secret,"QuicNet/quic-mask/1"u8);

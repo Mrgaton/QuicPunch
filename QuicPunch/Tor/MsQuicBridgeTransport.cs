@@ -19,6 +19,10 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
 {
     internal AuthorizedPeer? Authorization { get; private set; }
     internal IAsyncDisposable? Tunnel { get; set; }
+    /// <summary>Set when this connection travels over several paths. MsQuic itself then only uses loopback.</summary>
+    internal Multipath.MultipathLink? Paths { get; private init; }
+    /// <summary>False while the connection attempt may still reuse them.</summary>
+    internal bool OwnsPaths { get; set; }
     public QuicPunch.TransportType TransportType => Tunnel == null ? QuicPunch.TransportType.Wan : QuicPunch.TransportType.Tor;
     private PqIdentity? _device;
     private byte[]? _remoteDer;
@@ -62,7 +66,8 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
     internal static bool MaskSupported => _maskSupported.Value;
 
     public static MsQuicBridgeTransport Create(PqIdentity ownCertificate, byte[] peerCertificateHash,
-        IPEndPoint? remote = null, string targetHost = QuicPunchConnection.NoServerName, PeerAuthentication? authentication = null, byte[]? mask = null)
+        IPEndPoint? remote = null, string targetHost = QuicPunchConnection.NoServerName, PeerAuthentication? authentication = null, byte[]? mask = null,
+        Multipath.MultipathLink? paths = null)
     {
         ArgumentNullException.ThrowIfNull(peerCertificateHash);
         if (peerCertificateHash.Length != 32)
@@ -74,6 +79,9 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         if (context == 0) throw new InvalidOperationException("MsQuic could not initialize its TLS credentials.");
         var policy = MsQuicTuner.DefaultPolicy;
         if (ownCertificate.Scope==2) policy = policy with { MigrationEnabled=false };
+        // Loopback accepts any size, but the packets must fit in every path: 1220 bytes of UDP, and with the number
+        // that the link adds when it shares the load, the 1232 that every IPv6 network accepts.
+        if (paths != null) policy = policy with { MinimumMtu=1248, MaximumMtu=1248, EcnEnabled=false, MigrationEnabled=false };
         var requested = policy.Native;
         if (MsQuicBridgeNative.Configure(context, in requested)==0 ||
             MsQuicBridgeNative.ReadPolicy(context,0,out var actual,requested.Size)==0 ||
@@ -89,7 +97,7 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         }
         return new MsQuicBridgeTransport(context, remote, targetHost)
         {
-            InitialPolicy = policy, _device = ownCertificate, _pin = peerCertificateHash.ToArray(),
+            InitialPolicy = policy, Paths = paths, _device = ownCertificate, _pin = peerCertificateHash.ToArray(),
             _authentication = authentication ?? PeerAuthentication.Direct
         };
     }
@@ -103,6 +111,15 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         if (status != 0) throw new IOException($"MsQuic listener failed: 0x{status:X8}.");
     }
 
+    /// <summary>The network side belongs to <see cref="Paths"/>.</summary>
+    internal void ListenLocal()
+    {
+        int status;
+        SecureNetwork.GuardDirect(this, CloseDirect);
+        lock (_nativeGate) status = MsQuicBridgeNative.ListenLocal(Context, 0);
+        if (status != 0) throw new IOException($"MsQuic local listener failed: 0x{status:X8}.");
+    }
+
     private static void CloseDirect(MsQuicBridgeTransport transport) => _ = transport.DisposeAsync().AsTask();
 
     public void Connect(IPEndPoint remote, ushort localPort)
@@ -110,7 +127,7 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         int status;
         // Normalize mapped IPv4 before selecting the native socket family.
         IPAddress address = remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4() : remote.Address;
-        if (!IPAddress.IsLoopback(address)) SecureNetwork.GuardDirect(this, CloseDirect);
+        if (Paths != null || !IPAddress.IsLoopback(address)) SecureNetwork.GuardDirect(this, CloseDirect);
         lock (_nativeGate)
             status = address.IsIPv6LinkLocal
                 ? MsQuicBridgeNative.ConnectScoped(Context, address.GetAddressBytes(), (uint)address.ScopeId, (ushort)remote.Port, localPort, _targetHost)
@@ -161,7 +178,7 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
                         if (MsQuicBridgeNative.Authorize(Context) != 1) throw new CryptographicException("Stale session.");
                         Authorization = authorized;
                         LastSettings = ApplyPolicy(InitialPolicy);
-                        var channel = new MsQuicBridgeDatagramChannel(Context);
+                        var channel = new MsQuicBridgeDatagramChannel(Context, Paths);
                         channel.OnDatagramReceived += OnRawDatagramReceived;
                         channel.OnPeerAddressChanged += address => Volatile.Write(ref _currentRemote, address);
                         _datagramChannel = channel;
@@ -194,13 +211,14 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
             ? new AddressUnavailableException(message) : new IOException(message);
     }
 
-    public EndPoint? LocalEndPoint
+    public EndPoint? LocalEndPoint => Paths != null ? Paths.LocalEndPoint : NativeLocalEndPoint;
+    internal IPEndPoint? NativeLocalEndPoint
     {
         get { lock (_nativeGate) return _context == 0 ? null : MsQuicBridgeNative.TryGetAddress(_context, remote: false); }
     }
     public EndPoint? RemoteEndPoint
     {
-        get { lock (_nativeGate) return (_context == 0 ? null : MsQuicBridgeNative.TryGetAddress(_context, remote: true)) ?? Volatile.Read(ref _currentRemote) ?? _remote; }
+        get { if (Paths != null) return Paths.RemoteEndPoint; lock (_nativeGate) return (_context == 0 ? null : MsQuicBridgeNative.TryGetAddress(_context, remote: true)) ?? Volatile.Read(ref _currentRemote) ?? _remote; }
     }
     public string TargetHostName => _targetHost;
     public bool IsClosed { get { lock (_nativeGate) return _context == 0 || MsQuicBridgeNative.IsStopped(_context) != 0; } }
@@ -438,6 +456,7 @@ internal sealed partial class MsQuicBridgeTransport : IQuicConnectionTransport
         }
         if (Tunnel != null) await Tunnel.DisposeAsync().ConfigureAwait(false);
         MsQuicBridgeNative.Close(context);
+        if (Paths != null && OwnsPaths) await Paths.DisposeAsync().ConfigureAwait(false);
         _datagrams.Clear();
     }
 
@@ -718,6 +737,7 @@ internal static partial class MsQuicBridgeNative
     [LibraryImport(Library, EntryPoint = "qp_binding")] internal static partial int Binding(nint context, [Out] byte[] binding);
     [LibraryImport(Library, EntryPoint = "qp_authorize")] internal static partial int Authorize(nint context);
     [LibraryImport(Library, EntryPoint = "qp_listen")] internal static partial int Listen(nint context, ushort port);
+    [LibraryImport(Library, EntryPoint = "qp_listen_local")] internal static partial int ListenLocal(nint context, ushort port);
     [LibraryImport(Library, EntryPoint = "qp_connect", StringMarshalling = StringMarshalling.Utf8)] internal static partial int Connect(nint context, string host, ushort port, ushort localPort, string? serverName);
     [LibraryImport(Library, EntryPoint = "qp_connect_scoped", StringMarshalling = StringMarshalling.Utf8)] internal static partial int ConnectScoped(nint context, byte[] address, uint scope, ushort port, ushort localPort, string serverName);
     [LibraryImport(Library, EntryPoint = "qp_get_peer_certificate")] private static partial int GetPeerCertificate(nint context, byte[]? output, int capacity);
@@ -825,10 +845,12 @@ internal sealed class MsQuicBridgeDatagramChannel : IQuicDatagramChannel
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     }
     internal bool UsesNativeReceiveSignal => _datagramSignal != null;
-    public MsQuicBridgeDatagramChannel(nint context)
+    public MsQuicBridgeDatagramChannel(nint context, Multipath.MultipathLink? paths = null)
     {
         _context = context;
-        _pathSignal = NativeWaitSignal.TryRegister(context,MsQuicBridgeNative.SetPathSignal);
+        // The native address is always loopback here: the link knows the real one.
+        if (paths != null) paths.RemoteChanged += address => { if (!_stop.IsCancellationRequested) OnPeerAddressChanged?.Invoke(address); };
+        else _pathSignal = NativeWaitSignal.TryRegister(context,MsQuicBridgeNative.SetPathSignal);
         _paths = _pathSignal is {} path ? Task.Run(()=>WatchPathsAsync(path)) : Task.CompletedTask;
         _datagramSignal = NativeWaitSignal.TryRegister(context, MsQuicBridgeNative.SetDatagramSignal);
         _pump = _datagramSignal is { } signal

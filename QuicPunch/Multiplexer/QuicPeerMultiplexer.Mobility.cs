@@ -7,6 +7,8 @@ namespace QuicPunch.Multiplexer;
 public sealed partial class QuicPeerMultiplexer
 {
     internal long Revision => _physicalConnection.Authorization?.Revision ?? 0;
+    /// <summary>La misma conversación aunque cambie de ruta sin cortarse.</summary>
+    internal Guid Continuity { get; private set; } = Guid.NewGuid();
     internal Action? ReplacementSuggested { get; set; }
     private readonly ConcurrentDictionary<Guid,TaskCompletionSource<bool>> _routeChecks = new();
     private volatile bool _frozen;
@@ -70,6 +72,7 @@ public sealed partial class QuicPeerMultiplexer
         lock (old._usedSessionIds)
         lock (_usedSessionIds)
         {
+            Continuity = old.Continuity;
             _openedOperations.UnionWith(old._openedOperations);
             _drainingProtocols = old._activeSessions.Values.Where(s=>!s.Recoverable).Select(s=>s.ProtocolId).ToHashSet();
             foreach (var s in old._activeSessions.Values.Where(s=>s.Recoverable))

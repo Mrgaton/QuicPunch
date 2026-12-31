@@ -150,6 +150,9 @@ public partial class QuicPunch
             ? lease.Result : null;
     }
 
+    private static bool UsesPort(Multiplexer.QuicPeerMultiplexer mux, int port) => mux.PhysicalConnection.BridgeTransport?.Paths is { } paths
+        ? paths.OwnsPort(port) : mux.LocalEndPoint is IPEndPoint endpoint && endpoint.Port == port;
+
     private async Task MonitorTunnelMappingAsync(int port, ManagedPortMapping lease, long generation, CancellationToken token)
     {
         long started = Environment.TickCount64;
@@ -160,10 +163,10 @@ public partial class QuicPunch
             if (lease.Lease == null) return;
             while (!token.IsCancellationRequested && !lease.IsDisposed && generation == Volatile.Read(ref _networkGeneration))
             {
-                bool active = _peerMultiplexers.Values.Any(m => !m.IsDisposed && m.LocalEndPoint is IPEndPoint ep && ep.Port == port);
+                bool active = _peerMultiplexers.Values.Any(m => !m.IsDisposed && UsesPort(m, port));
                 if (!active)
                     lock (HandshakeCoordinationLock)
-                        active = _overlaps.Values.Any(m=>!m.IsDisposed && m.LocalEndPoint is IPEndPoint ep && ep.Port==port);
+                        active = _overlaps.Values.Any(m=>!m.IsDisposed && UsesPort(m, port));
                 if (active) connected = true;
                 else if (connected || Environment.TickCount64 - started > 90000) break;
                 await Task.Delay(1000, token).ConfigureAwait(false);

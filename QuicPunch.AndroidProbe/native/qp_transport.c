@@ -118,7 +118,7 @@ struct qp_context {
     int pending_count, handshakes;
     qp_datagram_queue datagrams;
     size_t pending_datagram_bytes, buffer_bytes;
-    int scope, authorized, masked;
+    int scope, authorized, masked, local_only;
     unsigned char mask[32];
     unsigned char binding[32];
     unsigned char expected_hash[32];
@@ -871,7 +871,7 @@ QP_EXPORT int qp_set_mask(qp_context* q, const unsigned char* key) {
     return 1;
 }
 
-QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
+static int qp_listen_on(qp_context* q, unsigned short port, int loopback) {
     if (!q) return -1;
     if (!q->listener && QUIC_FAILED(q->api->ListenerOpen(q->registration, listener_event, q, &q->listener))) return -2;
     uint8_t a[] = "quicnet/2";
@@ -880,7 +880,7 @@ QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
     // MsQuic listener matching uses AF_UNSPEC for both families. AF_INET6
     // alone opens a dual UDP binding but rejects IPv4 clients with ALPN failure.
     addr.Ipv6.sin6_family = AF_UNSPEC; addr.Ipv6.sin6_port = htons(port);
-    if (q->scope == 2) {
+    if (loopback) {
         addr.Ipv4.sin_family = AF_INET;
         addr.Ipv4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.Ipv4.sin_port = htons(port);
@@ -893,8 +893,14 @@ QP_EXPORT int qp_listen(qp_context* q, unsigned short port) {
         q->listener = NULL;
         return (int)status;
     }
+    q->local_only = loopback;
     return 0;
 }
+
+QP_EXPORT int qp_listen(qp_context* q, unsigned short port) { return qp_listen_on(q, port, q && q->scope == 2); }
+
+// Only reachable from this device: the owner of the network sockets relays the packets (MultipathLink).
+QP_EXPORT int qp_listen_local(qp_context* q, unsigned short port) { return qp_listen_on(q, port, 1); }
 
 static int qp_connect_address(qp_context* q, const QUIC_ADDR* remote, unsigned short local_port, const char* sni) {
     if (!q || !sni || q->connection) return -1;
@@ -1289,7 +1295,7 @@ QP_EXPORT int qp_migrate(qp_context* q, uint64_t generation, const uint8_t* byte
 QP_EXPORT int qp_get_endpoint(qp_context* q, int remote, unsigned char address[16],
         unsigned short* port, uint32_t* scope) {
     if (!q || !address || !port || !scope) return 0;
-    if (q->scope == 2 && !remote && q->listener) {
+    if (q->local_only && !remote && q->listener) {
         QUIC_ADDR actual = {0};
         uint32_t size = sizeof(actual);
         if (QUIC_FAILED(q->api->GetParam(q->listener,QUIC_PARAM_LISTENER_LOCAL_ADDRESS,&size,&actual))) return 0;

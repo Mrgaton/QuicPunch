@@ -139,6 +139,22 @@ public static partial class SecureNetwork
     public static async Task<IPAddress[]> ResolveAsync(string host, CancellationToken token = default) =>
         (await ResolveCoreAsync(host, egress?.Invoke() ?? outbound, token).ConfigureAwait(false)).Addresses;
 
+    // Para listas largas con nombres que ya no existen: sin excepción por cada uno.
+    // Vacío si el nombre no tiene direcciones y null si ningún resolutor contestó.
+    internal static async Task<IPAddress[]?> TryResolveAsync(string host, CancellationToken token)
+    {
+        if (IPAddress.TryParse(host, out var address)) return [address];
+        if (!host.Contains('.') || Uri.CheckHostName(host) != UriHostNameType.Dns) return [];
+        var tunnel = egress?.Invoke() ?? outbound;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(tunnel != null ? 18 : 8));
+        var name = new IdnMapping().GetAscii(host.TrimEnd('.')).ToLowerInvariant();
+        var answers = await Task.WhenAll(LookupAsync(name, 1, tunnel, deadline.Token),
+            LookupAsync(name, 28, tunnel, deadline.Token)).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return answers.Any(answer => answer.Answered) ? [.. answers.SelectMany(answer => answer.Addresses)] : null;
+    }
+
     // Backup indica que ningún resolutor contestó y las direcciones son las incluidas (SecureNetwork.Backup.cs).
     private static async Task<(IPAddress[] Addresses, bool Backup)> ResolveCoreAsync(string host, Tunnel? tunnel, CancellationToken token)
     {

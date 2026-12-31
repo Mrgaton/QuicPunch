@@ -1,11 +1,12 @@
-// UDP relay on loopback that adds delay and packet loss between two QUIC endpoints.
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Threading.Channels;
+using QuicPunch.Helpers;
 
 namespace QuicPunchTests.Fixtures;
 
+/// <summary>A UDP path with delay, losses and, for the packets of the client, a narrow link with its own queue.</summary>
 internal sealed class DelayProxy : IAsyncDisposable
 {
     readonly UdpClient front = new(new IPEndPoint(IPAddress.Loopback, 0)), back = new(new IPEndPoint(IPAddress.Loopback, 0));
@@ -13,6 +14,12 @@ internal sealed class DelayProxy : IAsyncDisposable
     readonly Task[] tasks;
     IPEndPoint? client;
     public volatile bool LossEnabled;
+    /// <summary>Capacity of the link in bits per second; zero does not limit it.</summary>
+    public double UpBitsPerSecond;
+    /// <summary>How much the link queues before it drops packets.</summary>
+    public double UpQueueMs = 300;
+    /// <summary>Each packet waits a random time up to this one, and never overtakes the previous one.</summary>
+    public double JitterMs;
     public long UpBytes;
     public long UpPackets, DownPackets, UpDropped, DownDropped, Overflow;
     public IPEndPoint EndPoint => (IPEndPoint)front.Client.LocalEndPoint!;
@@ -22,13 +29,15 @@ internal sealed class DelayProxy : IAsyncDisposable
     {
         back.Connect(server);
         long delayTicks = (long)(delay.TotalSeconds * Stopwatch.Frequency);
-        var options = new BoundedChannelOptions(16_384) { SingleReader = true, SingleWriter = true };
-        var up = Channel.CreateBounded<(byte[] Bytes, long Due)>(options);
-        var down = Channel.CreateBounded<(byte[] Bytes, long Due)>(options);
-        tasks = [Read(front, up.Writer, true), Read(back, down.Writer, false), Write(up.Reader, back, false), Write(down.Reader, front, true)];
-        async Task Read(UdpClient socket, ChannelWriter<(byte[], long)> queue, bool fromClient)
+        var up = new BlockingCollection<(byte[] Bytes, long Due)>(16_384);
+        var down = new BlockingCollection<(byte[] Bytes, long Due)>(16_384);
+        tasks = [Read(front, up, true), Read(back, down, false),
+            Task.Factory.StartNew(() => Write(up, back, false), TaskCreationOptions.LongRunning),
+            Task.Factory.StartNew(() => Write(down, front, true), TaskCreationOptions.LongRunning)];
+        async Task Read(UdpClient socket, BlockingCollection<(byte[], long)> queue, bool fromClient)
         {
             int packetCount = 0;
+            long linkFree = 0, lastDue = 0;
             var random = new Random(fromClient ? 71 : 72);
             try
             {
@@ -42,36 +51,46 @@ internal sealed class DelayProxy : IAsyncDisposable
                     { stop.Token.ThrowIfCancellationRequested(); continue; }
                     if (fromClient) { Interlocked.Increment(ref UpPackets); Interlocked.Add(ref UpBytes, packet.Buffer.Length); }
                     else Interlocked.Increment(ref DownPackets);
-                    if (lossEvery > 0 && ++packetCount % lossEvery == 0 || LossEnabled && random.NextDouble() < lossRatio)
+                    long now = Stopwatch.GetTimestamp(), sent = now;
+                    double capacity = fromClient ? Volatile.Read(ref UpBitsPerSecond) : 0;
+                    bool full = capacity > 0 && (linkFree - now) * 1000.0 / Stopwatch.Frequency > UpQueueMs;
+                    if (full || lossEvery > 0 && ++packetCount % lossEvery == 0 || LossEnabled && random.NextDouble() < lossRatio)
                     {
                         if (fromClient) Interlocked.Increment(ref UpDropped); else Interlocked.Increment(ref DownDropped);
                         continue;
                     }
+                    if (capacity > 0)
+                        sent = linkFree = Math.Max(now, linkFree) + (long)((packet.Buffer.Length + 28) * 8 / capacity * Stopwatch.Frequency);
                     if (fromClient) Volatile.Write(ref client, packet.RemoteEndPoint);
-                    if (!queue.TryWrite((packet.Buffer, Stopwatch.GetTimestamp() + delayTicks)))
+                    lastDue = Math.Max(lastDue, sent + delayTicks + (long)(random.NextDouble() * JitterMs / 1000 * Stopwatch.Frequency));
+                    if (!queue.TryAdd((packet.Buffer, lastDue)))
                         Interlocked.Increment(ref Overflow);
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
-            finally { queue.TryComplete(); }
+            finally { queue.CompleteAdding(); }
         }
-        async Task Write(ChannelReader<(byte[] Bytes, long Due)> queue, UdpClient socket, bool toClient)
+        void Write(BlockingCollection<(byte[] Bytes, long Due)> queue, UdpClient socket, bool toClient)
         {
+            using var clock = new PreciseWait();
             try
             {
-                await foreach (var packet in queue.ReadAllAsync(stop.Token))
+                foreach (var packet in queue.GetConsumingEnumerable(stop.Token))
                 {
-                    var remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), packet.Due);
-                    if (remaining > TimeSpan.Zero) await Task.Delay(remaining, stop.Token);
-                    if (!toClient) await socket.SendAsync(packet.Bytes, stop.Token);
-                    else if (Volatile.Read(ref client) is { } endpoint)
-                        await socket.SendAsync(packet.Bytes, endpoint, stop.Token);
+                    double remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), packet.Due).TotalMilliseconds;
+                    if (remaining > 0 && clock.Wait(stop.Token.WaitHandle, remaining)) return;
+                    try
+                    {
+                        if (!toClient) socket.Client.Send(packet.Bytes);
+                        else if (Volatile.Read(ref client) is { } endpoint) socket.Client.SendTo(packet.Bytes, endpoint);
+                    }
+                    catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset) { }
                 }
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
-            catch (SocketException e) when (stop.IsCancellationRequested && e.SocketErrorCode == SocketError.ConnectionReset) { }
+            catch (SocketException) when (stop.IsCancellationRequested) { }
         }
     }
 

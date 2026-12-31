@@ -60,7 +60,7 @@ internal partial class QuicPunchConnection
 
     internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> SearchPortsAsync(bool openFirst, UdpClient primary,
         Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer, IReadOnlyList<CandidateEndpoint>? candidates, ushort askedPort,
-        byte[] secret, Func<IPEndPoint, IPEndPoint>? translate, Action? peerMasks, CancellationToken token, PathClaim claim)
+        byte[] secret, Func<IPEndPoint, IPEndPoint>? translate, ProbeCapabilities? capabilities, CancellationToken token, PathClaim claim)
     {
         var targets = BirthdayTargets(remotePeer, candidates, askedPort);
         if (targets.Length == 0) return (null, null);
@@ -78,7 +78,7 @@ internal partial class QuicPunchConnection
                 if (open)
                 {
                     var found = await OpenBirthdaySocketsAsync([.. targets.Select(target => translate?.Invoke(target) ?? target)],
-                        connectionGuid, ownPeer, remotePeer, secret, turn.Token, peerMasks, claim).ConfigureAwait(false);
+                        connectionGuid, ownPeer, remotePeer, secret, turn.Token, capabilities, claim).ConfigureAwait(false);
                     if (found.Socket != null) return found;
                 }
                 else await WalkPortsAsync(primary, schedule, connectionGuid, ownPeer, remotePeer, candidates, askedPort,
@@ -126,7 +126,7 @@ internal partial class QuicPunchConnection
 
     internal static async Task<(UdpClient? Socket, IPEndPoint? Endpoint)> OpenBirthdaySocketsAsync(
         IPEndPoint[] targets, Guid connectionGuid, PeerInfo ownPeer, PeerInfo remotePeer,
-        byte[] secret, CancellationToken token, Action? peerMasks = null, PathClaim? claim = null)
+        byte[] secret, CancellationToken token, ProbeCapabilities? capabilities = null, PathClaim? claim = null)
     {
         if (!BirthdayPoolGate.Wait(0)) return (null, null);
         claim ??= new PathClaim { Competing = true };
@@ -180,7 +180,7 @@ internal partial class QuicPunchConnection
 
         async Task<(UdpClient Socket, IPEndPoint? Endpoint)> Receive(UdpClient socket) =>
             (socket, await ReceiveHoleLoopAsync(socket, connectionGuid, ownPeer, remotePeer, secret, stop.Token,
-                peerMasks: peerMasks, bufferSize: 2048, claim: claim).ConfigureAwait(false));
+                capabilities: capabilities, bufferSize: 2048, claim: claim).ConfigureAwait(false));
         async Task SendAsync()
         {
             try

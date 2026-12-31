@@ -90,7 +90,8 @@ public partial class QuicPunch
     // Desktop hosts get no VPN flag from the system. Following a default route into a tunnel
     // would leak the peer's traffic into it, or nest it inside our own virtual network.
     private static bool IsTunnel(IPAddress address) => NetworkInterface.GetAllNetworkInterfaces()
-        .FirstOrDefault(n=>n.GetIPProperties().UnicastAddresses.Any(entry=>entry.Address.Equals(address))) is {} adapter &&
+        .FirstOrDefault(n=>n.GetIPProperties().UnicastAddresses.Any(entry=>entry.Address.Equals(address))) is {} adapter && IsTunnelAdapter(adapter);
+    internal static bool IsTunnelAdapter(NetworkInterface adapter) =>
         (adapter.NetworkInterfaceType is NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp or PropVirtual ||
          OperatingSystem.IsLinux() && (File.Exists($"/sys/class/net/{adapter.Name}/tun_flags") ||
             Directory.Exists($"/sys/class/net/{adapter.Name}/wireguard")));
@@ -108,7 +109,7 @@ public partial class QuicPunch
 
     internal static async Task<bool> TryMoveAsync(Mux mux,IPAddress target,long generation,TimeSpan window,CancellationToken token)
     {
-        if (mux.PhysicalConnection.BridgeTransport is not {} bridge) return false;
+        if (mux.PhysicalConnection.BridgeTransport is not { Paths:null } bridge) return false;
         double rtt=mux.TryGetTelemetry(out var stats) ? stats.RttMs : 250;
         if (!bridge.MoveClient(target,generation)) return false;
         var budget=TimeSpan.FromMilliseconds(Math.Min(window.TotalMilliseconds,Math.Clamp(6*rtt,750,4000)));
@@ -122,6 +123,8 @@ public partial class QuicPunch
 
     private async Task ReactToRouteAsync(Mux mux,long generation,CancellationToken token)
     {
+        // With several paths the connection does not depend on any address: only the paths change.
+        if (mux.PhysicalConnection.BridgeTransport?.Paths is {} paths) { paths.Refresh(); return; }
         Guid trace=Guid.NewGuid();
         long started=Environment.TickCount64;
         bool Current()=>!token.IsCancellationRequested && generation==Volatile.Read(ref _networkGeneration) &&

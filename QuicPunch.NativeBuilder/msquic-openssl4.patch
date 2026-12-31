@@ -1,6 +1,6 @@
 --- a/src/platform/selfsign_openssl.c
 +++ b/src/platform/selfsign_openssl.c
-@@ -108,7 +108,7 @@
+@@ -108,7 +108,7 @@ GenerateX509Cert(
      EVP_PKEY_CTX *EcKeyCtx = NULL;
      X509 *Cert = NULL;
      X509_NAME *Name = NULL;
@@ -9,7 +9,7 @@
  
      // Generate private key (RSA)
      PKey = EVP_PKEY_new();
-@@ -179,7 +179,11 @@
+@@ -179,7 +179,11 @@ GenerateX509Cert(
  
      X509_set_pubkey(Cert, PKey);
  
@@ -22,7 +22,7 @@
  
      Ret =
          X509_NAME_add_entry_by_txt(
-@@ -235,6 +239,11 @@
+@@ -235,6 +239,11 @@ GenerateX509Cert(
          goto Exit;
      }
  
@@ -34,7 +34,7 @@
      // Issue certificate from CA cert, or create self-signed cert
      if (CaX509 != NULL) {
          IssuerName = X509_get_subject_name(CaX509);
-@@ -300,6 +309,7 @@
+@@ -300,6 +309,7 @@ GenerateX509Cert(
          goto Exit;
      }
  
@@ -42,7 +42,7 @@
      *OutCert = Cert;
      *PrivKey = PKey;
  
-@@ -311,6 +321,7 @@
+@@ -311,6 +321,7 @@ GenerateX509Cert(
      return Status;
  
  Exit:
@@ -50,3 +50,21 @@
      if (PKey != NULL) {
          EVP_PKEY_free(PKey);
          PKey= NULL;
+--- a/src/platform/tls_openssl.c
++++ b/src/platform/tls_openssl.c
+@@ -2589,6 +2589,7 @@ CxPlatTlsInitialize(
+                         //
+                         X509* PeerCert = SSL_SESSION_get0_peer(Session);
+                         BOOLEAN PeerCertMatchesServerName = FALSE;
++#ifndef OPENSSL_NO_DEPRECATED_4_1
+                         if (PeerCert != NULL) {
+                             if (IsIpLiteral) {
+                                 PeerCertMatchesServerName =
+@@ -2606,6 +2607,7 @@ CxPlatTlsInitialize(
+                                         NULL) == 1;
+                             }
+                         }
++#endif // Without these functions the ticket is not trusted: full handshake.
+                         if (!PeerCertMatchesServerName) {
+                             QuicTraceEvent(
+                                 TlsError,

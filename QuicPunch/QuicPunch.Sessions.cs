@@ -17,6 +17,7 @@ namespace QuicPunch
             if (_peerMultiplexers.TryGetValue(peerId, out var previous) && !ReferenceEquals(previous, mux)) _ = previous.DisposeAsync();
             WatchReplacement(mux);
             _peerMultiplexers[peerId] = mux;
+            if (!ReferenceEquals(previous, mux)) TrackLink(mux);
             if (!ReferenceEquals(previous, mux) && AvailablePeers.TryGetValue(peerId, out var historyPeer) && historyPeer.TryGetCertificateHash(out var historyHash))
             {
                 try { PeerStore?.RecordConnection(historyHash, historyPeer.ActiveTransport == TransportType.Tor ? null : historyPeer.QuicEndPoint?.Address ?? historyPeer.ActiveEndPoint?.Address); }

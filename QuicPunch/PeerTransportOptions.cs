@@ -3,6 +3,16 @@ namespace QuicPunch;
 /// <summary>Controls authenticated peer transport independently of application trust.</summary>
 public sealed record PeerTransportOptions
 {
+    // Keeps the connection on every way out of both devices at once (Wi-Fi, cable, mobile data), so losing one does not
+    // interrupt it. Mobile data is only a spare: it carries traffic when nothing else answers.
+    public bool EnableMultipath { get; init; } = true;
+    // Voice, remote control and other light traffic travels over the spare network as well, so a cut goes unnoticed.
+    // On mobile data it is at most 50 KB per second in each direction, and nothing while the connection is idle.
+    public bool MirrorLightTraffic { get; init; } = true;
+    // Files and other large transfers add the speed of a second network when the first one is full.
+    public bool AggregateNetworks { get; init; } = true;
+    // The same over the mobile data of this device. Off: a large file would use up the allowance of many contracts.
+    public bool AggregateMobileData { get; init; }
     // Moves the live connection to the new address when the network changes. It only happens towards a server
     // with an open port; in any other case the session reconnects as before.
     public bool EnableActiveMigration { get; init; } = true;

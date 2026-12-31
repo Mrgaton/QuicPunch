@@ -4,7 +4,7 @@ namespace QuicPunch;
 
 public static partial class SecureNetwork
 {
-    internal static SocketsHttpHandler CreateRelayHandler(IWebProxy? proxy)
+    internal static SocketsHttpHandler CreateRelayHandler(IWebProxy? proxy, string? isolation = null)
     {
         if (proxy == null) return CreateHandler();
         return CreateHandler(uri =>
@@ -15,18 +15,18 @@ public static partial class SecureNetwork
                 throw new HttpRequestException("Expected QuicNet's local Tor proxy.");
 
             // Both the resolver and the destination must use this proxy.
-            return (hosts, port, token) => ConnectTorAsync(route.Port, hosts, port, token);
+            return (hosts, port, token) => ConnectTorAsync(route.Port, hosts, port, token, isolation);
         }, redirect: false);
     }
 
-    internal static async ValueTask<Stream> ConnectTorAsync(int socksPort, string[] hosts, int port, CancellationToken token)
+    internal static async ValueTask<Stream> ConnectTorAsync(int socksPort, string[] hosts, int port, CancellationToken token, string? isolation = null)
     {
         for (int i = 0; i < hosts.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             try
             {
-                var (connection, replyCode) = await TorManager.TryConnectSocksAsync(socksPort, hosts[i], port, null, token)
+                var (connection, replyCode) = await TorManager.TryConnectSocksAsync(socksPort, hosts[i], port, isolation, token)
                     .ConfigureAwait(false);
                 if (connection != null) return connection;
                 if (i == hosts.Length - 1)
