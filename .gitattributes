@@ -66,3 +66,6 @@
 #*.RTF   diff=astextplain
 
 *.sh text eol=lf
+
+# The catalogue of the driver signs these exact bytes.
+/native/virtual-screen/* binary

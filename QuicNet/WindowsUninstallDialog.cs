@@ -7,34 +7,6 @@ internal static class WindowsUninstallDialog
     private const string Title = "Desinstalar QuicNet";
     internal sealed record Options(bool KeepProfile, bool KeepFiles);
 
-    // commctrl.h packs both structures on byte boundaries, including on x64.
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private unsafe struct Button { public int Id; public char* Text; }
-
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private unsafe struct Dialog
-    {
-        public uint Size;
-        public nint Parent, Instance;
-        public uint Flags, CommonButtons;
-        public char* Title;
-        public nint Icon;
-        public char* Instruction;
-        public char* Content;
-        public uint ButtonCount;
-        public Button* Buttons;
-        public int DefaultButton;
-        public uint RadioCount;
-        public Button* Radios;
-        public int DefaultRadio;
-        public char* Verification;
-        public nint Expanded, ExpandLabel, CollapseLabel, FooterIcon, Footer, Callback, CallbackData;
-        public uint Width;
-    }
-
-    [DllImport("comctl32.dll", ExactSpelling = true)]
-    private static extern unsafe int TaskDialogIndirect(Dialog* config, out int button, out int radio, out int check);
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(nint window, string text, string title, uint flags);
 
@@ -50,18 +22,18 @@ internal static class WindowsUninstallDialog
             remove = "Borrar mi configuración, identidad, contactos e historial",
             files = "Conservar los archivos enviados y recibidos del perfil")
         {
-            Button button = new() { Id = Uninstall, Text = action };
-            Button* radios = stackalloc Button[2];
+            WindowsTaskDialog.Button button = new() { Id = Uninstall, Text = action };
+            WindowsTaskDialog.Button* radios = stackalloc WindowsTaskDialog.Button[2];
             radios[0] = new() { Id = Keep, Text = keep };
             radios[1] = new() { Id = Remove, Text = remove };
-            Dialog dialog = new()
+            WindowsTaskDialog.Dialog dialog = new()
             {
-                Size = (uint)sizeof(Dialog), Flags = AllowCancel | Checked, CommonButtons = CancelButton,
+                Size = (uint)sizeof(WindowsTaskDialog.Dialog), Flags = AllowCancel | Checked, CommonButtons = CancelButton,
                 Title = title, Instruction = instruction, Content = content, Width = 290,
                 ButtonCount = 1, Buttons = &button, DefaultButton = Uninstall,
                 RadioCount = 2, Radios = radios, DefaultRadio = Keep, Verification = files
             };
-            Marshal.ThrowExceptionForHR(TaskDialogIndirect(&dialog, out int selected, out int radio, out int check));
+            Marshal.ThrowExceptionForHR(WindowsTaskDialog.Show(&dialog, out int selected, out int radio, out int check));
             if (selected != Uninstall || radio is not (Keep or Remove)) return null;
             if (radio == Keep && check != 0) return new(true, true);
 
