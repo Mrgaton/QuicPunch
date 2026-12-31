@@ -75,20 +75,35 @@ internal static class DiscoveryGroup
     }
 
     // Text form for relays: base64(sealed(brotli(text))), no larger than the clear announcement.
-    internal static string SealText(byte[] id, string text, string context)
+    // With a block, the size is hidden too: length(4) | brotli | zeros up to a multiple of it. Pools use it.
+    internal static string SealText(byte[] id, string text, string context, int block = 0)
     {
         byte[] clear = Encoding.UTF8.GetBytes(text);
         byte[] packed = new byte[BrotliEncoder.GetMaxCompressedLength(clear.Length)];
         if (!BrotliEncoder.TryCompress(clear, packed, out int length, quality: 5, window: 22))
             throw new InvalidOperationException("Cannot compress the room announcement.");
+        if (block > 0)
+        {
+            byte[] padded = new byte[(4 + length + block - 1) / block * block];
+            BinaryPrimitives.WriteInt32BigEndian(padded, length);
+            packed.AsSpan(0, length).CopyTo(padded.AsSpan(4));
+            (packed, length) = (padded, padded.Length);
+        }
         return Convert.ToBase64String(Seal(id, packed.AsSpan(0, length), Encoding.ASCII.GetBytes(context)));
     }
 
-    internal static string? OpenText(byte[] id, string content, string context, int maxBytes)
+    internal static string? OpenText(byte[] id, string content, string context, int maxBytes, bool padded = false)
     {
         byte[] box = new byte[content.Length];
         if (!Convert.TryFromBase64String(content, box, out int boxLength) ||
             Open(id, box.AsSpan(0, boxLength), Encoding.ASCII.GetBytes(context)) is not { } packed) return null;
+        if (padded)
+        {
+            if (packed.Length < 4) return null;
+            int size = BinaryPrimitives.ReadInt32BigEndian(packed);
+            if (size < 0 || size > packed.Length - 4) return null;
+            packed = packed.AsSpan(4, size).ToArray();
+        }
         byte[] clear = new byte[maxBytes]; // Bounds what a member can make us expand.
         return BrotliDecoder.TryDecompress(packed, clear, out int length) ? Encoding.UTF8.GetString(clear, 0, length) : null;
     }

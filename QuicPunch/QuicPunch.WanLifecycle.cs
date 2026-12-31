@@ -120,7 +120,7 @@ namespace QuicPunch
             if (!IsLifecycleWorkerCurrent(generation, token, expectedUdp))
                 return;
 
-            await Discovery.PublishNostrDiscoveryAsync(token).ConfigureAwait(false);
+            await Discovery.PublishWanNostrDiscoveryAsync(token).ConfigureAwait(false);
         }
 
         private Task? _receiveLoopTask;
@@ -293,6 +293,7 @@ namespace QuicPunch
                     QuicPunchLog.Info($"[NOSTR-WAN] Discovery start warning: {ex.Message}");
                 }
             }
+            if (IsStarted) await Discovery.StartPoolsAsync(tor: false, wanToken).ConfigureAwait(false);
 
             if (NatCoordinator.Servers.Count == 0)
             {
@@ -315,7 +316,7 @@ namespace QuicPunch
                         $"[STUN] Added {addedCount} GitHub catalog endpoints; " +
                         $"{NatCoordinator.Servers.Count} STUN servers are now active.");
                 }
-            }, wanToken);
+            }, wanToken, startDelay: TimeSpan.FromSeconds(10));
 
             try
             {
@@ -363,6 +364,7 @@ namespace QuicPunch
             try { oldUdp?.Close(); } catch { }
             await CloseTransportSessionsAsync(TransportType.Wan).ConfigureAwait(false);
             try { await Discovery.StopWanNostrDiscoveryAsync().ConfigureAwait(false); } catch { }
+            try { await Discovery.StopPoolsAsync(tor: false).ConfigureAwait(false); } catch { }
             try { await Discovery.StopLanDiscoveryAsync().ConfigureAwait(false); } catch { }
             try { _wanLoopCts?.Cancel(); } catch { }
 

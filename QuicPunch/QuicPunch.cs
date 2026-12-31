@@ -469,6 +469,7 @@ namespace QuicPunch
             lock (_tokenCacheLock) return (GetWanToken(), CurrentPeer.WanCandidates ?? []);
         }
         string IPeerDiscoveryContext.WanAnnouncementRevisionPath => Path.Combine(NodeAppDataPath, "wan-announcement-revision");
+        string IPeerDiscoveryContext.DiscoveryPoolsPath => Path.Combine(NodeAppDataPath, "discovery-pools.json");
         string? IPeerDiscoveryContext.GetTorToken() => GetTorToken();
         IWebProxy? IPeerDiscoveryContext.GetTorSocksProxy() => GetTorSocksProxy();
         PeerStore? IPeerDiscoveryContext.PeerStore => PeerStore;

@@ -530,10 +530,11 @@ internal sealed partial class PeerApiModule
                 return true;
             }
 
+            bool tor;
             try
             {
                 using var decoded = QuicPunch.Helpers.Utilities.DecodeEndpointToken(token);
-                bool tor = decoded.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(decoded.OnionAddress);
+                tor = decoded.NetworkType == QuicPunch.QuicPunch.NetworkType.Tor || !string.IsNullOrWhiteSpace(decoded.OnionAddress);
                 if (tor ? !_qcc.IsTorStarted : !_qcc.IsWanStarted)
                 {
                     await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.ConnectionTokenTransportError(false,
@@ -546,8 +547,8 @@ internal sealed partial class PeerApiModule
                 throw new InvalidDataException($"Token format is invalid: {ex.Message}");
             }
 
-            // Advertise our signed endpoint as well, so rendezvous is bidirectional.
-            _ = _qcc.Discovery.PublishNostrDiscoveryAsync(_cts.Token);
+            // Advertise our signed endpoint as well, so rendezvous is bidirectional. Only on the network of the token.
+            _ = tor ? _qcc.Discovery.PublishTorNostrDiscoveryAsync(_cts.Token) : _qcc.Discovery.PublishWanNostrDiscoveryAsync(_cts.Token);
             // The token selects the endpoint; only the authenticated handshake may update a saved peer.
             await FindInvitationAsync(token, resp).ConfigureAwait(false);
             return true;

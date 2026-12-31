@@ -71,6 +71,10 @@ namespace QuicPunch
         public bool IsRunning => _runCts is { IsCancellationRequested: false };
         public int ConnectedRelayCount => _connections.Values.Count(c => c.IsOpen);
         internal TimeSpan RelayKeepAliveInterval { get; init; } = TimeSpan.FromSeconds(10);
+        /// <summary>Pools: sealed announcements are padded to multiples of this size, so their length identifies nobody.</summary>
+        internal int SealBlock { get; init; }
+        /// <summary>Pools: with Tor, their relay connections do not share circuits with any other use.</summary>
+        internal string? CircuitIsolation { get; init; }
         public string ChannelTag => _channelTag;
         public string? Scope => _scope;
         public string PublicKeyHex => _publicKeyHex;
@@ -182,12 +186,12 @@ namespace QuicPunch
             try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Nostr publish failed", swallowed); }
         }
 
-        internal static HttpMessageInvoker CreateRelayTransport(string? scope, IWebProxy? proxy, Uri relay)
+        internal static HttpMessageInvoker CreateRelayTransport(string? scope, IWebProxy? proxy, Uri relay, string? isolation = null)
         {
             if (string.Equals(scope?.Trim(), "tor", StringComparison.OrdinalIgnoreCase) &&
                 (proxy == null || proxy.IsBypassed(relay) || proxy.GetProxy(relay) == relay))
                 throw new InvalidOperationException("Tor discovery requires a working proxy; direct relay connections are forbidden.");
-            return new HttpMessageInvoker(SecureNetwork.CreateRelayHandler(proxy));
+            return new HttpMessageInvoker(SecureNetwork.CreateRelayHandler(proxy, isolation));
         }
 
         private async Task RelayLoopAsync(string relay, CancellationToken token)
@@ -205,7 +209,7 @@ namespace QuicPunch
                     pendingSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
 
                     var proxy = Proxy ?? _proxyProvider?.Invoke();
-                    using var transport = CreateRelayTransport(_scope, proxy, new Uri(relay));
+                    using var transport = CreateRelayTransport(_scope, proxy, new Uri(relay), CircuitIsolation);
 
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     connectCts.CancelAfter(TimeSpan.FromSeconds(10));
@@ -311,7 +315,7 @@ namespace QuicPunch
             };
 
             // The author is bound to the sealed box: nobody can republish it as their own.
-            string content = _room == null ? tokenValue : DiscoveryGroup.SealText(_room, tokenValue, _publicKeyHex);
+            string content = _room == null ? tokenValue : DiscoveryGroup.SealText(_room, tokenValue, _publicKeyHex, SealBlock);
             byte[] serialized = SerializeForId(_publicKeyHex, createdAt, DiscoveryKind, tags, content);
             byte[] idBytes = SHA256.HashData(serialized);
             string id = Convert.ToHexString(idBytes).ToLowerInvariant();
@@ -429,7 +433,7 @@ namespace QuicPunch
 
                 if (_room != null)
                 {
-                    if (DiscoveryGroup.OpenText(_room, content, pubKey.ToLowerInvariant(), MaxTokenLength) is not { } opened)
+                    if (DiscoveryGroup.OpenText(_room, content, pubKey.ToLowerInvariant(), MaxTokenLength, SealBlock > 0) is not { } opened)
                         return;
                     content = opened;
                 }

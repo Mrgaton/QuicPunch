@@ -128,7 +128,7 @@ internal static class DiscoveryRoomTests
         // The relay stores nothing and strangers get no presence reply: publish until the late joiner has heard.
         while (!Sees(a, b) || !Sees(b, a) || !relay.Contents.ContainsKey(c.CertManager.NostrPublicKeyHex))
         {
-            foreach (var node in new[] { a, b, c }) await node.Discovery.PublishNostrDiscoveryAsync(deadline.Token);
+            foreach (var node in new[] { a, b, c }) await node.Discovery.PublishWanNostrDiscoveryAsync(deadline.Token);
             await Task.Delay(1100, deadline.Token);
         }
         await Task.Delay(500, deadline.Token);
@@ -147,8 +147,8 @@ internal static class DiscoveryRoomTests
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (!Sees(newcomer, a) || !Sees(a, newcomer))
             {
-                await a.Discovery.PublishNostrDiscoveryAsync(limit.Token);
-                await newcomer.Discovery.PublishNostrDiscoveryAsync(limit.Token);
+                await a.Discovery.PublishWanNostrDiscoveryAsync(limit.Token);
+                await newcomer.Discovery.PublishWanNostrDiscoveryAsync(limit.Token);
                 await Task.Delay(1100, limit.Token);
             }
         }

@@ -259,6 +259,17 @@ public sealed partial class PeerDiscoveryManager
         }
     }
 
+    // Windows can throw ProtocolNotSupported for just one family on an otherwise usable adapter.
+    internal static (int V4, int V6) LanInterfaceIndices(Func<int?> ipv4, Func<int?> ipv6)
+    {
+        static int Index(Func<int?> read)
+        {
+            try { return read() ?? 0; }
+            catch (NetworkInformationException) { return 0; }
+        }
+        return (Index(ipv4), Index(ipv6));
+    }
+
     private static LanInterface[] GetLanInterfaces(bool includeLoopback)
     {
         var paths = new List<LanInterface>();
@@ -272,8 +283,8 @@ public sealed partial class PeerDiscoveryManager
             try
             {
                 IPInterfaceProperties properties = adapter.GetIPProperties();
-                int indexV4 = properties.GetIPv4Properties()?.Index ?? 0;
-                int indexV6 = properties.GetIPv6Properties()?.Index ?? 0;
+                var (indexV4, indexV6) = LanInterfaceIndices(
+                    () => properties.GetIPv4Properties()?.Index, () => properties.GetIPv6Properties()?.Index);
                 foreach (UnicastIPAddressInformation unicast in properties.UnicastAddresses)
                 {
                     IPAddress address = unicast.Address;

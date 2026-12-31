@@ -11,7 +11,7 @@
 | [`SimpleStunClient`](../../QuicPunch/Discovery/SimpleStunClient.cs) | `Discovery/SimpleStunClient.cs` | Fast binary STUN RFC 5389 message builder, parser, and NAT classification engine. |
 | [`PortMappingCoordinator`](../../QuicPunch/Discovery/PortMapping/PortMappingCoordinator.cs) | `Discovery/PortMapping/PortMappingCoordinator.cs` | Cascaded gateway mapper: PCP (RFC 6887) -> NAT-PMP (RFC 6886) -> UPnP IGD. |
 | [`NatPinCoordinator`](../../QuicPunch/Discovery/NatPinCoordinator.cs) | `Discovery/NatPinCoordinator.cs` | Burst STUN probing across 32+ servers, port delta variance learning, and pinhole keepalives. |
-| [`StunGatherer`](../../QuicPunch/Discovery/StunGatherer.cs) | `Discovery/StunGatherer.cs` | Built-in STUN catalog, remote list downloader, and cache manager. |
+| [`StunGatherer`](../../QuicPunch/Discovery/StunGatherer.cs) | `Discovery/StunGatherer.cs` | Built-in STUN catalog, remote list downloader, and cache manager. The background download starts 10 s after WAN, resolves six names at a time, waits longer while no resolver answers and is skipped for 24 h once complete ([pacing](../../QuicPunch/Discovery/StunGatherer.Pacing.cs)). |
 | [`EndpointCache`](../../QuicPunch/Discovery/EndpointCache.cs) | `Discovery/EndpointCache.cs` | Binary disk cache (`QPEP` v1) with TTL validation and SHA-256 integrity verification. |
 
 ---

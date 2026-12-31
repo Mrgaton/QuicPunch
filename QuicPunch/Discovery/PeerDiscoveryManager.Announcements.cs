@@ -10,14 +10,22 @@ namespace QuicPunch.Discovery;
 public sealed partial class PeerDiscoveryManager
 {
     internal sealed record WanAnnouncement(string wan, string? name, string certPubKey, string sig, string presence,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WanRouteAnnouncement? route, string? mail = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WanRouteAnnouncement? route, string? mail = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? author = null);
     internal sealed record WanRouteAnnouncement(long revision, string[] endpoints, string sig);
-    internal sealed record TorAnnouncement(string tor, string? name, string certPubKey, string sig, string presence, long issued);
+    internal sealed record TorAnnouncement(string tor, string? name, string certPubKey, string sig, string presence, long issued,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? author = null);
+
+    // Each channel signs its own presence, so each keeps its last announcement.
+    private sealed class WanAnnouncementCache
+    {
+        internal string? Content, Payload;
+        internal long Revision;
+    }
 
     private readonly object _wanAnnouncementWriter = new();
     private readonly object _wanAnnouncementReader = new();
-    private string? _lastWanAnnouncementContent;
-    private string? _lastWanAnnouncementPayload;
+    private readonly WanAnnouncementCache _publicAnnouncement = new();
     private long _wanAnnouncementRevision;
     private int _wanAnnouncementQueued;
     private int _wanAnnouncementPublishing;
@@ -63,17 +71,16 @@ public sealed partial class PeerDiscoveryManager
     }
 
     private string SerializeWanAnnouncement(string token, IPEndPoint[] candidates,
-        byte[] publicKey)
+        byte[] publicKey, string presence, WanAnnouncementCache cache, bool forPool)
     {
         string author = _context.WanNostrPublicKeyHex ?? "";
-        string presence = _wanPresenceNonce;
         string? name = _context.LocalWanPeer?.Name;
         string[] endpoints = candidates.Select(ep => ep.ToString()).ToArray();
         string? mail = _context.WanMailCertificate is { Length: > 0 } der ? Convert.ToBase64String(der) : null;
         string content = SignedWanRoute(token, author, presence, 0, endpoints) + "\n" + name;
-        if (string.Equals(content, _lastWanAnnouncementContent, StringComparison.Ordinal) &&
-            DateTime.UtcNow.Ticks - _wanAnnouncementRevision < TimeSpan.TicksPerMinute)
-            return _lastWanAnnouncementPayload!;
+        if (string.Equals(content, cache.Content, StringComparison.Ordinal) &&
+            DateTime.UtcNow.Ticks - cache.Revision < TimeSpan.TicksPerMinute)
+            return cache.Payload!;
 
         WanRouteAnnouncement? route = null;
         if (author.Length != 0)
@@ -83,11 +90,12 @@ public sealed partial class PeerDiscoveryManager
             route = new(revision, endpoints, Convert.ToBase64String(signature));
         }
         string payload = System.Text.Json.JsonSerializer.Serialize(new WanAnnouncement(token, name, Convert.ToBase64String(publicKey),
-            Convert.ToBase64String(_context.SignDiscovery(false, Utilities.DiscoveryStatement(token, author, presence, name, false, route?.revision ?? 0, mail))), presence, route, mail), AnnouncementJsonContext.Default.WanAnnouncement);
-        _lastWanAnnouncementContent = content;
+            Convert.ToBase64String(_context.SignDiscovery(false, Utilities.DiscoveryStatement(token, author, presence, name, false, route?.revision ?? 0, mail))), presence, route, mail, forPool ? author : null), AnnouncementJsonContext.Default.WanAnnouncement);
+        cache.Content = content;
+        cache.Revision = route?.revision ?? 0;
         if (route != null)
             QuicPunchLog.Info($"[WAN RECOVERY] Prepared announcement {route.revision} ({route.endpoints.Length} public candidates).");
-        return _lastWanAnnouncementPayload = payload;
+        return cache.Payload = payload;
     }
 
     private static bool TryApplyWanRoute(PeerInfo peer, string token, string? author, string? presence,
@@ -109,6 +117,12 @@ public sealed partial class PeerDiscoveryManager
     }
 
     internal void QueueWanAnnouncement()
+    {
+        QueueWanPoolAnnouncements();
+        QueuePublicWanAnnouncement();
+    }
+
+    private void QueuePublicWanAnnouncement()
     {
         var lifetime = _context.LifecycleToken;
         if (!WanNostrDiscoveryEnabled || lifetime.IsCancellationRequested) return;
@@ -137,7 +151,7 @@ public sealed partial class PeerDiscoveryManager
         {
             Interlocked.Exchange(ref _wanAnnouncementPublishing, 0);
             if (Volatile.Read(ref _wanAnnouncementQueued) != 0)
-                QueueWanAnnouncement();
+                QueuePublicWanAnnouncement();
         }
     }
 

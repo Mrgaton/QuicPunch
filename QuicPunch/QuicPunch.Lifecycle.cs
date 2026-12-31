@@ -134,6 +134,7 @@ namespace QuicPunch
                         QuicPunchLog.Info($"[NOSTR-TOR] Discovery start warning: {ex.Message}");
                     }
                 }
+                if (IsTorStarted) await Discovery.StartPoolsAsync(tor: true, lifecycleToken).ConfigureAwait(false);
 
                 if (RunNostrMailbox)
                 {

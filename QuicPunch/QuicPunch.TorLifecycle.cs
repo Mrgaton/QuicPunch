@@ -208,6 +208,7 @@ namespace QuicPunch
                     QuicPunchLog.Info($"[NOSTR-TOR] Discovery start warning: {ex.Message}");
                 }
             }
+            if (IsStarted) await Discovery.StartPoolsAsync(tor: true, torToken).ConfigureAwait(false);
             // Superseding an operation can interrupt bootstrap, but cannot stop an already-started service.
             await cancelStartup.DisposeAsync().ConfigureAwait(false);
             torToken.ThrowIfCancellationRequested();
@@ -249,6 +250,7 @@ namespace QuicPunch
         {
             TorBootstrapStatus = "Stopping...";
             try { await Discovery.StopTorNostrDiscoveryAsync().ConfigureAwait(false); } catch { }
+            try { await Discovery.StopPoolsAsync(tor: true).ConfigureAwait(false); } catch { }
             try { _torLoopCts?.Cancel(); } catch { }
             await CloseTransportSessionsAsync(TransportType.Tor).ConfigureAwait(false);
             if (TorHub != null)

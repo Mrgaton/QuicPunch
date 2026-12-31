@@ -18,6 +18,9 @@ namespace QuicPunch.Discovery
         internal static readonly TimeSpan ObservationLifetime = TimeSpan.FromSeconds(40);
         private static readonly TimeSpan IdleResponseGrace = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan MaximumCatalogRefreshInterval = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan MaximumUnansweredInterval = TimeSpan.FromSeconds(30);
+        private const int UnansweredProbesBeforeBackoff = 8;
         private static readonly TimeSpan AddressChangeBurstInterval = TimeSpan.FromSeconds(5);
         private const int KnownServerProbePeriod = 4;
 
@@ -41,6 +44,8 @@ namespace QuicPunch.Discovery
         private IPEndPoint? _addressChangeServer;
         private long? _lastProbeStarted;
         private long? _lastCatalogRefresh;
+        private TimeSpan _catalogRefreshPause = CatalogRefreshInterval;
+        private int _unansweredProbes;
         private Task? _catalogRefreshTask;
 
         private UdpClient? _udp;
@@ -154,6 +159,7 @@ namespace QuicPunch.Discovery
             lock (_lock)
             {
                 if (!ReferenceEquals(sender, _stunClient) || _loopCts?.IsCancellationRequested == true) return;
+                _unansweredProbes = 0;
 
                 if (!e.IsBurstSample && _addressChangeServer == null &&
                     (_lastAddressChangeBurstStarted is not long lastBurst || e.RequestSentAt > lastBurst) &&
@@ -296,8 +302,21 @@ namespace QuicPunch.Discovery
             _ => SamplingInterval
         };
 
-        private TimeSpan GetCurrentSamplingInterval() => SamplingIntervalForIdleTime(
+        private TimeSpan GetIdleSamplingInterval() => SamplingIntervalForIdleTime(
             _deviceIdleTime is { } idle ? idle + Clock.GetElapsedTime(_deviceIdleMeasuredAt) : null);
+
+        // Sin respuestas (sin internet o con UDP bloqueado) las sondas se van espaciando.
+        internal static TimeSpan SamplingIntervalForUnanswered(int probes) => probes < UnansweredProbesBeforeBackoff
+            ? TimeSpan.Zero
+            : TimeSpan.FromSeconds(Math.Min(MaximumUnansweredInterval.TotalSeconds,
+                3 * Math.Pow(2, Math.Min(probes - UnansweredProbesBeforeBackoff, 10))));
+
+        private TimeSpan GetCurrentSamplingInterval()
+        {
+            var idle = GetIdleSamplingInterval();
+            var unanswered = SamplingIntervalForUnanswered(_unansweredProbes);
+            return idle > unanswered ? idle : unanswered;
+        }
 
         private void WakeSampler()
         {
@@ -317,9 +336,8 @@ namespace QuicPunch.Discovery
                         if (token.IsCancellationRequested) break;
                         PublishObservedMapping();
                         long now = Environment.TickCount64;
-                        var interval = GetCurrentSamplingInterval();
-                        RefreshCatalogIfNeeded(now, interval, token);
-                        pause = GetSamplingPause(now, interval);
+                        RefreshCatalogIfNeeded(now, GetIdleSamplingInterval(), token);
+                        pause = GetSamplingPause(now, GetCurrentSamplingInterval());
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
@@ -406,7 +424,7 @@ namespace QuicPunch.Discovery
                     if (!burst && _lastProbeStarted is long last && now - last < interval.TotalMilliseconds)
                         return (client, started);
 
-                    var targets = SelectTargets(burst, addressChange ? changedServer : null, interval);
+                    var targets = SelectTargets(burst, addressChange ? changedServer : null, GetIdleSamplingInterval());
 
                     if (targets.Count == 0) return (client, started);
 
@@ -417,6 +435,7 @@ namespace QuicPunch.Discovery
                         _addressChangeServer = null;
                     }
                     _lastProbeStarted = now;
+                    if (!burst) _unansweredProbes++;
                     dispatch = client.SendRequest(token, targets, isBurstSample: burst);
                 }
 
@@ -452,11 +471,14 @@ namespace QuicPunch.Discovery
             if (CurrentMapping.HasMapping ||
                 (_stunClient != null && interval >= TimeSpan.FromSeconds(5)) ||
                 (_lastBurstStarted is long start && now - start < 5000) ||
-                (_lastCatalogRefresh is long last && now - last < CatalogRefreshInterval.TotalMilliseconds) ||
+                (_lastCatalogRefresh is long last && now - last < _catalogRefreshPause.TotalMilliseconds) ||
                 _catalogRefreshTask is { IsCompleted: false } ||
                 OnStunRefreshRequested is not { } refresh)
                 return;
 
+            // Cada refresco que sigue sin lograr respuesta espera el doble que el anterior.
+            _catalogRefreshPause = _lastCatalogRefresh == null ? CatalogRefreshInterval
+                : TimeSpan.FromTicks(Math.Min(_catalogRefreshPause.Ticks * 2, MaximumCatalogRefreshInterval.Ticks));
             _lastCatalogRefresh = now;
             bool force = _stunClient != null;
             _catalogRefreshTask = Task.Run(async () =>
@@ -497,6 +519,7 @@ namespace QuicPunch.Discovery
         {
             var mapping = ComputeObservedMapping();
             if (mapping.HistorySamplesCount == 0 && _burstHistory.Count > 0) return;
+            if (mapping.HasMapping) _catalogRefreshPause = CatalogRefreshInterval;
             bool changed = HasMappingChanged(CurrentMapping, mapping);
             _currentMapping = mapping;
             if (changed) MappingChanged?.Invoke(this, mapping);
@@ -602,6 +625,7 @@ namespace QuicPunch.Discovery
                 _addressChangeServer = null;
                 _lastProbeStarted = null;
                 _lastCatalogRefresh = null;
+                _unansweredProbes = 0;
                 _scheduledProbes = 0;
                 WakeSampler();
                 bool hadMapping = CurrentMapping.HasMapping;

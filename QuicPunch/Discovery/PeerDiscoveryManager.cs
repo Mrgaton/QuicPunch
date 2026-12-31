@@ -27,6 +27,7 @@ namespace QuicPunch.Discovery
         public const string DefaultLanDiscoveryMulticast = "239.255.72.27";
 
         private const int MaxNostrCandidateCount = 256;
+        private const string PoolCandidate = "pool:"; // Counted apart: strangers cannot leave pools without room.
         private static readonly TimeSpan NostrCandidateCooldown = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan NostrCandidateTtl = TimeSpan.FromMinutes(3);
 
@@ -66,6 +67,7 @@ namespace QuicPunch.Discovery
         public PeerDiscoveryManager(IPeerDiscoveryContext context)
         {
             _context = context ?? throw new ArgumentNullException(nameof(context));
+            _poolStore = new(context.DiscoveryPoolsPath);
         }
 
         #region Discovered Peer Registry
@@ -599,34 +601,34 @@ namespace QuicPunch.Discovery
         public async Task StopAllAsync()
         {
             try { await StopNostrDiscoveryAsync().ConfigureAwait(false); } catch { }
+            try { await StopPoolsAsync(tor: false).ConfigureAwait(false); await StopPoolsAsync(tor: true).ConfigureAwait(false); } catch { }
             try { await StopLanDiscoveryAsync().ConfigureAwait(false); } catch { }
         }
 
-        public async Task PublishNostrDiscoveryAsync(CancellationToken token)
+        // One method per network, and none for both: announcing the two within seconds of each other tells whoever
+        // watches the relays that the WAN and Tor identities are the same person.
+        public async Task PublishWanNostrDiscoveryAsync(CancellationToken token)
         {
-            var wanDiscovery = WanNostrDiscovery;
-            if (wanDiscovery != null && wanDiscovery.IsRunning && !token.IsCancellationRequested)
-            {
-                try { await wanDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("WAN announcement not published", swallowed); }
-            }
+            QueueWanPoolAnnouncements();
+            if (WanNostrDiscovery is not { IsRunning: true } discovery || token.IsCancellationRequested) return;
+            try { await discovery.PublishNowAsync(token).ConfigureAwait(false); }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("WAN announcement not published", swallowed); }
+        }
 
-            var torDiscovery = TorNostrDiscovery;
-            if (torDiscovery != null && torDiscovery.IsRunning && !token.IsCancellationRequested)
-            {
-                if (wanDiscovery != null && wanDiscovery.IsRunning)
-                {
-                    int delayMs = RandomNumberGenerator.GetInt32(500, 3000);
-                    try { await Task.Delay(delayMs, token).ConfigureAwait(false); } catch { }
-                }
-                try { await torDiscovery.PublishNowAsync(token).ConfigureAwait(false); } catch (Exception swallowed) { QuicPunchLog.Recovered("Tor announcement not published", swallowed); }
-            }
+        public async Task PublishTorNostrDiscoveryAsync(CancellationToken token)
+        {
+            if (TorNostrDiscovery is not { IsRunning: true } discovery || token.IsCancellationRequested) return;
+            try { await discovery.PublishNowAsync(token).ConfigureAwait(false); }
+            catch (Exception swallowed) { QuicPunchLog.Recovered("Tor announcement not published", swallowed); }
         }
 
         #endregion
 
         #region Nostr Token Generation & Inbound Processing
 
-        internal string? GetWanNostrDiscoveryPayload()
+        internal string? GetWanNostrDiscoveryPayload() => WanPayload(_wanPresenceNonce, _publicAnnouncement, forPool: false);
+
+        private string? WanPayload(string presence, WanAnnouncementCache cache, bool forPool)
         {
             try
             {
@@ -636,8 +638,8 @@ namespace QuicPunch.Discovery
                     if (string.IsNullOrEmpty(token)) return null;
                     byte[]? certPubKey = _context.WanCertPublicKey;
                     return certPubKey is { Length: > 0 }
-                        ? SerializeWanAnnouncement(token, candidates, certPubKey)
-                        : token;
+                        ? SerializeWanAnnouncement(token, candidates, certPubKey, presence, cache, forPool)
+                        : forPool ? null : token;
                 }
             }
             catch (Exception ex)
@@ -647,7 +649,9 @@ namespace QuicPunch.Discovery
             }
         }
 
-        internal string? GetTorNostrDiscoveryPayload()
+        internal string? GetTorNostrDiscoveryPayload() => TorPayload(_torPresenceNonce, forPool: false);
+
+        private string? TorPayload(string presence, bool forPool)
         {
             try
             {
@@ -659,13 +663,13 @@ namespace QuicPunch.Discovery
 
                 byte[]? certPubKey = _context.TorCertPublicKey;
                 if (certPubKey == null || certPubKey.Length == 0)
-                    return token;
+                    return forPool ? null : token;
 
                 long issued = DateTime.UtcNow.Ticks;
-                byte[] sig = _context.SignDiscovery(true, Utilities.DiscoveryStatement(token, _context.TorNostrPublicKeyHex, _torPresenceNonce, name, true, issued));
+                byte[] sig = _context.SignDiscovery(true, Utilities.DiscoveryStatement(token, _context.TorNostrPublicKeyHex, presence, name, true, issued));
 
                 return JsonSerializer.Serialize(new TorAnnouncement(token, name,
-                    Convert.ToBase64String(certPubKey), Convert.ToBase64String(sig), _torPresenceNonce, issued),
+                    Convert.ToBase64String(certPubKey), Convert.ToBase64String(sig), presence, issued, forPool ? _context.TorNostrPublicKeyHex : null),
                     AnnouncementJsonContext.Default.TorAnnouncement);
             }
             catch (Exception ex)
@@ -690,15 +694,15 @@ namespace QuicPunch.Discovery
         private void OnWanNostrAnnouncementDiscovered(string nostrPubKeyHex, string token, DateTime announcedAtUtc)
             => ProcessWanNostrEvent(nostrPubKeyHex, token, announcedAtUtc);
 
-        private void ProcessWanNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc)
+        private void ProcessWanNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc, PoolSession? pool = null)
         {
             lock (_wanAnnouncementReader)
-                ReadWanNostrEvent(nostrPubKeyHex, token, announcedAtUtc);
+                ReadWanNostrEvent(nostrPubKeyHex, token, announcedAtUtc, pool);
         }
 
-        private void ReadWanNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc)
+        private void ReadWanNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc, PoolSession? pool)
         {
-            if (!WanNostrDiscoveryEnabled || !_context.IsStarted || string.IsNullOrWhiteSpace(token))
+            if ((pool == null && !WanNostrDiscoveryEnabled) || !_context.IsStarted || string.IsNullOrWhiteSpace(token))
                 return;
 
             string trimmed = token.Trim();
@@ -750,7 +754,7 @@ namespace QuicPunch.Discovery
                             }
                             ProcessNostrEndpointTokenCore(wan, nostrPubKeyHex, certPubKeyBytes, sigBytes, isTor: false,
                                 advertisedName: name, presenceNonce: presenceNonce, announcedAtUtc: announcedAtUtc, wanRoute: route,
-                                mail: document.RootElement.TryGetProperty("mail", out var mail) && mail.ValueKind == JsonValueKind.String ? mail.GetString() : null);
+                                mail: document.RootElement.TryGetProperty("mail", out var mail) && mail.ValueKind == JsonValueKind.String ? mail.GetString() : null, pool: pool);
                             return;
                         }
                     }
@@ -758,7 +762,7 @@ namespace QuicPunch.Discovery
                 catch (JsonException) { return; }
             }
 
-            ProcessNostrEndpointTokenCore(trimmed, nostrPubKeyHex, null, null, isTor: false, announcedAtUtc: announcedAtUtc);
+            ProcessNostrEndpointTokenCore(trimmed, nostrPubKeyHex, null, null, isTor: false, announcedAtUtc: announcedAtUtc, pool: pool);
         }
 
         public void OnTorNostrEventDiscovered(string nostrPubKeyHex, string token)
@@ -767,9 +771,9 @@ namespace QuicPunch.Discovery
         private void OnTorNostrAnnouncementDiscovered(string nostrPubKeyHex, string token, DateTime announcedAtUtc)
             => ProcessTorNostrEvent(nostrPubKeyHex, token, announcedAtUtc);
 
-        private void ProcessTorNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc)
+        private void ProcessTorNostrEvent(string nostrPubKeyHex, string token, DateTime? announcedAtUtc, PoolSession? pool = null)
         {
-            if (!TorNostrDiscoveryEnabled || !_context.IsStarted || string.IsNullOrWhiteSpace(token))
+            if ((pool == null && !TorNostrDiscoveryEnabled) || !_context.IsStarted || string.IsNullOrWhiteSpace(token))
                 return;
 
             string trimmed = token.Trim();
@@ -811,7 +815,7 @@ namespace QuicPunch.Discovery
                         if (!string.IsNullOrWhiteSpace(tor))
                         {
                             ProcessNostrEndpointTokenCore(tor, nostrPubKeyHex, certPubKeyBytes, sigBytes, isTor: true, advertisedName: name, presenceNonce: document.RootElement.TryGetProperty("presence", out var presence) && presence.ValueKind == JsonValueKind.String ? presence.GetString() : null, announcedAtUtc: announcedAtUtc,
-                                issued: document.RootElement.TryGetProperty("issued",out var stamp) && stamp.ValueKind == JsonValueKind.Number && stamp.TryGetInt64(out long value) ? value : 0);
+                                issued: document.RootElement.TryGetProperty("issued",out var stamp) && stamp.ValueKind == JsonValueKind.Number && stamp.TryGetInt64(out long value) ? value : 0, pool: pool);
                             return;
                         }
                     }
@@ -819,10 +823,10 @@ namespace QuicPunch.Discovery
                 catch (JsonException) { return; }
             }
 
-            ProcessNostrEndpointTokenCore(trimmed, nostrPubKeyHex, null, null, isTor: true, announcedAtUtc: announcedAtUtc);
+            ProcessNostrEndpointTokenCore(trimmed, nostrPubKeyHex, null, null, isTor: true, announcedAtUtc: announcedAtUtc, pool: pool);
         }
 
-        private void ProcessNostrEndpointTokenCore(string token, string? nostrPubKeyHex, byte[]? certPubKey, byte[]? signature, bool isTor, string? advertisedName = null, string? presenceNonce = null, DateTime? announcedAtUtc = null, WanRouteAnnouncement? wanRoute = null, string? mail = null, long issued = 0)
+        private void ProcessNostrEndpointTokenCore(string token, string? nostrPubKeyHex, byte[]? certPubKey, byte[]? signature, bool isTor, string? advertisedName = null, string? presenceNonce = null, DateTime? announcedAtUtc = null, WanRouteAnnouncement? wanRoute = null, string? mail = null, long issued = 0, PoolSession? pool = null)
         {
             string tag = isTor ? "[NOSTR-TOR]" : "[NOSTR-WAN]";
             try
@@ -869,7 +873,8 @@ namespace QuicPunch.Discovery
                     }
                 }
 
-                if (IsSelfOrLocalMachine(peer, isTor, nostrPubKeyHex, identityOnly: peer.IsCertVerified))
+                if (IsSelfOrLocalMachine(peer, isTor, nostrPubKeyHex, identityOnly: peer.IsCertVerified) ||
+                    (pool != null && !peer.IsCertVerified))
                 {
                     peer.Dispose();
                     return;
@@ -897,6 +902,8 @@ namespace QuicPunch.Discovery
                 }
 
                 string hexKey = Convert.ToHexString(peerHash);
+                if (pool != null) ObservePoolMember(pool, hexKey, peer, peerHash);
+                string source = pool != null ? "Pool" : isTor ? "Nostr (Tor)" : "Nostr (WAN)";
                 DiscoveredPeers.TryGetValue(hexKey, out var existingDp);
                 PeerStore.SavedPeer? savedPeerToUpdate = null;
                 _context.PeerStore?.TryGet(peerHash, out savedPeerToUpdate);
@@ -925,7 +932,7 @@ namespace QuicPunch.Discovery
                     }
                     repeatedWanRevision = latestRevision > 0 && latestRevision == peer.WanRouteRevision;
                 }
-                string candidateKey = (string.IsNullOrEmpty(nostrPubKeyHex) ? hexKey : nostrPubKeyHex) + ":" +
+                string candidateKey = (pool != null ? PoolCandidate : "") + (string.IsNullOrEmpty(nostrPubKeyHex) ? hexKey : nostrPubKeyHex) + ":" +
                     (isTor ? "Tor" : peer.NetworkType.ToString()) + (peer.IsCertVerified ? ":verified" : ":unsigned");
 
                 // A signed token proves that the advertised endpoints belong to this certificate.
@@ -945,8 +952,14 @@ namespace QuicPunch.Discovery
                     _context.PeerStore.AddOrUpdate(peer, autoConnect: true, save: true, nostrPubKey: nostrKeyToSave);
                 }
 
-                bool presenceChanged = trustedAndVerified && _presenceGate.Observe((isTor ? "tor:" : "wan:") + hexKey, presenceNonce);
+                bool presenceChanged = trustedAndVerified && pool == null && _presenceGate.Observe((isTor ? "tor:" : "wan:") + hexKey, presenceNonce);
                 if (presenceChanged) SchedulePresenceReply(isTor);
+                if (pool?.Presence.Observe(hexKey, presenceNonce) == true)
+                {
+                    // Relays keep nothing, so a member that has just arrived only knows us if we answer in the pool.
+                    QueuePoolAnnouncement(pool, TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(1500));
+                    presenceChanged = trustedAndVerified;
+                }
                 bool endpointsChanged = peer.IsCertVerified && savedPeerToUpdate != null && (isTor
                     ? !string.Equals(savedPeerToUpdate.OnionAddress, peer.OnionAddress, StringComparison.OrdinalIgnoreCase) ||
                       !savedPeerToUpdate.PortArray.SequenceEqual(peer.PortArray ?? [])
@@ -1051,7 +1064,12 @@ namespace QuicPunch.Discovery
 
                 // Verified state is authoritative independently of the reconnect rate limit.
                 if (peer.IsCertVerified && existingDp != null)
-                    RecordDiscoveredPeer(peer, token, isTor ? "Nostr (Tor)" : "Nostr (WAN)", announcedAtUtc);
+                    RecordDiscoveredPeer(peer, token, source, announcedAtUtc);
+
+                bool isConnectedAndHealthy = activePeer != null && activePeer.HasCertificate &&
+                    activePeer.ActiveEndPoint != null && activePeer.IsAvailableAndResponsive();
+                // The presence of a pool also changes every day: that is no reason to touch a connection that works.
+                if (pool != null && isConnectedAndHealthy) presenceChanged = false;
 
                 if (repeatedWanRevision)
                 {
@@ -1078,7 +1096,8 @@ namespace QuicPunch.Discovery
                         return;
                     }
 
-                    if (!_nostrCandidates.ContainsKey(candidateKey) && _nostrCandidates.Count >= MaxNostrCandidateCount)
+                    if (!_nostrCandidates.ContainsKey(candidateKey) &&
+                        _nostrCandidates.Keys.Count(key => key.StartsWith(PoolCandidate, StringComparison.Ordinal) == (pool != null)) >= MaxNostrCandidateCount)
                     {
                         peer.Dispose();
                         return;
@@ -1095,9 +1114,6 @@ namespace QuicPunch.Discovery
                         _context.CancelInterrogation(s.Id);
                     }
                 }
-
-                bool isConnectedAndHealthy = activePeer != null && activePeer.HasCertificate &&
-                    activePeer.ActiveEndPoint != null && activePeer.IsAvailableAndResponsive();
 
                 // Reconnect policy:
                 // Only initiate a connection if:
@@ -1119,7 +1135,7 @@ namespace QuicPunch.Discovery
                     _context.RecordAnnouncement(peer.Id,
                         isTor ? "Tor" : $"{peer.WanCandidates?.Length ?? 0} candidato(s) públicos");
                 if (!peer.IsCertVerified || existingDp == null)
-                    RecordDiscoveredPeer(peer, token, isTor ? "Nostr (Tor)" : "Nostr (WAN)", announcedAtUtc);
+                    RecordDiscoveredPeer(peer, token, source, announcedAtUtc);
                 if (shouldReconnect && _context.IsStarted && !savedContactHandled && _context.PeerStore?.IsConnectionPaused(peer.Id) != true)
                 {
                     if (!isTor)
@@ -1163,7 +1179,7 @@ namespace QuicPunch.Discovery
                     }
                 }
 
-                QuicPunchLog.Info($"{tag} Discovered peer: {peer.Name} ({Convert.ToHexString(peerHash)[..8]}...){(peer.IsCertVerified ? " [VERIFIED]" : "")} via Nostr {(isTor ? "Tor" : "WAN")}");
+                QuicPunchLog.Info($"{tag} Discovered peer: {peer.Name} ({Convert.ToHexString(peerHash)[..8]}...){(peer.IsCertVerified ? " [VERIFIED]" : "")} via {source}");
                 if (savedContactHandled) peer.Dispose();
             }
             catch (Exception ex)
@@ -1189,6 +1205,7 @@ namespace QuicPunch.Discovery
             try { TorNostrDiscovery?.Dispose(); TorNostrDiscovery = null; } catch { }
 
             Interlocked.Exchange(ref _lanSockets, null)?.Close();
+            DisposePools();
 
             _nostrLifecycleLock.Dispose();
             _torNostrLifecycleLock.Dispose();

@@ -5,7 +5,7 @@ using QuicPunch.Helpers;
 
 namespace QuicPunch
 {
-    public static class StunGatherer
+    public static partial class StunGatherer
     {
         public static string StunEndpointsCachePath { get; set; } = Path.Combine(Path.GetTempPath(), "stunServersCache.epl");
         public static readonly TimeSpan CacheTtl = TimeSpan.FromHours(24);
@@ -72,7 +72,8 @@ namespace QuicPunch
         /// Dispatches discovered endpoints in streaming batches to <paramref name="onBatchDiscovered"/>
         /// so active components like NatPinCoordinator can immediately rotate through new servers.
         /// </summary>
-        public static Task StartBackgroundCatalogFetchAsync(Action<IReadOnlyList<IPEndPoint>> onBatchDiscovered, CancellationToken ct = default)
+        public static Task StartBackgroundCatalogFetchAsync(Action<IReadOnlyList<IPEndPoint>> onBatchDiscovered,
+            CancellationToken ct = default, TimeSpan startDelay = default)
         {
             return Task.Run(async () =>
             {
@@ -84,6 +85,14 @@ namespace QuicPunch
 
                 try
                 {
+                    // El arranque ya tiene la caché o las semillas; el catálogo no debe competir con la interfaz.
+                    if (startDelay > TimeSpan.Zero) await Task.Delay(startDelay, ct).ConfigureAwait(false);
+                    if (TryReadCompleteCatalog(out var complete))
+                    {
+                        onBatchDiscovered(complete);
+                        return;
+                    }
+
                     TimeSpan retryDelay = InitialCatalogRetryDelay;
                     while (!ct.IsCancellationRequested)
                     {
@@ -119,6 +128,10 @@ namespace QuicPunch
         {
             if (!forceRefresh && EndpointCache.TryRead(StunEndpointsCachePath, CacheTtl, out var fresh, checkTtl: true) && fresh.Count > 0)
                 return ToBag(fresh);
+
+            // Forzar tampoco repite cientos de consultas si el catálogo entero es de hoy.
+            if (forceRefresh && TryReadCompleteCatalog(out var complete) && complete.Count > 0)
+                return ToBag(complete);
 
             if (!forceRefresh)
             {
@@ -247,64 +260,33 @@ namespace QuicPunch
                 QuicPunchLog.Info($"[STUN] Background catalog fast-path loaded {distinctIps.Count} raw IP STUN endpoints.");
             }
 
-            // 2. Resolve hostnames in parallel with bounded concurrency and timeout
+            // 2. Resolve hostnames a few at a time, slower while nobody answers
             var uniqueHosts = hostnamesToResolve
                 .GroupBy(h => (h.host.ToLowerInvariant(), h.port))
                 .Select(g => g.First())
                 .ToList();
 
             const int batchSize = 25;
-            var dnsBatchBuffer = new ConcurrentBag<IPEndPoint>();
-            var dnsOptions = new ParallelOptions { MaxDegreeOfParallelism = 24, CancellationToken = ct };
+            var dnsBatchBuffer = new List<IPEndPoint>();
+            int unresolved = uniqueHosts.Count;
 
             try
             {
-                await Parallel.ForEachAsync(uniqueHosts, dnsOptions, async (item, token) =>
+                unresolved = await ResolveHostsAsync(uniqueHosts, SecureNetwork.TryResolveAsync, endpoints =>
                 {
-                    try
-                    {
-                        using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        dnsCts.CancelAfter(TimeSpan.FromSeconds(8));
-
-                        var addresses = await SecureNetwork.ResolveAsync(item.host, dnsCts.Token).ConfigureAwait(false);
-                        foreach (var addr in addresses)
-                        {
-                            if (EndpointAddressCodec.CanAdvertise(addr) && !SimpleStunClient.IsBogonOrLocalhost(addr))
-                            {
-                                var ep = new IPEndPoint(addr, item.port);
-                                result.Add(ep);
-                                dnsBatchBuffer.Add(ep);
-                            }
-                        }
-
-                        if (dnsBatchBuffer.Count >= batchSize && onBatchDiscovered != null)
-                        {
-                            var flushed = new List<IPEndPoint>();
-                            while (dnsBatchBuffer.TryTake(out var ep))
-                                flushed.Add(ep);
-                            if (flushed.Count > 0)
-                            {
-                                onBatchDiscovered(flushed);
-                            }
-                        }
-                    }
-                    catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server name not resolved", swallowed); }
-                }).ConfigureAwait(false);
+                    foreach (var ep in endpoints) result.Add(ep);
+                    dnsBatchBuffer.AddRange(endpoints);
+                    if (dnsBatchBuffer.Count < batchSize || onBatchDiscovered == null) return;
+                    onBatchDiscovered([.. dnsBatchBuffer]);
+                    dnsBatchBuffer.Clear();
+                }, Task.Delay, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception swallowed) { QuicPunchLog.Recovered("STUN server name not resolved", swallowed); }
 
             // Flush remaining buffer
-            if (onBatchDiscovered != null && !dnsBatchBuffer.IsEmpty)
-            {
-                var remaining = new List<IPEndPoint>();
-                while (dnsBatchBuffer.TryTake(out var ep))
-                    remaining.Add(ep);
-                if (remaining.Count > 0)
-                {
-                    onBatchDiscovered(remaining);
-                }
-            }
+            if (onBatchDiscovered != null && dnsBatchBuffer.Count > 0)
+                onBatchDiscovered([.. dnsBatchBuffer]);
 
             bool remoteCatalogLoaded = !result.IsEmpty;
 
@@ -317,6 +299,7 @@ namespace QuicPunch
             if (finalCatalog.Count > 0)
             {
                 EndpointCache.Save(StunEndpointsCachePath, finalCatalog);
+                if (remoteCatalogLoaded && unresolved * 10 <= uniqueHosts.Count) MarkCatalogComplete();
                 QuicPunchLog.Info($"[STUN] Background catalog discovery complete: {finalCatalog.Count} distinct STUN endpoints saved to cache.");
             }
 

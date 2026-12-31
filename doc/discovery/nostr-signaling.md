@@ -19,6 +19,8 @@
 
 ## Rooms
 
+> QuicNet uses [private pools](../architecture/discovery-pools.md) instead: several at once, one network each, with a daily channel and no effect on sessions. They reuse the sealed box described here.
+
 `UsePool("id")` puts a library node in a room. Discovery then finds only nodes with the same identifier, and only they can read what it publishes. Nodes without a room (QuicNet) share the public channel, as before. A room also has to match to open a session, and it does not affect connecting from a token.
 
 | | Public channel | Room |

@@ -76,6 +76,8 @@ namespace QuicPunch.Discovery
         string? GetWanToken();
         (string? Token, IPEndPoint[] Candidates) GetWanAnnouncementSnapshot() => (GetWanToken(), []);
         string? WanAnnouncementRevisionPath => null;
+        /// <summary>Where the discovery pools are kept. Null keeps them in memory.</summary>
+        string? DiscoveryPoolsPath => null;
 
         /// <summary>Generates or retrieves the current Tor endpoint discovery token.</summary>
         string? GetTorToken();
