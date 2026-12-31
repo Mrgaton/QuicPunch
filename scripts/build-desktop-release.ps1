@@ -7,16 +7,12 @@ param(
     [ValidateSet('stable','beta')][string]$Channel='stable',
     [string]$OutputDirectory,
     [string]$DotNetSdkVersion='11.0.100',
-    [string]$CatalogPython,
     [switch]$SkipTests
 )
 $ErrorActionPreference='Stop'
 if (($Platform -eq 'win-x64') -ne $IsWindows) { throw 'Native AOT debe compilarse en el sistema de destino. Usa Windows/WSL o importa una distribución firmada del otro equipo.' }
 $repo=Split-Path $PSScriptRoot -Parent
 & (Join-Path $PSScriptRoot 'use-local-artifacts.ps1')
-if (!$CatalogPython) { $CatalogPython = if ($IsWindows) { 'python' } else { 'python3' } }
-& $CatalogPython (Join-Path $repo 'scripts/prepare-geolocation.py')
-if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar/verificar los catálogos compactos de geolocalización.' }
 if (!$OutputDirectory) { $OutputDirectory=Join-Path $repo ".artifacts/releases/$Version-$Build$(if($Channel -eq 'beta'){'-beta'})/$(if($Platform -eq 'win-x64'){'desktop'}else{'linux'})" }
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 $work=Split-Path $OutputDirectory -Parent

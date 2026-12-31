@@ -43,11 +43,12 @@ function Start-ReleasePhase([Parameter(Mandatory)][string]$Name) {
     Write-ReleaseStatusFile $status
 }
 
-function Set-ReleaseStatus([string]$Release, [string]$Detail) {
+function Set-ReleaseStatus([string]$Release, [string]$Detail, [object]$Summary) {
     $status = Read-ReleaseStatus
     if (!$status) { return }
     if ($Release) { $status.release = $Release }
     if ($Detail) { $status.detail = $Detail }
+    if ($Summary) { $status.summary = $Summary }
     Write-ReleaseStatusFile $status
 }
 
@@ -65,34 +66,106 @@ function Complete-ReleaseStatus([ValidateSet('published','failed','checked')][st
     [Environment]::SetEnvironmentVariable($script:StatusVariable, $null)
 }
 
-# A copy that reports how far it is: a large package over a network drive can take minutes.
-function Copy-ReleaseFile([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination) {
-    $length = (Get-Item -LiteralPath $Source).Length
-    if ($length -lt 4MB) { [IO.File]::Copy($Source, $Destination, $true); return }
-    $name = [IO.Path]::GetFileName($Source)
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $reported = 0.0
-    Write-Host ("    subiendo {0} ({1:N0} MB)" -f $name, ($length / 1MB))
-    $reader = [IO.File]::OpenRead($Source)
-    try {
-        $writer = [IO.File]::Create($Destination)
+# Runs in its own runspace: one upload, read back before it takes its final name. The share is reached through
+# a tunnel where each write waits for the server, so large writes (which the NFS client splits and pipelines)
+# and several files at once are what keep the link busy.
+$script:Transfer = {
+    param($File, $Progress)
+    $ErrorActionPreference = 'Stop'
+    $name = [IO.Path]::GetFileName($File.Destination)
+    function Read-All([string]$Path) {
+        $hashes = @([Security.Cryptography.IncrementalHash]::CreateHash('SHA256'))
+        if ([Security.Cryptography.SHA3_384]::IsSupported) { $hashes += [Security.Cryptography.IncrementalHash]::CreateHash('SHA3-384') }
+        $reader = [IO.File]::OpenRead($Path)
         try {
-            $buffer = [byte[]]::new(1MB)
+            $buffer = [byte[]]::new(4MB)
             [long]$done = 0
             while (($read = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                $writer.Write($buffer, 0, $read)
+                foreach ($hash in $hashes) { $hash.AppendData($buffer, 0, $read) }
                 $done += $read
-                if ($clock.Elapsed.TotalSeconds - $reported -ge 10) {
-                    $reported = $clock.Elapsed.TotalSeconds
-                    $text = "{0}: {1:N0} de {2:N0} MB, {3:N1} MB/s" -f $name, ($done / 1MB), ($length / 1MB), ($done / 1MB / $reported)
-                    Write-Host "      $text"
-                    Set-ReleaseStatus -Detail $text
-                }
             }
-        } finally { $writer.Dispose() }
-    } finally { $reader.Dispose() }
-    Write-Host ("      copiado en {0:N0} s" -f $clock.Elapsed.TotalSeconds)
-    Set-ReleaseStatus -Detail ("{0} copiado; verificando" -f $name)
+            $values = @($hashes | ForEach-Object { [Convert]::ToHexString($_.GetHashAndReset()).ToLowerInvariant() })
+            return [pscustomobject]@{ Length = $done; Sha256 = $values[0]; Sha3_384 = $values.Count -gt 1 ? $values[1] : $null }
+        } finally {
+            $reader.Dispose()
+            foreach ($hash in $hashes) { $hash.Dispose() }
+        }
+    }
+    $expected = (Get-FileHash -LiteralPath $File.Source).Hash
+    $length = (Get-Item -LiteralPath $File.Source).Length
+    [IO.Directory]::CreateDirectory((Split-Path $File.Destination -Parent)) | Out-Null
+    for ($attempt = 1; ; $attempt++) {
+        $temporary = $File.Destination + '.' + [guid]::NewGuid().ToString('N') + '.partial'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $linked = $false
+            # An identical file of an earlier release costs one request as a hard link instead of an upload.
+            if ($attempt -eq 1 -and $File.Previous) {
+                try { New-Item -ItemType HardLink -Path $temporary -Target $File.Previous | Out-Null; $linked = $true } catch { }
+            }
+            if (!$linked) {
+                $reader = [IO.File]::OpenRead($File.Source)
+                try {
+                    $writer = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1)
+                    try {
+                        $buffer = [byte[]]::new([Math]::Max(1, [Math]::Min(16MB, $length)))
+                        [long]$done = 0
+                        while (($read = $reader.ReadAtLeast($buffer, $buffer.Length, $false)) -gt 0) {
+                            $writer.Write($buffer, 0, $read)
+                            $done += $read
+                            $Progress[$name] = $done
+                        }
+                    } finally { $writer.Dispose() }
+                } finally { $reader.Dispose() }
+            }
+            $digests = Read-All $temporary
+            if ($digests.Sha256 -ine $expected) { throw "La copia del CDN no coincide: $name" }
+            [IO.File]::Move($temporary, $File.Destination, $true)
+            $Progress[$name] = $length
+            return [pscustomobject]@{ Destination = $File.Destination; Digests = $digests; Linked = $linked
+                Seconds = $clock.Elapsed.TotalSeconds; Length = $length }
+        } catch {
+            # A dropped tunnel or a busy share usually answers again a few seconds later.
+            if ($attempt -ge 4) { throw }
+            Write-Warning "$name, intento $attempt fallido: $($_.Exception.Message)"
+            $Progress[$name] = 0
+            Start-Sleep -Seconds (5 * $attempt)
+        } finally { [IO.File]::Delete($temporary) }
+    }
+}
+
+# Uploads several files at once. Each entry has Source, Destination and optionally Previous, a file already on
+# the share that is expected to be identical. Returns the digests read back from the share.
+function Send-ReleaseFiles {
+    param([object[]]$Files, [int]$Parallel = 6)
+    if (!$Files) { return @() }
+    $progress = [hashtable]::Synchronized(@{})
+    $total = [long]($Files | ForEach-Object { (Get-Item -LiteralPath $_.Source).Length } | Measure-Object -Sum).Sum
+    Write-Host ("    subiendo {0} archivo(s), {1:N1} MB, hasta {2} a la vez" -f $Files.Count, ($total / 1MB), $Parallel)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    # The largest first, so that the small ones fill the other slots while it goes.
+    $jobs = @($Files | Sort-Object { (Get-Item -LiteralPath $_.Source).Length } -Descending |
+        ForEach-Object { Start-ThreadJob -ThrottleLimit $Parallel -ArgumentList $_, $progress $script:Transfer })
+    try {
+        $reported = 0.0
+        while ($jobs | Where-Object State -in 'NotStarted', 'Running') {
+            Start-Sleep -Milliseconds 250
+            if ($clock.Elapsed.TotalSeconds - $reported -lt 10) { continue }
+            $reported = $clock.Elapsed.TotalSeconds
+            $done = [long](@($progress.Values) | Measure-Object -Sum).Sum
+            $text = "subido {0:N0} de {1:N0} MB, {2:N1} MB/s" -f ($done / 1MB), ($total / 1MB), ($done / 1MB / $reported)
+            Write-Host "      $text"
+            Set-ReleaseStatus -Detail $text
+        }
+        # Every job has finished, so a failure leaves no other upload half way.
+        $results = @($jobs | Receive-Job -Wait -ErrorAction Stop)
+    } finally { $jobs | Remove-Job -Force }
+    foreach ($result in $results) {
+        $how = if ($result.Linked) { 'enlazado, sin subir' } else { '{0:N0} s' -f $result.Seconds }
+        if ($result.Length -ge 1MB) { Write-Host ("      {0} ({1:N1} MB): {2}" -f (Split-Path $result.Destination -Leaf), ($result.Length / 1MB), $how) }
+    }
+    Write-Host ("    subida verificada en {0:N0} s" -f $clock.Elapsed.TotalSeconds)
+    return $results
 }
 
 # Reads a file once and returns every digest the publisher compares. Reading a package back from a
@@ -126,4 +199,4 @@ function Read-ReleaseDigests([Parameter(Mandatory)][string]$Path) {
     }
 }
 
-Export-ModuleMember -Function Start-ReleaseStatus, Start-ReleasePhase, Set-ReleaseStatus, Complete-ReleaseStatus, Copy-ReleaseFile, Read-ReleaseDigests
+Export-ModuleMember -Function Start-ReleaseStatus, Start-ReleasePhase, Set-ReleaseStatus, Complete-ReleaseStatus, Send-ReleaseFiles, Read-ReleaseDigests

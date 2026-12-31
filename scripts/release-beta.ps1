@@ -9,7 +9,9 @@ param(
     [string]$WslDistribution='Ubuntu',
     [switch]$AcceptAndroidSdkLicenses,
     [switch]$ReplaceBridge,
-    [switch]$CheckOnly
+    [switch]$SkipLinux,
+    [switch]$CheckOnly,
+    [switch]$Resume
 )
 $ErrorActionPreference='Stop'
 & (Join-Path $PSScriptRoot 'release.ps1') -Channel beta -SkipTests @PSBoundParameters

@@ -99,22 +99,32 @@ try {
         if($found.Sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw "Artefacto inmutable distinto: $existing"}
         $remote[[IO.Path]::GetFullPath($existing)]=$found
     }
-    function Copy-Verified([string]$Source,[string]$Destination) {
+    # Copies are queued and sent together; all of them are in place and verified before any feed moves.
+    $pending=[Collections.Generic.List[object]]::new()
+    function Add-Upload([string]$Source,[string]$Destination,[string]$Previous) {
         $key=[IO.Path]::GetFullPath($Destination)
-        $expected=(Get-FileHash -LiteralPath $Source).Hash
         # Resuming an interrupted upload: what already arrived intact is not sent again.
-        if($remote[$key].Sha256 -ieq $expected){Write-Host "    ya está en el CDN: $(Split-Path $Destination -Leaf)";return}
-        [IO.Directory]::CreateDirectory((Split-Path $Destination -Parent))|Out-Null
-        $temporary=$Destination+'.'+[guid]::NewGuid().ToString('N')+'.partial'
-        try {
-            Copy-ReleaseFile $Source $temporary
-            $actual=Get-Digests $temporary
-            if($actual.Sha256 -ine $expected){throw 'La copia del CDN no coincide.'}
-            [IO.File]::Move($temporary,$Destination,$true)
-            $remote[$key]=$actual
-        } finally { [IO.File]::Delete($temporary) }
+        if($remote[$key].Sha256 -ieq (Get-FileHash -LiteralPath $Source).Hash){Write-Host "    ya está en el CDN: $(Split-Path $Destination -Leaf)";return}
+        $pending.Add([pscustomobject]@{Source=$Source;Destination=$key;Previous=$Previous})
     }
-    foreach($file in $uploads){Copy-Verified $file.FullName (Join-Path $remoteRelease $file.Name)}
+    function Send-Uploads {
+        foreach($result in Send-ReleaseFiles $pending.ToArray()) {
+            if(!$result.Digests.Sha3_384){$result.Digests.Sha3_384=Get-ReleaseSha384 $result.Destination}
+            $remote[$result.Destination]=$result.Digests
+        }
+        $pending.Clear()
+    }
+    # Sources and notices rarely change between releases: an identical earlier file is linked, not uploaded.
+    $earlier=@(Get-ChildItem -LiteralPath (Join-Path $cdn 'releases') -Directory -ErrorAction SilentlyContinue |
+        Where-Object Name -ne $releaseName | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 3)
+    function Find-Previous($File) {
+        if($File.Extension -eq '.zst'){return $null}
+        foreach($directory in $earlier) {
+            $candidate=Get-Item -LiteralPath (Join-Path $directory.FullName $File.Name) -ErrorAction SilentlyContinue
+            if($candidate -and $candidate.Length -eq $File.Length){return $candidate.FullName}
+        }
+    }
+    foreach($file in $uploads){Add-Upload $file.FullName (Join-Path $remoteRelease $file.Name) (Find-Previous $file)}
     # Never infer a feed from the directory contents. Only copy the portal
     # files referenced by this version, including during interrupted uploads.
     $pageFile=Join-Path $Distribution 'index.html'
@@ -134,11 +144,13 @@ try {
     foreach($file in Get-ChildItem -LiteralPath $assets -Recurse -File) {
         if ($file.Extension -notin @('.js','.css','.txt','.wasm','.svg','.png','.woff2')) { continue }
         $relative=[IO.Path]::GetRelativePath($Distribution,$file.FullName)
-        Copy-Verified $file.FullName (Join-Path $cdn $relative)
+        Add-Upload $file.FullName (Join-Path $cdn $relative)
     }
-    Copy-Verified $publicFile (Join-Path $cdn 'release-public.pem')
+    Add-Upload $publicFile (Join-Path $cdn 'release-public.pem')
     # The application links to this page, so it must exist before any feed is activated.
-    Copy-Verified $previousPage (Join-Path $cdn 'versiones-anteriores.html')
+    Add-Upload $previousPage (Join-Path $cdn 'versiones-anteriores.html')
+    Start-ReleasePhase 'Subir al CDN y activar'
+    Send-Uploads
     foreach($entry in $entries) {
         Assert-File (Join-Path $cdn $entry.Value.compressed.url) $entry.Value.compressed
         if ($entry.Name -ceq 'ffmpeg-linux-x64') { Assert-File (Join-Path $cdn $entry.Value.source.url) $entry.Value.source }
@@ -153,7 +165,8 @@ try {
         } finally { [IO.File]::Delete($temporary) }
     }
     if (!$resume) { Activate-Feed $feed }
-    Copy-Verified $pageFile (Join-Path $cdn 'index.html')
+    Add-Upload $pageFile (Join-Path $cdn 'index.html')
+    Send-Uploads
     if ($bridge) { Activate-Feed $legacyFeed }
     Write-Host "Publicado $($manifest.version) ($($manifest.build)), canal $Channel; paquetes preparados, firma y hashes verificados."
 } finally {if ($lock) { $lock.Dispose() }; $rsa.Dispose()}

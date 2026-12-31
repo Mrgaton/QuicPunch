@@ -32,6 +32,7 @@ Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseSecrets.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseProgress.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseToolchain.psm1') -Force
 if (!(Test-ReleaseAnchor)) { throw 'Falta el ancla ML-DSA-65. No se puede preparar una publicación v2.' }
 if (!$Platforms) { $Platforms=@($(if($IsWindows){'win-x64'}else{'linux-x64'}),'android-arm64') }
 $Platforms=@($Platforms|ForEach-Object {$_.Split(',')}|Select-Object -Unique)
@@ -119,6 +120,8 @@ if($WithLinux -and $IsWindows -and !$LinuxArtifact) {
     }
     if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
 }
+$androidJob=$null
+$androidLog=Join-Path $work 'android-build.log'
 try {
 $sdkHost = Join-Path $work 'sdk-host'
 New-Item -ItemType Directory -Force $sdkHost | Out-Null
@@ -139,6 +142,33 @@ if (!$SkipBuild) {
     $props.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText = [string]$Build
     $props.Save((Join-Path $repo 'Release.props'))
     $common = @("-p:ReleaseVersion=$Version", "-p:ReleaseNumber=$Build", "-p:ReleaseChannel=$Channel", "-p:BaseOutputPath=bin/updates/", '-p:NuGetAudit=false')
+    $androidArguments=$null
+    if('android-arm64' -in $Platforms) {
+        # Existing installations are debug-signed: preserve this identity by default.
+        # For a custom production key, set QUICNET_ANDROID_STORE_PASS / QUICNET_ANDROID_KEY_PASS.
+        if (!$env:QUICNET_ANDROID_STORE_PASS) { $env:QUICNET_ANDROID_STORE_PASS = 'android' }
+        if (!$env:QUICNET_ANDROID_KEY_PASS) { $env:QUICNET_ANDROID_KEY_PASS = $env:QUICNET_ANDROID_STORE_PASS }
+        $androidArguments = @('-c', 'Release',
+            "-p:AndroidSdkDirectory=$AndroidSdkDirectory", "-p:JavaSdkDirectory=$JavaSdkDirectory",
+            '-p:AndroidKeyStore=true', "-p:AndroidSigningKeyStore=$AndroidKeyStore", "-p:AndroidSigningKeyAlias=$AndroidKeyAlias",
+            '-p:AndroidSigningStorePass=env:QUICNET_ANDROID_STORE_PASS', '-p:AndroidSigningKeyPass=env:QUICNET_ANDROID_KEY_PASS',
+            '-p:AndroidPackageFormats=apk', '-o', $android, '-v', 'minimal') + $common
+        # Windows and Android share obj/ folders, so to build both at once Android uses its own copy of the sources.
+        if($IsWindows -and 'win-x64' -in $Platforms -and !$WindowsArtifact) {
+            Start-ReleasePhase 'Copiar las fuentes para Android'
+            $sources=Join-Path $repo '.artifacts/android-source'
+            Copy-AndroidSources $repo $sources
+            $arguments=@('publish',(Join-Path $sources 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj'),
+                "-p:CoreLogsEnvFile=$(Join-Path $repo '.env')") + $androidArguments
+            $androidJob=Start-ThreadJob -ArgumentList $sdkHost,$arguments,$androidLog {
+                param($directory,$arguments,$log)
+                Set-Location -LiteralPath $directory
+                & dotnet @arguments *> $log
+                if($LASTEXITCODE -ne 0){throw "dotnet falló ($LASTEXITCODE)."}
+            }
+            Write-Host "Android se compila en paralelo. Registro: $androidLog"
+        }
+    }
     foreach($platform in @('win-x64','linux-x64')) {
         if($platform -notin $Platforms){continue}
         $import=if($platform -eq 'win-x64'){$WindowsArtifact}else{$LinuxArtifact}
@@ -148,18 +178,17 @@ if (!$SkipBuild) {
         Start-ReleasePhase "Compilar $platform"
         & (Join-Path $PSScriptRoot 'build-desktop-release.ps1') -Platform $platform -Version $Version -Build $Build -Channel $Channel -OutputDirectory $output -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests
     }
-    if('android-arm64' -in $Platforms) {
-    # Existing installations are debug-signed: preserve this identity by default.
-    # For a custom production key, set QUICNET_ANDROID_STORE_PASS / QUICNET_ANDROID_KEY_PASS.
-    Start-ReleasePhase 'Compilar android-arm64'
-    if (!$env:QUICNET_ANDROID_STORE_PASS) { $env:QUICNET_ANDROID_STORE_PASS = 'android' }
-    if (!$env:QUICNET_ANDROID_KEY_PASS) { $env:QUICNET_ANDROID_KEY_PASS = $env:QUICNET_ANDROID_STORE_PASS }
-    Invoke-DotNet (@('publish', 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj', '-c', 'Release',
-        "-p:AndroidSdkDirectory=$AndroidSdkDirectory", "-p:JavaSdkDirectory=$JavaSdkDirectory",
-        '-p:AndroidKeyStore=true', "-p:AndroidSigningKeyStore=$AndroidKeyStore", "-p:AndroidSigningKeyAlias=$AndroidKeyAlias",
-        '-p:AndroidSigningStorePass=env:QUICNET_ANDROID_STORE_PASS', '-p:AndroidSigningKeyPass=env:QUICNET_ANDROID_KEY_PASS',
-        '-p:AndroidPackageFormats=apk', '-o', $android, '-v', 'minimal') + $common)
-}
+    if($androidJob) {
+        Start-ReleasePhase 'Esperar a Android'
+        try { Receive-Job $androidJob -Wait -ErrorAction Stop | Out-Host }
+        catch {
+            Get-Content -LiteralPath $androidLog -Tail 60 -ErrorAction SilentlyContinue | Out-Host
+            throw "Falló la compilación Android: $($_.Exception.Message) Registro completo: $androidLog"
+        }
+    } elseif($androidArguments) {
+        Start-ReleasePhase 'Compilar android-arm64'
+        Invoke-DotNet (@('publish', 'QuicNet.AndroidApp/QuicNet.AndroidApp.csproj') + $androidArguments)
+    }
 }
 if($linuxJob) {
     Start-ReleasePhase 'Esperar a Linux'
@@ -169,7 +198,7 @@ if($linuxJob) {
         throw "Falló la compilación Linux: $($_.Exception.Message) Registro completo: $linuxLog"
     }
 }
-} finally { if($linuxJob){Remove-Job $linuxJob -Force} }
+} finally { if($linuxJob){Remove-Job $linuxJob -Force}; if($androidJob){Remove-Job $androidJob -Force} }
 Start-ReleasePhase 'Verificar y comprimir'
 # Build the compressor once: `dotnet run` would check it again for every package.
 Invoke-DotNet @('build','QuicNet.ReleaseTools/QuicNet.ReleaseTools.csproj','-c','Release','-v','quiet','-nologo') | Out-Host
@@ -251,9 +280,11 @@ foreach($platform in $Platforms) {
     if($reuse){$reuse=(Get-FileHash -LiteralPath $zstd -Algorithm SHA256).Hash -ieq $cached.compressed.sha256}
     if(!$reuse){
         # Level 19 takes long on 100 MB packages; they do not depend on each other.
-        $compression=Start-ThreadJob -ArgumentList $compressor,$destination,$zstd {
-            param($tool,$source,$target)
-            & dotnet $tool compress $source $target
+        # The APK is already a compressed archive: level 19 spends ten seconds to save 0.3 % of it.
+        $level=if($platform -eq 'android-arm64'){9}else{19}
+        $compression=Start-ThreadJob -ArgumentList $compressor,$destination,$zstd,$level {
+            param($tool,$source,$target,$level)
+            & dotnet $tool compress $source $target $level
             if($LASTEXITCODE -ne 0){throw "No se pudo comprimir $source."}
         }
     }
@@ -327,7 +358,6 @@ $signed = [ordered]@{ payload = [Convert]::ToBase64String($payload); signature =
 $signed.mlDsa65 = Invoke-ReleaseMlDsa -Payload $payload -Sign -CdnRoot $CdnRoot
 $envelope = $signed | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $distribution $manifestName), $envelope, [Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath 'QuicNet.Geolocation/Data/NOTICE.txt' -Destination (Join-Path $releaseDir 'GEOLOCATION-NOTICE.txt') -Force
 $mediaSource = Join-Path $repo '.artifacts/native-media-source.tar.gz'
 if (!(Test-Path -LiteralPath $mediaSource)) { throw 'Falta native-media-source.tar.gz. Ejecuta scripts/package-native-media-source.sh antes de publicar las bibliotecas FFmpeg.' }
 Copy-Item -LiteralPath $mediaSource -Destination (Join-Path $releaseDir 'native-media-source.tar.gz') -Force
