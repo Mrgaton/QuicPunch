@@ -18,6 +18,7 @@ internal sealed partial class ChatApiModule : IDisposable
     private readonly Dictionary<(string PeerId, string MsgId), (bool Delivered, bool Read)> _immediateReceipts = new();
     private long _chatHistoryBytes;
     private readonly ChatHistoryStore _history;
+    internal List<(string PeerId, int Unread)> LoadUnread() => _history.LoadUnread();
     private readonly ConcurrentDictionary<string, int> _disappearingSeconds = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _retentionLock = new();
     private long _retentionRevision = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -73,7 +74,8 @@ internal sealed partial class ChatApiModule : IDisposable
             ChatMessages.Enqueue(message);
             _chatHistoryBytes += Encoding.UTF8.GetByteCount(message.Message);
         }
-        _history.DeleteExpired(DateTime.UtcNow);
+        try { _history.DeleteExpired(DateTime.UtcNow); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) { QuicPunchLog.Recovered("Startup expiry deferred", ex); }
 
         _chatOutboxPath = outboxPath ?? Path.Combine(_qcc.NodeAppDataPath, "ChatOutbox");
         _chatDownloadsPath = downloadsPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "QuicPunch");
@@ -141,6 +143,7 @@ internal sealed partial class ChatApiModule : IDisposable
 
         _chatHandler.OnGetKnownMessageIds += peerId => _history.GetKnownIds(peerId.ToString(), ChatHandler.MaxKnownHistoryIds);
         _chatHandler.OnHistoryItemReceived += ReceiveHistoryItem;
+        _chatHandler.OnHistoryCompleted += HistoryCompleted;
 
         _chatHandler.OnPeerConnected += peer =>
         {
@@ -155,6 +158,9 @@ internal sealed partial class ChatApiModule : IDisposable
         };
     }
 
+    private void HistoryCompleted(PeerInfo peer) =>
+        _hub.Broadcast("chat_sync_done", new ChatApiModuleMessage5(peer.Id.ToString()));
+
     private static long? ToUnixMs(DateTime? value) => value.HasValue
         ? new DateTimeOffset(value.Value.ToUniversalTime()).ToUnixTimeMilliseconds() : null;
 
@@ -165,12 +171,13 @@ internal sealed partial class ChatApiModule : IDisposable
             try
             {
                 using var doc = JsonDocument.Parse(message);
-                if (doc.RootElement.TryGetProperty("type", out var textType) && textType.GetString() == "text" && doc.RootElement.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+                if (doc.RootElement.TryGetProperty("type", out var textType) && textType.ValueKind == JsonValueKind.String &&
+                    textType.GetString() == "text" && doc.RootElement.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
                 {
                     string content = text.GetString() ?? "";
                     return content[..Math.Min(content.Length, 180)].Replace('\r', ' ').Replace('\n', ' ');
                 }
-                if (doc.RootElement.TryGetProperty("type", out var type)) return type.GetString() switch
+                if (textType.ValueKind == JsonValueKind.String) return textType.GetString() switch
                 { "image" => "Imagen recibida", "video" => "Vídeo recibido", "audio" => "Nota de voz recibida", "file" or "file_offer" => "Archivo recibido", _ => "Mensaje recibido" };
             }
             catch (JsonException) { }
@@ -214,25 +221,29 @@ internal sealed partial class ChatApiModule : IDisposable
         try
         {
             DateTime now = DateTime.UtcNow;
-            WebUiServer.ChatMessage[] expired;
-            lock (_chatQueueLock)
+            int count;
+            do
             {
-                expired = ChatMessages.Where(m => m.ExpiresAtUtc is { } expiry && expiry <= now).ToArray();
-                if (expired.Length > 0)
+                HashSet<(string Peer, string Id)> deleted;
+                lock (_chatQueueLock)
                 {
-                    var active = ChatMessages.Where(m => m.ExpiresAtUtc is not { } expiry || expiry > now).ToArray();
-                    while (ChatMessages.TryDequeue(out _)) { }
-                    _chatHistoryBytes = 0;
-                    foreach (var item in active)
+                    deleted = _history.DeleteExpiredBatch(now);
+                    count = deleted.Count;
+                    if (count > 0)
                     {
-                        ChatMessages.Enqueue(item);
-                        _chatHistoryBytes += Encoding.UTF8.GetByteCount(item.Message);
+                        var active = ChatMessages.Where(m => !deleted.Contains((m.PeerId, m.MsgId))).ToArray();
+                        while (ChatMessages.TryDequeue(out _)) { }
+                        _chatHistoryBytes = 0;
+                        foreach (var item in active)
+                        {
+                            ChatMessages.Enqueue(item);
+                            _chatHistoryBytes += Encoding.UTF8.GetByteCount(item.Message);
+                        }
                     }
                 }
-                _history.DeleteExpired(now);
-            }
-            foreach (var group in expired.GroupBy(message => message.PeerId))
-                _hub.Broadcast("chat_expired", new ChatApiModuleMessage7(group.Select(m => m.MsgId).ToArray(), group.Key));
+                foreach (var group in deleted.GroupBy(message => message.Peer))
+                    _hub.Broadcast("chat_expired", new ChatApiModuleMessage7(group.Select(m => m.Id).ToArray(), group.Key));
+            } while (count == ChatHistoryStore.ExpiryBatchSize && Volatile.Read(ref _disposed) == 0);
             DrainAttachmentCleanup();
         }
         catch (Exception ex) { WebUiServer.LogEvent($"[CHAT] Expiry cleanup failed: {ex.Message}"); }
@@ -574,6 +585,32 @@ internal sealed partial class ChatApiModule : IDisposable
             }
             return true;
         }
+        if (path == "/api/chat/previews" && req.HttpMethod == "GET")
+        {
+            var ids = (req.QueryString["peers"] ?? "").Split(',');
+            if (ids.Length > 50) throw new InvalidDataException("Too many conversations.");
+            var peers = new HashSet<string>(StringComparer.Ordinal);
+            var offline = new HashSet<Guid>();
+            foreach (var id in ids)
+            {
+                if (id == "global") peers.Add(id);
+                else if (!Guid.TryParse(id, out var peer)) throw new InvalidDataException("Invalid conversation.");
+                else if (!_qcc.AvailablePeers.TryGetValue(peer, out var contact)) offline.Add(peer);
+                else if (_qcc.IsTrustedPeer(contact)) peers.Add(peer.ToString());
+            }
+            if (offline.Count > 0 && _qcc.PeerStore != null)
+            {
+                foreach (var saved in _qcc.PeerStore.SavedPeers)
+                {
+                    var id = new Guid(System.IO.Hashing.XxHash128.Hash(saved.CertHash));
+                    if (offline.Contains(id) && _qcc.IsTrustedPeer(saved.CertHash)) peers.Add(id.ToString());
+                }
+            }
+            var previews = _history.LoadPreviews(peers.ToArray(), MessagePreview)
+                .Select(row => ToWebMessage(row.Last) with { unreadCount = row.Unread }).ToArray();
+            await WebUiContext.WriteJsonAsync(resp, new ChatApiModuleMessage15(previews, null)).ConfigureAwait(false);
+            return true;
+        }
         if (path == "/api/chat/messages" && req.HttpMethod == "GET")
         {
             string peerId = req.QueryString["peerId"] ?? "";
@@ -703,6 +740,7 @@ internal sealed partial class ChatApiModule : IDisposable
               lock (_chatQueueLock)
               {
                 var remaining = ChatMessages.Where(m => m.PeerId != peerIdStr).ToList();
+                _history.DeletePeer(peerIdStr);
                 while (ChatMessages.TryDequeue(out _)) { }
                 _chatHistoryBytes = 0;
                 foreach (var item in remaining)
@@ -710,7 +748,6 @@ internal sealed partial class ChatApiModule : IDisposable
                     ChatMessages.Enqueue(item);
                     _chatHistoryBytes += Encoding.UTF8.GetByteCount(item.Message);
                 }
-                _history.DeletePeer(peerIdStr);
               }
             }
             finally { _outboxGate.Release(); }
@@ -733,6 +770,8 @@ internal sealed partial class ChatApiModule : IDisposable
         _chatHandler.OnGetReadMessagesForPeer -= GetReadReceipts;
         _chatHandler.OnActionsReceived -= ReceiveActions;
         _chatHandler.OnGetActionsForPeer -= GetActionsForPeer;
+        _chatHandler.OnHistoryItemReceived -= ReceiveHistoryItem;
+        _chatHandler.OnHistoryCompleted -= HistoryCompleted;
         _fileLifetime.Cancel();
         _chatHandler.OnVerifiedFileOfferReceived -= ReceiveFileOffer;
         _chatHandler.OnFileRequestReceived -= StartUpload;

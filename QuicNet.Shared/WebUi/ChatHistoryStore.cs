@@ -34,7 +34,6 @@ internal sealed partial class ChatHistoryStore
                     PRIMARY KEY (peer_id, message_id)
                 );
                 CREATE INDEX IF NOT EXISTS ix_messages_expiry ON messages(expires_at_ms);
-                CREATE INDEX IF NOT EXISTS ix_messages_conversation_time ON messages(peer_id, timestamp_ms DESC);
                 CREATE TABLE IF NOT EXISTS conversation_settings (
                     peer_id TEXT PRIMARY KEY,
                     disappear_after_seconds INTEGER NOT NULL DEFAULT 0
@@ -79,6 +78,7 @@ internal sealed partial class ChatHistoryStore
             InitializeSocial(db);
             InitializeAttachments(db);
             UpgradeFormat(db);
+            UpgradeHistoryIndexes(db);
         }
     }
 
@@ -123,7 +123,7 @@ internal sealed partial class ChatHistoryStore
                 SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read
                 FROM messages
                 WHERE expires_at_ms IS NULL OR expires_at_ms > $now
-                ORDER BY timestamp_ms DESC LIMIT $limit
+                ORDER BY timestamp_ms DESC, message_id DESC, peer_id DESC LIMIT $limit
                 """;
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.Parameters.AddWithValue("$limit", limit);
@@ -172,20 +172,23 @@ internal sealed partial class ChatHistoryStore
         {
             using var db = Open();
             using var command = db.CreateCommand();
-            command.CommandText = """
+            var cursor = beforeId.Length == 0 ? "" : "AND (timestamp_ms, message_id) < ($before_time, $before_id)";
+            command.CommandText = $"""
                 SELECT peer_id, message_id, sender, content, timestamp_ms, is_me, is_confirmed, expires_at_ms, delivery_state, is_read
                 FROM messages
                 WHERE peer_id = $peer
                   AND (expires_at_ms IS NULL OR expires_at_ms > $now)
-                  AND ($before_id = '' OR timestamp_ms < $before_time
-                       OR (timestamp_ms = $before_time AND message_id < $before_id))
+                  {cursor}
                 ORDER BY timestamp_ms DESC, message_id DESC
                 LIMIT $limit
                 """;
             command.Parameters.AddWithValue("$peer", peerId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            command.Parameters.AddWithValue("$before_time", beforeTimestamp);
-            command.Parameters.AddWithValue("$before_id", beforeId);
+            if (beforeId.Length > 0)
+            {
+                command.Parameters.AddWithValue("$before_time", beforeTimestamp);
+                command.Parameters.AddWithValue("$before_id", beforeId);
+            }
             command.Parameters.AddWithValue("$limit", limit + 1);
 
             using var reader = command.ExecuteReader();
@@ -390,7 +393,7 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$peer", peerId); command.Parameters.AddWithValue("$id", messageId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.ExecuteNonQuery(); transaction.Commit(); _activityCache = null;
-            EraseLog(db);
+            CheckpointAfterDelete(db);
             return message;
         }
     }
@@ -399,9 +402,10 @@ internal sealed partial class ChatHistoryStore
     {
         lock (_sync)
         {
-            _activityCache = null;
             using var db = Open();
+            using var transaction = db.BeginTransaction();
             using var command = db.CreateCommand();
+            command.Transaction = transaction;
             command.CommandText = """
                 INSERT OR IGNORE INTO hidden_messages(peer_id, message_id, hidden_at_ms)
                 SELECT peer_id, message_id, $now FROM messages WHERE peer_id = $peer;
@@ -411,27 +415,56 @@ internal sealed partial class ChatHistoryStore
             command.Parameters.AddWithValue("$peer", peerId);
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.ExecuteNonQuery();
-            EraseLog(db);
+            transaction.Commit();
+            _activityCache = null;
+            CheckpointAfterDelete(db);
         }
     }
 
     public int DeleteExpired(DateTime nowUtc)
     {
+        int total = 0, count;
+        do
+        {
+            count = DeleteExpiredBatch(nowUtc).Count;
+            total += count;
+        } while (count == ExpiryBatchSize);
+        return total;
+    }
+
+    internal const int ExpiryBatchSize = 512;
+
+    internal HashSet<(string Peer, string Id)> DeleteExpiredBatch(DateTime nowUtc)
+    {
         lock (_sync)
         {
             using var db = Open();
+            using var transaction = db.BeginTransaction();
             using var command = db.CreateCommand();
-            command.CommandText = """
+            command.Transaction = transaction;
+            // Same indexed range and tie-break in each statement. No message changes until
+            // the final DELETE. CROSS JOIN keeps the small expiry batch on the outside
+            // of the loop, even when SQLite estimates a table scan is cheaper for LIMIT.
+            const string range = "WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $now ORDER BY expires_at_ms, rowid LIMIT $batch";
+            command.CommandText = $"""
                 INSERT OR IGNORE INTO hidden_messages(peer_id, message_id, hidden_at_ms)
-                SELECT peer_id, message_id, $now FROM messages
-                WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $now;
-                DELETE FROM message_actions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.peer_id = message_actions.peer_id AND m.message_id = message_actions.message_id AND m.expires_at_ms <= $now);
-                DELETE FROM messages WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $now;
+                SELECT peer_id, message_id, $now FROM messages {range};
+                DELETE FROM message_actions WHERE rowid IN (
+                    SELECT a.rowid FROM (SELECT peer_id, message_id FROM messages {range}) AS expired
+                    CROSS JOIN message_actions AS a
+                    WHERE a.peer_id = expired.peer_id AND a.message_id = expired.message_id
+                );
+                DELETE FROM messages WHERE rowid IN (SELECT rowid FROM messages {range}) RETURNING peer_id, message_id;
                 """;
             command.Parameters.AddWithValue("$now", new DateTimeOffset(nowUtc).ToUnixTimeMilliseconds());
-            int affected = command.ExecuteNonQuery();
-            if (affected > 0) { _activityCache = null; EraseLog(db); }
-            return affected;
+            command.Parameters.AddWithValue("$batch", ExpiryBatchSize);
+            var deleted = new HashSet<(string, string)>();
+            using (var reader = command.ExecuteReader())
+                while (reader.Read()) deleted.Add((reader.GetString(0), reader.GetString(1)));
+            transaction.Commit();
+            if (deleted.Count > 0) _activityCache = null;
+            if (deleted.Count > 0 || _checkpointPending) CheckpointAfterDelete(db);
+            return deleted;
         }
     }
 

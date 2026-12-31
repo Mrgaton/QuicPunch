@@ -11,7 +11,7 @@ using QuicPunch;
 namespace QuicPunchTests.Tests;
 
 /// <summary>What leaves this computer in a conversation, and what survives a slow or cancelled send.</summary>
-internal static class ChatDeliveryTests
+internal static partial class ChatDeliveryTests
 {
     private static void Check(bool condition, string message)
     {
@@ -25,9 +25,15 @@ internal static class ChatDeliveryTests
         try
         {
             UpgradeRemovesPaths(root);
+            HistoryQueries(root);
+            AtomicDeletes(root, expire: true);
+            AtomicDeletes(root, expire: false);
             CompressionIsBounded();
             await SlowFrameSurvivesCancellation();
+            await ReplacedSessionStops();
             await HistoryIsIncremental();
+            await SimultaneousHistory(64 * 1024, 12);
+            await SimultaneousHistory(4 * 1024 * 1024, 120);
         }
         finally
         {
@@ -137,6 +143,85 @@ internal static class ChatDeliveryTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    private static async Task ReplacedSessionStops()
+    {
+        using var peer = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var oldConnection = QuicPunch.QuicConnection.CreateDummy(new MemoryStream(), QuicConnectionRole.Client);
+        await using var replacement = QuicPunch.QuicConnection.CreateDummy(new MemoryStream(), QuicConnectionRole.Client);
+        var handler = new ChatHandler();
+        var blocked = new GateStream();
+        var old = handler.HandleAsync(oldConnection, new Duplex(new Pipe().Reader.AsStream(), blocked), peer, lifetime.Token);
+        await blocked.Entered.Task.WaitAsync(lifetime.Token);
+        var next = handler.HandleAsync(replacement, new Duplex(new Pipe().Reader.AsStream(), new MemoryStream()), peer, lifetime.Token);
+        try
+        {
+            await old.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!next.IsCompleted && ChatHandler.ActiveChats.ContainsKey(peer.Id), "replacing a stalled connection releases its reader and writer only");
+        }
+        finally { lifetime.Cancel(); await Task.WhenAll(old, next); }
+    }
+
+    private static async Task SimultaneousHistory(int window, int count)
+    {
+        var options = new PipeOptions(pauseWriterThreshold: window, resumeWriterThreshold: window / 2);
+        var toA = new Pipe(options);
+        var toB = new Pipe(options);
+        using var peerA = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
+        using var peerB = new PeerInfo().SetCertificateHash(RandomNumberGenerator.GetBytes(32));
+        var a = new ChatHandler();
+        var b = new ChatHandler();
+        var random = new Random(23);
+        var messages = Enumerable.Range(0, count).Select(i =>
+        {
+            var bytes = new byte[45000];
+            random.NextBytes(bytes);
+            return Convert.ToBase64String(bytes);
+        }).ToArray();
+        a.OnGetHistoryForPeer += _ => messages.Select((text, i) => ($"a{i}", "Me", text, DateTime.Now, (DateTime?)null)).ToList();
+        b.OnGetHistoryForPeer += _ => messages.Select((text, i) => ($"b{i}", "Me", text, DateTime.Now, (DateTime?)null)).ToList();
+        // Even the opening envelope must not require a reader on the other side first.
+        var known = Enumerable.Range(0, ChatHandler.MaxKnownHistoryIds).Select(i => $"old{i}").ToArray();
+        a.OnGetKnownMessageIds += _ => known;
+        b.OnGetKnownMessageIds += _ => known;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var firstItem = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.OnMessageAckReceived += (_, id) => { if (id == "live") ack.TrySetResult(); };
+        Task<string[]> Receive(ChatHandler handler)
+        {
+            var items = new List<string>();
+            var done = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            handler.OnHistoryItemReceived += (_, item) =>
+            {
+                firstItem.TrySetResult();
+                if (item.Content != messages[items.Count]) done.TrySetException(new Exception("History content out of order"));
+                items.Add(item.MsgId);
+            };
+            handler.OnHistoryCompleted += _ => done.TrySetResult(items.ToArray());
+            return done.Task;
+        }
+        var atA = Receive(a);
+        var atB = Receive(b);
+        await using var first = QuicPunch.QuicConnection.CreateDummy(new MemoryStream(), QuicConnectionRole.Client);
+        await using var second = QuicPunch.QuicConnection.CreateDummy(new MemoryStream(), QuicConnectionRole.Client);
+        Task runA = a.HandleAsync(first, new Duplex(toA.Reader.AsStream(), toB.Writer.AsStream()), peerB, lifetime.Token);
+        Task runB = b.HandleAsync(second, new Duplex(toB.Reader.AsStream(), toA.Writer.AsStream()), peerA, lifetime.Token);
+        try
+        {
+            await firstItem.Task.WaitAsync(lifetime.Token);
+            Check((await a.SendMessageAsync(peerB.Id, "A", "hola", lifetime.Token, messageId: "live")).Success, "live message during sync");
+            await Task.WhenAll(atA, atB, ack.Task).WaitAsync(lifetime.Token);
+            Check((await atA).SequenceEqual(Enumerable.Range(0, count).Select(i => $"b{i}")) &&
+                (await atB).SequenceEqual(Enumerable.Range(0, count).Select(i => $"a{i}")), $"both histories and receipt cross a {window} byte window");
+        }
+        finally
+        {
+            lifetime.Cancel();
+            await Task.WhenAll(runA, runB).WaitAsync(TimeSpan.FromSeconds(3));
+        }
     }
 
     private static async Task HistoryIsIncremental()

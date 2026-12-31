@@ -7,6 +7,7 @@ namespace QuicNet.WebUi;
 internal sealed partial class ChatHistoryStore
 {
     private const int CurrentFormat = 1;
+    private bool _checkpointPending;
 
     private SqliteConnection Open()
     {
@@ -36,7 +37,47 @@ internal sealed partial class ChatHistoryStore
     {
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
-        command.ExecuteNonQuery();
+        if (command.ExecuteScalar() is long busy && busy != 0)
+            throw new SqliteException("Chat history checkpoint is busy.", 5);
+    }
+
+    // The deletion is committed. A busy reader must not prevent the UI from reflecting it.
+    private void CheckpointAfterDelete(SqliteConnection db)
+    {
+        try { EraseLog(db); _checkpointPending = false; }
+        catch (SqliteException ex)
+        {
+            if (!_checkpointPending) QuicPunchLog.Recovered("Chat history checkpoint deferred", ex);
+            _checkpointPending = true;
+        }
+    }
+
+    private static void UpgradeHistoryIndexes(SqliteConnection db)
+    {
+        try
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('ix_messages_recent','ix_messages_page','ix_messages_unread')";
+            if (command.ExecuteScalar() is 3L) return;
+            // Report interrupted legacy deletions without changing either copy of the user's data.
+            command.CommandText = "SELECT 1 FROM hidden_messages h CROSS JOIN messages m WHERE m.peer_id=h.peer_id AND m.message_id=h.message_id LIMIT 1";
+            if (command.ExecuteScalar() != null)
+                QuicPunchLog.Info("Chat history contains visible messages also marked hidden. Back up the database before reconciliation.");
+            using var transaction = db.BeginTransaction();
+            command.Transaction = transaction;
+            command.CommandText = """
+                CREATE INDEX IF NOT EXISTS ix_messages_recent ON messages(timestamp_ms DESC, message_id DESC, peer_id DESC);
+                CREATE INDEX IF NOT EXISTS ix_messages_page ON messages(peer_id, timestamp_ms DESC, message_id DESC);
+                CREATE INDEX IF NOT EXISTS ix_messages_unread ON messages(peer_id, expires_at_ms) WHERE is_me=0 AND is_read=0;
+                DROP INDEX IF EXISTS ix_messages_conversation_time;
+                """;
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8 or 13 or 14)
+        {
+            QuicPunchLog.Recovered("Chat history index upgrade deferred", ex);
+        }
     }
 
     private static void UpgradeFormat(SqliteConnection db)
