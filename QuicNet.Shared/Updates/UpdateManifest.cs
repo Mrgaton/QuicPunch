@@ -21,6 +21,8 @@ public sealed record UpdateStatus(string CurrentVersion, long CurrentBuild, stri
     public bool CanInstallForUser { get; init; }
     public string? ErrorKind { get; init; }
     public string? LastInstallResult { get; init; }
+    /// <summary>Set while the update offered at startup counts down.</summary>
+    public int? RestartInSeconds { get; init; }
     internal bool FeedCheckComplete { get; init; }
 }
 

@@ -9,14 +9,14 @@ public static class UpdateCompression
     public static async Task CompressAsync(string input, string output, CancellationToken ct = default)
         => await CompressAsync(input, output, null, ct);
 
-    public static async Task CompressAsync(string input, string output, byte[]? dictionaryBytes, CancellationToken ct = default)
+    public static async Task CompressAsync(string input, string output, byte[]? dictionaryBytes, CancellationToken ct = default, int level = Level)
     {
         using var dictionary = CreateDictionary(dictionaryBytes);
         await using var source = File.OpenRead(input);
         await using var destination = File.Create(output);
         await using var compressor = new ZstandardStream(destination, new ZstandardCompressionOptions
         {
-            Quality = Level,
+            Quality = level,
             WindowLog2 = WindowLog,
             EnableLongDistanceMatching = true,
             Dictionary = dictionary

@@ -9,9 +9,9 @@ namespace QuicNet.Updates;
 [JsonSerializable(typeof(UpdateStatus))]
 internal partial class UpdateJsonContext : JsonSerializerContext { }
 
-public sealed class AutoUpdateService : IDisposable
+public sealed partial class AutoUpdateService : IDisposable
 {
-    private static readonly TimeSpan RequiredIdleTime = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan RequiredIdleTime = TimeSpan.FromMinutes(5);
     private readonly HttpClient _http;
     private readonly string _directory, _settings, _channelSettings, _publicKey;
     private readonly byte[] _anchor;
@@ -38,6 +38,7 @@ public sealed class AutoUpdateService : IDisposable
             var next = update(_status);
             if (next.Stage != "error" && next.ErrorKind != null) next = next with { ErrorKind = null };
             if (next.Stage != "downloading" && next.DownloadPhase != null) next = next with { DownloadPhase = null };
+            if (next.Stage != "ready" && next.RestartInSeconds != null) next = next with { RestartInSeconds = null };
             if (next == _status) return;
             _status = next with { Revision = _status.Revision + 1 };
         }
@@ -126,6 +127,7 @@ public sealed class AutoUpdateService : IDisposable
     {
         lock (_automaticGate)
         {
+            if (!enabled) CancelCountdown();
             string temporary = _settings + ".tmp";
             File.WriteAllText(temporary, enabled ? "true" : "false");
             File.Move(temporary, _settings, true);
@@ -143,6 +145,7 @@ public sealed class AutoUpdateService : IDisposable
         {
             if (Status.Stage == "installing") throw new InvalidOperationException("La instalación ya está en curso.");
             if (Status.Channel == channel) return;
+            CancelCountdown();
             PersistChannel(channel);
             // A previously downloaded package must never be installed after switching feeds.
             _available = null;
@@ -178,12 +181,13 @@ public sealed class AutoUpdateService : IDisposable
         catch (Exception ex) { return (null, ex); }
     }
 
-    public void Start(CancellationToken lifetime)
+    /// <param name="startupUpdate">False right after installing an update, which must first prove that it opens.</param>
+    public void Start(CancellationToken lifetime, bool startupUpdate = true)
     {
-        _ = RunAsync(lifetime);
+        _ = RunAsync(lifetime, startupUpdate);
     }
 
-    private async Task RunAsync(CancellationToken lifetime)
+    private async Task RunAsync(CancellationToken lifetime, bool startupUpdate)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, _stop.Token);
         try
@@ -195,9 +199,15 @@ public sealed class AutoUpdateService : IDisposable
                 var status = Status;
                 if (!status.Automatic || status.Stage == "installing") continue;
                 var interval = status.Stage == "error" ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(15);
-                if (status.LastCheck == null || Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastCheckTimestamp)) >= interval)
-                    await CheckAsync(true, linked.Token);
-                else if (status.Stage is "available" or "ready")
+                startupUpdate &= WithinStartupWindow;
+                bool due = status.LastCheck == null || Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastCheckTimestamp)) >= interval;
+                if (due) await CheckAsync(!startupUpdate, linked.Token);
+                if (startupUpdate)
+                {
+                    startupUpdate = !await TryStartupUpdateAsync(linked.Token);
+                    if (!startupUpdate) await TryInstallAutomaticallyAsync(linked.Token);
+                }
+                else if (!due && status.Stage is "available" or "ready")
                     await TryInstallAutomaticallyAsync(linked.Token);
             } while (await timer.WaitForNextTickAsync(linked.Token));
         }
@@ -280,8 +290,7 @@ public sealed class AutoUpdateService : IDisposable
     private async Task InstallAutomaticallyCoreAsync(CancellationToken token)
     {
         if (_available == null || !Status.Automatic || Status.Stage == "installing") return;
-        string failed = Path.Combine(_directory, "release-" + _available.Build + UpdateManifest.PlatformExtension(Status.Platform) + ".failed");
-        if (File.Exists(failed))
+        if (File.Exists(FailedMarker(_available)))
         {
             Set(s => s with { Stage = "error", ErrorKind = "installation", Message = "La instalación anterior falló. Se conserva la versión actual; espera otra publicación o pulsa Instalar para reintentar." });
             return;
@@ -304,9 +313,11 @@ public sealed class AutoUpdateService : IDisposable
         await InstallCoreAsync(true, token);
     }
 
-    internal bool CanApplyAutomatically() => Status.Automatic && QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty &&
-        QuicNet.Protocols.VoiceCallHandler.Instance?.VirtualDevices.Status.session == null &&
-        _getIdleTime?.Invoke() >= RequiredIdleTime;
+    private string FailedMarker(UpdateArtifact artifact) =>
+        Path.Combine(_directory, "release-" + artifact.Build + UpdateManifest.PlatformExtension(Status.Platform) + ".failed");
+
+    internal bool CanApplyAutomatically() => Status.Automatic && !DeviceBusy &&
+        ((_startupApproved && WithinStartupWindow) || _getIdleTime?.Invoke() >= RequiredIdleTime);
 
     internal bool TryCommitAutomaticInstallation(Action commit)
     {
@@ -324,7 +335,7 @@ public sealed class AutoUpdateService : IDisposable
         Set(s => !s.Automatic
             ? (_readyPath == null ? s : s with { Stage = "ready", Message = "Actualización verificada. Puedes instalarla cuando quieras." })
             : s with { Stage = _readyPath == null ? "available" : "ready", Message = _readyPath == null
-            ? "Actualización disponible. Se descargará tras 15 minutos de inactividad, sin llamadas en curso."
+            ? "Actualización disponible. Se descargará tras 5 minutos de inactividad, sin llamadas en curso."
             : "Actualización verificada. Se instalará cuando el dispositivo vuelva a estar inactivo y no haya llamadas en curso." });
     }
 
@@ -332,6 +343,7 @@ public sealed class AutoUpdateService : IDisposable
 
     internal async Task InstallManualAsync(Action? endCalls, CancellationToken token = default, bool forUser = false)
     {
+        CancelCountdown();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
         try { await _gate.WaitAsync(linked.Token); }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { return; }

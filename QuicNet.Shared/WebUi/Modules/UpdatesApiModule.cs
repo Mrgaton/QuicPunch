@@ -14,6 +14,7 @@ internal static class UpdatesApiModule
         {
             case "updates.get": break;
             case "updates.check": _ = updater.CheckAsync(); break;
+            case "updates.postpone": updater.PostponeStartupUpdate(); break;
             case "updates.install":
                 bool forUser = data.ValueKind == JsonValueKind.Object &&
                     data.TryGetProperty("forUser", out var user) && user.ValueKind == JsonValueKind.True;

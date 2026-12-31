@@ -129,9 +129,55 @@
     // Keep the available update visible if the connection or installer fails.
     if (announces(lastStatus)) document.getElementById('menuUpdateAnnouncement').textContent = error.message;
   }
+  // The update offered right after opening: it installs by itself unless the user says otherwise.
+  let countdown, postponed = false;
+  function closeCountdown() {
+    const open = countdown;
+    countdown = null;
+    open?.dialog.close();
+  }
+  function renderCountdown(status) {
+    const seconds = status.RestartInSeconds;
+    if (!(seconds > 0)) { postponed = false; closeCountdown(); return; }
+    if (postponed) return;
+    if (!countdown) {
+      const dialog = app.el('dialog', 'confirmation-dialog update-countdown');
+      const heading = app.el('h2', '', 'Actualización disponible');
+      const description = app.el('p', '', '');
+      const timer = app.el('p', 'update-countdown-time', '');
+      heading.id = 'updateCountdownTitle'; description.id = 'updateCountdownDescription'; timer.id = 'updateCountdownTime';
+      dialog.setAttribute('aria-labelledby', heading.id);
+      dialog.setAttribute('aria-describedby', description.id + ' ' + timer.id);
+      const actions = app.el('div', 'dialog-actions');
+      const later = app.button('Ahora no', '', () => dialog.close());
+      later.autofocus = true;
+      const now = app.button('Actualizar ya', 'primary', () => {
+        closeCountdown();
+        postponed = true;
+        runAction('install');
+      });
+      actions.append(later, now);
+      dialog.append(heading, description, timer, actions);
+      // Escape and «Ahora no» reach here with the dialog still current; closing it from code does not.
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (countdown?.dialog !== dialog) return;
+        countdown = null;
+        postponed = true;
+        app.wsRequest('updates.postpone').catch(error => showError(error, 'No se pudo aplazar la actualización'));
+      }, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+      countdown = { dialog, description, timer };
+    }
+    countdown.description.textContent = 'QuicNet ' + status.LatestVersion + ' ya está descargada. ' +
+      (status.Platform === 'android-arm64' ? 'La aplicación se cerrará para instalarla.' : 'La aplicación se reiniciará para instalarla.');
+    countdown.timer.textContent = 'Actualizando en ' + seconds + (seconds === 1 ? ' segundo' : ' segundos');
+  }
   function render(status) {
       if (!status) return;
-      if (status.Stage !== 'error' && /15 minutos|inactividad/i.test(status.Message || ''))
+      renderCountdown(status);
+      if (status.Stage !== 'error' && /inactividad/i.test(status.Message || ''))
         status = {...status,Message:'La actualización se instalará cuando dejes de usar QuicNet.'};
       if (status.Stage === 'error') rememberFailure(status.Message || labels.error,status.ErrorKind);
       else if (['current','ready','available','installing'].includes(status.Stage) &&
@@ -173,6 +219,7 @@
   }
   app.on('update_status', render);
   app.on('ws_status', data => {
+    if (!data.connected) closeCountdown();
     if (lastStatus) renderNotices(lastStatus);
     if (!data.connected && !failureState) message('Reconectando con la aplicación…',false);
   });
