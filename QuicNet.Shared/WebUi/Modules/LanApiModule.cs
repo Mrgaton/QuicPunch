@@ -60,6 +60,9 @@ internal sealed class LanApiModule
         return null;
     }
 
+    /// <summary>Con qué se abre QuicNet otra vez. El núcleo tiene argumentos propios que no sirven para eso.</summary>
+    internal static string[]? RelaunchArguments { get; set; }
+
     public static async Task<bool> RestartWithAdminPrivilegesAsync()
     {
         if (Interlocked.CompareExchange(ref _isRestarting, 1, 0) != 0)
@@ -72,7 +75,7 @@ internal sealed class LanApiModule
         {
             string[] rawArgs = Environment.GetCommandLineArgs();
             string exe = Environment.ProcessPath ?? (rawArgs.Length > 0 ? rawArgs[0] : "");
-            var remainingArgs = rawArgs.Length > 1 ? rawArgs.Skip(1).ToArray() : Array.Empty<string>();
+            var remainingArgs = RelaunchArguments ?? (rawArgs.Length > 1 ? rawArgs.Skip(1).ToArray() : Array.Empty<string>());
 
             // Detect if running via dotnet host (e.g. dotnet run or dotnet QuicPunchTests.dll)
             bool isDotnetHost = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
@@ -118,6 +121,7 @@ internal sealed class LanApiModule
                 WebUiServer.LogEvent("[SYSTEM] Requesting administrator elevation (UAC)...");
                 try
                 {
+                    QuicNet.Hosting.ForegroundPrompt.Prepare();
                     var proc = Process.Start(psi);
                     if (proc == null)
                     {

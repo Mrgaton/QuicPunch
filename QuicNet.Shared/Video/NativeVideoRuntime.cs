@@ -93,7 +93,8 @@ internal static unsafe class NativeMedia
         if (!Environment.IsPrivilegedProcess &&
             Environment.GetEnvironmentVariable("QUICNET_MEDIA_LIBRARY_DIRECTORY") is { Length: > 0 } mediaOverride)
             return LoadLinuxMedia(Path.GetFullPath(mediaOverride));
-        string? directory = Path.GetDirectoryName(QuicPunch.Helpers.MsQuicNativeLoader.LoadedPath);
+        // Una ventana no carga MsQuic: las bibliotecas incluidas en el ejecutable se buscan por su cuenta.
+        string? directory = Path.GetDirectoryName(QuicPunch.Helpers.MsQuicNativeLoader.LoadedPath) ?? QuicPunch.Helpers.NativeAssetBundle.Prepare();
         if (!string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory, "libnettt_media.so")))
             return LoadLinuxMedia(directory);
         return File.Exists(Path.Combine(AppContext.BaseDirectory, "libnettt_media.so")) ? LoadLinuxMedia(AppContext.BaseDirectory) : 0;
@@ -164,7 +165,7 @@ internal static unsafe class NativeMedia
 
 // All C/FFmpeg operations for one stream run on one worker, including destruction.
 // In particular Android EGL contexts never migrate with async continuations.
-internal sealed class NativeVideoRuntime : IDisposable
+internal sealed partial class NativeVideoRuntime : IDisposable
 {
     internal static NativeVideoRuntime Instance { get; } = new();
     // All packet producers are serialized by _streamGate. Decoders release memory independently.
@@ -185,7 +186,10 @@ internal sealed class NativeVideoRuntime : IDisposable
         value.Validate();
         var previous = Interlocked.Exchange(ref _playback, value);
         if (previous != value)
+        {
             foreach (var receiver in _receivers.Values) receiver.DefaultChanged(previous, value);
+            _relay?.Configure(value);
+        }
         return previous.bufferMs != value.bufferMs;
     }
     private string? _controlledPeer;
@@ -195,12 +199,14 @@ internal sealed class NativeVideoRuntime : IDisposable
         string? value = peer?.ToString();
         string? previous = Interlocked.Exchange(ref _controlledPeer, value);
         if (previous == value) return;
+        _relay?.SetControlledPeer(peer);
         foreach (string? changed in new[] { previous, value })
             if (changed != null && _receivers.TryGetValue(changed, out var receiver)) receiver.Wake();
     }
     internal bool ConfigureStream(string peer, NativePlaybackOptions? options)
     {
         options?.Validate();
+        if (_relay is { } relay) return relay.ConfigureStream(peer, options);
         if (!_receivers.TryGetValue(peer, out var receiver)) return false;
         receiver.ConfigureStream(options);
         return true;
@@ -230,6 +236,7 @@ internal sealed class NativeVideoRuntime : IDisposable
     internal Task<NativeVideoCapabilities> DetectAsync() => GetCapabilitiesAsync(true);
     private Task<NativeVideoCapabilities> GetCapabilitiesAsync(bool refresh)
     {
+        if (_relay is { } relay) return relay.CapabilitiesAsync(refresh);
         lock(_capabilityGate)
         {
             if(_capabilityTask!=null && (!refresh || !_capabilityTask.IsCompleted))return _capabilityTask;
@@ -308,11 +315,17 @@ internal sealed class NativeVideoRuntime : IDisposable
     {
         if (!double.IsFinite(cursor.x + cursor.y + cursor.width + cursor.height + cursor.time) || Math.Abs(cursor.x) > 32768 ||
             Math.Abs(cursor.y) > 32768 || cursor.width is <= 0 or > 256 || cursor.height is <= 0 or > 256) return;
-        if (_receivers.ContainsKey(cursor.peerId)) _host?.MoveCursor(cursor);
+        if (_relay is { } relay) relay.MoveCursor(cursor);
+        else if (_receivers.ContainsKey(cursor.peerId)) _host?.MoveCursor(cursor);
     }
 
     internal async Task LayoutAsync(NativeVideoLayout layout)
     {
+        if (_relay is { } relay)
+        {
+            await relay.LayoutAsync(layout).ConfigureAwait(false);
+            return;
+        }
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try {
         if (_host == null) return;
@@ -361,6 +374,11 @@ internal sealed class NativeVideoRuntime : IDisposable
     }
     internal void Enqueue(Guid peer, byte codec, byte[] packet)
     {
+        if (_relay is { } relay)
+        {
+            relay.Enqueue(peer, codec, packet);
+            return;
+        }
         string id = peer == Guid.Empty ? "local" : peer.ToString();
         lock (_streamGate)
         {
@@ -382,6 +400,11 @@ internal sealed class NativeVideoRuntime : IDisposable
     }
     internal async Task StopAsync(string peer)
     {
+        if (_relay is { } relay)
+        {
+            await relay.StopAsync(peer).ConfigureAwait(false);
+            return;
+        }
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try {
             Receiver? receiver;
@@ -394,7 +417,7 @@ internal sealed class NativeVideoRuntime : IDisposable
             if (_host != null) await _host.ReleaseAsync(peer).ConfigureAwait(false);
         } finally { _lifecycle.Release(); }
     }
-    internal NativeVideoState[] States => _receivers.Values.Select(r => r.State).ToArray();
+    internal NativeVideoState[] States => _relay is { } relay ? relay.States : _receivers.Values.Select(r => r.State).ToArray();
     // Requests only read the warmed codec inventory. Exact profiles are validated by playback,
     // never by allocating a decoder/surface on another participant's request.
     internal Task<(bool Supported,string Mode,string Reason)> CheckProfileAsync(string codec,int width,int height,string? description)
@@ -924,6 +947,7 @@ internal sealed class NativeVideoRuntime : IDisposable
 [JsonSerializable(typeof(NativeVideoLayout))]
 [JsonSerializable(typeof(NativeVideoCursor))]
 [JsonSerializable(typeof(NativeVideoState[]))]
+[JsonSerializable(typeof(NativeVideoState))]
 [JsonSerializable(typeof(NativeVideoFixture[]))]
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive=true)]
 internal partial class NativeVideoJsonContext : JsonSerializerContext { }

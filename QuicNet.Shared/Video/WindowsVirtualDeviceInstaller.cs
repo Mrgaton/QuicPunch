@@ -110,6 +110,7 @@ internal static class WindowsVirtualDeviceInstaller
             token.ThrowIfCancellationRequested();
             using var defaults = WindowsAudioDefaults.Begin(install: true);
             if (defaults == null) return new(false, "No se pudo guardar tu configuración de sonido. Revisa Sonido en Windows antes de instalar.");
+            QuicNet.Hosting.ForegroundPrompt.Prepare();
             using var setup = Process.Start(start);
             if (setup == null) return new(false, "No se pudo abrir el instalador de VB-CABLE.");
             // Keep the extracted drivers available until the independent wizard closes.

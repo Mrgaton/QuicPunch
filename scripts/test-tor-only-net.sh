@@ -37,12 +37,13 @@ for name in xdg-open xdg-mime; do printf '#!/bin/sh\nexit 0\n' > "$folder/bin/$n
 export PATH="$folder/bin:$PATH"
 
 start() {
-    find "$HOME" -name desktop-url.txt -delete
-    dotnet "$app" --browser > "$folder/$1.log" 2>&1 & process=$!
+    # El núcleo de escritorio tal como lo arranca su guardián.
+    dotnet "$app" --engine-core --browser < /dev/null > "$folder/$1.log" 2>&1 & process=$!
     for _ in $(seq 60); do
-        file=$(find "$HOME" -name desktop-url.txt | head -n 1)
-        if [[ -n $file ]] && { mapfile -t line < <(sed $'1s/^\xEF\xBB\xBF//' "$file"); curl -sf -o "$folder/page" -H "X-QuicNet-Access: ${line[1]}" "${line[0]}onboarding.html"; }; then
-            url=${line[0]}; key=${line[1]}; csrf=$(sed -n 's/.*const csrf="\([^"]*\)".*/\1/p' "$folder/page"); return
+        link=$(dotnet "$app" url 2> /dev/null | head -n 1 || true)
+        url=$(grep -o '^http://[^/]*/' <<< "$link" || true); rm -f "$folder/cookies"
+        if [[ -n $url ]] && curl -sfL -o /dev/null -c "$folder/cookies" "$link" && curl -sf -b "$folder/cookies" -o "$folder/page" "${url}onboarding.html"; then
+            csrf=$(sed -n 's/.*const csrf="\([^"]*\)".*/\1/p' "$folder/page"); return
         fi
         kill -0 $process || { tail -n 20 "$folder/$1.log"; exit 1; }
         sleep 0.5
@@ -50,8 +51,8 @@ start() {
     echo "FAIL QuicNet did not start"; tail -n 20 "$folder/$1.log"; exit 1
 }
 stop() { kill -INT $process 2>/dev/null || true; sleep 1; kill -KILL $process 2>/dev/null || true; wait $process 2>/dev/null || true; }
-post() { curl -s --max-time 20 -H "X-QuicNet-Access: $key" -H "X-QuicPunch-CSRF: $csrf" -H 'Content-Type: application/json' -d "$2" "${url}$1" || true; }
-get() { curl -s --max-time 20 -H "X-QuicNet-Access: $key" "${url}$1" || true; }
+post() { curl -s --max-time 20 -b "$folder/cookies" -H "X-QuicPunch-CSRF: $csrf" -H 'Content-Type: application/json' -d "$2" "${url}$1" || true; }
+get() { curl -s --max-time 20 -b "$folder/cookies" "${url}$1" || true; }
 # Whatever a person or a timer could trigger, with no Tor available.
 use() {
     for path in api/status api/app/preferences api/speech/status api/voice/media-capabilities; do get "$path" > /dev/null; done

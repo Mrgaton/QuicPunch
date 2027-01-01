@@ -21,9 +21,6 @@ public sealed partial class WebUiServer
     // Cookies are shared by every port of a host, so the name keeps instances apart.
     internal string SessionCookie => $"quicnet_{_port}={_accessKey}";
 
-    /// <summary>A second launch of the application asks this one to show its window.</summary>
-    internal Action<string>? OpenRequested { get; set; }
-
     internal static string InvitationRoute(string? link) =>
         string.IsNullOrWhiteSpace(link) || link.Length > MaxInvitationChars ? "/" : "/#invite=" + Uri.EscapeDataString(link.Trim());
 
@@ -101,18 +98,5 @@ public sealed partial class WebUiServer
             return true;
         }
         return false;
-    }
-
-    /// <summary>Only another launch of this user's application knows the access key.</summary>
-    private async Task HandleInstanceOpenAsync(HttpListenerRequest req, HttpListenerResponse resp)
-    {
-        if (req.HttpMethod != "POST" || !MatchesAccessKey(req.Headers[AccessHeader]) || OpenRequested is not { } open)
-        {
-            resp.StatusCode = 404;
-            return;
-        }
-        byte[] body = await WebUiContext.ReadRequestBytesAsync(req, MaxInvitationChars * 4).ConfigureAwait(false);
-        open(InvitationRoute(Encoding.UTF8.GetString(body)));
-        resp.StatusCode = 204;
     }
 }

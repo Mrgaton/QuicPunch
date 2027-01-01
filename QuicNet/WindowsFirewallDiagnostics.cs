@@ -98,6 +98,7 @@ internal static class WindowsFirewallDiagnostics
         };
         try
         {
+            QuicNet.Hosting.ForegroundPrompt.Prepare();
             using var process = Process.Start(start) ?? throw new InvalidOperationException("No se pudo abrir la autorización de Windows.");
             await process.WaitForExitAsync(token);
             if (process.ExitCode != 0) throw new InvalidOperationException("Windows no permitió cambiar el firewall. Puede que lo gestione tu organización.");

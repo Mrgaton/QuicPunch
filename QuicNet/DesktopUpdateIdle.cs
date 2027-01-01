@@ -1,7 +1,5 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
+using QuicNet.Linux;
 
 namespace QuicNet;
 
@@ -30,40 +28,16 @@ internal static class DesktopUpdateIdle
         // XWayland only sees X11 inputs and cannot determine inactivity on a Wayland desktop.
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ||
             Environment.GetEnvironmentVariable("XDG_SESSION_TYPE") == "wayland")
-        {
-            var mutter = ReadSessionBus("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor.GetIdletime", "uint64");
-            if (mutter.HasValue) return TimeSpan.FromMilliseconds(mutter.Value);
-            // KDE's implementation returns its lock timer in milliseconds.
-            var locked = ReadSessionBus("org.kde.screensaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.GetActiveTime", "uint32");
-            return locked.HasValue ? TimeSpan.FromMilliseconds(locked.Value) : null;
-        }
+            return WaylandDesktop.IdleTime() ??
+                ReadSessionBus("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor", "GetIdletime") ??
+                // KDE's implementation returns its lock timer in milliseconds.
+                ReadSessionBus("org.kde.screensaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActiveTime");
 
         return string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ? null : GetX11IdleTime();
     }
 
-    private static long? ReadSessionBus(string service, string path, string method, string resultType)
-    {
-        var start = new ProcessStartInfo("gdbus") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (string argument in new[] { "call", "--session", "--timeout", "1", "--dest", service, "--object-path", path, "--method", method })
-            start.ArgumentList.Add(argument);
-        try
-        {
-            using var process = Process.Start(start);
-            if (process == null) return null;
-            if (!process.WaitForExit(1500))
-            {
-                try { process.Kill(); } catch (InvalidOperationException) { }
-                return null;
-            }
-            if (process.ExitCode != 0) return null;
-            string output = process.StandardOutput.ReadToEnd().Trim();
-            string prefix = "(" + resultType + " ";
-            return output.StartsWith(prefix, StringComparison.Ordinal) && output.EndsWith(",)", StringComparison.Ordinal) &&
-                long.TryParse(output.AsSpan(prefix.Length, output.Length - prefix.Length - 2), NumberStyles.None, CultureInfo.InvariantCulture, out long elapsed)
-                && elapsed <= uint.MaxValue ? elapsed : null;
-        }
-        catch (Win32Exception) { return null; }
-    }
+    private static TimeSpan? ReadSessionBus(string service, string path, string type, string method) =>
+        SessionBus.Shared?.Call(service, path, type, method) is [{ Number: >= 0 and <= uint.MaxValue } elapsed] ? TimeSpan.FromMilliseconds(elapsed.Number) : null;
 
     private static TimeSpan? GetX11IdleTime()
     {

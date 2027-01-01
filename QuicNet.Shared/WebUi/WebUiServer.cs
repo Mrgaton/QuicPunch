@@ -75,6 +75,14 @@ public sealed partial class WebUiServer
     }
     internal QuicNet.Video.IPlatformScreenCapture? PlatformScreenCapture { get; set; }
     internal Func<Task<string?>>? FfmpegExecutablePicker { get; set; }
+    /// <summary>Cerrar la interfaz no cierra el núcleo, aunque el usuario no lo quiera en segundo plano.</summary>
+    internal volatile bool StayOpen;
+    /// <summary>No hay pantalla en este equipo: sin una página abierta nadie puede contestar una petición.</summary>
+    internal bool Headless { get; init; }
+    internal bool Attended => !Headless || _hub?.HasClients == true;
+    internal OnboardingApiModule? Onboarding => _onboarding;
+    internal AdminAccessHandler? Verification => _adminModule?.Handler;
+    internal Administration.SystemAdminHandler? SystemAdministration => _systemModule?.Handler;
     internal CancellationToken Lifetime => _cts.Token;
     private sealed record UpdateStartup(string Token, Action Confirm);
     private UpdateStartup? _updateStartup;
@@ -227,7 +235,7 @@ public sealed partial class WebUiServer
         _speechModule = new(new(QuicPunch.QuicPunch.AppDataPath, cts.Token));
 
         _hub = new WebUiWebSocketHub(_cts, shutdownWhenNoClients: Capabilities.Platform != "android");
-        _hub.KeepRunning = () => !temporary && _preferences.Snapshot().RunInBackground;
+        _hub.KeepRunning = () => StayOpen || !temporary && _preferences.Snapshot().RunInBackground;
         Notifications = new(_preferences, notice => _hub.Broadcast("app_notice", notice));
         _contactReviews = new(qcc, preferences, Notifications, () => ScheduleStatusBroadcast(), cts.Token);
         if (_diskModule != null)
@@ -462,12 +470,6 @@ public sealed partial class WebUiServer
                 return;
             }
 
-            if (path == "/api/instance/open")
-            {
-                await HandleInstanceOpenAsync(req, resp).ConfigureAwait(false);
-                return;
-            }
-
             // Mounted drives cannot send the session cookie; their URL carries its own
             // random token. Match it exactly and never let such a request reach another route.
             bool diskRoute = req.Url?.AbsolutePath.StartsWith("/virtual-disk-dav/", StringComparison.Ordinal) == true;
@@ -561,7 +563,8 @@ public sealed partial class WebUiServer
                 {
                     await Task.Delay(100);
                     try { _cts.Cancel(); } catch { }
-                    await Task.Delay(1000);
+                    // Cerrar con orden puede tardar; esto solo cubre que algo no termine.
+                    await Task.Delay(10_000);
                     Environment.Exit(0);
                 });
                 await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage4(true)).ConfigureAwait(false);
@@ -577,6 +580,7 @@ public sealed partial class WebUiServer
                 }
                 if (req.ContentLength64 > WebUiContext.GetRequestBodyLimit(path))
                 {
+                    if (!OperatingSystem.IsWindows()) await WebUiContext.DiscardRequestBodyAsync(req).ConfigureAwait(false);
                     await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "La solicitud es demasiado grande."), 413).ConfigureAwait(false);
                     return;
                 }

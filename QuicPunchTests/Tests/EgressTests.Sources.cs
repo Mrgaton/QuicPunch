@@ -36,9 +36,15 @@ internal static partial class EgressTests
         ("QuicPunch/Tor/TorQuicConnectionManager.cs", 1, "túnel de datagramas de Tor en loopback"),
         ("QuicPunch.Vpn/Broker/BrokerTransport.cs", 2, "socket Unix local"),
         ("QuicNet/ReleaseSmokeTest.cs", 4, "comprueba la interfaz local de una compilación"),
-        ("QuicNet/RunningInstance.cs", 2, "avisa a la instancia abierta en 127.0.0.1"),
+        ("QuicNet/Engine/SelfProcess.cs", 1, "socket Unix de la pantalla"),
+        ("QuicNet/Engine/SystemService.cs", 1, "socket Unix de systemd"),
+        ("QuicNet/Engine/ServerUpdate.cs", 1, "socket Unix del ayudante de actualización"),
+        ("QuicNet.Shared/Hosting/ControlChannel.cs", 2, "socket Unix de las órdenes y la ventana"),
+        ("QuicNet.Shared/Administration/SystemHelper.cs", 1, "socket Unix del ayudante de administración"),
         ("QuicNet.Shared/WebUi/WebUiServer.cs", 2, "interfaz en 127.0.0.1"),
         ("QuicNet.Shared/WebUi/Modules/VirtualDiskApiModule.Mounts.cs", 1, "WebDAV en 127.0.0.1"),
+        ("QuicNet.Shared/Video/WaylandConnection.cs", 1, "socket Unix del compositor"),
+        ("QuicNet.Shared/Video/LinuxCompositor.cs", 1, "socket Unix de Hyprland o Sway"),
         ("QuicNet.MsQuicProbe.Shared/QuicProbe.cs", 1, "sonda manual de Android; WebUiServer la impide en solo Tor"),
         ("QuicNet.Routing/Tunnels/DirectTunnel.cs", 3, "salida directa; QuicNet la crea con Allowed y GuardDirect"),
         ("QuicNet.Routing/Tunnels/Socks5Tunnel.cs", 1, "hacia un SOCKS5 configurado, como el de Tor"),
@@ -51,9 +57,11 @@ internal static partial class EgressTests
     {
         "QuicPunch/Audio/PulseAudioBackend.cs", "QuicPunch/Audio/PulseEchoCancel.cs", "QuicPunch/Tor/TorRuntimeManager.cs",
         "QuicPunch.Vpn/VpnCommand.cs", "QuicPunch.Vpn/Windows/WindowsVpnAdapter.cs",
-        "QuicNet/DesktopAppPlatform.cs", "QuicNet/DesktopUpdateIdle.cs", "QuicNet/DesktopWindowManager.cs", "QuicNet/ElevatedStartup.cs",
+        "QuicNet/DesktopAppPlatform.cs", "QuicNet/DesktopAppPlatform.LinuxInstall.cs", "QuicNet/DesktopWindowManager.cs", "QuicNet/ElevatedStartup.cs",
         "QuicNet/Program.cs", "QuicNet/TemporaryDesktopSession.cs", "QuicNet/WindowsAutoUpdate.cs", "QuicNet/WindowsFirewallDiagnostics.cs",
         "QuicNet/WindowsUninstall.cs",
+        // QuicNet se arranca a sí mismo en otro papel: el guardián, el núcleo y la ventana.
+        "QuicNet/Engine/SelfProcess.cs", "QuicNet/Engine/EngineGuard.cs", "QuicNet/Engine/EngineLauncher.cs", "QuicNet/Engine/EngineCore.Orders.cs",
         "QuicNet.Shared/Video/FfmpegInstallation.cs", "QuicNet.Shared/Video/FfmpegScreenEncoder.cs", "QuicNet.Shared/Video/LinuxScreenPortal.cs",
         "QuicNet.Shared/Video/WindowsRdpAudioTrial.cs", "QuicNet.Shared/Video/WindowsVirtualDeviceInstaller.cs", "QuicNet.Shared/Video/WindowsVirtualDevices.cs",
         // La pantalla virtual solo vuelve a abrir QuicNet: el vigilante que la deshace y la instalación con permisos.
@@ -61,6 +69,8 @@ internal static partial class EgressTests
         "QuicNet.Shared/WebUi/Modules/ChatApiModule.Files.cs", "QuicNet.Shared/WebUi/Modules/LanApiModule.cs", "QuicNet.Shared/WebUi/Modules/LinuxDiskMount.cs",
         "QuicNet.Shared/WebUi/Modules/VirtualDiskApiModule.Mounts.cs", "QuicNet.Shared/WebUi/Modules/VirtualDiskWebDav.cs",
         "QuicNet.Shared/WebUi/Modules/VoiceApiModule.VirtualDevices.cs",
+        // Solo systemctl y journalctl, sin intérprete de órdenes.
+        "QuicNet.Shared/Administration/SystemInspector.cs",
         // El programa que el usuario elige encaminar; QuicNet todavía no lo ofrece en su interfaz.
         "QuicNet.Routing/Processes/RoutedApp.cs",
     };

@@ -60,6 +60,8 @@ Supported methods: OPTIONS, PROPFIND (finite depth), GET, HEAD, PUT, MKCOL, DELE
 
 ## Servidor de disco sin interfaz
 
+En un servidor Linux sin escritorio es más sencillo [instalar QuicNet como servicio](../deployment/server.md), que se configura con órdenes. Lo que sigue aprovecha un perfil creado con la aplicación.
+
 Configura primero el perfil con la aplicación de escritorio. En **Disco virtual**, crea los accesos y activa **Comparto → Por contacto → Conectar sin confirmación** para cada contacto que necesite conectarse automáticamente. Los permisos de sesión y los de lectura y escritura se comprueban por separado.
 
 Cierra QuicNet y ejecuta `QuicNet --disk-host` con el mismo usuario. El proceso carga la identidad, contactos y accesos guardados, y escucha el protocolo de disco virtual sin abrir el panel de administración HTTP. Para cambiar los accesos localmente, detén el servidor y abre la interfaz con el mismo perfil.

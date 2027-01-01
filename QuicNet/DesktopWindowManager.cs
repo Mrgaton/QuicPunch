@@ -3,8 +3,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Photino.NET;
+using QuicNet.Video;
 using QuicNet.Watch.Services;
-using QuicNet.Watch.Web;
 
 namespace QuicNet;
 
@@ -21,6 +21,20 @@ public sealed class PhotinoWatchFilePicker(PhotinoWindow window) : IWatchFilePic
     }
 }
 
+/// <param name="Front">Trae la ventana al frente y, si se indica, abre una página.</param>
+/// <param name="Load">Carga otra dirección completa, como la de un núcleo que se ha reiniciado.</param>
+internal sealed record DesktopWindow(Action<string?> Front, Action<string> Load, Action Close, IWatchFilePicker Videos,
+    Func<Task<string?>>? Ffmpeg, IRemoteSessionClipboard? Clipboard);
+
+/// <param name="Closed">Con el motivo si no pudo abrirse.</param>
+internal sealed record DesktopWindowOptions(string Url, string Data, CancellationToken Lifetime, Action<DesktopWindow> Created, Action<Exception?> Closed)
+{
+    internal bool Temporary { get; init; }
+    /// <summary>Carga la página sin que se vea, para comprobar que una versión nueva abre.</summary>
+    internal bool Hidden { get; init; }
+    internal Action<bool>? Background { get; init; }
+}
+
 public static partial class DesktopWindowManager
 {
     private const string WindowsIconResource = "QuicNet.Assets.quicnet.ico";
@@ -28,6 +42,9 @@ public static partial class DesktopWindowManager
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
+    /// <summary>Lets the window of another process of QuicNet come to the front on behalf of this one.</summary>
+    internal static void AllowForeground() => AllowSetForegroundWindow(-1);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowPlacement { public uint Length, Flags, ShowCommand; public int MinX, MinY, MaxX, MaxY, Left, Top, Right, Bottom; }
@@ -93,266 +110,177 @@ public static partial class DesktopWindowManager
         }
     }
 
-    /// <summary>The window is minimized, closed to the background or was started out of the way.</summary>
-    internal static volatile bool InBackground;
+    /// <summary>A window process tells the engine; a temporary session has both in one.</summary>
+    internal static Action<string> Log = WebUiServer.LogEvent;
 
-    public static void ShowWindow(Func<string?, string> launchUrl, string nodeAppDataPath, CancellationTokenSource cts, WatchWebServer? watchWeb = null,
-        Func<bool>? keepRunning = null, bool startMinimized = false, Action<Action<string?>>? registerOpen = null,
-        Action<Func<Task<string?>>?>? setFfmpegPicker = null, bool temporary = false, bool loadWhenHidden = false,
-        Func<nint>? backgroundWindow = null)
+    /// <summary>
+    /// Opens the only window of this process. Closing it ends the process: what keeps QuicNet running is the engine, which is
+    /// another one, except in a temporary session.
+    /// </summary>
+    internal static void Show(DesktopWindowOptions options)
     {
-        // Solo en Windows hay un icono en la bandeja desde el que volver; en Linux la ventana se minimiza.
-        bool releasable = OperatingSystem.IsWindows() && !temporary;
-        ReopenableWindow? slot = null;
-
-        void Launch(bool minimized)
+        var closed = options.Closed;
+        var thread = new Thread(() =>
         {
-            var thread = new Thread(() =>
+            try
             {
-                try
+                if (OperatingSystem.IsLinux())
                 {
+                    UseBundledPhotino();
+                    LinuxVideoHost.PreferX11();
+                    if (GtkInitCheck(0, 0) == 0) throw new InvalidOperationException("GTK no pudo abrir la sesión gráfica.");
+                    EndWithoutWebKitDestructors();
+                }
+                var window = new PhotinoWindow()
+                    .SetTitle(options.Temporary ? "QuicNet · Sesión temporal" : "QuicNet")
+                    // La interfaz tiene sus propios menús (context-menu.js); el del navegador solo sale con Mayús + clic derecho.
+                    .SetContextMenuEnabled(true)
+                    .SetUseOsDefaultSize(false);
+                WebEngineIsolation.Apply(window);
+                if (options.Temporary) window.SetTemporaryFilesPath(Path.Combine(options.Data, "webview"));
+                // WebView2 no comparte carpeta entre procesos con otros argumentos o permisos: la ventana se queda en negro.
+                // La compilación de desarrollo usa la suya para convivir con la aplicación instalada.
+                else if (OperatingSystem.IsWindows() && DesktopIntegration.IsDevelopmentBuild)
+                    window.SetTemporaryFilesPath(Path.Combine(options.Data, "webview-dev"));
+                if (OperatingSystem.IsWindows())
+                    window.SetZoom(115);
+
+                string statePath = Path.Combine(options.Data, "window_state.json");
+                Directory.CreateDirectory(options.Data);
+                if (PrepareWindowIcon(options.Data) is { } iconPath)
+                    window.SetIconFile(iconPath);
+
+                WindowStateConfig state = LoadWindowState(statePath);
+                window.SetSize(state.Width >= 700 ? state.Width : 1320, state.Height >= 500 ? state.Height : 860);
+                if (state.Left >= 0 && state.Top >= 0) window.SetLocation(new System.Drawing.Point(state.Left, state.Top));
+                else window.Center();
+                if (state.IsMaximized && !options.Hidden) window.SetMaximized(true);
+                if (options.Hidden) window.SetMinimized(true);
+                window.WindowMinimized += (_, _) => options.Background?.Invoke(true);
+                window.WindowRestored += (_, _) => options.Background?.Invoke(false);
+                window.WindowMaximized += (_, _) => options.Background?.Invoke(false);
+
+                bool navigationReady = false;
+                string? pendingRoute = null;
+                void NavigateToNotice()
+                {
+                    if (!navigationReady || pendingRoute == null) return;
+                    window.SendWebMessage("quicnet:navigate:" + pendingRoute);
+                    pendingRoute = null;
+                }
+                nint gtkWindow = 0;
+                void Front(string? route) => window.Invoke(() =>
+                {
+                    if (options.Lifetime.IsCancellationRequested) return;
+                    options.Background?.Invoke(false);
+                    if (OperatingSystem.IsWindows()) BringToFront(window.WindowHandle);
+                    else
+                    {
+                        window.SetMinimized(false);
+                        ShowGtkWindow(gtkWindow);
+                    }
+                    if (route == null) return;
+                    pendingRoute = route;
+                    NavigateToNotice();
+                });
+
+                LinuxVideoHost? linuxVideo = null;
+                WindowsVideoHost? windowsVideo = null;
+                window.RegisterWindowCreatedHandler((_, _) =>
+                {
+                    IRemoteSessionClipboard? clipboard = null;
                     if (OperatingSystem.IsLinux())
                     {
-                        if (QuicPunch.Helpers.NativeAssetBundle.Prepare() is { } native)
-                            NativeLibrary.Load(Path.Combine(native, "Photino.Native.so"));
-                        LinuxVideoHost.PreferX11();
-                        if (GtkInitCheck(0, 0) == 0) throw new InvalidOperationException("GTK no pudo abrir la sesión gráfica.");
-                    }
-                    var window = new PhotinoWindow()
-                        .SetTitle(temporary ? "QuicNet · Sesión temporal" : "QuicNet")
-                        // La interfaz tiene sus propios menús (context-menu.js); el del navegador solo sale con Mayús + clic derecho.
-                        .SetContextMenuEnabled(true)
-                        .SetUseOsDefaultSize(false);
-                    WebEngineIsolation.Apply(window);
-                    if (temporary) window.SetTemporaryFilesPath(Path.Combine(nodeAppDataPath, "webview"));
-                    // WebView2 no comparte carpeta entre procesos con otros argumentos o permisos: la ventana se queda en negro.
-                    // La compilación de desarrollo usa la suya para convivir con la aplicación instalada.
-                    else if (OperatingSystem.IsWindows() && DesktopIntegration.IsDevelopmentBuild)
-                        window.SetTemporaryFilesPath(Path.Combine(nodeAppDataPath, "webview-dev"));
-                    if (OperatingSystem.IsWindows())
-                        window.SetZoom(115);
-
-                    string statePath = Path.Combine(nodeAppDataPath, "window_state.json");
-                    Directory.CreateDirectory(nodeAppDataPath);
-                    if (PrepareWindowIcon(nodeAppDataPath) is { } iconPath)
-                        window.SetIconFile(iconPath);
-
-                    WindowStateConfig state = LoadWindowState(statePath);
-                    window.SetSize(state.Width >= 700 ? state.Width : 1320, state.Height >= 500 ? state.Height : 860);
-                    if (state.Left >= 0 && state.Top >= 0) window.SetLocation(new System.Drawing.Point(state.Left, state.Top));
-                    else window.Center();
-                    if (state.IsMaximized && !minimized) window.SetMaximized(true);
-                    if (minimized) window.SetMinimized(true);
-                    InBackground = minimized;
-                    window.WindowMinimized += (_, _) => InBackground = true;
-                    window.WindowRestored += (_, _) => InBackground = false;
-                    window.WindowMaximized += (_, _) => InBackground = false;
-
-                    bool navigationReady = false;
-                    string? pendingRoute = null;
-                    void NavigateToNotice()
-                    {
-                        if (!navigationReady || pendingRoute == null) return;
-                        window.SendWebMessage("quicnet:navigate:" + pendingRoute);
-                        pendingRoute = null;
-                    }
-                    void Show(string? route) => window.Invoke(() =>
-                    {
-                        if (cts.IsCancellationRequested) return;
-                        InBackground = false;
-                        if (OperatingSystem.IsWindows()) BringToFront(window.WindowHandle);
-                        else window.SetMinimized(false);
-                        if (route == null) return;
-                        pendingRoute = route;
-                        NavigateToNotice();
-                    });
-
-                    if (watchWeb != null)
-                    {
-                        watchWeb.SetFilePicker(new PhotinoWatchFilePicker(window));
-                    }
-
-                    LinuxVideoHost? linuxVideo = null;
-                    WindowsVideoHost? windowsVideo = null;
-                    DesktopSessionClipboard? clipboard = null;
-                    window.RegisterWindowCreatedHandler((_, _) =>
-                    {
-                        if (OperatingSystem.IsLinux())
-                            setFfmpegPicker?.Invoke(async () =>
-                            {
-                                string[] paths = await window.ShowOpenFileAsync("Elegir el ejecutable FFmpeg",
-                                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), false, []).ConfigureAwait(false);
-                                return paths.FirstOrDefault();
-                            });
-                        if (OperatingSystem.IsWindows())
-                        {
-                            if (minimized && state.IsMaximized) RestoreMaximizedLater(window.WindowHandle);
-                            windowsVideo = new WindowsVideoHost(window);
-                            QuicNet.Video.NativeVideoRuntime.Instance.Attach(windowsVideo);
-                            if (VoiceCallHandler.Instance is { } voice)
-                                voice.RemoteSessionClipboard = clipboard = new DesktopSessionClipboard(window, window.WindowHandle);
-                            if (minimized && releasable && loadWhenHidden)
-                                _releaseHidden = () => window.Invoke(() =>
-                                {
-                                    if (InBackground && keepRunning?.Invoke() == true) window.Close();
-                                });
-                        }
-                        else if (OperatingSystem.IsLinux() && LinuxVideoHost.FindForWindow(window.Title) is { } host)
+                        gtkWindow = FindGtkWindow(window.Title);
+                        if (options.Hidden) HideGtkWindow(window, gtkWindow);
+                        if (LinuxVideoHost.FindForWindow(window.Title) is { } host)
                         {
                             linuxVideo = host;
-                            QuicNet.Video.NativeVideoRuntime.Instance.Attach(host);
-                            if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = new DesktopSessionClipboard(window, 0);
+                            NativeVideoRuntime.Instance.Attach(host);
+                            clipboard = new DesktopSessionClipboard(window, 0);
                         }
-                        var (requested, route) = slot!.Shown(Show);
-                        if (requested) Show(route);
-                    });
-                    // Execution state belongs to the calling thread. Set and clear it
-                    // on the Photino UI thread, including when minimizing to the tray.
-                    bool videoFullscreen = false, displayRequired = false;
-                    void UpdateDisplayRequest(bool visible)
-                    {
-                        if (!OperatingSystem.IsWindows()) return;
-                        bool required = visible && videoFullscreen && window.FullScreen;
-                        if (displayRequired == required) return;
-                        const uint continuous = 0x80000000, display = 0x00000002;
-                        if (SetThreadExecutionState(required ? continuous | display : continuous) != 0)
-                            displayRequired = required;
                     }
-                    void SetVideoFullscreen(bool enabled) => window.Invoke(() =>
+                    else if (OperatingSystem.IsWindows())
                     {
-                        videoFullscreen = enabled;
-                        window.FullScreen = enabled;
-                        UpdateDisplayRequest(enabled && !window.Minimized);
-                    });
-                    if (OperatingSystem.IsWindows())
-                    {
-                        window.WindowMinimized += (_, _) => UpdateDisplayRequest(false);
-                        window.WindowRestored += (_, _) => UpdateDisplayRequest(true);
-                        window.WindowMaximized += (_, _) => UpdateDisplayRequest(true);
+                        if (options.Hidden && state.IsMaximized) RestoreMaximizedLater(window.WindowHandle);
+                        windowsVideo = new WindowsVideoHost(window);
+                        NativeVideoRuntime.Instance.Attach(windowsVideo);
+                        clipboard = new DesktopSessionClipboard(window, window.WindowHandle);
+                        // La abre el núcleo, que no está delante: sin pedirlo quedaría detrás de las demás.
+                        if (!options.Hidden) BringToFront(window.WindowHandle);
                     }
-                    window.RegisterWebMessageReceivedHandler((_, message) =>
-                    {
-                        if (message == "quicnet:video-fullscreen:on") SetVideoFullscreen(true);
-                        else if (message == "quicnet:video-fullscreen:off") SetVideoFullscreen(false);
-                        else if (message == "quicnet:navigation:ready")
-                        {
-                            navigationReady = true;
-                            NavigateToNotice();
-                        }
-                        else if (message == "quicnet:navigation:loading")
-                        {
-                            navigationReady = false;
-                            if (videoFullscreen) SetVideoFullscreen(false);
-                        }
-                    });
-                    window.Load(launchUrl(minimized ? "/?background=1" : null));
-
-                    bool releasing = false, released = false;
-                    // Se ejecuta fuera del hilo de la ventana: el vídeo en curso puede necesitarlo para terminar.
-                    async Task ReleaseAsync()
-                    {
-                        try { await QuicNet.Video.NativeVideoRuntime.Instance.DetachAsync().ConfigureAwait(false); }
-                        catch (Exception ex) { WebUi.WebUiServer.LogEvent("[WebUI] No se pudo detener el vídeo al cerrar la ventana: " + ex.Message); }
-                        window.Invoke(() =>
-                        {
-                            _releaseHidden = null;
-                            watchWeb?.SetFilePicker(null);
-                            windowsVideo?.Close();
-                            clipboard?.Detach();
-                            UseWindowlessClipboard(backgroundWindow);
-                            released = true;
-                            window.Close();
-                        });
-                    }
-                    window.WindowClosing += (_, _) =>
-                    {
-                        if (released) return false;
-                        if (videoFullscreen || window.FullScreen) SetVideoFullscreen(false);
-                        if (temporary)
-                        {
-                            cts.Cancel();
-                            return false;
-                        }
-                        // Minimizada no tiene una posición ni un tamaño que recordar.
-                        if (!window.Minimized) SaveWindowState(statePath, window);
-                        if (!cts.IsCancellationRequested && keepRunning?.Invoke() == true)
-                        {
-                            if (!releasable) window.SetMinimized(true);
-                            else if (!releasing)
-                            {
-                                releasing = true;
-                                InBackground = true;
-                                slot!.Closing();
-                                ShowNativeWindow(window.WindowHandle, 0); // SW_HIDE: el cierre se ve al momento.
-                                _ = Task.Run(ReleaseAsync);
-                            }
-                            return true;
-                        }
-                        setFfmpegPicker?.Invoke(null);
-                        if (linuxVideo != null)
-                        {
-                            QuicNet.Video.NativeVideoRuntime.Instance.DetachAsync().GetAwaiter().GetResult();
-                            linuxVideo.Dispose();
-                        }
-                        if (VoiceCallHandler.Instance is { } voice) voice.RemoteSessionClipboard = null;
-                        try { cts.Cancel(); } catch { }
-                        ScheduleExit();
-                        return false;
-                    };
-                    PhotinoLoopStarted(window) = false;
-                    window.WaitForClose();
-                    if (released && !cts.IsCancellationRequested)
-                    {
-                        ReleaseWebEngine();
-                        slot!.Released();
-                        return;
-                    }
-                    try { cts.Cancel(); } catch { }
-                    if (!temporary) ScheduleExit();
-                }
-                catch (Exception ex)
+                    options.Created(new(Front, url => window.Invoke(() => { navigationReady = false; window.Load(url); }),
+                        () => window.Invoke(window.Close), new PhotinoWatchFilePicker(window),
+                        OperatingSystem.IsLinux() ? () => PickFfmpegAsync(window) : null, clipboard));
+                });
+                // Execution state belongs to the calling thread. Set and clear it
+                // on the Photino UI thread, including when minimizing.
+                bool videoFullscreen = false, displayRequired = false;
+                var videoAwake = new QuicNet.Linux.DesktopInhibitor("Vídeo a pantalla completa");
+                void UpdateDisplayRequest(bool visible)
                 {
-                    setFfmpegPicker?.Invoke(null);
-                    if (temporary)
-                    {
-                        Console.Error.WriteLine("[WebUI] No se pudo abrir la ventana temporal: " + ex.Message);
-                        Environment.ExitCode = 1;
-                        cts.Cancel();
-                        return;
-                    }
-                    WebUi.WebUiServer.LogEvent($"[WebUI] Ventana nativa no disponible. Se usará el navegador. {ex.Message}");
-                    void Browse(string? route) => OpenBrowser(launchUrl(route));
-                    var (requested, route) = slot!.Shown(Browse);
-                    if (!minimized || requested) Browse(route);
+                    _ = videoAwake.Hold(visible && videoFullscreen);
+                    if (!OperatingSystem.IsWindows()) return;
+                    bool required = visible && videoFullscreen && window.FullScreen;
+                    if (displayRequired == required) return;
+                    const uint continuous = 0x80000000, display = 0x00000002;
+                    if (SetThreadExecutionState(required ? continuous | display : continuous) != 0)
+                        displayRequired = required;
                 }
-            });
+                void SetVideoFullscreen(bool enabled) => window.Invoke(() =>
+                {
+                    videoFullscreen = enabled;
+                    window.FullScreen = enabled;
+                    UpdateDisplayRequest(enabled && !window.Minimized);
+                });
+                window.WindowMinimized += (_, _) => UpdateDisplayRequest(false);
+                window.WindowRestored += (_, _) => UpdateDisplayRequest(true);
+                window.WindowMaximized += (_, _) => UpdateDisplayRequest(true);
+                window.RegisterWebMessageReceivedHandler((_, message) =>
+                {
+                    if (message == "quicnet:video-fullscreen:on") SetVideoFullscreen(true);
+                    else if (message == "quicnet:video-fullscreen:off") SetVideoFullscreen(false);
+                    else if (message == "quicnet:navigation:ready")
+                    {
+                        navigationReady = true;
+                        NavigateToNotice();
+                    }
+                    else if (message == "quicnet:navigation:loading")
+                    {
+                        navigationReady = false;
+                        if (videoFullscreen) SetVideoFullscreen(false);
+                    }
+                });
+                window.Load(options.Url);
+                window.WindowClosing += (_, _) =>
+                {
+                    if (videoFullscreen || window.FullScreen) SetVideoFullscreen(false);
+                    // Minimizada u oculta no tiene una posición ni un tamaño que recordar.
+                    if (!options.Temporary && !window.Minimized) SaveWindowState(statePath, window);
+                    windowsVideo?.Close();
+                    return false;
+                };
+                window.WaitForClose();
+                NativeVideoRuntime.Instance.DetachAsync().Wait(TimeSpan.FromSeconds(2));
+                linuxVideo?.Dispose();
+                closed(null);
+            }
+            catch (Exception ex) { closed(ex); }
+        });
 
-            if (OperatingSystem.IsWindows())
-                thread.SetApartmentState(ApartmentState.STA);
-            thread.IsBackground = true;
-            thread.Start();
-        }
-
-        slot = new(() => Launch(false), cts.Token);
-        // Al arrancar en segundo plano no se crea la ventana: el motor web no ocupa memoria hasta que se abre.
-        if (releasable && startMinimized && !loadWhenHidden && keepRunning?.Invoke() == true)
-        {
-            InBackground = true;
-            UseWindowlessClipboard(backgroundWindow);
-        }
-        else
-        {
-            slot.Starting();
-            Launch(startMinimized);
-        }
-        registerOpen?.Invoke(slot.Open);
+        if (OperatingSystem.IsWindows())
+            thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Name = "QuicNet window";
+        thread.Start();
     }
 
-    private static void ScheduleExit() => _ = Task.Run(async () =>
+    private static async Task<string?> PickFfmpegAsync(PhotinoWindow window)
     {
-        await Task.Delay(1000).ConfigureAwait(false);
-        Environment.Exit(0);
-    });
+        string[] paths = await window.ShowOpenFileAsync("Elegir el ejecutable FFmpeg",
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), false, []).ConfigureAwait(false);
+        return paths.FirstOrDefault();
+    }
 
     internal static string? PrepareWindowIcon(string nodeAppDataPath)
     {
@@ -386,7 +314,7 @@ public static partial class DesktopWindowManager
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            WebUiServer.LogEvent("[WebUI] Could not prepare the QuicNet window icon: " + ex.Message);
+            Log("[WebUI] Could not prepare the QuicNet window icon: " + ex.Message);
             return null;
         }
     }

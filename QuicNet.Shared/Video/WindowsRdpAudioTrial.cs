@@ -68,6 +68,7 @@ internal static class WindowsRdpAudioTrial
                 WindowStyle = ProcessWindowStyle.Hidden,
                 ArgumentList = { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", Command }
             };
+            QuicNet.Hosting.ForegroundPrompt.Prepare();
             using var process = Process.Start(start);
             if (process == null) return new(false, "No se pudo iniciar la prueba.");
             await process.WaitForExitAsync().ConfigureAwait(false);

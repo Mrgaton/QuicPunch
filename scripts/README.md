@@ -74,6 +74,8 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `test-nat-live.sh` | Linux con `pasta`, sin root. Conecta dos nodos de este equipo por dos conexiones a Internet reales, por ejemplo datos móviles y casa. Gasta datos |
 | `test-restricted-net.sh` | Linux o WSL sin root. Simula redes que bloquean (portal cautivo, inspección TLS, proxies, DNS cifrado…) y comprueba que QuicNet dice la causa. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-relay-net.sh` | Linux o WSL sin root, con el módulo `tcp_bbr` cargado. Mide el QUIC de QuicNet a través del relé con pérdidas. Con `QUICNET_RELAY` usa un relé publicado. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
+| `test-engine-desktop.sh` | Linux sin root, con sway y WebKitGTK. Guardián, núcleo y ventana reales en un escritorio invisible: cierres forzados, reinicio y actualización. Un cuarto de minuto |
+| `test-engine-server.sh` | Linux sin root. Dos servidores QuicNet reales en redes aisladas: conexión, permisos, administración, corte de red, cierre forzado y parada limpia. Medio minuto |
 | `test-relay-hosting.sh` | Docker, en Linux o Git Bash. Prueba en contenedores desechables el certificado, el puerto, la instalación, la actualización y Compose del relé |
 | `test-tor-only-net.sh` | Linux o WSL sin root. Cuenta los paquetes que QuicNet envía fuera del equipo en modo solo Tor |
 | `test-vpn-linux.sh`, `test-vpn-distros.sh`, `test-vpn-distro.sh`, `vpn-distro.Dockerfile` | Linux con TUN; las de distribuciones, Docker |

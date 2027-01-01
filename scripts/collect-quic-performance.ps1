@@ -1,12 +1,13 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [ValidatePattern('^http://127\.0\.0\.1:[0-9]+/?$')][string]$BaseUri = 'http://127.0.0.1:5000',
     [ValidateRange(1, 600)][int]$Seconds = 45,
     [ValidateRange(200, 5000)][int]$IntervalMs = 500,
     [string]$OutputDirectory,
-    # The running application writes here its address and the key of its local interface.
-    [string]$InstanceFile = (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'QuicPunchV17/profile-v2/desktop-url.txt')
+    # The installed QuicNet. It gives an address that works once for its local interface.
+    [string]$Program = $(if ($IsWindows) {
+        (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuicNet' -ErrorAction SilentlyContinue).DisplayIcon -replace '^"|",0$'
+    } else { 'quicnet' })
 )
 $ErrorActionPreference = 'Stop'
 if (!$OutputDirectory) {
@@ -16,12 +17,12 @@ if (!$OutputDirectory) {
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-$base = $BaseUri.TrimEnd('/')
-if (!(Test-Path -LiteralPath $InstanceFile)) { throw "Abre QuicNet antes de capturar. No existe $InstanceFile" }
-$instance = @(Get-Content -LiteralPath $InstanceFile)
-if (!$PSBoundParameters.ContainsKey('BaseUri')) { $base = $instance[0].TrimEnd('/') }
-$access = @{ 'X-QuicNet-Access' = $instance[1] }
-$release = Invoke-RestMethod "$base/api/updates" -Headers $access -TimeoutSec 5
+if (!$Program) { throw 'No se encuentra QuicNet instalado. Indica su ejecutable con -Program.' }
+$link = [string](& $Program url | Select-Object -First 1)
+if ($link -notmatch '^http://127\.0\.0\.1:[0-9]+/') { throw 'Abre QuicNet antes de capturar.' }
+$base = $Matches[0].TrimEnd('/')
+$null = Invoke-WebRequest $link -SessionVariable session -TimeoutSec 5
+$release = Invoke-RestMethod "$base/api/updates" -WebSession $session -TimeoutSec 5
 $metadata = [ordered]@{
     startedUtc = [DateTimeOffset]::UtcNow.ToString('o')
     version = $release.currentVersion
@@ -40,7 +41,7 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
         try {
-            $status = Invoke-RestMethod "$base/api/status" -Headers $access -TimeoutSec 5
+            $status = Invoke-RestMethod "$base/api/status" -WebSession $session -TimeoutSec 5
             # Several application sessions share one physical connection. Keep labels;
             # do not sum their cumulative counters as separate traffic.
             $sessions = @($status.quicSessions | ForEach-Object {

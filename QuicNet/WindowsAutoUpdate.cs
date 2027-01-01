@@ -64,13 +64,14 @@ internal static class WindowsAutoUpdate
                 Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
                 target, package, artifact.Sha256 + "." + artifact.Sha3_384, artifact.Size.ToString(CultureInfo.InvariantCulture), current })
                 start.ArgumentList.Add(argument);
-            if (Environment.GetCommandLineArgs().Contains("--browser", StringComparer.Ordinal)) start.ArgumentList.Add("--browser");
-            else if (automatic && DesktopWindowManager.InBackground) start.ArgumentList.Add("--background");
+            if (Environment.GetCommandLineArgs().Contains(EngineOptions.BrowserOption, StringComparer.Ordinal)) start.ArgumentList.Add("--browser");
+            else if (automatic && EngineCore.Current?.InBackground == true) start.ArgumentList.Add("--background");
             using var installer = Process.Start(start) ?? throw new IOException("No se pudo iniciar el instalador.");
             _ = Task.Run(async () =>
             {
                 await Task.Delay(1500);
-                Environment.Exit(0);
+                if (EngineCore.Current is { } engine) engine.Stop(0);
+                else Environment.Exit(0);
             });
             return Task.FromResult(true);
         }
@@ -114,14 +115,7 @@ internal static class WindowsAutoUpdate
                 migrate && target != UserInstallPath) throw new InvalidDataException("Ruta de actualización incorrecta.");
             int pid = int.Parse(args[1], CultureInfo.InvariantCulture);
             long started = long.Parse(args[2], CultureInfo.InvariantCulture);
-            try
-            {
-                using var parent = Process.GetProcessById(pid);
-                if (parent.StartTime.ToUniversalTime().Ticks != started) throw new InvalidOperationException("El proceso original ha cambiado.");
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                await parent.WaitForExitAsync(timeout.Token);
-            }
-            catch (ArgumentException) { /* The original process has already stopped. */ }
+            await WaitForOriginalAsync(pid, started);
             string[] hashes = args[5].Split('.');
             if (hashes.Length != 2 || hashes[0].Length != 64 || hashes[1].Length != 96) return 2;
             var artifact = new UpdateArtifact("", 1, new Uri(ReleaseIdentity.FeedUrl), hashes[0], long.Parse(args[6], CultureInfo.InvariantCulture),
@@ -131,7 +125,7 @@ internal static class WindowsAutoUpdate
             await UpdateManifest.VerifyFileAsync(replacement, artifact);
             MakeExecutable(replacement);
             if (migrate) File.Move(replacement, target);
-            else File.Replace(replacement, target, backup, true);
+            else await ReplaceAsync(replacement, target, backup);
             replaced = true;
             // New process must acknowledge startup before the backup is considered healthy.
             var start = new ProcessStartInfo(target) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)! };
@@ -150,7 +144,7 @@ internal static class WindowsAutoUpdate
             string message = "Actualización instalada y arranque confirmado.";
             if (migrate)
             {
-                try { WriteUserLauncher(target, browser); }
+                try { DesktopAppPlatform.WriteMenuEntry(target, DesktopAppPlatform.LinuxDataHome(), browser); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     message = "QuicNet se instaló para tu usuario. Como no se pudo guardar el acceso directo, abre el ejecutable desde " + target + ".";
@@ -199,25 +193,39 @@ internal static class WindowsAutoUpdate
         }
     }
 
+    // El guardián y la ventana terminan justo después del núcleo, y mientras tanto Windows no deja cambiar el archivo.
+    internal static async Task ReplaceAsync(string replacement, string target, string backup)
+    {
+        for (int attempt = 0; ; attempt++)
+            try { File.Replace(replacement, target, backup, true); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 40 && File.Exists(target) && File.Exists(replacement)) { await Task.Delay(250); }
+    }
+
+    // Linux da la hora de inicio respecto al arranque del equipo y cada proceso la convierte por su cuenta: el mismo
+    // proceso sale con algún milisegundo de diferencia, o más si entretanto se ajusta el reloj.
+    private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(5);
+
+    /// <summary>Waits for the application that asked for the update to end, without mistaking another process for it.</summary>
+    internal static async Task WaitForOriginalAsync(int pid, long started)
+    {
+        Process parent;
+        try { parent = Process.GetProcessById(pid); }
+        catch (ArgumentException) { return; } // The original process has already stopped.
+        using (parent)
+        {
+            long actual;
+            try { actual = parent.StartTime.ToUniversalTime().Ticks; }
+            catch (InvalidOperationException) { return; } // It stopped meanwhile.
+            if (Math.Abs(actual - started) > StartTolerance.Ticks) throw new InvalidOperationException("El proceso original ha cambiado.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await parent.WaitForExitAsync(timeout.Token);
+        }
+    }
+
     internal static string EscapeDesktopExecutable(string executable)
     {
         if (executable.Any(char.IsControl)) throw new InvalidDataException("La ruta del ejecutable contiene caracteres de control.");
         return executable.Replace("\\", "\\\\\\\\").Replace("\"", "\\\\\"").Replace("`", "\\\\`").Replace("$", "\\\\$").Replace("%", "%%");
-    }
-
-    private static void WriteUserLauncher(string executable, bool browser)
-    {
-        string directory = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(executable)))!, "applications");
-        Directory.CreateDirectory(directory);
-        string desktop = Path.Combine(directory, "quicnet.desktop");
-        string temporary = desktop + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            string escaped = EscapeDesktopExecutable(executable);
-            File.WriteAllText(temporary, $"[Desktop Entry]\nType=Application\nName=QuicNet\nExec=\"{escaped}\"{(browser ? " --browser" : "")}\nTerminal=false\nCategories=Network;\n");
-            File.Move(temporary, desktop, overwrite: true);
-        }
-        finally { TryDelete(temporary); }
     }
 
     private static void TryWrite(string path, string data)

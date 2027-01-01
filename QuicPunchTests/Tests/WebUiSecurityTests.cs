@@ -914,8 +914,6 @@ namespace QuicPunchTests.Tests;
             static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
             using var cts = new CancellationTokenSource();
             var server = Fixtures.WebUiPreview.Start(cts);
-            string? opened = null;
-            server.OpenRequested = route => opened = route;
             try
             {
                 string root = server.Url;
@@ -964,12 +962,7 @@ namespace QuicPunchTests.Tests;
                     Require(page.IsSuccessStatusCode && (await page.Content.ReadAsStringAsync()).Contains(server.CsrfToken), "Session cookie rejected");
                 }
 
-                using (var forged = await stranger.PostAsync(root + "api/instance/open", new StringContent("qp://forged")))
-                    Require(forged.StatusCode == HttpStatusCode.NotFound && opened == null, "A stranger opened the window");
-                using (var owner = new HttpClient().SignIn(server))
-                using (var accepted = await owner.PostAsync(root + "api/instance/open", new StringContent("qp://abc?x=1&y=#2")))
-                    Require(accepted.StatusCode == HttpStatusCode.NoContent && opened == "/#invite=qp%3A%2F%2Fabc%3Fx%3D1%26y%3D%232",
-                        "Second launch did not forward the invitation");
+                Require(WebUiServer.InvitationRoute("qp://abc?x=1&y=#2") == "/#invite=qp%3A%2F%2Fabc%3Fx%3D1%26y%3D%232", "An invitation link could change the page that opens");
 
                 foreach (string name in new[] { "a.exe", "a.BAT", "a.js", "a.lnk", "a.hta", "a.svg", "a.html", "a.docm", "a.exe.", "a" })
                     Require(!ReceivedFileSafety.CanOpenDirectly(name), "Received file would run: " + name);

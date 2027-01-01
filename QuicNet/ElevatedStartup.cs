@@ -48,6 +48,7 @@ internal static partial class ElevatedStartup
         start.ArgumentList.Add(Account());
         try
         {
+            QuicNet.Hosting.ForegroundPrompt.Prepare();
             using var child = Process.Start(start) ?? throw new IOException("No se pudo abrir la autorización del sistema.");
             await child.WaitForExitAsync();
             if (child.ExitCode == 3) throw new InvalidDataException("Autoriza el inicio con la misma cuenta administradora que usas en Windows.");

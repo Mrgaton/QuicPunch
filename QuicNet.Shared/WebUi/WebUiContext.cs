@@ -52,6 +52,22 @@ public static class WebUiContext
         return stream.ToArray();
     }
 
+    /// <summary>
+    /// Reads what the client is still sending. Outside Windows, HttpListener closes the connection after a 413 and the
+    /// system then resets it if data was left unread, so the client would see a network error instead of the reason.
+    /// </summary>
+    internal static async Task DiscardRequestBodyAsync(HttpListenerRequest req)
+    {
+        byte[] buffer = new byte[64 * 1024];
+        long deadline = Environment.TickCount64 + 3000;
+        try
+        {
+            while (deadline - Environment.TickCount64 is > 0 and var left &&
+                await req.InputStream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromMilliseconds(left)).ConfigureAwait(false) > 0) { }
+        }
+        catch (Exception ex) when (ex is IOException or HttpListenerException or ObjectDisposedException or TimeoutException) { }
+    }
+
     public static async Task<JsonDocument> ReadJsonAsync(HttpListenerRequest req, string path, bool allowEmpty = false)
     {
         byte[] bytes = await ReadRequestBytesAsync(req, checked((int)Math.Min(int.MaxValue, GetRequestBodyLimit(path)))).ConfigureAwait(false);

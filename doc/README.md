@@ -2,7 +2,7 @@
 
 Start with the [development map](architecture/development-map.md): it leads from each feature to its code and test suites. The [architecture overview](architecture/overview.md) has the layer diagram.
 
-- `deployment/` covers [releases and updates](deployment/auto-updates.md) and [error reports](deployment/error-reporting.md). [`scripts/`](../scripts/README.md) has its own index.
+- `deployment/` covers [releases and updates](deployment/auto-updates.md), [error reports](deployment/error-reporting.md) and [QuicNet on a server](deployment/server.md). [`scripts/`](../scripts/README.md) has its own index.
 - `architecture/`, `core/`, `discovery/`, `tor/`, `wintun/`, `protocols/`, `webui-and-apps/` and `testing/` describe current behaviour. `scripts/check-development-guide.mjs` checks their links.
 - `audits/` is a dated record: reports and plans describe the code of that day. Check the code before relying on them.
 - Audits before December 2026 and retired experiments were removed; the older application is in the [`legacy`](https://github.com/Mrgaton/QuicPunch/tree/legacy) branch.
@@ -13,6 +13,9 @@ Start with the [development map](architecture/development-map.md): it leads from
 | **[Propuesta: UDP solo para abrir el camino](architecture/udp-knock-quic-control.md)** | Diseño sin implementar: llamada autenticada y control por QUIC | [`ControlExchange`](../QuicPunch/Security/ControlExchange.cs), [`PeerAuthentication`](../QuicPunch/Security/PeerAuthentication.cs) |
 | **[Relé público](architecture/public-relay.md)** | Relé por HTTPS, listo para [alojarse](../QuicNet.Relay/README.md) y sin integrar en QuicNet. Diseño del UDP y el descubrimiento | [`QuicNet.Relay`](../QuicNet.Relay), [`QuicNet.Relay.Protocol`](../QuicNet.Relay.Protocol) |
 | **[Acceso con el equipo bloqueado](architecture/unattended-access.md)** | Investigación sin implementar: bloqueo, Wake-on-LAN, pantalla virtual y diseño de un servicio | [`WindowsBrokerService`](../QuicPunch.Vpn/Broker/WindowsBrokerService.cs) |
+| **[Núcleo y ventana](architecture/engine.md)** | Un solo programa: un núcleo siempre encendido al que se conectan la ventana y las órdenes | [`EngineCore`](../QuicNet/Engine/EngineCore.cs), [`EngineGuard`](../QuicNet/Engine/EngineGuard.cs), [`ControlChannel`](../QuicNet.Shared/Hosting/ControlChannel.cs) |
+| **[Administración del sistema](architecture/system-administration.md)** | Borrador en uso: estado, servicios y energía de otro equipo con permisos | [`SystemAdminHandler`](../QuicNet.Shared/Administration/SystemAdminHandler.cs) |
+| **[Web pública](architecture/public-web.md)** | Investigación sin implementar: servir una web a quien no tiene QuicNet | — |
 | **[Cryptography and Security](architecture/cryptography-and-security.md)** | Identidad post-cuántica, pines, sondas y control de acceso | [`CertManager`](../QuicPunch/Helpers/CertManager.cs), [`PeerAccessController`](../QuicPunch/Security/PeerAccessController.cs), [`PeerInfo`](../QuicPunch/Structures/PeerInfo.cs) |
 | **[Lifecycle & State Machine](architecture/lifecycle-and-state-machine.md)** | Generational Tracking, Token Lifecycles, Glare Resolution | [`QuicPunchLifecycleState`](../QuicPunch/QuicPunch.cs), [`OutboundNegotiation`](../QuicPunch/QuicPunch.cs) |
 | **[Core Facade](core/quicpunch-facade.md)** | QuicPunch Main API, Builder, Structures, Subservice Controls | [`QuicPunchBuilder`](../QuicPunch/QuicPunchBuilder.cs), [`ConnectionFlags`](../QuicPunch/QuicPunchStructures.cs), [`QuicPunch`](../QuicPunch/QuicPunch.cs) |

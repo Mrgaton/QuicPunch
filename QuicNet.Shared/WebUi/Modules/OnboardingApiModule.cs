@@ -87,6 +87,32 @@ internal sealed class OnboardingApiModule(
             _required && !saved.PreviousProfileReviewed && previousProfile != null ? previousVersion : null)).ConfigureAwait(false);
     }
 
+    /// <summary>La configuración inicial con una orden, sin interfaz. Crear la identidad es justo lo que se está pidiendo.</summary>
+    internal async Task CompleteAsync(Hosting.HeadlessSetup choices)
+    {
+        if (choices.Name != null && !LocalUserProfile.IsValid(choices.Name))
+            throw new InvalidDataException("Usa un nombre de hasta 64 caracteres, sin caracteres de control.");
+        await _completion.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!_required) throw new InvalidOperationException("Este equipo ya está configurado. Consulta «quicnet status».");
+            preferences.Update(p =>
+            {
+                if (choices.Name != null) p.DisplayName = LocalUserProfile.Normalize(choices.Name);
+                p.WanEnabled = !choices.Tor;
+                p.TorEnabled = choices.Tor;
+                if (choices.Discovery is bool discovery && !choices.Tor) { p.WanNostrDiscoveryEnabled = discovery; p.WanDiscoveryChoice = discovery; }
+                p.RunInBackground = true;
+                p.PreviousProfileReviewed = true;
+                p.OnboardingCompleted = true;
+            });
+            await startNode!(preferences.Snapshot()).ConfigureAwait(false);
+            _required = false;
+        }
+        finally { _completion.Release(); }
+        WebUiServer.BroadcastStatusUpdate();
+    }
+
     private async Task SavePrivacyChoiceAsync(OnboardingChoices choices)
     {
         if (choices.privacyVersion != AppPreferencesStore.PrivacyNoticeVersion)

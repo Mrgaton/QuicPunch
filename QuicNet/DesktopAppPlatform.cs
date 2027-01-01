@@ -14,7 +14,7 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
     private static extern bool GetLastInputInfo(ref LastInput input);
     [DllImport("kernel32.dll")]
     private static extern uint GetTickCount();
-    public TimeSpan? GetUserIdleTime() => GetWindowsIdleTime();
+    public TimeSpan? GetUserIdleTime() => DesktopUpdateIdle.GetIdleTime();
     internal static TimeSpan? GetWindowsIdleTime()
     {
         if (!OperatingSystem.IsWindows()) return null;
@@ -40,18 +40,20 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
         ? "El inicio automático no está disponible en compilaciones de desarrollo."
         : OperatingSystem.IsWindows()
         ? "Inicio al iniciar sesión. Con segundo plano activo, cerrar la ventana libera su memoria y QuicNet sigue en la bandeja. Haz clic derecho en su icono para ver mensajes, llamadas y No molestar."
-        : "Inicio al iniciar sesión. En Linux las notificaciones requieren notify-send; el sonido usa paplay o aplay.";
+        : "Inicio al iniciar sesión. Con segundo plano activo, cerrar la ventana libera su memoria y QuicNet sigue en la bandeja, si tu escritorio tiene una. El sonido de los avisos usa paplay o aplay.";
     public DesktopAppPlatform(string directory, CancellationTokenSource lifetime)
     {
         _sounds = Path.Combine(directory, "notification-sounds");
         if (OperatingSystem.IsWindows())
             _icon = new(directory, route => _ = OpenWindowAsync(route, lifetime.Token), () => lifetime.Cancel());
+        else if (OperatingSystem.IsLinux()) StartLinuxDesktop(directory, lifetime);
     }
     /// <summary>A window that outlives the interface, for system calls that need an owner.</summary>
     internal nint TrayWindow => _icon?.WindowHandle ?? 0;
     /// <summary>Until this is called the tray menu only opens and closes the application.</summary>
     internal void SetTrayMenu(Func<TrayItem[]> menu, Func<bool> torColors)
     {
+        SetLinuxTrayMenu(menu);
         if (_icon == null) return;
         _icon.TorColors = _torColors = torColors;
         _icon.Menu = menu;
@@ -134,9 +136,9 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
         if (desktop && notice.Popup && !(notice.Call == "incoming" && await ShowCallAsync(notice, ct)))
         {
             if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url, notice.Tag);
-            else if (OperatingSystem.IsLinux())
+            else if (OperatingSystem.IsLinux() && !await ShowLinuxNoticeAsync(notice))
                 if (!await RunAsync("notify-send", ["--app-name=QuicNet", "--hint=boolean:suppress-sound:true", "--expire-time=8000", "--", notice.Title, System.Security.SecurityElement.Escape(notice.Message) ?? ""], ct))
-                    WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] notify-send no está disponible o el escritorio ha rechazado el aviso.");
+                    WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] Este escritorio no muestra avisos: no hay un servicio de notificaciones ni notify-send.");
         }
         if (!notice.Sound || Volatile.Read(ref _ringtonePlaying) != 0) return;
         Directory.CreateDirectory(_sounds);
@@ -176,7 +178,7 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
         finally { Interlocked.Exchange(ref _ringtonePlaying, 0); }
     }
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern bool PlaySound(string? sound, nint module, uint flags);
-    public void Dispose() { CloseCalls(); _icon?.Dispose(); }
+    public void Dispose() { CloseCalls(); _icon?.Dispose(); StopLinuxDesktop(); }
 }
 
 /// <summary>A native tray icon and message loop, without a Windows-only UI framework.</summary>

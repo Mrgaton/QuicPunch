@@ -50,6 +50,7 @@ internal static class WindowsVirtualScreenDriver
                 start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, AppDomain.CurrentDomain.FriendlyName + ".dll"));
             start.ArgumentList.Add(VirtualScreen.Command);
             start.ArgumentList.Add(action);
+            QuicNet.Hosting.ForegroundPrompt.Prepare();
             using var process = Process.Start(start);
             if (process == null) return new(false, "Windows no pudo iniciar la instalación.");
             await process.WaitForExitAsync().ConfigureAwait(false);

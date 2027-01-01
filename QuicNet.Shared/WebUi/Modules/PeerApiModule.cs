@@ -189,7 +189,11 @@ internal sealed partial class PeerApiModule
 
     internal Task RestoreTorAsync() => _connectionModes.RestoreTorAsync(_cts.Token);
     internal Task RecoverTorAsync() => _connectionModes.RecoverTorAsync(_cts.Token);
-    internal QuicNet.Networking.ConnectionModeTransition? ConnectionMode => _connectionModes.Status;
+    // Un cambio que falló puede haberse completado después: el nodo sigue intentándolo por su cuenta.
+    internal QuicNet.Networking.ConnectionModeTransition? ConnectionMode => _connectionModes.Status is { phase: "failed" } failed
+        ? _preferences.Snapshot() is var saved && (!saved.WanEnabled || _qcc.IsWanStarted) && (!saved.TorEnabled || _qcc.IsTorStarted)
+            ? failed with { phase = "ready", error = null } : failed
+        : _connectionModes.Status;
     internal bool TorBridgesAvailable => !OperatingSystem.IsAndroid() ||
         (_qcc.DefaultTorRuntimeOptions?.InstallDirectory is { } directory && TorRuntimeManager.FindLyrebirdExecutable(directory) != null);
 
@@ -219,6 +223,12 @@ internal sealed partial class PeerApiModule
         {
             WebUiServer.LogEvent($"[PERMISSION] Automatically accepted {protocolName} from {peerName}");
             return Task.FromResult(new HandshakeDecision(true, 0, CancellationToken.None));
+        }
+
+        if (WebUiServer.Instance?.Attended == false)
+        {
+            WebUiServer.LogEvent($"[PERMISSION] Denied {protocolName} from {peerName}: this computer has no screen to ask on");
+            return Task.FromResult(new HandshakeDecision(false, null, CancellationToken.None));
         }
 
         if (PendingPetitions.TryGetValue(request.Id, out var existing))

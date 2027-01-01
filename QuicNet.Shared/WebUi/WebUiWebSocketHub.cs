@@ -303,6 +303,7 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
 
     private readonly bool _shutdownWhenNoClients;
     internal Func<bool>? KeepRunning { get; set; }
+    internal bool HasClients => !_clients.IsEmpty;
     public WebUiWebSocketHub(CancellationTokenSource cts, bool shutdownWhenNoClients = true)
     {
         _cts = cts;
@@ -383,7 +384,8 @@ internal sealed class WebUiWebSocketHub : IAsyncDisposable
                         {
                             Console.WriteLine("[WebUI] All web UI windows closed. Shutting down application...");
                             try { _cts.Cancel(); } catch { }
-                            await Task.Delay(1200).ConfigureAwait(false);
+                            // Cerrar con orden puede tardar; esto solo cubre que algo no termine.
+                            await Task.Delay(10_000).ConfigureAwait(false);
                             Environment.Exit(0);
                         }
                     }

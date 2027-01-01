@@ -119,9 +119,9 @@ internal static partial class NotificationTests
 
     private static async Task TestDesktopCallAsync()
     {
-        var linux = QuicNet.DesktopAppPlatform.LinuxCallArguments(new("id", "calls", "--Alice", "<b>x</b>", "/call.html", true, false, 0, "soft"));
-        Check(linux.Contains("--action=answer=Contestar") && linux.Contains("--action=decline=Rechazar") && linux[^3] == "--" && linux[^2] == "--Alice" && !linux[^1].Contains('<'),
-            "A name must not become an option or markup of notify-send");
+        string linux = QuicNet.LinuxNotifications.Arguments("", 0, "--Alice", "<b>x</b>", markup: true, call: true, QuicNet.DesktopAppPlatform.LinuxCallActions);
+        Check(linux.Contains("'answer', 'Contestar', 'decline', 'Rechazar'") && linux.Contains("'--Alice'") && !linux.Contains("<b>"),
+            "A call in Linux needs its buttons, and a name must not become markup");
         if (!OperatingSystem.IsWindows()) return;
         var answers = new ConcurrentQueue<string>();
         var windows = new List<QuicNet.WindowsCallWindow>();
@@ -136,6 +136,6 @@ internal static partial class NotificationTests
         Check(answers.Order().SequenceEqual(["AliceTrue", "BobFalse"]) && !IsWindowVisible(handles[0]) && IsWindowVisible(handles[2]), "An answer reached another call");
         foreach (var window in windows) window.Close();
         await UntilAsync(() => handles.All(handle => !IsWindow(handle)), "A call window stayed open");
-        Console.WriteLine("PASS desktop call: answer and decline once, one window for each call, closing, and notify-send arguments");
+        Console.WriteLine("PASS desktop call: answer and decline once, one window for each call and closing");
     }
 }
