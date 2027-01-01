@@ -2,9 +2,11 @@
 
 ## Sin publicar
 
+- **Se repara sin reiniciar.** Si QuicNet arranca sin red, o falla Tor o una tarea interna, vuelve a intentar solo esa parte y no corta las conexiones abiertas.
 - **El puerto se abre aunque el equipo tenga cortafuegos.** En Linux con ufw (activo en Omarchy y en muchas distribuciones) QuicNet no encontraba el router por UPnP: el cortafuegos descartaba su respuesta. Si el router calla, ahora le pide sus datos directamente. Además, vuelve a buscarlo si deja de contestar en la dirección conocida, y Ajustes → Conexión explica por qué falla cada método.
 - **Mejor conexión directa con datos móviles.** Algunas redes móviles dejaban mudo el camino nada más abrirlo, y algunos routers lo estropeaban si el otro equipo llamaba antes de tiempo. La conexión tardaba varios segundos o no llegaba a hacerse. Actualiza al menos el móvil; mejor los dos equipos.
 - **Conexiones directas más fiables en Linux y Android.** Al buscar un camino a través del router, dos conexiones podían recibir el mismo puerto y una se quedaba sin respuesta.
+- **Sin falsos portales cautivos en Linux.** El diagnóstico de red ya no toma por un portal una redirección normal dentro del mismo sitio.
 - **«Todos» ya no se llena de desconocidos.** En Inicio, «Todos» muestra solo los contactos en los que confías, conectados o no, y las búsquedas que tengas en curso. Los que no has autorizado, incluidos los detectados y los que rechazaste, están en «Por revisar».
 - **Contactos guardados, más claro.** Ajustes → Contactos guardados es ahora una sola lista: qué puede hacer cada contacto, si se conecta solo y un menú con todas sus acciones. Los conectados que no has guardado aparecen aparte, y al limpiar contactos antiguos eliges a quién borrar en lugar de eliminar a todos los que estén desconectados. Descartar un contacto detectado, guardarlo, retirarle la confianza y ver o copiar su dirección se hace ahora desde Inicio.
 - **Comentarios con los errores recientes.** En Ajustes → Enviar comentarios puedes adjuntar los últimos errores, incluido el último cierre inesperado, para que se puedan corregir. Está desactivado de serie: eliges cuáles enviar y ves el texto exacto de cada traza, con las direcciones IP y los identificadores ocultos.

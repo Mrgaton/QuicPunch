@@ -44,17 +44,31 @@ internal static class QuicMigrationTests
         .ToArray();
 
     // A route is not enough: with a virtual adapter in between, the system may accept a packet and never deliver it.
+    // MsQuic answers through the interface that received the packet. On Linux that answer goes out to the network,
+    // and never comes back, when the source belongs to another interface of this same host.
     private static bool CanReach(IPAddress source, IPAddress server)
     {
         if (source.AddressFamily != server.AddressFamily) return false;
         try
         {
             using var receiver = new Socket(server.AddressFamily, SocketType.Dgram, ProtocolType.Udp) { ReceiveTimeout = 300 };
-            using var probe = new Socket(source.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            using var probe = new Socket(source.AddressFamily, SocketType.Dgram, ProtocolType.Udp) { ReceiveTimeout = 300 };
             receiver.Bind(new IPEndPoint(server, 0));
             probe.Bind(new IPEndPoint(source, 0));
+            bool v4 = server.AddressFamily == AddressFamily.InterNetwork;
+            if (OperatingSystem.IsLinux())
+                receiver.SetSocketOption(v4 ? SocketOptionLevel.IP : SocketOptionLevel.IPv6, SocketOptionName.PacketInformation, true);
             probe.SendTo(new byte[1200], receiver.LocalEndPoint!);
-            return receiver.Receive(new byte[1500]) == 1200;
+            if (!OperatingSystem.IsLinux()) return receiver.Receive(new byte[1500]) == 1200;
+
+            var flags = SocketFlags.None;
+            EndPoint from = new IPEndPoint(v4 ? IPAddress.Any : IPAddress.IPv6Any, 0);
+            if (receiver.ReceiveMessageFrom(new byte[1500], 0, 1500, ref flags, ref from, out var arrival) != 1200) return false;
+            byte[] index = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(index, arrival.Interface);
+            receiver.SetRawSocketOption(v4 ? 0 : 41, v4 ? 50 : 76, index); // IP_UNICAST_IF, IPV6_UNICAST_IF.
+            receiver.SendTo(new byte[1200], from);
+            return probe.Receive(new byte[1500]) == 1200;
         }
         catch (SocketException) { return false; }
     }

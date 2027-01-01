@@ -101,13 +101,17 @@ namespace QuicPunch
                 _reactivatedAutomaticContacts.Clear();
                 _pendingContactRouteProbes.Clear();
 
+                _workers.Clear();
                 LifecycleState = QuicPunchLifecycleState.Started;
                 System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
-                _pingLoopTask = Task.Run(() => StartPingLoopAsync(lifecycleGeneration, lifecycleToken), lifecycleToken);
-                _maintenanceLoopTask = Task.Run(() => MaintenanceLoopAsync(lifecycleGeneration, lifecycleToken), lifecycleToken);
-                _peerTransportTask = Task.Run(() => PeerTransportLoopAsync(lifecycleGeneration, lifecycleToken), lifecycleToken);
-                _automaticContactProbeTask = Task.Run(() => AutomaticContactProbeLoopAsync(lifecycleGeneration, lifecycleToken), lifecycleToken);
+                _pingLoopTask = Task.Run(() => RunWorkerAsync("ping", lifecycleGeneration, lifecycleToken, () => StartPingLoopAsync(lifecycleGeneration, lifecycleToken)), lifecycleToken);
+                _maintenanceLoopTask = Task.Run(() => RunWorkerAsync("maintenance", lifecycleGeneration, lifecycleToken, () => MaintenanceLoopAsync(lifecycleGeneration, lifecycleToken)), lifecycleToken);
+                _peerTransportTask = Task.Run(() => RunWorkerAsync("connections", lifecycleGeneration, lifecycleToken, () => PeerTransportLoopAsync(lifecycleGeneration, lifecycleToken)), lifecycleToken);
+                _automaticContactProbeTask = Task.Run(() => RunWorkerAsync("contacts", lifecycleGeneration, lifecycleToken, () => AutomaticContactProbeLoopAsync(lifecycleGeneration, lifecycleToken)), lifecycleToken);
 
+                _wanKeeper.Want(WanEnabled);
+                _torKeeper.Want(false);
+                _wanLifetime = lifecycleToken;
                 if (WanEnabled)
                 {
                     try
@@ -116,9 +120,12 @@ namespace QuicPunch
                     }
                     catch (Exception ex)
                     {
+                        WanLastError = ex.Message;
                         QuicPunchLog.Info($"[WAN] Startup warning: {ex.Message}");
                     }
                 }
+
+                _keeperTask = Task.Run(() => RunWorkerAsync("transports", lifecycleGeneration, lifecycleToken, () => TransportKeeperLoopAsync(lifecycleGeneration, lifecycleToken)), lifecycleToken);
 
                 // StartWanCoreAsync launches this as soon as its UDP receiver is ready.
                 // Tor-only nodes still need the saved-peer pass.
@@ -148,7 +155,7 @@ namespace QuicPunch
                         QuicPunchLog.Info($"[NOSTR-MAILBOX] Startup warning: {ex.Message}");
                     }
 
-                    _mailboxOutboxTask = Task.Run(() => MailboxOutboxLoopAsync(lifecycleToken), lifecycleToken);
+                    _mailboxOutboxTask = Task.Run(() => RunWorkerAsync("mailbox", lifecycleGeneration, lifecycleToken, () => MailboxOutboxLoopAsync(lifecycleToken)), lifecycleToken);
                 }
             }
             catch (Exception)
@@ -232,6 +239,8 @@ namespace QuicPunch
         private async Task CleanupResourcesAsync()
         {
             System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+            _wanKeeper.Want(false);
+            _torKeeper.Want(false);
             _sessionRecovery.Clear();
             foreach (var intent in _sessionIntents.Values) intent.Cancel();
             _sessionIntents.Clear();
@@ -298,6 +307,7 @@ namespace QuicPunch
                 _automaticContactProbeTask,
                 _rebindRefreshTask,
                 _mailboxOutboxTask,
+                _keeperTask,
                 _upnpMappingTask,
                 _torAcceptLoopTask
             };
@@ -322,6 +332,7 @@ namespace QuicPunch
             _automaticContactProbeTask = null;
             _rebindRefreshTask = null;
             _mailboxOutboxTask = null;
+            _keeperTask = null;
             _torAcceptLoopTask = null;
             _torReceiveLoopTasks.Clear();
             try { _wanLoopCts?.Dispose(); } catch { }

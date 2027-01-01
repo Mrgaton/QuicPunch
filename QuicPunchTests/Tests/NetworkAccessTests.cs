@@ -49,6 +49,8 @@ internal static class NetworkAccessTests
             SecureNetwork.PortalOf(302, Location("/relative")) == null, "The genuine redirect is not a captive portal");
         Check(SecureNetwork.PortalOf(302, Location("http://login.hotel.example/?u=1")) == "login.hotel.example" && SecureNetwork.PortalOf(511, none) == "",
             "A redirect elsewhere or status 511 is a captive portal");
+        Check(SecureNetwork.PortalOf(302, Location("//login.hotel.example/x")) == "login.hotel.example" && SecureNetwork.PortalOf(511, Location("/login")) == "" &&
+            SecureNetwork.PortalOf(302, Location("file:///etc/passwd")) == null, "Relative and non-web redirects mean the same on every system");
 
         await VerifyProxyAsync();
         await VerifyTorOnlyAsync();

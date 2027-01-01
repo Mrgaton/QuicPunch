@@ -379,7 +379,8 @@ public static partial class WarpTests
         private static async Task CopyAsync(Stream from, Stream to, CancellationToken token)
         {
             try { await from.CopyToAsync(to, token); }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+            // Kestrel lanza InvalidOperationException si el flujo HTTP/3 se corta mientras se lee su cuerpo.
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
         }
 
         public async ValueTask DisposeAsync()

@@ -74,7 +74,10 @@ internal sealed class CoreErrorReporter
                     if (!args.IsTerminating) { Report("Excepción no controlada", args.ExceptionObject as Exception); return; }
                     reporter.TrySendFatal(args.ExceptionObject as Exception);
                 };
-                TaskScheduler.UnobservedTaskException += (_, args) => Report("Tarea no observada", args.Exception);
+                TaskScheduler.UnobservedTaskException += (_, args) =>
+                {
+                    if (!global::QuicPunch.Helpers.AbandonedSocketRead.Matches(args.Exception)) Report("Tarea no observada", args.Exception);
+                };
                 _ = Task.Run(() => reporter.RunAsync(CancellationToken.None));
             }
             catch (Exception)

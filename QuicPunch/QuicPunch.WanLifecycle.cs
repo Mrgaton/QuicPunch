@@ -198,6 +198,8 @@ namespace QuicPunch
         {
             EnsureStarted();
             using var start = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, startupCancellation);
+            _wanLifetime = cancellationToken;
+            _wanKeeper.Want(true);
             await _wanLifecycleLock.WaitAsync(start.Token).ConfigureAwait(false);
             try
             {
@@ -209,6 +211,7 @@ namespace QuicPunch
             }
             catch (OperationCanceledException) when (start.IsCancellationRequested || LifecycleToken.IsCancellationRequested)
             {
+                _wanKeeper.Want(false);
                 await StopWanCoreAsync().ConfigureAwait(false);
                 throw;
             }
@@ -236,6 +239,7 @@ namespace QuicPunch
         private async Task StartWanCoreAsync(int port, CancellationToken cancellationToken, CancellationToken startupCancellation = default)
         {
             QuicPunchLog.Info("[WAN] Starting WAN UDP service...");
+            _wanReady = false;
             Helpers.MsQuicTuner.EnsurePathMtuDiscovery();
             try { _wanLoopCts?.Cancel(); _wanLoopCts?.Dispose(); } catch { }
             _wanLoopCts = CancellationTokenSource.CreateLinkedTokenSource(LifecycleToken, cancellationToken);
@@ -355,10 +359,12 @@ namespace QuicPunch
             InvalidateTokenCache();
             if (WanEnabled) Discovery.QueueWanAnnouncement();
             WanLastError = null;
+            _wanReady = true;
         }
 
         public async Task StopWanAsync()
         {
+            _wanKeeper.Want(false);
             await _wanLifecycleLock.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -372,6 +378,7 @@ namespace QuicPunch
 
         private async Task StopWanCoreAsync()
         {
+            _wanReady = false;
             var oldUdp = udp;
             udp = null;
             try { _wanLoopCts?.Cancel(); } catch { }

@@ -142,9 +142,11 @@ public static partial class SecureNetwork
     internal static string? PortalOf(int status, ILookup<string, string> headers)
     {
         if (status is not (511 or >= 300 and < 400)) return null;
-        string? host = Uri.TryCreate(headers["location"].FirstOrDefault(), UriKind.Absolute, out var target) ? target.IdnHost : null;
-        if (status == 511) return host ?? "";
-        return host is null or PlainServer or "one.one.one.one" ? null : host;
+        // Se resuelve contra el servidor: en Unix «/ruta» por sí sola se toma por un archivo local, no por una dirección relativa.
+        string? host = headers["location"].FirstOrDefault() is { Length: > 0 } location &&
+            Uri.TryCreate(new Uri($"http://{PlainServer}/"), location, out var target) && target.Scheme is "http" or "https" ? target.IdnHost : null;
+        bool genuine = host is null or "" or PlainServer or "one.one.one.one";
+        return genuine ? status == 511 ? "" : null : host;
     }
 
     // Con el DNS del sistema: si esto funciona y el cifrado no, lo bloqueado es el DNS cifrado.

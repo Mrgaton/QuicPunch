@@ -23,6 +23,7 @@ namespace QuicPunch
                 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
                 do
                 {
+                    Beat("mailbox");
                     foreach (MailboxChannel channel in _mailboxChannels.Values)
                     {
                         if (ProtocolHandlers.TryGetValue(channel.ProtocolId, out var registered) && !registered.SupportsMailbox) continue;
@@ -44,10 +45,6 @@ namespace QuicPunch
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-            }
-            catch (Exception ex)
-            {
-                QuicPunchLog.Error("[NOSTR-MAILBOX] Durable outbox worker stopped unexpectedly.", ex);
             }
         }
 

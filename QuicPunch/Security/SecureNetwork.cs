@@ -211,6 +211,8 @@ public static partial class SecureNetwork
         return (answer.Addresses, answer.Index >= 0);
     }
 
+    private static readonly bool[] Failing = new bool[Providers.Length];
+
     internal static async Task<(int Index, IPAddress[] Addresses, uint Ttl)> QueryWithFallbackAsync(
         Func<int, CancellationToken, Task<(IPAddress[] Addresses, uint Ttl)>> query,
         int start, TimeSpan attemptTimeout, CancellationToken token)
@@ -223,11 +225,13 @@ public static partial class SecureNetwork
             try
             {
                 var answer = await query(index, timeout.Token).ConfigureAwait(false);
+                Volatile.Write(ref Failing[index], false);
                 return (index, answer.Addresses, answer.Ttl);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
             {
-                if (!token.IsCancellationRequested)
+                // Una vez por caída: un nodo encendido sin Internet llenaría el registro del sistema.
+                if (!token.IsCancellationRequested && !Interlocked.Exchange(ref Failing[index], true))
                     System.Diagnostics.Trace.TraceWarning($"[DoH] {Providers[index].Name} failed ({ex.GetType().Name}).");
             }
         }

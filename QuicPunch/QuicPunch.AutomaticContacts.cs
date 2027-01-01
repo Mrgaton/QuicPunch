@@ -138,6 +138,7 @@ public partial class QuicPunch
         {
             while (IsLifecycleWorkerCurrent(generation, token))
             {
+                Beat("contacts");
                 try
                 {
                     var store = PeerStore;

@@ -45,9 +45,7 @@ internal sealed class DelayProxy : IAsyncDisposable
                 {
                     UdpReceiveResult packet;
                     try { packet = await socket.ReceiveAsync(stop.Token); }
-                    // Windows reports ICMP port-unreachable as ConnectionReset when
-                    // the QUIC endpoint closes before this UDP delay proxy.
-                    catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+                    catch (SocketException e) when (PeerClosed(e))
                     { stop.Token.ThrowIfCancellationRequested(); continue; }
                     if (fromClient) { Interlocked.Increment(ref UpPackets); Interlocked.Add(ref UpBytes, packet.Buffer.Length); }
                     else Interlocked.Increment(ref DownPackets);
@@ -85,7 +83,7 @@ internal sealed class DelayProxy : IAsyncDisposable
                         if (!toClient) socket.Client.Send(packet.Bytes);
                         else if (Volatile.Read(ref client) is { } endpoint) socket.Client.SendTo(packet.Bytes, endpoint);
                     }
-                    catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset) { }
+                    catch (SocketException e) when (PeerClosed(e)) { }
                 }
             }
             catch (OperationCanceledException) { }
@@ -93,6 +91,11 @@ internal sealed class DelayProxy : IAsyncDisposable
             catch (SocketException) when (stop.IsCancellationRequested) { }
         }
     }
+
+    // ICMP port-unreachable, when the QUIC endpoint closes before this UDP delay proxy:
+    // Windows reports it as ConnectionReset and Linux as ConnectionRefused.
+    private static bool PeerClosed(SocketException error) =>
+        error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused;
 
     public async ValueTask DisposeAsync()
     {

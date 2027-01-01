@@ -3,8 +3,6 @@ using System.Net.Sockets;
 using System.Text.Json;
 using QuicNet.WebUi;
 using QuicNet.WebUi.Modules;
-using System.Net.Quic;
-using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using QuicPunch;
@@ -15,7 +13,6 @@ using System.Threading.Channels;
 using QuicNet.Protocols;
 using QuicPunchTests.Fixtures;
 using QuicConnection = QuicPunch.QuicConnection;
-using NativeQuicConnection = System.Net.Quic.QuicConnection;
 
 namespace QuicPunchTests.Tests;
 
@@ -285,66 +282,36 @@ public static class SpeedTestTests
         using var serverCert = GenerateTestCert();
         using var clientCert = GenerateTestCert();
         using var connectDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var pair = await NativeBridgePair.CreateAsync(connectDeadline.Token);
+        if (pair.Client.DatagramChannel?.IsSendEnabled != true || pair.Server.DatagramChannel?.IsSendEnabled != true)
+            throw new Exception("The production bridge did not negotiate datagrams in both directions.");
         if (enableDatagrams)
         {
-            await using var pair = await NativeBridgePair.CreateAsync(connectDeadline.Token);
-            if (pair.Client.DatagramChannel?.IsSendEnabled != true || pair.Server.DatagramChannel?.IsSendEnabled != true)
-                throw new Exception("The production bridge did not negotiate datagrams in both directions.");
             await RunBenchmarkAsync(pair.Server, pair.Client, serverCert, clientCert, enableDatagrams);
             return;
         }
+        // The same production connection without its datagrams, as when the peer or the route does not offer them.
+        await using var server = QuicConnection.FromTransport(new StreamsOnly(pair.Server.BridgeTransport!));
+        await using var client = QuicConnection.FromTransport(new StreamsOnly(pair.Client.BridgeTransport!));
+        await RunBenchmarkAsync(server, client, serverCert, clientCert, enableDatagrams);
+    }
 
-        var alpn = new SslApplicationProtocol("qpmux");
-        var serverEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
-
-        var serverOptions = new QuicServerConnectionOptions
-        {
-            DefaultStreamErrorCode = 0,
-            DefaultCloseErrorCode = 0,
-            MaxInboundBidirectionalStreams = 512,
-            MaxInboundUnidirectionalStreams = 512,
-            ServerAuthenticationOptions = new SslServerAuthenticationOptions
-            {
-                ApplicationProtocols = new List<SslApplicationProtocol> { alpn },
-                ServerCertificate = serverCert,
-                ClientCertificateRequired = true,
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
-            }
-        };
-
-        var listenerOptions = new QuicListenerOptions
-        {
-            ListenEndPoint = serverEndPoint,
-            ApplicationProtocols = new List<SslApplicationProtocol> { alpn },
-            ConnectionOptionsCallback = (_, _, _) => ValueTask.FromResult(serverOptions)
-        };
-
-        await using var listener = await QuicListener.ListenAsync(listenerOptions);
-        var boundEndPoint = listener.LocalEndPoint;
-
-        var clientOptions = new QuicClientConnectionOptions
-        {
-            DefaultStreamErrorCode = 0,
-            DefaultCloseErrorCode = 0,
-            MaxInboundBidirectionalStreams = 512,
-            MaxInboundUnidirectionalStreams = 512,
-            RemoteEndPoint = boundEndPoint,
-            ClientAuthenticationOptions = new SslClientAuthenticationOptions
-            {
-                ApplicationProtocols = new List<SslApplicationProtocol> { alpn },
-                TargetHost = "localhost",
-                ClientCertificates = new X509CertificateCollection { clientCert },
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
-            }
-        };
-
-        var serverAcceptTask = listener.AcceptConnectionAsync(connectDeadline.Token);
-        var clientNative = await NativeQuicConnection.ConnectAsync(clientOptions, connectDeadline.Token);
-        var serverNative = await serverAcceptTask;
-
-        await using var serverQuicConn = QuicConnection.Wrap(serverNative);
-        await using var clientQuicConn = QuicConnection.Wrap(clientNative);
-        await RunBenchmarkAsync(serverQuicConn, clientQuicConn, serverCert, clientCert, enableDatagrams);
+    /// <summary>
+    /// Everything of a bridge connection except datagrams. System.Net.Quic is no substitute: on Linux it uses the
+    /// MsQuic already loaded in the process, which is QuicNet's and refuses classic certificates.
+    /// </summary>
+    private sealed class StreamsOnly(MsQuicBridgeTransport inner) : IQuicConnectionTransport
+    {
+        public bool IsClosed => ((IQuicConnectionTransport)inner).IsClosed;
+        public EndPoint? LocalEndPoint => inner.LocalEndPoint;
+        public EndPoint? RemoteEndPoint => inner.RemoteEndPoint;
+        public ValueTask<IQuicStreamTransport> OpenOutboundStreamAsync(QuicPunch.QuicStreamType type, CancellationToken cancellationToken = default) =>
+            inner.OpenOutboundStreamAsync(type, cancellationToken);
+        public ValueTask<IQuicStreamTransport> AcceptInboundStreamAsync(CancellationToken cancellationToken = default) =>
+            inner.AcceptInboundStreamAsync(cancellationToken);
+        public ValueTask CloseAsync(long errorCode, CancellationToken cancellationToken = default) => inner.CloseAsync(errorCode, cancellationToken);
+        public bool TryGetTelemetry(out QuicConnectionTelemetry telemetry) => ((IQuicConnectionTransport)inner).TryGetTelemetry(out telemetry);
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     private static async Task RunBenchmarkAsync(QuicConnection serverQuicConn, QuicConnection clientQuicConn,

@@ -200,6 +200,10 @@ namespace QuicPunch
                 NetworkType = NetworkType.Tor
             };
 
+            _wanKeeper = new("WAN", () => _wanReady, RestartWanAsync, () => WanEnabled && _wanLifecycleLock.CurrentCount > 0);
+            // Descargar Tor necesita permiso del usuario: hasta entonces insistir no sirve.
+            _torKeeper = new("TOR", () => IsTorWorking, RestartTorAsync, () => !TorDownloadRequired && _torLifecycleLock.CurrentCount > 0);
+
             if (!IdentityPending) ConfigureIdentity();
         }
 

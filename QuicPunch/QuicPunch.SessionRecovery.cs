@@ -266,7 +266,11 @@ public partial class QuicPunch
         }
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs args) => _ = ObserveNetworkChangeAsync();
+    private void OnNetworkAddressChanged(object? sender, EventArgs args)
+    {
+        HurryTransports();
+        _ = ObserveNetworkChangeAsync();
+    }
     private async Task ObserveNetworkChangeAsync()
     {
         try { await ReportPathAsync(PathNotice.Preferred,false,false,LifecycleToken).ConfigureAwait(false); }

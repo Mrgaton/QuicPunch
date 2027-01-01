@@ -36,6 +36,9 @@ namespace QuicPunch
         {
             EnsureStarted();
             using var start = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, startupCancellation);
+            // A Tor lent by the caller is not ours to start again.
+            _torStart = (virtualPort, options, transportMode, cancellationToken);
+            _torKeeper.Want(existingTorManager == null);
             await _torLifecycleLock.WaitAsync(start.Token).ConfigureAwait(false);
             try
             {
@@ -48,21 +51,27 @@ namespace QuicPunch
             }
             catch (OperationCanceledException) when (start.IsCancellationRequested || LifecycleToken.IsCancellationRequested)
             {
+                _torKeeper.Want(false);
                 await StopTorCoreAsync().ConfigureAwait(false);
                 throw;
             }
             catch (Exception ex)
             {
                 await StopTorCoreAsync().ConfigureAwait(false);
-                TorLastError = ex.Message;
-                TorDownloadRequired = ex is TorDownloadRequiredException;
-                TorBootstrapStatus = $"Failed: {ex.Message}";
+                ReportTorFailure(ex);
                 throw;
             }
             finally
             {
                 _torLifecycleLock.Release();
             }
+        }
+
+        private void ReportTorFailure(Exception ex)
+        {
+            TorLastError = ex.Message;
+            TorDownloadRequired = ex is TorDownloadRequiredException;
+            TorBootstrapStatus = $"Failed: {ex.Message}";
         }
 
         public TorRuntimeOptions? DefaultTorRuntimeOptions { get; set; }
@@ -235,6 +244,7 @@ namespace QuicPunch
 
         public async Task StopTorAsync()
         {
+            _torKeeper.Want(false);
             await _torLifecycleLock.WaitAsync().ConfigureAwait(false);
             try
             {

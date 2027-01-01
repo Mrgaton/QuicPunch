@@ -59,6 +59,7 @@ internal static class Program
         new("--test-vpn-wintun-zones", _ => VpnOrchestrationTests.ExerciseWintunZonesAsync(), Description: "Elevated Windows, two temporary VPN interfaces"),
         new("--test-vpn-broker", _ => VpnBrokerTests.RunAsync()),
         new("--test-connection-recovery", _ => ConnectionRecoveryTests.RunAsync()),
+        new("--test-supervision", _ => SupervisionTests.RunAsync()),
         new("--test-fast-connection", _ => FastConnectionTests.RunAsync()),
         new("--test-automatic-transport", _ => AutomaticPeerTransportTests.RunAsync(), SupportsLoopback: true),
         new("--test-ffmpeg-installation", _ => FfmpegInstallationTests.RunAsync()),
@@ -145,7 +146,7 @@ internal static class Program
         };
         TaskScheduler.UnobservedTaskException += (s, e) =>
         {
-            Console.Error.WriteLine($"[UNOBSERVED TASK EXCEPTION] {e.Exception}");
+            if (!QuicPunch.Helpers.AbandonedSocketRead.Matches(e.Exception)) Console.Error.WriteLine($"[UNOBSERVED TASK EXCEPTION] {e.Exception}");
             e.SetObserved();
         };
 

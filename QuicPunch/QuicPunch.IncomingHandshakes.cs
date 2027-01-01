@@ -89,6 +89,7 @@ namespace QuicPunch
         {
             while (IsLifecycleWorkerCurrent(generation, token))
             {
+                Beat("maintenance");
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(15), token).ConfigureAwait(false);

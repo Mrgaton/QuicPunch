@@ -114,7 +114,9 @@ internal sealed class Http2Tunnel : IAsyncDisposable
         Interlocked.Add(ref connectionWindow, -capsule.Length);
         Interlocked.Add(ref streamWindow, -capsule.Length);
         try { await WriteFrameAsync(Data, 0, 1, capsule, token).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        // Si el túnel se cierra a la vez, la escritura acaba cancelada: también es un túnel perdido, no un plazo agotado.
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException ||
+            ex is OperationCanceledException && stop.IsCancellationRequested && !token.IsCancellationRequested)
         {
             Close(ex);
             throw new IOException("The WARP IP tunnel was lost.", ex);

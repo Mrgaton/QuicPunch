@@ -48,6 +48,7 @@ namespace QuicPunch
         {
             while (IsLifecycleWorkerCurrent(generation, token))
             {
+                Beat("ping");
                 try
                 {
                     if (!AvailablePeers.IsEmpty)

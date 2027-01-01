@@ -120,6 +120,7 @@ public partial class QuicPunch
         {
             while (IsLifecycleWorkerCurrent(generation, token))
             {
+                Beat("connections");
                 foreach (var expired in _sessionRecovery.Expire(PeerTransport.SessionRecoveryWindow)) RaiseSessionState(expired);
                 if (networkGeneration != Volatile.Read(ref _networkGeneration))
                 {
@@ -145,48 +146,56 @@ public partial class QuicPunch
 
                 foreach (var peer in AvailablePeers.Values)
                 {
-                    if (IsConnectionPaused(peer.Id)) continue;
-                    if (!retries.TryGetValue(peer.Id, out var retry) || !ReferenceEquals(retry.Peer, peer) ||
-                        !(retry.SessionNonce ?? []).AsSpan().SequenceEqual(peer.SessionNonce ?? []) ||
-                        !Equals(retry.ControlEndPoint, peer.ActiveEndPoint))
-                        retries[peer.Id] = retry = new TransportRetry
-                        {
-                            Peer = peer, SessionNonce = peer.SessionNonce?.ToArray(), ControlEndPoint = peer.ActiveEndPoint
-                        };
-
-                    bool keepConnected = peer.TryGetCertificateHash(out var savedHash) && PeerStore?.TryGet(savedHash, out var savedContact) == true && savedContact?.AutoConnect == true;
-                    if (keepConnected) retry.Parked = false;
-                    if (TryGetPeerMultiplexer(peer.Id, out var mux) && mux != null && !mux.IsDisposed)
+                    try
                     {
-                        retry.LastMultiplexer = mux;
-                        retry.Failures = 0;
-                        if (!keepConnected && !mux.HasApplicationSessions &&
-                            Stopwatch.GetElapsedTime(mux.LastApplicationActivityTimestamp) >= PeerTransport.IdleTimeout)
-                        {
-                            // Park until rediscovery creates a new peer or explicit application intent
-                            // reconnects it. Periodic Hello/QUIC heartbeat must not keep idle tunnels alive.
-                            retry.Parked = true;
-                            await mux.CloseIdleTransportAsync(token).ConfigureAwait(false);
-                        }
-                        else retry.Parked = false;
-                        continue;
-                    }
-                    if (!keepConnected && retry.LastMultiplexer?.IdleCloseRequested == true) retry.Parked = true;
+                        if (IsConnectionPaused(peer.Id)) continue;
+                        if (!retries.TryGetValue(peer.Id, out var retry) || !ReferenceEquals(retry.Peer, peer) ||
+                            !(retry.SessionNonce ?? []).AsSpan().SequenceEqual(peer.SessionNonce ?? []) ||
+                            !Equals(retry.ControlEndPoint, peer.ActiveEndPoint))
+                            retries[peer.Id] = retry = new TransportRetry
+                            {
+                                Peer = peer, SessionNonce = peer.SessionNonce?.ToArray(), ControlEndPoint = peer.ActiveEndPoint
+                            };
 
-                    bool automaticSelected = peer.TryGetCertificateHash(out var hash) && PeerStore?.TryGet(hash, out var saved) == true && saved != null
-                        ? IsAutomaticContactEligible(saved) : PeerTransport.AutoConnectDiscoveredPeers;
-                    bool selected = _sessionIntents.Keys.Any(x => x.Peer == peer.Id) || automaticSelected;
-                    if (!selected || retry.Parked || attempts.ContainsKey(peer.Id) ||
-                        IsPeerMultiplexerActiveOrConnecting(peer.Id) || !peer.HasCertificate || !peer.IsSessionReady ||
-                        peer.ActiveEndPoint == null || !peer.HasRecentActivity() ||
-                        (peer.ActiveTransport == TransportType.Tor ? !IsTorStarted : !IsWanStarted || QuicPunchConnection.AndroidQuicUnavailableReason != null))
-                        continue;
-                    double delayMs = Math.Min(PeerTransport.MaxRetryDelay.TotalMilliseconds,
-                        PeerTransport.InitialRetryDelay.TotalMilliseconds * Math.Pow(2, Math.Min(retry.Failures - 1, 16)));
-                    if (retry.Failures > 0 && Stopwatch.GetElapsedTime(retry.FailedAt).TotalMilliseconds < delayMs * retry.RetryJitter)
-                        continue;
-                    if (attempts.Count >= PeerTransport.MaxConcurrentAttempts) continue;
-                    attempts[peer.Id] = ConnectDiscoveredPeerAsync(peer, token);
+                        bool keepConnected = peer.TryGetCertificateHash(out var savedHash) && PeerStore?.TryGet(savedHash, out var savedContact) == true && savedContact?.AutoConnect == true;
+                        if (keepConnected) retry.Parked = false;
+                        if (TryGetPeerMultiplexer(peer.Id, out var mux) && mux != null && !mux.IsDisposed)
+                        {
+                            retry.LastMultiplexer = mux;
+                            retry.Failures = 0;
+                            if (!keepConnected && !mux.HasApplicationSessions &&
+                                Stopwatch.GetElapsedTime(mux.LastApplicationActivityTimestamp) >= PeerTransport.IdleTimeout)
+                            {
+                                // Park until rediscovery creates a new peer or explicit application intent
+                                // reconnects it. Periodic Hello/QUIC heartbeat must not keep idle tunnels alive.
+                                retry.Parked = true;
+                                await mux.CloseIdleTransportAsync(token).ConfigureAwait(false);
+                            }
+                            else retry.Parked = false;
+                            continue;
+                        }
+                        if (!keepConnected && retry.LastMultiplexer?.IdleCloseRequested == true) retry.Parked = true;
+
+                        bool automaticSelected = peer.TryGetCertificateHash(out var hash) && PeerStore?.TryGet(hash, out var saved) == true && saved != null
+                            ? IsAutomaticContactEligible(saved) : PeerTransport.AutoConnectDiscoveredPeers;
+                        bool selected = _sessionIntents.Keys.Any(x => x.Peer == peer.Id) || automaticSelected;
+                        if (!selected || retry.Parked || attempts.ContainsKey(peer.Id) ||
+                            IsPeerMultiplexerActiveOrConnecting(peer.Id) || !peer.HasCertificate || !peer.IsSessionReady ||
+                            peer.ActiveEndPoint == null || !peer.HasRecentActivity() ||
+                            (peer.ActiveTransport == TransportType.Tor ? !IsTorStarted : !IsWanStarted || QuicPunchConnection.AndroidQuicUnavailableReason != null))
+                            continue;
+                        double delayMs = Math.Min(PeerTransport.MaxRetryDelay.TotalMilliseconds,
+                            PeerTransport.InitialRetryDelay.TotalMilliseconds * Math.Pow(2, Math.Min(retry.Failures - 1, 16)));
+                        if (retry.Failures > 0 && Stopwatch.GetElapsedTime(retry.FailedAt).TotalMilliseconds < delayMs * retry.RetryJitter)
+                            continue;
+                        if (attempts.Count >= PeerTransport.MaxConcurrentAttempts) continue;
+                        attempts[peer.Id] = ConnectDiscoveredPeerAsync(peer, token);
+                    }
+                    catch (Exception ex) when (!token.IsCancellationRequested)
+                    {
+                        // One contact in a bad state must not leave the others without reconnection.
+                        QuicPunchLog.Recovered("Contact connection not maintained", ex, peer.Name);
+                    }
                 }
                 // With every contact connected or parked there is nothing to hurry.
                 bool settled = attempts.Count == 0 && AvailablePeers.Values.All(peer => IsConnectionPaused(peer.Id) ||
