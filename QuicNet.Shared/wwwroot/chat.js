@@ -76,6 +76,7 @@ const unreadChatMessages = new Map();
 const pendingChatReadReceipts = new Set();
 let followChatLatest = true;
 let chatScrollFrame = 0;
+let chatScrollPosition = 0;
 let chatViewportAnchor = null;
 let chatRowObserver = null;
 const observedChatRows = new Set();
@@ -157,6 +158,7 @@ function chatAtBottom(box = document.getElementById('messages')) {
 function setChatScrollTop(box, top) {
   const behavior = box.style.scrollBehavior;
   box.style.scrollBehavior = 'auto'; box.scrollTop = top; box.style.scrollBehavior = behavior;
+  chatScrollPosition = box.scrollTop;
 }
 
 function captureChatAnchor(box = document.getElementById('messages')) {
@@ -499,6 +501,14 @@ function setupChatWorkspace() {
     const menu = event.currentTarget;
     if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
   });
+  // A low window (keyboard open, notice above) leaves no room below the button: the menu goes up as far as it needs.
+  document.getElementById('chatOptionsMenu')?.addEventListener('toggle', event => {
+    const panel = event.currentTarget.querySelector('.conversation-menu-panel');
+    panel.style.translate = '';
+    if (!event.currentTarget.open) return;
+    const {top, bottom} = panel.getBoundingClientRect(), excess = Math.min(bottom - innerHeight + 8, top - 8);
+    if (excess > 0) panel.style.translate = `0 ${-excess}px`;
+  });
   document.addEventListener('click', event => {
     for (const id of ['chatOptionsMenu', 'chatHistoryHelp']) {
       const menu = document.getElementById(id);
@@ -522,6 +532,7 @@ function scrollToBottom(smooth = false) {
   chatScrollFrame = requestAnimationFrame(() => {
     chatScrollFrame = 0;
     if (peerId !== selectedPeerId) return;
+    followChatLatest = true;
     setChatScrollTop(box, box.scrollHeight);
     chatViewportAnchor = captureChatAnchor(box);
     markChatRead(); updateChatReadingUi();
@@ -1006,7 +1017,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // Main chat action buttons
   document.getElementById('chatMobileBackBtn')?.addEventListener('click', QP.backToChatList);
   document.getElementById('messages')?.addEventListener('scroll', event => {
-    followChatLatest = chatAtBottom(event.currentTarget);
+    // A photo that finishes loading leaves the end further down. Only going up means the user stopped following it.
+    const top = event.currentTarget.scrollTop;
+    followChatLatest = chatAtBottom(event.currentTarget) || (followChatLatest && top >= chatScrollPosition - 1);
+    chatScrollPosition = top;
     chatViewportAnchor = captureChatAnchor(event.currentTarget);
     markChatRead(); updateChatReadingUi();
     if (event.currentTarget.scrollTop < 100) loadOlderMessages(selectedPeerId);

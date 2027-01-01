@@ -75,6 +75,8 @@
   function updatePanels() {
     $('elevatedStartup').disabled = !$('startWithSystem').checked;
     if ($('elevatedStartup').disabled) $('elevatedStartup').checked = false;
+    QP.setUnavailable($('elevatedStartup').closest('.set-row'), $('startWithSystem').checked ? '' : 'Inicio con el sistema desactivado',
+      'Activa antes que QuicNet se inicie con el sistema.');
     $('noticeDndOptions').hidden = !$('noticeDnd').checked;
     $('noticeQuietOptions').hidden = !$('noticeQuietHours').checked;
     $('notificationBackgroundHelp').hidden = $('runInBackground').checked;
@@ -261,6 +263,8 @@
       $('openBatterySettings').hidden = !response.batteryUsageSupported;
       renderSystemStatus(response.notificationStatus);
       $('appBehaviorFields').disabled = false; $('startWithSystem').disabled = !response.startupSupported;
+      QP.setUnavailable($('startWithSystem').closest('.set-row'), response.startupSupported ? '' : 'No disponible en este dispositivo',
+        'Este sistema no permite que QuicNet se inicie solo.');
       restore(settings);
       confirmed = structuredClone(settings);
       retry = null;

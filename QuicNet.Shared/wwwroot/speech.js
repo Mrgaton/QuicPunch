@@ -3,7 +3,7 @@
    opciones, en speech-options.js. */
 globalThis.SpeechText = (() => {
   const $ = id => document.getElementById(id);
-  const optionsKey = 'qp_speech_options', referenceKey = 'qp_speech_reference', idleTime = 120000;
+  const optionsKey = 'qp_speech_options', referenceKey = 'qp_speech_reference', setupKey = 'qp_speech_setup', idleTime = 120000;
   const megabytes = bytes => `${Math.round(bytes / 1e6)} MB`;
   const listeners = new Set(), jobs = new Map(), transcripts = new Map();
   const languages = [['auto', 'Detectar solo'], ['es', 'Español'], ['en', 'Inglés'], ['fr', 'Francés'], ['de', 'Alemán'], ['it', 'Italiano'],
@@ -28,9 +28,36 @@ globalThis.SpeechText = (() => {
   function setOption(name, value) {
     if (name === 'language' && value !== options().language) recent = null;
     chosen = {...options(), [name]:value};
-    try { localStorage.setItem(optionsKey, JSON.stringify(chosen)); } catch { /* The choice then lasts until closing. */ }
+    store(optionsKey, JSON.stringify(chosen));
     if (name === 'device') stopWorker();
     notify();
+  }
+  function store(key, value) { try { localStorage.setItem(key, value); } catch { /* The choice then lasts until closing. */ } }
+
+  // ---- Configuración inicial del dictado ----
+  /** Se decide una vez, con la primera respuesta sobre el modelo: toda descarga va detrás de una consulta, así
+      que quien ya lo tenía (o había elegido opciones) sigue como estaba y los demás verán el asistente. */
+  function classifySetup(installed) {
+    if (stored(setupKey) === null) store(setupKey, installed || stored(optionsKey) || stored(referenceKey) ? 'existing' : 'pending');
+  }
+  function completeSetup(choices) {
+    for (const [name, value] of Object.entries(choices)) setOption(name, value);
+    store(setupKey, 'done');
+  }
+
+  // ---- Micrófono ----
+  /** Abre el micrófono elegido. Si ya no está, usa el predeterminado del sistema y lo indica con `fallback`. */
+  async function openMicrophone(choice) {
+    const id = choice ? choice.id : options().microphone, name = choice ? choice.name : options().microphoneName;
+    const audio = {channelCount:1, echoCancellation:true, noiseSuppression:options().denoise, autoGainControl:true};
+    const open = extra => navigator.mediaDevices.getUserMedia({audio:{...audio, ...extra}});
+    if (!id) return {stream:await open(), fallback:false};
+    try { return {stream:await open({deviceId:{exact:id}}), fallback:false}; }
+    catch (error) { if (!['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error; }
+    // El identificador puede haber cambiado desde que se eligió: se busca el mismo aparato por su nombre.
+    const devices = await navigator.mediaDevices.enumerateDevices?.().catch(() => []) ?? [];
+    const same = name && devices.find(device => device.kind === 'audioinput' && device.label === name && device.deviceId !== id);
+    return {stream:await open(same ? {deviceId:{exact:same.deviceId}} : {}), fallback:!same};
   }
   /** La frase de ejemplo grabada por el usuario, como contexto cuando todavía no hay nada dictado. */
   function reference() {
@@ -64,6 +91,7 @@ globalThis.SpeechText = (() => {
   function apply(value) {
     const previous = status;
     status = value;
+    classifySetup(status.installed);
     clearTimeout(poll);
     if (status.downloading) poll = setTimeout(() => void refresh(), 500);
     if (previous?.downloading && !status.downloading && status.installed && status.quality === previous.target) QP.toast('Voz a texto lista para usar.');
@@ -258,6 +286,7 @@ globalThis.SpeechText = (() => {
     if (!$('speechSettings')) return;
     listeners.add(showSettings);
     $('speechConfigure').addEventListener('click', () => globalThis.SpeechOptions?.open());
+    $('speechRepeat').addEventListener('click', () => void globalThis.SpeechSetup?.repeat());
     $('speechDownload').addEventListener('click', () => install());
     $('speechCancel').addEventListener('click', () => attempt('cancel'));
     $('speechRemove').addEventListener('click', async () => {
@@ -271,7 +300,8 @@ globalThis.SpeechText = (() => {
   });
 
   return {ensureReady, prepare, transcribe, remember, addToPlayer, messageAction, refresh, install, options, setOption, reference, saveReference, clearReference,
-    languages, qualityNames, recommended, megabytes,
+    languages, qualityNames, recommended, megabytes, openMicrophone, completeSetup,
+    get setupKnown() { return stored(setupKey) !== null; }, get needsSetup() { return stored(setupKey) === 'pending'; },
     cancel:() => attempt('cancel'), subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     get status() { return status; }, get engine() { return engine; }, get problem() { return problem; }, get loaded() { return !!engine; }};
 })();

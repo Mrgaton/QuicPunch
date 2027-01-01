@@ -45,13 +45,25 @@ try {
 
   const reads = () => readRequests.flatMap(request => request.msgIds);
   const box = page.locator('#messages');
-  await box.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await page.waitForFunction(() => { const node = document.getElementById('messages');
+    return node.scrollHeight - node.scrollTop - node.clientHeight <= 1; }, null, {timeout:5000});
   const requestFor = msgId => page.waitForRequest(request => request.url().endsWith('/api/chat/read') &&
     request.postDataJSON().msgIds.includes(msgId));
   const visibleRead = requestFor('new-visible');
   await emit('chat_msg', incoming('new-visible', 'Recibido con el chat abierto', 31));
   await visibleRead;
   assert.equal(reads().includes('offscreen'), false, 'An offscreen attachment was marked as read');
+  // Content that grows before its scroll event arrives must not look like the user going up.
+  assert.equal(await box.evaluate(async node => {
+    node.dispatchEvent(new Event('scroll'));
+    const last = node.lastElementChild;
+    last.style.minHeight = `${last.offsetHeight + 400}px`;
+    node.dispatchEvent(new Event('scroll'));
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+    const left = node.scrollHeight - node.scrollTop - node.clientHeight;
+    last.style.minHeight = '';
+    return left <= 1;
+  }), true, 'The chat stopped following the newest message when its content grew');
   const scrolledRead = requestFor('offscreen');
   await box.evaluate(node => { node.scrollTop = 0; });
   await scrolledRead;

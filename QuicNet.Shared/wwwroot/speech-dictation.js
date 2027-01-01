@@ -97,15 +97,19 @@ globalThis.createSpeechDictation = function ({input, button, area, status, meter
     const isCurrent = () => token === generation && target() === destination;
     let stream, context;
     try {
-      if (!await SpeechText.ensureReady()) return;
+      // La primera vez se configura antes de dictar (speech-setup.js).
+      if (!await (globalThis.SpeechSetup?.ensure() ?? SpeechText.ensureReady())) return;
       if (!isCurrent()) return;
       await beforeCapture?.();
       if (!isCurrent()) return;
       const preparing = SpeechText.prepare();
       preparing.catch(() => {});
-      stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:SpeechText.options().denoise, autoGainControl:true}});
+      const microphone = await SpeechText.openMicrophone();
+      stream = microphone.stream;
       if (!isCurrent()) throw new DOMException('', 'AbortError');
+      if (microphone.fallback) QP.toast('El micrófono elegido no está disponible. Se usa el predeterminado del sistema.');
       context = new AudioContext({sampleRate:RATE});
+      if (context.state === 'suspended') void context.resume(); // Puede nacer en pausa si antes hubo un diálogo.
       await context.audioWorklet.addModule('/speech-capture.js');
       if (!isCurrent()) throw new DOMException('', 'AbortError');
       const capture = new AudioWorkletNode(context, 'speech-capture', {numberOfOutputs:0, channelCount:1, channelCountMode:'explicit'});

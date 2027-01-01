@@ -54,6 +54,7 @@ try {
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {configurable:true, value:async () => {
       if (window.denyMicrophone) throw new DOMException('no', 'NotAllowedError');
       const audio = new AudioContext(), tone = audio.createOscillator(), level = audio.createGain(), output = audio.createMediaStreamDestination();
+      level.gain.value = window.speaking ? .4 : 0; // The timer comes late for the first samples.
       tone.connect(level).connect(output); tone.start();
       const timer = setInterval(() => { level.gain.value = window.speaking ? .4 : 0; }, 20);
       const track = output.stream.getAudioTracks()[0], stop = track.stop.bind(track);
@@ -64,18 +65,19 @@ try {
   });
   await page.goto(url + 'chat.html?peer=00000000-0000-0000-0000-000000000001');
   await page.waitForFunction(() => !document.getElementById('dictateBtn').disabled);
-  const input = page.locator('#messageInput'), bar = page.locator('#dictationBar'), dialog = page.locator('.speech-dialog');
+  const input = page.locator('#messageInput'), bar = page.locator('#dictationBar'), setup = page.locator('.speech-setup');
 
-  // First use asks before downloading anything.
-  await page.locator('#dictateBtn').click(); await dialog.waitFor();
-  assert.match(await dialog.textContent(), /696 MB.*Hugging Face/);
+  // First use asks before downloading anything (the dialog itself is covered by SpeechSetupBrowserTests).
+  await page.locator('#dictateBtn').click(); await setup.waitFor();
+  await setup.getByText(/696 MB desde Hugging Face/).waitFor();
   assert.equal((await page.evaluate(() => QP.api('/api/speech'))).downloading, false);
-  await dialog.getByRole('button', {name:'Ahora no'}).click(); await dialog.waitFor({state:'detached'});
+  await setup.getByRole('button', {name:'Cancelar sin configurar'}).click(); await setup.waitFor({state:'detached'});
   assert.equal(await bar.isVisible(), false); assert.equal(await page.evaluate(() => openMicrophones), 0);
   await page.locator('#dictateBtn').click();
-  await dialog.getByRole('button', {name:'Descargar 696 MB'}).click();
-  await dialog.getByText(/Descargando/).waitFor();
+  await setup.getByRole('button', {name:'Descargar 696 MB y dictar'}).click();
+  await setup.getByText(/Descargando \d/).waitFor();
   await bar.waitFor(); // It starts listening as soon as the download ends.
+  assert.equal(await setup.count(), 0);
 
   // Dictated text goes where the cursor was and stays editable.
   await page.locator('#dictationDone').click(); await bar.waitFor({state:'hidden'});
@@ -129,7 +131,7 @@ try {
   await panel.getByLabel('Dar la frase por terminada tras una pausa').selectOption('60');
   await panel.getByLabel('Dónde se ejecuta').selectOption('cpu');
   await panel.getByText('Ahora usa el procesador.').waitFor();
-  assert.deepEqual(await choices(), {language:'en', device:'cpu', pause:60, denoise:true, punctuation:false});
+  assert.deepEqual(await choices(), {language:'en', device:'cpu', pause:60, denoise:true, punctuation:false, microphone:'', microphoneName:''});
   assert.equal(await page.evaluate(() => SpeechText.transcribe(new Float32Array(16000), {own:true})), 'Yes 3,5 now', 'Decimals survive without punctuation');
   assert.equal((await page.evaluate(() => requests.at(-1))).language, 'en');
   // A recorded sentence accompanies what comes next, without its closing silence.

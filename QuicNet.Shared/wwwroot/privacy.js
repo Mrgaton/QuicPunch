@@ -28,8 +28,10 @@
     function render(message) {
       reporting.disabled = !state.reportingDestination && state.sendErrorReports !== true;
       reporting.checked = state.sendErrorReports === true;
-      reportingStatus.textContent = message ?? (!state.reportingDestination && !reporting.checked
-        ? 'El envío de informes no está disponible en esta instalación.'
+      const noDestination = !state.reportingDestination && !reporting.checked;
+      QP.setUnavailable(reporting.closest('.set-row'), noDestination ? 'No disponible en esta instalación' : '',
+        'Esta copia de QuicNet no tiene adónde enviar informes de errores.');
+      reportingStatus.textContent = message ?? (noDestination ? ''
         : state.sendErrorReports == null && state.reportingDestination
         ? 'Elección pendiente. Los informes están desactivados.'
         : reporting.checked && state.soloTor ? 'Envío en pausa en modo Solo Tor.' : '');

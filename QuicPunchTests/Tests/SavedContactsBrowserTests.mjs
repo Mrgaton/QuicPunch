@@ -94,6 +94,7 @@ try {
   // Limpieza: nada marcado de serie, sin contactos de la red oculta, y solo se borra lo elegido.
   await page.locator('#contactCleanupBtn').click();
   const cleanup = page.getByRole('dialog', {name: 'Elige qué contactos eliminar'});
+  await cleanup.waitFor(); // The list comes from the server.
   assert.deepEqual(await cleanup.locator('strong').allTextContents(), ['Equipo antiguo', 'Bruno']);
   assert.equal(await cleanup.locator('input:checked').count(), 0);
   assert.ok(await cleanup.getByRole('button', {name: 'Eliminar', exact: true}).isDisabled());

@@ -12,6 +12,13 @@ for (const extension of ['gif', 'webm']) {
     'testsrc2=size=320x240:rate=8:duration=3', ...(extension === 'gif' ? [] : ['-c:v','libvpx-vp9']),
     directory + 'motion.' + extension], {windowsHide:true});
 }
+// A square that moves over transparency, and an AVIF sequence, for the engines without ImageDecoder.
+const moving = 'nullsrc=size=160x120:rate=8:duration=3,format=rgba,geq=r=255:g=X:b=Y:' +
+  "a='255*between(X,mod(N*8,128),mod(N*8,128)+32)*between(Y,40,72)'";
+for (const [name, options] of [['alpha.gif', []], ['alpha.webp', ['-c:v','libwebp_anim','-lossless','1','-loop','0']]])
+  execFileSync(ffmpeg, ['-hide_banner','-loglevel','error','-y','-f','lavfi','-i',moving, ...options, directory + name], {windowsHide:true});
+for (const [name, options] of [['motion.webp', ['-c:v','libwebp_anim','-loop','0']], ['motion.avif', ['-c:v','libaom-av1','-cpu-used','8','-pix_fmt','yuv420p']]])
+  execFileSync(ffmpeg, ['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=size=320x240:rate=8:duration=3', ...options, directory + name], {windowsHide:true});
 const server = startPreviewServer(['--interactive']);
 let browser;
 try {
@@ -24,15 +31,18 @@ try {
     uploads.push(Buffer.from(await page.evaluate(() => window.avatarUploadBytes)));
     await route.fulfill({json:{avatarUrl:''}});
   });
-  await page.goto(url + 'settings.html');
-  await page.locator('#profileChoosePhoto').waitFor();
-  await page.evaluate(() => {
-    const api = QP.api;
-    QP.api = (path, options) => {
-      if (path === '/api/profile/avatar') window.avatarUploadBytes = Array.from(new Uint8Array(options.body));
-      return api(path, options);
-    };
-  });
+  async function openSettings() {
+    await page.goto(url + 'settings.html');
+    await page.locator('#profileChoosePhoto').waitFor();
+    await page.evaluate(() => {
+      const api = QP.api;
+      QP.api = (path, options) => {
+        if (path === '/api/profile/avatar') window.avatarUploadBytes = Array.from(new Uint8Array(options.body));
+        return api(path, options);
+      };
+    });
+  }
+  await openSettings();
   const png = await page.evaluate(async () => {
     const canvas = document.createElement('canvas'); canvas.width = 4096; canvas.height = 3072;
     const ctx = canvas.getContext('2d');
@@ -102,6 +112,57 @@ try {
   assert.equal(await page.locator('#avatarCropModal').isVisible(), false);
   assert.equal(await page.locator('#profileChoosePhoto').isEnabled(), true);
   assert.equal(uploads.length, 3, 'Cancelling conversion must not upload an avatar');
+  // The own decoders must compose every frame exactly as the native ImageDecoder does.
+  for (const [name, type] of [['motion.gif','image/gif'], ['alpha.gif','image/gif'], ['motion.webp','image/webp'], ['alpha.webp','image/webp']]) {
+    const result = await page.evaluate(async ({bytes, type}) => {
+      const {parseGif, parseWebp, composer} = await import('/avatar-animation.js');
+      const data = new Uint8Array(bytes), animation = (type === 'image/gif' ? parseGif : parseWebp)(data);
+      const own = composer(animation), decoder = new ImageDecoder({data, type});
+      await decoder.tracks.ready; await decoder.completed;
+      const canvas = document.createElement('canvas'); canvas.width = animation.width; canvas.height = animation.height;
+      const context = canvas.getContext('2d', {willReadFrequently:true});
+      const pixels = source => { context.clearRect(0, 0, canvas.width, canvas.height); context.drawImage(source, 0, 0); return context.getImageData(0, 0, canvas.width, canvas.height).data; };
+      let worst = 0;
+      // The last step asks for an earlier frame, which composes again from the start.
+      for (const index of [...animation.frames.keys(), 2]) {
+        const {image} = await decoder.decode({frameIndex:index});
+        const expected = pixels(image), actual = pixels(await own.render(index)); image.close();
+        worst = Math.max(worst, expected.reduce((sum, value, at) => sum + Math.abs(value - actual[at]), 0) / expected.length);
+      }
+      return {frames: animation.frames.length, native: decoder.tracks.selectedTrack.frameCount, worst};
+    }, {bytes: Array.from(await readFile(directory + name)), type});
+    assert.equal(result.frames, result.native, name);
+    assert.ok(result.worst < 1.5, `${name} differs from ImageDecoder: ${result.worst}`);
+    console.log(`PASS ${name}: ${result.frames} frames composed like ImageDecoder`);
+  }
+  async function saveStillFrame(file, seconds) {
+    await select(directory + file);
+    await page.locator('#avatarClipMode').selectOption('still');
+    assert.equal(await page.locator('#avatarClipLength').isVisible(), false);
+    await page.locator('#avatarClipStart').fill(String(seconds));
+    await save();
+    const result = await inspect(uploads.at(-1));
+    assert.equal(result.count, 1, `${file}: one frame must be saved as a still photo`);
+    return result.frames[0].pixels;
+  }
+  // WebKitGTK, used by the Linux desktop window, has no ImageDecoder.
+  await page.addInitScript(() => { delete window.ImageDecoder; });
+  await openSettings();
+  assert.equal(await page.evaluate(() => typeof ImageDecoder), 'undefined');
+  for (const file of ['motion.gif','motion.webp','motion.avif']) {
+    await select(directory + file);
+    assert.equal(await page.locator('#avatarAnimationControls').isVisible(), true, file);
+    await save();
+    const result = await inspect(uploads.at(-1));
+    assert.equal(result.count, 24, file); assert.equal(result.duration, 3, file);
+    assert.notDeepEqual(result.frames[0].pixels, result.frames[1].pixels, `${file} must keep its motion`);
+    console.log(`PASS ${file} without ImageDecoder: ${result.count} moving AVIF frames`);
+  }
+  for (const file of ['motion.webm','motion.avif','motion.gif']) {
+    assert.notDeepEqual(await saveStillFrame(file, 0), await saveStillFrame(file, 2), `${file} must save the chosen frame`);
+    console.log(`PASS ${file}: a chosen frame saved as a still photo`);
+  }
+  assert.equal(await page.locator('video[aria-hidden]').count(), 0, 'Closing the editor must remove its decoding video');
   // Optional same-input comparison against the previous archival encoder setting.
   if (process.env.QUICNET_AVATAR_BENCHMARK) {
     const source = await readFile(new URL('../../QuicNet.Shared/wwwroot/avatar-encode-worker.js',import.meta.url),'utf8');

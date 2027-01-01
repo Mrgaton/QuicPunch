@@ -609,6 +609,15 @@ function renderHomeServiceControls(snapshot) {
     const discovery = byId(service === 'wan' ? 'discoveryToggle' : 'torDiscoveryToggle');
     if (discovery) discovery.disabled = !snapshot || busy || discoveryChanges.has(service) || (!discovery.checked && !state?.isStarted && !enabled);
     if (service === 'tor') byId('torNewNymBtn').disabled = !ready;
+    // Lo que depende de esta conexión se apaga a la vista mientras está desconectada; activándose no cuenta.
+    const off = snapshot && !busy && !enabled && !state?.isStarted;
+    const blocked = off ? (service === 'tor' ? 'Tor está desactivado' : 'La conexión directa está desactivada') : '';
+    const activate = `Actívalo en Ajustes → Conexión y Tor${service === 'tor' ? '' : ' (modo WAN)'} para usar esta opción.`;
+    // Un descubrimiento que sigue marcado se puede desmarcar, así que no se apaga.
+    const wanted = !!snapshot?.discovery?.[service]?.desiredEnabled;
+    QP.setUnavailable(discovery?.closest('.set-row'), wanted ? '' : blocked, activate);
+    for (const control of [copy, service === 'tor' ? byId('torNewNymBtn') : null])
+      QP.setUnavailable(control?.closest('.set-row'), blocked, activate);
     let detail = !snapshot ? 'Consultando…' : busy ? (target ? 'Activando…' : 'Desactivando…')
       : state?.isStarted ? (enabled ? 'Activo' : 'Deteniéndose…')
       : enabled ? (state?.lastError ? 'No se pudo iniciar' : 'Iniciando…') : 'Inactivo';

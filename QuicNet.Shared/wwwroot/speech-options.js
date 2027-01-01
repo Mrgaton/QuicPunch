@@ -1,5 +1,6 @@
 /* Panel de voz a texto: se abre al mantener pulsado el micrófono (clic derecho en el equipo) y desde Ajustes.
-   Las preferencias y el modelo los gestiona speech.js; aquí solo se muestran y se cambian. */
+   Las preferencias y el modelo los gestiona speech.js; aquí solo se muestran y se cambian. El selector de
+   micrófono es el de la configuración inicial (speech-setup.js). */
 globalThis.SpeechOptions = (() => {
   const RATE = 16000, SECONDS = 5;
   const sentences = {
@@ -35,7 +36,7 @@ globalThis.SpeechOptions = (() => {
   async function capture(signal, onSecond) {
     let stream, context;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:SpeechText.options().denoise, autoGainControl:true}});
+      stream = (await SpeechText.openMicrophone()).stream;
       context = new AudioContext({sampleRate:RATE});
       await context.audioWorklet.addModule('/speech-capture.js');
       const blocks = [];
@@ -73,13 +74,20 @@ globalThis.SpeechOptions = (() => {
     const title = QP.el('h2', '', 'Voz a texto'); title.id = 'speechOptionsTitle';
     const head = QP.el('header', 'dialog-head'); head.append(title, QP.closeButton(() => box.close()));
 
+    // Al cambiarlo se guarda; si solo cambia su identificador entre sesiones, también.
+    const microphone = SpeechSetup.microphonePicker('speechMicrophone', ({id, name}) => {
+      const saved = SpeechText.options();
+      if ((saved.microphone || '') !== id) SpeechText.setOption('microphone', id);
+      if ((saved.microphoneName || '') !== name) SpeechText.setOption('microphoneName', name);
+    });
     const language = select(SpeechText.languages, current.language);
     language.addEventListener('change', () => SpeechText.setOption('language', language.value));
 
     const sampleState = help(''), record = QP.button('Grabar 5 s', ''), forget = QP.button('Borrar', 'ghost', () => SpeechText.clearReference());
     const sampleActions = QP.el('div', 'speech-actions'); sampleActions.append(record, forget);
-    const sample = QP.el('div', 'speech-field');
-    sample.append(QP.el('strong', '', 'Tu frase de ejemplo'), sampleState, sampleActions);
+    const sample = QP.el('div', 'speech-field set-scope'), sampleBlock = QP.el('div', 'speech-block');
+    sampleBlock.append(QP.el('strong', '', 'Tu frase de ejemplo'), sampleState, sampleActions);
+    sample.append(sampleBlock);
     // Los avisos emergentes quedarían detrás del diálogo, así que los errores se muestran aquí.
     let recording = false, sampleError = '';
     record.addEventListener('click', async () => {
@@ -119,15 +127,18 @@ globalThis.SpeechOptions = (() => {
       testing = false; failure = message; show();
     }
 
+    const deviceBox = QP.el('div', 'set-scope'), deviceField = field('speechDevice', 'Dónde se ejecuta', device, deviceState);
+    deviceBox.append(deviceField);
+
     const pause = select([['16', 'Corta (1,5 segundos)'], ['30', 'Media (3 segundos)'], ['60', 'Larga (6 segundos)']], current.pause);
     pause.addEventListener('change', () => SpeechText.setOption('pause', Number(pause.value)));
 
-    box.append(head,
+    box.append(head, microphone.node,
       field('speechLanguage', 'Idioma que hablas', language,
         help('Parakeet detecta el idioma por el audio. Este ajuste limita las letras que puede escribir. Para orientar frases cortas, graba una frase de ejemplo en el idioma que vas a usar.')),
       sample,
       field('speechQuality', 'Modelo', quality, modelState, progress, modelActions),
-      field('speechDevice', 'Dónde se ejecuta', device, deviceState),
+      deviceBox,
       field('speechPause', 'Dar la frase por terminada tras una pausa', pause, help('Con una pausa larga entiende mejor las frases con dudas.')),
       check('Filtrar el ruido del micrófono', 'denoise'),
       check('Escribir puntos, comas y signos', 'punctuation'));
@@ -142,6 +153,10 @@ globalThis.SpeechOptions = (() => {
         record.textContent = stored ? 'Grabar de nuevo' : 'Grabar 5 s';
         record.disabled = forget.disabled = false;
         forget.hidden = !stored;
+        if (!navigator.mediaDevices?.getUserMedia) {
+          record.disabled = true;
+          QP.setUnavailable(sampleBlock, 'Sin acceso al micrófono', 'Este equipo no permite usar el micrófono aquí.');
+        }
       }
       if (!status) { modelState.textContent = 'Consultando…'; progress.hidden = use.hidden = stop.hidden = true; return; }
       if (status.downloading) quality.value = status.target;
@@ -161,10 +176,15 @@ globalThis.SpeechOptions = (() => {
         : SpeechText.engine === 'webgpu' ? 'Ahora usa la tarjeta gráfica.'
         : SpeechText.engine ? (SpeechText.problem ? `Ahora usa el procesador. ${SpeechText.problem}` : 'Ahora usa el procesador.')
         : 'Se comprueba al cargar el modelo.');
+      // Sin modelo no hay nada que elegir; si la gráfica no sirve, solo queda el procesador.
+      const noGraphics = status.installed && device.value === 'auto' && SpeechText.engine === 'wasm' && !!SpeechText.problem;
+      device.disabled = !status.installed || noGraphics;
+      QP.setUnavailable(deviceField, !status.installed ? 'Modelo sin descargar' : noGraphics ? 'Sin tarjeta gráfica compatible' : '',
+        !status.installed ? 'Descarga el modelo para elegir dónde se ejecuta.' : `${SpeechText.problem} Se usa el procesador.`);
     }
     const unsubscribe = SpeechText.subscribe(show);
     box.addEventListener('close', () => {
-      closing.abort(); unsubscribe(); box.remove(); dialog = null;
+      closing.abort(); unsubscribe(); microphone.close(); box.remove(); dialog = null;
       if (opener?.isConnected) opener.focus({preventScroll:true});
     }, {once:true});
     show();

@@ -846,6 +846,32 @@
     }
   }
   function setText(id, value) { const node = document.getElementById(id); if (node) node.textContent = value ?? ''; }
+  let unavailableSequence = 0;
+  // Un ajuste que ahora no se puede usar se ve apagado entero, dice qué le falta y lo explica al dejar el ratón
+  // encima. `block` es su fila; con `reason` vacío vuelve a la normalidad. No desactiva los controles.
+  function setUnavailable(block, reason, help = '') {
+    if (!block) return;
+    let note = block.querySelector('.set-blocked');
+    if (!reason) {
+      if (!note) return;
+      for (const control of block.querySelectorAll('[aria-describedby]'))
+        control.setAttribute('aria-describedby', control.getAttribute('aria-describedby').split(' ').filter(id => id !== note.id).join(' '));
+      note.remove();
+      block.classList.remove('is-unavailable');
+      block.removeAttribute('title');
+      return;
+    }
+    if (!note) {
+      note = el('small', 'set-blocked');
+      note.id = 'unavailable-' + ++unavailableSequence;
+      (block.querySelector('.set-copy, :scope > span') || block).append(note);
+      for (const control of block.querySelectorAll('input, button, select'))
+        control.setAttribute('aria-describedby', [control.getAttribute('aria-describedby'), note.id].filter(Boolean).join(' '));
+    }
+    if (note.textContent !== reason) note.textContent = reason;
+    block.classList.add('is-unavailable');
+    block.title = help || reason;
+  }
   function safeDataUrl(value, kind) {
     const data = typeof value === 'string' ? value : '';
     if (!data.startsWith('data:') || data.length > 35 * 1024 * 1024) return '';
@@ -906,7 +932,7 @@
 
   window.QP = {
     api, el, clear, canonicalId, shortId, initials, paintAvatar, fmtBytes, peerMeta, peerInConnectionMode, trusted, findPeer,
-    button, closeButton, toast, copy, setText, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
+    button, closeButton, toast, copy, setText, setUnavailable, safeDataUrl, on, off, emit, formatDuration, formatPingStatus, formatPorts, parsePorts,
     sendBinary, navigate, requestSync, reconnect, getStatus, wsRequest, wsNotify, reportError, state,
     get capabilities() { return capabilities; },
     get currentPage() { return currentPage; },

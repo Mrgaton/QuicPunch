@@ -36,6 +36,8 @@
         field.replaceChildren(...devices.map(d => new Option(d.id === 'default' ? 'Predeterminado del sistema' : d.name,d.id)));
         confirmDevice(row,res[row.key] || 'default');
         field.disabled = !field.options.length;
+        QP.setUnavailable(field.closest('.set-row'), field.options.length ? '' : 'No se ha encontrado ningún dispositivo',
+          'Conecta uno y vuelve a abrir esta pantalla.');
       }
       roomState.audioDeviceFeedback = '';
     } catch (e) {
