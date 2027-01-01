@@ -113,7 +113,7 @@ WARP da **un puerto público distinto para cada destino** (NAT simétrico), así
 | Servidor o relé con IP pública | Sí (comprobado) |
 | Router doméstico que filtra por puerto, como el de la prueba | **No** (comprobado) |
 | Puerto abierto en el router, o filtrado solo por IP | En teoría sí; sin comprobar |
-| Otro equipo tras WARP | No cabe esperarlo, sin comprobar: haría falta un relé |
+| Otro equipo tras WARP | Sí, con un método propio y según la sesión: [laboratorio](../discovery/hard-nat-lab.md). La aplicación aún no lo usa |
 
 Para las llamadas conviene seguir intentando la vía directa: un bloqueo de IP de Cloudflare no la afecta. WARP hace falta para el descubrimiento y, con relé, cuando la directa falle.
 

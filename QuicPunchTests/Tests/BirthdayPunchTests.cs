@@ -78,6 +78,7 @@ internal static class BirthdayPunchTests
                 "LAN and IPv6 addresses never trigger a port search");
             easy.CurrentPeer.ActiveEndPoint = null;
             easy.CurrentPeer.Addresses = [stun];
+            TestFreePorts();
             await TestMappingFastPath(hard);
             easy.WanEnabled = true; // Un solo nodo sin WAN impide las conexiones directas de todo el proceso.
             await TestRestartHandshake(hard, easy);
@@ -233,6 +234,28 @@ internal static class BirthdayPunchTests
             worker.Cts.Cancel();
             await worker.Task;
         }
+    }
+
+    private static void TestFreePorts()
+    {
+        var sockets = new List<UdpClient>();
+        try
+        {
+            for (int i = 0; i < 2000; i++)
+            {
+                var socket = new UdpClient(AddressFamily.InterNetwork);
+                sockets.Add(socket);
+                QP.ConfigureUdpSocket(socket);
+                QP.BindUdpSocket(socket, 0);
+            }
+            Check(sockets.Select(socket => ((IPEndPoint)socket.Client.LocalEndPoint!).Port).Distinct().Count() == sockets.Count,
+                "each socket that asks for a free port gets its own");
+            using var shared = new UdpClient(AddressFamily.InterNetwork);
+            QP.ConfigureUdpSocket(shared);
+            QP.BindUdpSocket(shared, ((IPEndPoint)sockets[0].Client.LocalEndPoint!).Port);
+            Check(true, "QUIC can still open the chosen port next to the socket that found it");
+        }
+        finally { foreach (var socket in sockets) socket.Dispose(); }
     }
 
     private static async Task TestMappingFastPath(QP node)

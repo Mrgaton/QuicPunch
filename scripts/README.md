@@ -67,7 +67,8 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | --- | --- |
 | `test-lan-link.sh`, `test-nat64-lab.sh`, `test-quic-migration.sh` | Linux o WSL con root, en espacios de red aislados |
 | `test-multipath.sh` | Linux o WSL sin root. Corta la Wi‑Fi de un «móvil» con dos redes y comprueba que la conexión sigue por la otra. Con `QP_LAB_TRANSFER=both` o `one` mide una subida con dos redes o con una. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
-| `test-nat-lab.sh` | Linux o WSL sin root. Conecta dos nodos a través de NAT reales, con un filtro opcional que bloquea QUIC |
+| `test-nat-lab.sh` | Linux o WSL sin root. Conecta dos nodos a través de NAT reales, con un filtro opcional que bloquea QUIC. `cut` y `knock` imitan un operador que corta la subida y un router que pierde el puerto |
+| `test-nat-live.sh` | Linux con `pasta`, sin root. Conecta dos nodos de este equipo por dos conexiones a Internet reales, por ejemplo datos móviles y casa. Gasta datos |
 | `test-restricted-net.sh` | Linux o WSL sin root. Simula redes que bloquean (portal cautivo, inspección TLS, proxies, DNS cifrado…) y comprueba que QuicNet dice la causa. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-relay-net.sh` | Linux o WSL sin root, con el módulo `tcp_bbr` cargado. Mide el QUIC de QuicNet a través del relé con pérdidas. Con `QUICNET_RELAY` usa un relé publicado. La carpeta de pruebas necesita las bibliotecas nativas de Linux |
 | `test-relay-hosting.sh` | Docker, en Linux o Git Bash. Prueba en contenedores desechables el certificado, el puerto, la instalación, la actualización y Compose del relé |

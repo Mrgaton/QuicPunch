@@ -167,11 +167,11 @@ namespace QuicPunch
                 nudp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 try
                 {
-                    nudp.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(nudp), localPort));
+                    BindUdpSocket(nudp, localPort);
                 }
                 catch
                 {
-                    nudp.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(nudp), 0));
+                    BindUdpSocket(nudp, 0);
                 }
                 ushort boundPort = (ushort)((IPEndPoint)nudp.Client.LocalEndPoint!).Port;
 

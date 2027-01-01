@@ -180,6 +180,7 @@ All paths use the same authenticated probes and fresh challenges, so no unverifi
 response can nominate a path. The winning **socket and its local port** are kept for
 QUIC; the others are closed and awaited first. Two NATs that both change the port with
 every destination still cannot be crossed this way: they need Tor, IPv6 or an open port.
+A [prototype](../discovery/hard-nat-lab.md) crosses them when their NATs allocate ports in small blocks; it is not integrated.
 See the [NAT traversal explanation from Tailscale](https://tailscale.com/blog/how-nat-traversal-works).
 
 For `PortMode.Single` with `ExternalPortMayDiffer = true`, QUIC traversal also
@@ -201,12 +202,34 @@ and STUN candidates without serially repeating gateway discovery behind the
 control mapping lock. Control mapping continues retrying independently; once it
 succeeds, subsequent sockets can request their own mappings.
 
+### Opening a path in two steps
+
+Public IPv4 targets cross the NAT of both sides, and two kinds of equipment spoil a path that
+opens carelessly. Some mobile carriers cut the uplink of a flow for good when it is answered
+after one packet, and some routers give a port away when somebody knocks on it before their own
+device has used it. Both were [measured on a real network](../discovery/hard-nat-lab.md#datos-móviles).
+[`QuicPunchConnection.Opening.cs`](../../QuicPunch/QuicPunchConnection.Opening.cs) avoids them:
+
+1. Each side sends 8 probes together with a TTL of 5 to at most 4 targets. They open its own NAT
+   and die before the router of the peer.
+2. 125 ms later the same targets get 8 probes with the usual TTL, and the normal rounds follow.
+3. The first answer to a public address waits 50 ms, so that it does not overtake the salvo of the peer.
+
+Local targets and IPv6 do not wait. The packets are the same as before, so older versions
+interoperate; a carrier that cuts the uplink only needs the update on the mobile side. If the
+system rejects the TTL, the first step is skipped. The port search still opens each extra socket
+with a single packet.
+
+A path is nominated only when a challenge sent **after** hearing the peer comes back. A path that
+went silent is therefore never chosen, and the log says when the peer was heard but nothing returned.
+
 `--test-birthday-punch` verifies full port-space traversal without replacement,
 bounded rounds, LAN exclusion, expansion beyond explicit lists, stable/public
 router leases, the no-mapper fast path, authentication, cancellation, retaining
 the last of the opened sockets, and cleanup of losing sockets. `--test-nat-search`
 runs the turns against simulated NATs, and `scripts/test-nat-lab.sh` against real Linux
-NATs with an optional filter that drops QUIC. Existing
+NATs with an optional filter that drops QUIC; its `cut` and `knock` modes reproduce the two
+faults above. `scripts/test-nat-live.sh` connects two nodes through two real Internet connections. Existing
 `--test-connectivity-security` checks endpoint-bound return proof and native QUIC.
 
 

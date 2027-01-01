@@ -306,6 +306,7 @@ namespace QuicPunch
         {
             if (passwordHash == null) return null;
             var challenges = new Dictionary<IPEndPoint, Guid>();
+            var answersFrom = new Dictionary<IPEndPoint, long>();
             using var receiveWindow = CancellationTokenSource.CreateLinkedTokenSource(token);
             CancellationToken receiveToken = receiveWindow.Token;
             IPEndPoint? fallback = null;
@@ -356,6 +357,15 @@ namespace QuicPunch
                         }
                         byte[] reply = ConnectivityProbe.Create(connectionGuid, expectedEcho, challenge,
                             ownPeer, remotePeer, passwordHash, lanTimestamp?.Invoke(senderEp));
+                        if (!verifiedReturnPath && CrossesNats(senderEp))
+                        {
+                            if (answersFrom.TryAdd(senderEp, Environment.TickCount64 + (long)AnswerHold.TotalMilliseconds))
+                            {
+                                _ = AnswerLaterAsync(reply, senderEp);
+                                continue;
+                            }
+                            if (Environment.TickCount64 < answersFrom[senderEp]) continue;
+                        }
                         for (int attempt = 0; attempt < (verifiedReturnPath ? 4 : 1); attempt++)
                             await udp.SendAsync(reply, senderEp, receiveToken).ConfigureAwait(false);
                         if (!verifiedReturnPath) continue;
@@ -419,7 +429,20 @@ namespace QuicPunch
                 System.Buffers.ArrayPool<byte>.Shared.Return(receiveBuffer);
             }
 
+            // A path counts only when something sent after hearing the peer comes back, so a dead one is never chosen.
+            if (firstLocal == null && fallback == null && challenges.Count > 0 && claim is not { Competing: true })
+                QuicPunchLog.Info($"[HOLE PUNCH] The peer was heard from {challenges.Count} address(es), but no answer came back through this socket: one-way path, or another one won.");
             return token.IsCancellationRequested ? null : firstLocal ?? fallback;
+
+            async Task AnswerLaterAsync(byte[] reply, IPEndPoint target)
+            {
+                try
+                {
+                    await Task.Delay(AnswerHold, receiveToken).ConfigureAwait(false);
+                    await udp.SendAsync(reply, target, receiveToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { } // The next probe asks again.
+            }
         }
 
         public static async Task SendLoopAsync(
@@ -434,6 +457,26 @@ namespace QuicPunch
                 if (passwordHash == null) return;
 
                 var schedule = new PortProbeSchedule();
+                IPEndPoint Translate(IPEndPoint target) => translate?.Invoke(target) ?? target;
+                byte[] Probe(long? timestamp = null) => ConnectivityProbe.Create(connectionGuid,
+                    ConnectivityProbe.NewChallenge(passwordHash), Guid.Empty, ownPeer, peer, passwordHash, timestamp);
+
+                // Paths that cross two NATs open in two steps; the local ones and IPv6 do not wait for them.
+                var opening = BuildProbeTargets(peer, remoteCandidates, askedPort, maxEndpoints: 16, exactDataFirst: true)
+                    .Concat(localTargets ?? []).Distinct().ToArray();
+                var crossing = opening.Select(Translate).Where(CrossesNats).Distinct().Take(SalvoTargets).ToArray();
+                if (crossing.Length > 0 && await OpenOwnNatAsync(udp, crossing, Probe(), token).ConfigureAwait(false))
+                {
+                    var direct = opening.Where(target => !CrossesNats(Translate(target))).ToArray();
+                    long started = Environment.TickCount64;
+                    for (long left; (left = (long)CrossingDelay.TotalMilliseconds - (Environment.TickCount64 - started)) > 0;)
+                    {
+                        foreach (var target in direct)
+                            try { await udp.SendAsync(Probe(lanTimestamp?.Invoke(target)), Translate(target), token).ConfigureAwait(false); }
+                            catch (SocketException swallowed) { QuicPunchLog.Recovered("UDP hole punch probe not sent", swallowed, target); }
+                        await Task.Delay((int)Math.Min(25, left), token).ConfigureAwait(false);
+                    }
+                }
 
                 int tries = 0;
                 while (!token.IsCancellationRequested)
@@ -458,9 +501,11 @@ namespace QuicPunch
                         {
                             long? timestamp = lanTimestamp?.Invoke(ep);
                             byte[] probe = timestamp.HasValue
-                                ? localProbe ??= ConnectivityProbe.Create(connectionGuid, ConnectivityProbe.NewChallenge(passwordHash), Guid.Empty, ownPeer, peer, passwordHash, timestamp)
-                                : regularProbe ??= ConnectivityProbe.Create(connectionGuid, ConnectivityProbe.NewChallenge(passwordHash), Guid.Empty, ownPeer, peer, passwordHash);
-                            await udp.SendAsync(probe, translate?.Invoke(ep) ?? ep, token).ConfigureAwait(false);
+                                ? localProbe ??= Probe(timestamp)
+                                : regularProbe ??= Probe();
+                            var destination = Translate(ep);
+                            if (tries == 1 && crossing.Contains(destination)) await SendSalvoAsync(udp, destination, probe, token).ConfigureAwait(false);
+                            else await udp.SendAsync(probe, destination, token).ConfigureAwait(false);
                         }
                         catch (SocketException swallowed) { QuicPunchLog.Recovered("UDP hole punch probe not sent", swallowed, ep); }
                         catch (ObjectDisposedException) { }

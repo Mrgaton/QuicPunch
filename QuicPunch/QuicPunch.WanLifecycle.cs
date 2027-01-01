@@ -41,6 +41,20 @@ namespace QuicPunch
             }
         }
 
+        /// <summary>
+        /// Binds a socket prepared by <see cref="ConfigureUdpSocket"/>. Linux may give two sockets the same free port when
+        /// both already allow sharing it, and then one of them receives nothing: a free port is chosen without sharing.
+        /// </summary>
+        internal static void BindUdpSocket(UdpClient client, int port)
+        {
+            var local = new IPEndPoint(EndpointAddressCodec.BindAddress(client), port);
+            bool choose = port == 0 && !OperatingSystem.IsWindows();
+            if (choose) client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+            client.Client.Bind(local);
+            // MsQuic opens the same port later, so sharing has to be allowed again.
+            if (choose) client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        }
+
         public UdpClient? udp = null;
         public int LocalDiscoveryPort { get; private set; } //Random.Shared.Next(1, 1024);
         public int LocalBoundPort => udp != null && udp.Client.LocalEndPoint is IPEndPoint ip ? ip.Port : LocalPort;
@@ -67,7 +81,7 @@ namespace QuicPunch
                 var newUdp = EndpointAddressCodec.CreateUdpClient();
                 ConfigureUdpSocket(newUdp);
                 newUdp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                newUdp.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(newUdp), newPort));
+                BindUdpSocket(newUdp, newPort);
                 if (newUdp.Client.AddressFamily == AddressFamily.InterNetwork) newUdp.Client.DontFragment = true;
 
                 udp = newUdp;
@@ -239,14 +253,14 @@ namespace QuicPunch
 
             try
             {
-                newUdp.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(newUdp), bindPort));
+                BindUdpSocket(newUdp, bindPort);
             }
             catch (SocketException) when (bindPort > 0)
             {
                 newUdp.Dispose();
                 newUdp = EndpointAddressCodec.CreateUdpClient();
                 ConfigureUdpSocket(newUdp);
-                newUdp.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(newUdp), 0));
+                BindUdpSocket(newUdp, 0);
             }
             if (newUdp.Client.AddressFamily == AddressFamily.InterNetwork) newUdp.Client.DontFragment = true;
 

@@ -4,11 +4,13 @@
 #   cone         both NATs keep the port (port-restricted)
 #   hard-client  the client's NAT gives every destination another random port, although the client announces a stable one
 #   hard-server  the same on the server's side
+#   knock        the server's router gives a port away when somebody knocks before the server uses it, and the server starts later
+#   cut          the client's carrier cuts the uplink of a flow that is answered before it has sent eight packets
 # Add "block-quic" to drop every datagram that looks like QUIC v1, as a filtering network would.
 # QUICNET_LAB_CLIENT may name another QuicPunchTests.dll, for example with older native libraries.
 set -euo pipefail
-if [[ $# -lt 2 || $# -gt 3 || ! "$2" =~ ^(cone|hard-client|hard-server)$ || "${3:-block-quic}" != block-quic ]]; then
-    echo "Usage: $0 /absolute/path/QuicPunchTests.dll cone|hard-client|hard-server [block-quic]" >&2
+if [[ $# -lt 2 || $# -gt 3 || ! "$2" =~ ^(cone|hard-client|hard-server|knock|cut)$ || "${3:-block-quic}" != block-quic ]]; then
+    echo "Usage: $0 /absolute/path/QuicPunchTests.dll cone|hard-client|hard-server|knock|cut [block-quic]" >&2
     exit 2
 fi
 assembly=$(realpath "$1"); client_assembly=$(realpath "${QUICNET_LAB_CLIENT:-$1}")
@@ -29,20 +31,31 @@ for side in server client; do
     random=; [[ $mode == hard-$side ]] && random=fully-random
     ip netns exec nat-$side sysctl -qw net.ipv4.ip_forward=1
     drop=; [[ $filter == block-quic ]] && drop=drop
+    # A router that answers to unrequested packets keeps them as a connection of its own, and its port is taken.
+    refuse=drop; [[ $mode == knock && $side == server ]] && refuse=accept
+    cut=; restore=
+    if [[ $mode == cut && $side == client ]]; then
+        ip netns exec nat-client sysctl -qw net.netfilter.nf_conntrack_acct=1
+        cut='iifname "wan" ct original packets < 8 ct mark set 1'; restore='iifname "lan" ct mark 1 drop'
+    fi
+    # Both NATs are next to each other: a packet sent with few hops dies here, as it would on the Internet.
     # Unrequested packets are dropped, as home routers do. A QUIC v1 long header has 00000001 after its first byte.
     ip netns exec nat-$side nft -f - <<NFT
 table ip lab {
+    chain far { type filter hook prerouting priority -400; iifname "wan" ip ttl < 32 drop; }
     chain post { type nat hook postrouting priority 100; oifname "wan" masquerade $random; }
-    chain input { type filter hook input priority 0; iifname "wan" udp dport 1-65535 drop; }
-    chain forward { type filter hook forward priority 0; iifname "lan" udp length > 20 @th,72,32 0x00000001 counter $drop; }
+    chain input { type filter hook input priority 0; iifname "wan" udp dport 1-65535 $refuse; }
+    chain forward { type filter hook forward priority 0; iifname "lan" udp length > 20 @th,72,32 0x00000001 counter $drop
+        $cut
+        $restore; }
 }
 NFT
 done
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
-ip netns exec server dotnet "$server_dll" --test-nat-lab "$folder" server 93.184.216.1 93.184.216.2 41001 41001 --verbose > "$folder/server.log" 2>&1 & a=$!
+ip netns exec server dotnet "$server_dll" --test-nat-lab "$folder" server 93.184.216.1 93.184.216.2 41001 41001 $([[ $mode == knock ]] && echo 80 || echo 0) --verbose > "$folder/server.log" 2>&1 & a=$!
 ip netns exec client dotnet "$client_dll" --test-nat-lab "$folder" client 93.184.216.2 93.184.216.1 41002 41002 --verbose > "$folder/client.log" 2>&1 & b=$!
 status=0; wait $a || status=1; wait $b || status=1
-grep -hE '^PASS|^FAIL|\[BIRTHDAY\] (Opening|Verified)|\[QUIC\] Headers' "$folder/server.log" "$folder/client.log" || true
+grep -hE '^PASS|^FAIL|Starting UDP|Nominated peer|\[BIRTHDAY\] (Opening|Verified)|\[QUIC\] Headers' "$folder/server.log" "$folder/client.log" || true
 [[ $status == 0 ]] || tail -n 12 "$folder/server.log" "$folder/client.log"
 echo "Packets recognised as QUIC v1: $(for s in server client; do ip netns exec nat-$s nft list table ip lab; done | awk '/00000001|0x1 /{for(i=1;i<NF;i++) if($i=="packets") n+=$(i+1)} END{print n+0}')"
 exit $status

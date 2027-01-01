@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- **Mejor conexión directa con datos móviles.** Algunas redes móviles dejaban mudo el camino nada más abrirlo, y algunos routers lo estropeaban si el otro equipo llamaba antes de tiempo. La conexión tardaba varios segundos o no llegaba a hacerse. Actualiza al menos el móvil; mejor los dos equipos.
+- **Conexiones directas más fiables en Linux y Android.** Al buscar un camino a través del router, dos conexiones podían recibir el mismo puerto y una se quedaba sin respuesta.
 - **«Todos» ya no se llena de desconocidos.** En Inicio, «Todos» muestra solo los contactos en los que confías, conectados o no, y las búsquedas que tengas en curso. Los que no has autorizado, incluidos los detectados y los que rechazaste, están en «Por revisar».
 - **Contactos guardados, más claro.** Ajustes → Contactos guardados es ahora una sola lista: qué puede hacer cada contacto, si se conecta solo y un menú con todas sus acciones. Los conectados que no has guardado aparecen aparte, y al limpiar contactos antiguos eliges a quién borrar en lugar de eliminar a todos los que estén desconectados. Descartar un contacto detectado, guardarlo, retirarle la confianza y ver o copiar su dirección se hace ahora desde Inicio.
 - **Comentarios con los errores recientes.** En Ajustes → Enviar comentarios puedes adjuntar los últimos errores, incluido el último cierre inesperado, para que se puedan corregir. Está desactivado de serie: eliges cuáles enviar y ves el texto exacto de cada traza, con las direcciones IP y los identificadores ocultos.

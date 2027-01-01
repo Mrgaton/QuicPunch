@@ -162,7 +162,7 @@ internal sealed partial class MultipathLink
             client = EndpointAddressCodec.CreateUdpClient();
             global::QuicPunch.QuicPunch.ConfigureUdpSocket(client);
             item.Bind!(client.Client);
-            client.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(client), 0));
+            global::QuicPunch.QuicPunch.BindUdpSocket(client, 0);
             Func<IPEndPoint, IPEndPoint>? translate = IPNetwork.TryParse(item.Nat64Prefix, out var prefix) && Nat64Prefix.IsSupported(prefix)
                 ? target => target.AddressFamily == AddressFamily.InterNetwork && !SimpleStunClient.IsBogonOrLocalhost(target.Address)
                     ? new IPEndPoint(Nat64Prefix.Embed(prefix, target.Address), target.Port) : target

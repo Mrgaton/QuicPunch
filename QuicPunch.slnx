@@ -13,6 +13,7 @@
   <Project Path="QuicNet.Routing.Cli/QuicNet.Routing.Cli.csproj" />
   <Project Path="QuicNet.Warp/QuicNet.Warp.csproj" />
   <Project Path="QuicNet.Warp.AddOn/QuicNet.Warp.AddOn.csproj" />
+  <Project Path="QuicPunch.NatLab/QuicPunch.NatLab.csproj" />
   <Project Path="QuicPunch.Vpn/QuicPunch.Vpn.csproj" />
   <Project Path="QuicPunch.Vpn.Tests/QuicPunch.Vpn.Tests.csproj" />
 </Solution>

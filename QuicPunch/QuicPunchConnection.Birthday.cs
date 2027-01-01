@@ -144,7 +144,7 @@ internal partial class QuicPunchConnection
                 try
                 {
                     QuicPunch.ConfigureUdpSocket(socket);
-                    socket.Client.Bind(new IPEndPoint(EndpointAddressCodec.BindAddress(socket), 0));
+                    QuicPunch.BindUdpSocket(socket, 0);
                     sockets.Add(socket);
                     receivers.Add(Receive(socket));
                 }

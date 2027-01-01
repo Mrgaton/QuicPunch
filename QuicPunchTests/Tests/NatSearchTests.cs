@@ -27,6 +27,7 @@ internal static class NatSearchTests
     {
         Fixtures.LoopbackOnlyNetwork.Configure();
         TestRoles();
+        await TestOpeningAsync();
         TestAnnouncement();
         await TestMaskAsync();
         await TestSearchAsync(hardOpensFirst: true);
@@ -45,6 +46,32 @@ internal static class NatSearchTests
             var b = RouteAgreement.Resolve(attempt, right, left, high, low);
             Check(a.OpensPathsFirst != b.OpensPathsFirst && (mine == theirs || a.OpensPathsFirst == mine < theirs),
                 $"both sides choose opposite search roles and the less stable one opens sockets first ({mine}/{theirs})");
+        }
+    }
+
+    // What the carrier and the router of the peer do with these packets is in scripts/test-nat-lab.sh (cut, knock).
+    private static async Task TestOpeningAsync()
+    {
+        foreach (var (address, crosses) in new[] { ("93.184.216.34", true), ("::ffff:93.184.216.34", true), ("192.168.1.10", false),
+                     ("10.0.0.1", false), ("127.0.0.1", false), ("2606:4700::1111", false), ("fe80::1", false) })
+            if (QuicPunchConnection.CrossesNats(new IPEndPoint(IPAddress.Parse(address), 41000)) != crosses)
+                throw new Exception($"{address} should {(crosses ? "" : "not ")}open in two steps.");
+        Check(true, "only public IPv4 paths open in two steps; local ones and IPv6 do not wait");
+
+        foreach (bool dual in new[] { false, true })
+        {
+            if (dual && !Socket.OSSupportsIPv6) continue;
+            using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            using var sender = new UdpClient(dual ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork);
+            if (dual) sender.Client.DualMode = true;
+            sender.Client.Bind(new IPEndPoint(dual ? IPAddress.IPv6Any : IPAddress.Any, 0));
+            int Hops() => (int)sender.Client.GetSocketOption(SocketOptionLevel.IP, SocketOptionName.IpTimeToLive)!;
+            int usual = Hops();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            bool sent = await QuicPunchConnection.OpenOwnNatAsync(sender, [(IPEndPoint)receiver.Client.LocalEndPoint!], [1, 2, 3], deadline.Token);
+            for (int i = 0; i < QuicPunchConnection.SalvoSize; i++) await receiver.ReceiveAsync(deadline.Token);
+            Check(sent && usual > 32 && Hops() == usual,
+                $"the short salvo leaves whole and the socket keeps its usual reach afterwards ({(dual ? "dual stack" : "IPv4")}, TTL {usual})");
         }
     }
 
@@ -301,7 +328,7 @@ internal static class NatSearchTests
         }
     }
 
-    // <shared folder> <server|client> <public address> <peer public address> <port> <public port to announce>
+    // <shared folder> <server|client> <public address> <peer public address> <port> <public port to announce> [ms that this side starts late]
     internal static async Task RunLabAsync(string[] args)
     {
         args = args[1..];
@@ -315,6 +342,7 @@ internal static class NatSearchTests
         using var remote = new PeerInfo { Name = other, Addresses = [IPAddress.Parse(args[3])], ConnectionFlags = new() { PortMode = PortMode.Single } };
         remote.SetDevice(Convert.FromBase64String(theirs[0]), Convert.FromHexString(theirs[1]), 1);
         ushort announced = ushort.Parse(theirs[2]);
+        if (args.Length > 6 && int.TryParse(args[6], out int late)) await Task.Delay(late);
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         global::QuicPunch.QuicPunch.ConfigureUdpSocket(socket);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
