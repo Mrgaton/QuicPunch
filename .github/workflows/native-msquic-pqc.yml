@@ -102,7 +102,10 @@ jobs:
           exit 0
       - name: Verify managed reliability and security
         shell: pwsh
-        run: ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Tests doh,session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport
+        # Linux pasa todas las suites; Windows, cuyos minutos cuestan el doble, solo las críticas.
+        run: >-
+          ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Jobs 2
+          -Tests ${{ runner.os == 'Linux' && 'all' || 'doh,session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport' }}
       - name: Verify five two-node LAN scenarios
         if: runner.os == 'Linux'
         shell: bash
