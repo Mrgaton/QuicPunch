@@ -32,10 +32,11 @@ function refreshRouterPorts() {
   const method = { automatic: 'UPnP IGD', upnp: 'UPnP IGD', natpmp: 'NAT-PMP (RFC 6886)', pcp: 'PCP (RFC 6887)' }[routerPortMode];
   const timestamp = new Date();
   const expiresAt = new Date(+timestamp + 120000);
-  const attempts = wan && !disabled ? [{ protocol: method, outcome: mapped ? 'mapped' : 'failed', timestamp }] : [];
+  const attempts = wan && !disabled ? [{ protocol: method, outcome: mapped ? 'mapped' : 'failed', timestamp,
+    detail: mapped ? null : 'AddPortMapping: HTTP 500; 718 ConflictInMappingEntry.' }] : [];
   if (wan && routerPortMode === 'automatic') attempts.unshift(
     { protocol: 'PCP (RFC 6887)', outcome: 'timeout', timestamp },
-    { protocol: 'NAT-PMP (RFC 6886)', outcome: 'failed', timestamp }
+    { protocol: 'NAT-PMP (RFC 6886)', outcome: 'failed', timestamp, detail: 'Gateway did not respond to NAT-PMP request.' }
   );
   state.directNetwork = {
     lanListening: wan, lanPort: 5555, mappingProtocol: mapped ? method : null, canCheckFirewall: firewallPreview, largeTransfersOverMobileData: state.directNetwork?.largeTransfersOverMobileData ?? false,
@@ -108,6 +109,8 @@ if(process.argv.includes('--requests'))state.pendingPetitions=[
   {requestId:'req-vpn',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'VPN invitation',notify:true,capability:'vpn',canRemember:true,detail:'Unirte a «Casa» (10.77.0.0/24). Tu IP sería 10.77.0.3.'},
   {requestId:'req-speed',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'SpeedTest',notify:true,capability:'speedtest',canRemember:true}];
 let remoteAdminUntil=0;
+const systemServices=[['cron','Tareas programadas','active'],['nginx','Servidor web y proxy inverso','active'],['respaldo','Copia de seguridad nocturna','failed'],['ssh','Servidor OpenSSH','active'],['bluetooth','Bluetooth','inactive']]
+  .map(([name,description,active])=>({name:name+'.service',description,active,detail:''}));
 const adminContact=certHash=>people.find(p=>p.certHash===certHash);
 const server=http.createServer(async(req,res)=>{
  try{
@@ -364,6 +367,20 @@ const server=http.createServer(async(req,res)=>{
     if(body.action==='lock')remoteAdminUntil=0;
     return json({success:true,supported:true,level:protectedPeer?'protected':'none',result,activeSeconds:Math.max(0,Math.round((remoteAdminUntil-Date.now())/1000)),
       retrySeconds:0,attemptsLeft:4,durationMinutes:60,usedRecoveryCode:false});
+  }
+  if(path==='/api/system-admin'&&req.method==='POST'){
+    const reply=(result,more)=>json({success:true,supported:true,reply:{result,...more}}),locked=process.argv.includes('--admins')&&body.peerId===people[0].id&&remoteAdminUntil<Date.now();
+    if(body.peerId!==people[0].id)return reply('ok',{access:{view:'deny',manage:'deny',operations:['status'],services:[]}});
+    if(body.operation==='access')return reply('ok',{access:{view:locked?'code':'allow',manage:locked?'code':'allow',
+      operations:['status','services','service','logs','service.start','service.stop','service.restart','power.reboot'],services:['nginx.service','respaldo.service']}});
+    if(locked)return reply('code');
+    if(body.operation==='status')return reply('ok',{status:{host:'servidor',system:'Ubuntu 26.04 LTS',version:'1.2.30',architecture:'x64',processors:4,uptimeSeconds:1036800,load:[0.42,0.3,0.2],
+      memoryTotal:8589934592,memoryAvailable:5368709120,disks:[{mount:'/',total:107374182400,free:6442450944},{mount:'/datos',total:2199023255552,free:1319413953331}],restartNeeded:true,nodeUptimeSeconds:86400,problems:[]}});
+    if(body.operation==='services')return reply('ok',{services:systemServices});
+    if(body.operation==='logs')return reply('ok',{lines:Array.from({length:30},(_,i)=>`2027-01-01T10:${String(i).padStart(2,'0')}:00 servidor ${body.target.replace('.service','')}[812]: línea ${i+1} del registro`)});
+    const service=systemServices.find(item=>item.name===body.target);
+    if(service)service.active=body.operation==='service.stop'?'inactive':'active';
+    return reply('ok');
   }
   if(path==='/api/peer/trust'){const peer=state.peers.find(p=>p.id===body.peerId);if(peer){peer.isTrusted=body.trust;if(!body.trust)state.preferences.ReviewedUntrustedPeers=[...new Set([...(state.preferences.ReviewedUntrustedPeers||[]),peer.certHash])];}broadcast();return json({success:true});}
   if(path==='/api/chat/history')return json({messages:[],disappearingSeconds:0});

@@ -14,7 +14,8 @@ public enum RouterPortMappingMode
 public sealed record RouterPortMappingAttempt(
     [property: JsonPropertyName("protocol")] string Protocol,
     [property: JsonPropertyName("outcome")] string Outcome,
-    [property: JsonPropertyName("timestamp")] DateTimeOffset Timestamp);
+    [property: JsonPropertyName("timestamp")] DateTimeOffset Timestamp,
+    [property: JsonPropertyName("detail")] string? Detail = null);
 
 public sealed record RouterPortLease(
     [property: JsonPropertyName("purpose")] string Purpose,

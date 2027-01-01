@@ -98,6 +98,7 @@ try {
   await mapping.filter({hasText:'Puerto abierto'}).waitFor();
   assert.match(await page.locator('#routerPortsLeases').innerText(),/5021[\s\S]*UDP 60000/);
   assert.match(await page.locator('#routerPortsPcp').textContent(),/Sin respuesta/);
+  assert.match(await page.locator('#routerPortsNatPmp').textContent(),/El router no contesta a este método/);
   assert.equal(await retryMapping.isDisabled(),true);
   await modeSelect.selectOption('natpmp');
   await page.evaluate(async()=>{await refreshDashboard();});
@@ -108,6 +109,8 @@ try {
   assert.equal(await modeSelect.inputValue(),'natpmp');
   await saveMode.click();
   await mapping.filter({hasText:'El router no abre el puerto'}).waitFor();
+  assert.match(await page.locator('#routerPortsNatPmp').textContent(),/ya tiene ese puerto asignado[^]*error 718/,
+    'The reason the router gave must be shown');
   await retryMapping.click();
   await mapping.filter({hasText:'Puerto abierto'}).waitFor();
   assert.match(await page.locator('#routerPortsLeases').innerText(),/Entrada de contactos\s+NAT-PMP/);

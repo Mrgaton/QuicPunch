@@ -51,8 +51,8 @@ public sealed class PortMappingCoordinator : IPortMapper
 
     internal RouterPortMappingAttempt[] GetAttempts() => _attempts.Values.ToArray();
 
-    private void RecordAttempt(IPortMapper mapper, string outcome) =>
-        _attempts[mapper.ProtocolName] = new(mapper.ProtocolName, outcome, DateTimeOffset.UtcNow);
+    private void RecordAttempt(IPortMapper mapper, string outcome, string? detail = null) =>
+        _attempts[mapper.ProtocolName] = new(mapper.ProtocolName, outcome, DateTimeOffset.UtcNow, detail);
 
     private bool CanTry(RouterPortMappingMode method, IPortMapper mapper, IPortMapper? excluded) =>
         !ReferenceEquals(excluded, mapper) && (_mode == RouterPortMappingMode.Automatic || _mode == method);
@@ -85,7 +85,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 var renewed = await activeMapper
                     .TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, ct)
                     .ConfigureAwait(false);
-                RecordAttempt(activeMapper, renewed.Success ? "mapped" : "failed");
+                RecordAttempt(activeMapper, renewed.Success ? "mapped" : "failed", renewed.ErrorMessage);
                 if (renewed.Success)
                 {
                     _lastResult = renewed;
@@ -105,7 +105,7 @@ public sealed class PortMappingCoordinator : IPortMapper
             }
             catch (Exception ex)
             {
-                RecordAttempt(activeMapper, "failed");
+                RecordAttempt(activeMapper, "failed", ex.Message);
                 failedRenewalMapper = activeMapper;
                 lastFailure = PortMappingResult.Failed(activeMapper.ProtocolName, $"Renewal failed: {ex.Message}");
                 _activeMapper = null;
@@ -123,7 +123,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 pcpCts.CancelAfter(TimeSpan.FromMilliseconds(500));
 
                 var pcpResult = await _pcp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, pcpCts.Token).ConfigureAwait(false);
-                RecordAttempt(_pcp, pcpResult.Success ? "mapped" : "failed");
+                RecordAttempt(_pcp, pcpResult.Success ? "mapped" : "failed", pcpResult.ErrorMessage);
                 if (pcpResult.Success)
                 {
                     _activeMapper = _pcp;
@@ -141,7 +141,7 @@ public sealed class PortMappingCoordinator : IPortMapper
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                RecordAttempt(_pcp, "failed");
+                RecordAttempt(_pcp, "failed", ex.Message);
                 lastFailure = PortMappingResult.Failed(_pcp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] PCP attempt notice: {ex.Message}");
             }
@@ -156,7 +156,7 @@ public sealed class PortMappingCoordinator : IPortMapper
                 natPmpCts.CancelAfter(TimeSpan.FromMilliseconds(500));
 
                 var natPmpResult = await _natPmp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, natPmpCts.Token).ConfigureAwait(false);
-                RecordAttempt(_natPmp, natPmpResult.Success ? "mapped" : "failed");
+                RecordAttempt(_natPmp, natPmpResult.Success ? "mapped" : "failed", natPmpResult.ErrorMessage);
                 if (natPmpResult.Success)
                 {
                     _activeMapper = _natPmp;
@@ -174,7 +174,7 @@ public sealed class PortMappingCoordinator : IPortMapper
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                RecordAttempt(_natPmp, "failed");
+                RecordAttempt(_natPmp, "failed", ex.Message);
                 lastFailure = PortMappingResult.Failed(_natPmp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] NAT-PMP attempt notice: {ex.Message}");
             }
@@ -186,7 +186,7 @@ public sealed class PortMappingCoordinator : IPortMapper
             try
             {
                 var upnpResult = await _upnp.TryMapPortAsync(internalPort, preferredExternalPort, protocol, lifetime, ct).ConfigureAwait(false);
-                RecordAttempt(_upnp, upnpResult.Success ? "mapped" : "failed");
+                RecordAttempt(_upnp, upnpResult.Success ? "mapped" : "failed", upnpResult.ErrorMessage);
                 if (upnpResult.Success)
                 {
                     _activeMapper = _upnp;
@@ -203,7 +203,7 @@ public sealed class PortMappingCoordinator : IPortMapper
             }
             catch (Exception ex)
             {
-                RecordAttempt(_upnp, "failed");
+                RecordAttempt(_upnp, "failed", ex.Message);
                 lastFailure = PortMappingResult.Failed(_upnp.ProtocolName, ex.Message);
                 QuicPunchLog.Info($"[PORT-MAP] UPnP attempt notice: {ex.Message}");
             }

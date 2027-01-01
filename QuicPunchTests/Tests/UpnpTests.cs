@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,8 @@ public static class UpnpTests
         await TestXmlDeviceDescriptionParsingAsync();
         await TestMockIgdServerSoapOperationsAsync();
         await TestRejectedMappingAsync();
+        await TestSilentSsdpAsync();
+        await TestMovedControlAddressAsync();
         await TestLiveSsdpDiscoveryAsync();
 
         Console.WriteLine("==================================================");
@@ -236,6 +239,92 @@ public static class UpnpTests
         if (result.Success || !result.ErrorMessage!.Contains("718 ConflictInMappingEntry") || !result.ErrorMessage.Contains("HTTP 500"))
             throw new Exception("The router's SOAP rejection was lost from the mapping diagnostic.");
         Console.WriteLine("PASSED: UPnP preserves HTTP status and the router's SOAP error code/reason.");
+    }
+
+    // A firewall that drops the SSDP answers: the description is asked for at the usual addresses of the gateway.
+    private static async Task TestSilentSsdpAsync()
+    {
+        using var silent = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var router = MockRouter.Start();
+        using var mapper = new UpnpPortMapper
+        {
+            SearchEndpoint = (IPEndPoint)silent.Client.LocalEndPoint!,
+            GatewayDescriptions = () =>
+            [
+                (IPAddress.Loopback, new Uri($"http://127.0.0.1:{GetRandomPort()}/gatedesc.xml")),
+                (IPAddress.Loopback, new Uri(router.Prefix + "gatedesc.xml"))
+            ]
+        };
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var result = await mapper.TryMapPortAsync(45678, 45678, lifetime: TimeSpan.FromMinutes(2));
+        if (!result.Success || mapper.ControlUrl != new Uri(router.Prefix + "control") || watch.ElapsedMilliseconds >= 2000)
+            throw new Exception($"A router that cannot be heard was not reached directly: {result.ErrorMessage} ({watch.ElapsedMilliseconds} ms)");
+
+        using var lost = new UpnpPortMapper { SearchEndpoint = mapper.SearchEndpoint, GatewayDescriptions = () => [] };
+        var none = await lost.TryMapPortAsync(45678, 45678);
+        if (none.Success || !none.ErrorMessage!.StartsWith("No UPnP IGD responded", StringComparison.Ordinal))
+            throw new Exception("A network without router must keep its diagnostic.");
+        Console.WriteLine("PASSED: UPnP reaches the gateway directly when SSDP stays silent.");
+    }
+
+    private static async Task TestMovedControlAddressAsync()
+    {
+        using var silent = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var router = MockRouter.Start();
+        bool reachable = false;
+        using var mapper = new UpnpPortMapper
+        {
+            SearchEndpoint = (IPEndPoint)silent.Client.LocalEndPoint!,
+            GatewayDescriptions = () => reachable ? [(IPAddress.Loopback, new Uri(router.Prefix + "gatedesc.xml"))] : []
+        };
+        var stale = new Uri($"http://127.0.0.1:{GetRandomPort()}/control");
+        typeof(UpnpPortMapper).GetProperty("ServiceType")!.SetValue(mapper, "urn:schemas-upnp-org:service:WANIPConnection:1");
+        typeof(UpnpPortMapper).GetProperty("ControlUrl")!.SetValue(mapper, stale);
+
+        if ((await mapper.TryMapPortAsync(45678, 45678)).Success || mapper.ControlUrl != stale)
+            throw new Exception("An unreachable router must keep the address its grants are deleted from.");
+        reachable = true;
+        var result = await mapper.TryMapPortAsync(45678, 45678);
+        if (!result.Success || mapper.ControlUrl != new Uri(router.Prefix + "control"))
+            throw new Exception($"A restarted router was not searched again: {result.ErrorMessage}");
+        Console.WriteLine("PASSED: UPnP searches again when the control address stops answering.");
+    }
+
+    // Serves a description and accepts every SOAP request.
+    private sealed class MockRouter : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        public string Prefix { get; } = $"http://127.0.0.1:{GetRandomPort()}/";
+
+        public static MockRouter Start()
+        {
+            var router = new MockRouter();
+            router._listener.Prefixes.Add(router.Prefix);
+            router._listener.Start();
+            _ = router.ServeAsync();
+            return router;
+        }
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    var context = await _listener.GetContextAsync();
+                    byte[] body = Encoding.UTF8.GetBytes(context.Request.HttpMethod == "GET"
+                        ? "<root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"
+                        : "<r><NewExternalIPAddress>93.184.216.34</NewExternalIPAddress></r>");
+                    context.Response.ContentLength64 = body.Length;
+                    await context.Response.OutputStream.WriteAsync(body);
+                    context.Response.Close();
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException) { }
+        }
+
+        public void Dispose() => _listener.Close();
     }
 
     private static async Task TestLiveSsdpDiscoveryAsync()

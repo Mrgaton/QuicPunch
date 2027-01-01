@@ -9,6 +9,24 @@
   };
   const outcomes = { mapped: ['Concedido', 'active'], failed: ['Rechazado o no disponible', 'inactive'], timeout: ['Sin respuesta', 'inactive'] };
   const protocols = { pcp: 'PCP', natpmp: 'NAT-PMP', upnp: 'UPnP' };
+  const routerErrors = {
+    606: 'El router no autoriza a este dispositivo a abrir puertos',
+    718: 'El router ya tiene ese puerto asignado a otro dispositivo',
+    725: 'El router solo admite aperturas permanentes, que QuicNet no pide',
+    728: 'El router no tiene sitio para más puertos',
+    729: 'El puerto choca con otra regla del router'
+  };
+
+  // The mappers report in English; this says in plain words what the router did.
+  function reason(detail) {
+    if (!detail) return '';
+    if (detail.startsWith('No UPnP IGD responded')) return 'No se ha encontrado el router. Comprueba que tenga UPnP activado y que el cortafuegos de este dispositivo no descarte su respuesta.';
+    if (detail.startsWith('Gateway did not respond')) return 'El router no contesta a este método.';
+    if (detail.includes('timed out or was cancelled')) return 'El router no ha contestado a tiempo.';
+    const code = detail.match(/HTTP \d+; (\d{3})\b/)?.[1];
+    if (code) return (routerErrors[code] ?? 'El router ha rechazado la petición') + ' (error ' + code + ').';
+    return detail;
+  }
   const dates = new Intl.DateTimeFormat('es', { dateStyle: 'short', timeStyle: 'medium' });
   const hours = new Intl.DateTimeFormat('es', { timeStyle: 'short' });
 
@@ -93,6 +111,8 @@
           const result = QP.el('span', 'connection-status', text);
           result.dataset.state = tone;
           target.replaceChildren(result, time(attempt.timestamp));
+          const why = attempt.outcome === 'mapped' ? '' : reason(attempt.detail);
+          if (why) target.append(QP.el('small', '', why));
         } else {
           target.textContent = current.mode === 'automatic' || current.mode === key ? 'Sin probar todavía' : 'No se usa';
         }

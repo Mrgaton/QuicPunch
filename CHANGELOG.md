@@ -2,6 +2,7 @@
 
 ## Sin publicar
 
+- **El puerto se abre aunque el equipo tenga cortafuegos.** En Linux con ufw (activo en Omarchy y en muchas distribuciones) QuicNet no encontraba el router por UPnP: el cortafuegos descartaba su respuesta. Si el router calla, ahora le pide sus datos directamente. Además, vuelve a buscarlo si deja de contestar en la dirección conocida, y Ajustes → Conexión explica por qué falla cada método.
 - **Mejor conexión directa con datos móviles.** Algunas redes móviles dejaban mudo el camino nada más abrirlo, y algunos routers lo estropeaban si el otro equipo llamaba antes de tiempo. La conexión tardaba varios segundos o no llegaba a hacerse. Actualiza al menos el móvil; mejor los dos equipos.
 - **Conexiones directas más fiables en Linux y Android.** Al buscar un camino a través del router, dos conexiones podían recibir el mismo puerto y una se quedaba sin respuesta.
 - **«Todos» ya no se llena de desconocidos.** En Inicio, «Todos» muestra solo los contactos en los que confías, conectados o no, y las búsquedas que tengas en curso. Los que no has autorizado, incluidos los detectados y los que rechazaste, están en «Por revisar».

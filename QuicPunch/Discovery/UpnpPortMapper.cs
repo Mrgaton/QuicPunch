@@ -17,22 +17,11 @@ namespace QuicPunch.Discovery;
 /// Automatically discovers local network gateways and provisions port mappings (port forwarding)
 /// for QuicPunch's UDP control and hole punching socket without requiring manual router configuration.
 /// </summary>
-public sealed class UpnpPortMapper : IPortMapper
+public sealed partial class UpnpPortMapper : IPortMapper
 {
-    private const string SsdpMulticastAddress = "239.255.255.250";
-    private const int SsdpPort = 1900;
-
-    private static readonly string[] SearchTargets =
-    {
-        "urn:schemas-upnp-org:service:WANIPConnection:1",
-        "urn:schemas-upnp-org:service:WANIPConnection:2",
-        "urn:schemas-upnp-org:service:WANPPPConnection:1",
-        "urn:schemas-upnp-org:device:InternetGatewayDevice:1"
-    };
-
-    private readonly HttpClient _http = new(SecureNetwork.CreateRouterHandler()) { Timeout = TimeSpan.FromSeconds(3) };
+    private readonly HttpClient _http = new(SecureNetwork.CreateRouterHandler())
+        { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 256 * 1024 };
     private int _disposed;
-    private bool _adoptedGateway;
     // The router understood the last request and refused it: looking for it again would not help.
     private bool _soapFault;
 
@@ -86,127 +75,6 @@ public sealed class UpnpPortMapper : IPortMapper
         LocalAddress = known.LocalAddress;
         GatewayAddress = known.GatewayAddress;
         ControlUrl = known.ControlUrl;
-        _adoptedGateway = true;
-    }
-
-    /// <summary>
-    /// Searches for an active UPnP IGD router on the local network.
-    /// </summary>
-    public async Task<bool> DiscoverAsync(CancellationToken ct = default)
-    {
-        if (IsAvailable)
-            return true;
-
-        LastError = null;
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(TimeSpan.FromSeconds(2.5));
-        CancellationToken timeoutToken = linkedCts.Token;
-
-        try
-        {
-            using var udp = SecureNetwork.OpenUdp(AddressFamily.InterNetwork);
-            udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-
-            var targetEndpoint = new IPEndPoint(IPAddress.Parse(SsdpMulticastAddress), SsdpPort);
-
-            // Send SSDP M-SEARCH for each target
-            foreach (var st in SearchTargets)
-            {
-                string searchMessage =
-                    "M-SEARCH * HTTP/1.1\r\n" +
-                    $"HOST: {SsdpMulticastAddress}:{SsdpPort}\r\n" +
-                    $"ST: {st}\r\n" +
-                    "MAN: \"ssdp:discover\"\r\n" +
-                    "MX: 2\r\n\r\n";
-
-                byte[] searchBytes = Encoding.ASCII.GetBytes(searchMessage);
-                await udp.SendAsync(searchBytes, targetEndpoint, timeoutToken).ConfigureAwait(false);
-            }
-
-            // Listen for unicast responses from the router
-            while (!timeoutToken.IsCancellationRequested)
-            {
-                var result = await udp.ReceiveAsync(timeoutToken).ConfigureAwait(false);
-                string response = Encoding.ASCII.GetString(result.Buffer);
-
-                string? location = ParseHeader(response, "LOCATION");
-                if (string.IsNullOrEmpty(location))
-                    continue;
-
-                if (await TryParseDeviceDescriptionAsync(location, result.RemoteEndPoint.Address, timeoutToken).ConfigureAwait(false))
-                {
-                    GatewayAddress = result.RemoteEndPoint.Address;
-                    LocalAddress = DetectLocalIpForGateway(GatewayAddress);
-                    QuicPunchLog.Info($"[UPnP] Discovered IGD at {location} (Gateway: {GatewayAddress}, Local: {LocalAddress})");
-                    return true;
-                }
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            QuicPunchLog.Info($"[UPnP] Discovery notice: {ex.Message}");
-        }
-
-        LastError ??= "No UPnP IGD responded to SSDP discovery on the active network.";
-        return false;
-    }
-
-    private static bool IsGatewayUri(Uri uri, IPAddress gateway) =>
-        uri.Scheme is "http" or "https" && IPAddress.TryParse(uri.IdnHost, out var address) &&
-        address.Equals(gateway);
-
-    /// <summary>
-    /// Downloads and parses the IGD device XML description to extract the control URL and service type.
-    /// </summary>
-    internal async Task<bool> TryParseDeviceDescriptionAsync(string locationUrl, IPAddress gatewayIp, CancellationToken ct)
-    {
-        try
-        {
-            var baseUri = new Uri(locationUrl);
-            if (!IsGatewayUri(baseUri, gatewayIp)) return false;
-            string xml = await _http.GetStringAsync(baseUri, ct).ConfigureAwait(false);
-
-            var settings = new XmlReaderSettings
-            {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null
-            };
-
-            using var reader = XmlReader.Create(new StringReader(xml), settings);
-            var doc = new XmlDocument { XmlResolver = null };
-            doc.Load(reader);
-
-            var nsmgr = new XmlNamespaceManager(doc.NameTable);
-            nsmgr.AddNamespace("u", "urn:schemas-upnp-org:device-1-0");
-
-            var serviceNodes = doc.SelectNodes("//u:service", nsmgr) ?? doc.SelectNodes("//*[local-name()='service']");
-            if (serviceNodes == null) return false;
-
-            foreach (XmlNode service in serviceNodes)
-            {
-                string serviceType = service.SelectSingleNode("*[local-name()='serviceType']")?.InnerText ?? "";
-                string controlUrl = service.SelectSingleNode("*[local-name()='controlURL']")?.InnerText ?? "";
-
-                if ((serviceType.Contains("WANIPConnection", StringComparison.OrdinalIgnoreCase) ||
-                     serviceType.Contains("WANPPPConnection", StringComparison.OrdinalIgnoreCase)) &&
-                    !string.IsNullOrEmpty(controlUrl))
-                {
-                    ServiceType = serviceType.Trim();
-                    var control = new Uri(baseUri, controlUrl.Trim());
-                    if (!IsGatewayUri(control, gatewayIp)) return false;
-                    ControlUrl = control;
-                    return true;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            QuicPunchLog.Info($"[UPnP] Could not parse description from {locationUrl}: {ex.Message}");
-        }
-
-        return false;
     }
 
     /// <summary>
@@ -221,17 +89,19 @@ public sealed class UpnpPortMapper : IPortMapper
         int leaseSeconds = 0,
         CancellationToken ct = default)
     {
-        if (!IsAvailable && !await DiscoverAsync(ct).ConfigureAwait(false))
+        bool known = IsAvailable;
+        if (!known && !await DiscoverAsync(ct).ConfigureAwait(false))
             return false;
 
         bool success = await SendAddPortMappingAsync().ConfigureAwait(false);
-        if (!success && _adoptedGateway && !_soapFault && !ct.IsCancellationRequested)
+        if (!success && known && !_soapFault && !ct.IsCancellationRequested)
         {
             // The router may have restarted with another control address since it was discovered.
-            _adoptedGateway = false;
+            var previous = ControlUrl;
             ControlUrl = null;
             if (await DiscoverAsync(ct).ConfigureAwait(false))
                 success = await SendAddPortMappingAsync().ConfigureAwait(false);
+            else ControlUrl = previous; // Still the only place to delete an earlier grant from.
         }
         return success;
 
@@ -386,24 +256,6 @@ public sealed class UpnpPortMapper : IPortMapper
             return detail[..Math.Min(detail.Length, 200)].Replace('\r', ' ').Replace('\n', ' ');
         }
         catch (XmlException) { return ""; }
-    }
-
-    private static string? ParseHeader(string response, string headerName)
-    {
-        var lines = response.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var line in lines)
-        {
-            int idx = line.IndexOf(':');
-            if (idx > 0)
-            {
-                string name = line.Substring(0, idx).Trim();
-                if (string.Equals(name, headerName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return line.Substring(idx + 1).Trim();
-                }
-            }
-        }
-        return null;
     }
 
     private static IPAddress DetectLocalIpForGateway(IPAddress gatewayIp)

@@ -205,6 +205,9 @@ public static class PortOpenerTests
         Console.Write("[TEST 5] PortMappingCoordinator fallback cascading (PCP -> NAT-PMP -> UPnP)... ");
 
         using var coordinator = new PortMappingCoordinator(IPAddress.Loopback);
+        // UPnP would otherwise find the real router of the machine and leave a port open on it.
+        coordinator.UpnpMapper.SearchEndpoint = new IPEndPoint(IPAddress.Loopback, 9);
+        coordinator.UpnpMapper.GatewayDescriptions = () => [];
 
         // Map on dummy loopback where 5351 is closed. It should cascade cleanly through PCP, NAT-PMP, and then UPnP without throwing.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));

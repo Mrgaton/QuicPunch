@@ -249,7 +249,8 @@
 #view-settings .router-ports-attempts { display: grid; margin: 4px 0 12px; font-size: 13px; }
 #view-settings .router-ports-attempts > div { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; min-height: 36px; }
 #view-settings .router-ports-attempts dt { font-weight: 600; }
-#view-settings .router-ports-attempts dd { display: flex; justify-content: space-between; gap: 12px; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+#view-settings .router-ports-attempts dd { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 12px; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+#view-settings .router-ports-attempts dd small { flex-basis: 100%; padding-bottom: 6px; overflow-wrap: anywhere; }
 #view-settings .port-route { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 4px 24px; margin: 0; font-size: 13px; text-align: end; }
 #view-settings .port-route dt { color: var(--muted); font-size: 12px; }
 #view-settings .port-route dd { margin: 0; color: var(--text-strong); font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; }
