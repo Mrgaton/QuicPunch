@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using QuicNet.Updates;
@@ -24,6 +25,7 @@ internal static class CompressedUpdateTests
         Directory.CreateDirectory(root);
         try
         {
+            VerifyArchitectures();
             string input=Path.Combine(root,"input"),packed=Path.Combine(root,"input.zst"),output=Path.Combine(root,"output");
             await VerifyLegacyFrameAsync(Path.Combine(root, "legacy.zst"), output);
             byte[] bytes=Enumerable.Range(0,150000).Select(i=>(byte)(i%173)).ToArray();
@@ -59,7 +61,7 @@ internal static class CompressedUpdateTests
                     artifacts=new Dictionary<string,object>{[platform]=new{url,sha3_384=rawSha3??UpdateSigner.Digest(bytes),sha256=rawHash??Hash(bytes),size=bytes.Length,compressed=new{algorithm="zstd",url=compressedUrl??url+".zst",sha3_384=packedSha3??UpdateSigner.Digest(compressed),sha256=compressedHash??Hash(compressed),size=compressed.Length,windowLog=window}}}});
                 return signer.Sign(payload);
             }
-            foreach(string platform in new[]{"win-x64","android-arm64","linux-x64"})
+            foreach(string platform in new[]{"win-x64","android-arm64","linux-x64","linux-arm64"})
             {
                 signer.VerifyPreviousReader(Manifest(platform),"stable",platform);
                 int installs=0;
@@ -76,10 +78,31 @@ internal static class CompressedUpdateTests
                 using var updater=new AutoUpdateService(Path.Combine(root,Guid.NewGuid().ToString("N")),"win-x64",(_,_,_)=>{installs++;return Task.FromResult(true);},new Downloads(manifest,compressed),key);
                 await updater.CheckAsync();await updater.InstallAsync();Check(installs==0&&updater.Status.Stage=="error"&&updater.ReadyPath==null,"Corrupt compressed/raw data reached installer");
             }
+            foreach(var (platform,other) in new[]{("linux-x64","linux-arm64"),("linux-arm64","linux-x64"),("ffmpeg-linux-x64","ffmpeg-linux-arm64"),("ffmpeg-linux-arm64","ffmpeg-linux-x64")})
+            {
+                var feed=new Uri(ReleaseIdentity.FeedUrl);
+                UpdateSigner.Parse(Manifest(platform,compressedUrl:$"releases/test/QuicNet-{platform}.bin.zst"),feed,platform,key);
+                // A release without this architecture has no update for it; it never falls back to the other one.
+                try{UpdateSigner.Parse(Manifest(other),feed,platform,key);throw new Exception("A package of another architecture was offered");}catch(KeyNotFoundException){}
+                try{UpdateSigner.Parse(Manifest(platform,compressedUrl:$"releases/test/QuicNet-{other}.bin.zst"),feed,platform,key);throw new Exception("A mislabelled package of another architecture was accepted");}catch(InvalidDataException){}
+            }
             foreach(var manifest in new[]{Manifest("win-x64",window:28),Manifest("win-x64",compressedUrl:"https://evil.test/app.exe.zst")})
                 try{UpdateSigner.Parse(manifest,new Uri(ReleaseIdentity.FeedUrl),"win-x64",key);throw new Exception("Unsafe compressed metadata accepted");}catch(InvalidDataException){}
         }
         finally{Directory.Delete(root,true);}
+    }
+
+    private static void VerifyArchitectures()
+    {
+        Check(ReleaseIdentity.GetDesktopPlatform(true,Architecture.X64)=="win-x64"&&ReleaseIdentity.GetDesktopPlatform(false,Architecture.X64)=="linux-x64"&&
+            ReleaseIdentity.GetDesktopPlatform(false,Architecture.Arm64)=="linux-arm64"&&ReleaseIdentity.GetDesktopPlatform(true,Architecture.Arm64)==null&&
+            ReleaseIdentity.GetDesktopPlatform(false,Architecture.X86)==null,"Wrong update platform for an architecture");
+        Check(QuicNet.Video.LinuxFfmpegPackage.GetPlatform(Architecture.X64)=="ffmpeg-linux-x64"&&QuicNet.Video.LinuxFfmpegPackage.GetPlatform(Architecture.Arm64)=="ffmpeg-linux-arm64"&&
+            QuicNet.Video.LinuxFfmpegPackage.GetPlatform(Architecture.Arm)==null,"Wrong FFmpeg package for an architecture");
+        var x64=QuicPunch.TorRuntimeManager.GetBundle(false,true,Architecture.X64);
+        var arm64=QuicPunch.TorRuntimeManager.GetBundle(false,true,Architecture.Arm64);
+        Check(x64.Url.Contains("linux-x86_64")&&arm64.Url.Contains("linux-aarch64")&&x64.Sha256!=arm64.Sha256&&x64.Platform!=arm64.Platform,"Wrong Tor bundle for an architecture");
+        try{QuicPunch.TorRuntimeManager.GetBundle(true,false,Architecture.Arm64);throw new Exception("Tor bundle invented for an unsupported platform");}catch(PlatformNotSupportedException){}
     }
 
     private static async Task VerifyLegacyFrameAsync(string packed, string output)

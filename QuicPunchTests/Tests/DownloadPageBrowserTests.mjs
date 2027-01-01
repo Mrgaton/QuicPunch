@@ -19,11 +19,12 @@ const pq=generateKeyPairSync('ml-dsa-65');
 const anchor=pq.publicKey.export({type:'spki',format:'der'}).toString('base64');
 const sha3=bytes=>createHash('sha3-384').update(bytes).digest('hex');
 let corrupt=false,badRaw=false,badSignature=false,unsafe=false,challenge=false;
-let missingStable=false,stripBeta=false,badPq=false,badDigest=false;
+let missingStable=false,missingArm64=false,stripBeta=false,badPq=false,badDigest=false;
 const requests=[];
 function manifest(channel){
   const artifacts={};
-  for(const [platform,extension] of [['win-x64','.exe'],['linux-x64','.bin'],['android-arm64','.apk']]){
+  for(const [platform,extension] of [['win-x64','.exe'],['linux-x64','.bin'],['linux-arm64','.bin'],['android-arm64','.apk']]){
+    if(missingArm64&&platform==='linux-arm64')continue;
     artifacts[platform]={url:'releases/test/app'+extension,sha256:badRaw?'0'.repeat(64):hash(raw),
       sha3_384:sha3(raw),size:raw.length,compressed:{algorithm:'zstd',
         url:unsafe?'../evil'+extension+'.zst':'releases/test/app'+extension+'.zst',
@@ -70,11 +71,32 @@ try{
   await page.goto(url);await page.waitForFunction(()=>!document.getElementById('download').disabled);
   assert.match(await page.locator('#release').textContent(),/Build 14.*Release/);
   await page.locator('#channel').selectOption('beta');assert.match(await page.locator('#release').textContent(),/Build 15.*Beta/);
-  for(const platform of ['win-x64','android-arm64','linux-x64']){
+  for(const platform of ['win-x64','android-arm64','linux-x64','linux-arm64']){
     await page.locator('#platform').selectOption(platform);
+    assert.equal(await page.locator('#linuxHelp').isVisible(),platform.startsWith('linux-'));
     const pending=page.waitForEvent('download');await page.locator('#download').click();const download=await pending;
     const stream=await download.createReadStream(),chunks=[];for await(const chunk of stream)chunks.push(chunk);
     assert.deepEqual(Buffer.concat(chunks),raw,'Browser did not save the verified decompressed bytes');
+  }
+  // A release without the added architecture stays valid and never hands over the other one.
+  missingArm64=true;await page.reload();await page.waitForFunction(()=>!document.getElementById('platform').disabled);
+  await page.locator('#platform').selectOption('linux-arm64');
+  assert.match(await page.locator('#release').textContent(),/No hay una versión disponible/);assert.ok(await page.isDisabled('#download'));
+  await page.locator('#platform').selectOption('linux-x64');assert.ok(await page.isEnabled('#download'));missingArm64=false;
+  await page.reload();await page.waitForFunction(()=>!document.getElementById('download').disabled);
+  const linux='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+  const hints=(architecture,bitness)=>({platform:'Linux',architecture,bitness});
+  for(const [userAgent,values,expected] of [
+    [linux,hints('x86','64'),'linux-x64'],[linux,hints('arm','64'),'linux-arm64'],[linux,hints('arm','32'),'linux-x64'],[linux,hints('',''),'linux-x64'],[linux,null,'linux-x64'],
+    ['Mozilla/5.0 (X11; Linux aarch64; rv:146.0) Gecko/20100101 Firefox/146.0',null,'linux-arm64'],
+    ['Mozilla/5.0 (Linux; Android 16; Pixel) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',hints('arm','64'),'android-arm64'],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36',null,'win-x64']]){
+    const context=await browser.newContext({userAgent}),other=await context.newPage();
+    await other.addInitScript(value=>Object.defineProperty(navigator,'userAgentData',{configurable:true,
+      value:value?{getHighEntropyValues:async()=>value}:undefined}),values);
+    await other.goto(url);await other.waitForFunction(()=>!document.getElementById('download').disabled);
+    assert.equal(await other.locator('#platform').inputValue(),expected,userAgent+JSON.stringify(values));
+    await context.close();
   }
   corrupt=true;await page.locator('#download').click();await page.locator('#status.error').filter({hasText:'integridad'}).waitFor();corrupt=false;
   badRaw=true;await page.reload();await page.waitForFunction(()=>!document.getElementById('download').disabled);await page.locator('#download').click();await page.locator('#status.error').filter({hasText:'descomprimido'}).waitFor();badRaw=false;

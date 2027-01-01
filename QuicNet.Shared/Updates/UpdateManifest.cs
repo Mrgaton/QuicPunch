@@ -1,6 +1,7 @@
 using System.Globalization;
 using QuicPunch.Helpers;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,7 +9,12 @@ using System.Text.Json.Serialization;
 namespace QuicNet.Updates;
 
 public sealed record CompressedUpdate(Uri Url, string Sha256, long Size, int WindowLog, string? Sha3_384 = null);
-public sealed record UpdateArtifact(string Version, long Build, Uri Url, string Sha256, long Size, string Channel = "stable", CompressedUpdate? Compressed = null, string? Sha3_384 = null);
+public sealed record UpdateArtifact(string Version, long Build, Uri Url, string Sha256, long Size, string Channel = "stable", CompressedUpdate? Compressed = null, string? Sha3_384 = null)
+{
+    /// <summary>Data generation that release writes. Null in releases that predate version pinning.</summary>
+    public int? DataFormat { get; init; }
+    public DateTimeOffset? PublishedAt { get; init; }
+}
 public sealed record UpdateStatus(string CurrentVersion, long CurrentBuild, string Platform, bool Automatic,
     string Stage = "idle", string? LatestVersion = null, long? LatestBuild = null,
     long Downloaded = 0, long Total = 0, string? Message = null, DateTimeOffset? LastCheck = null,
@@ -23,6 +29,11 @@ public sealed record UpdateStatus(string CurrentVersion, long CurrentBuild, stri
     public string? LastInstallResult { get; init; }
     /// <summary>Set while the update offered at startup counts down.</summary>
     public int? RestartInSeconds { get; init; }
+    /// <summary>Version chosen by the user. While set, nothing is downloaded or installed on its own.</summary>
+    public long? PinnedBuild { get; init; }
+    public string? PinnedVersion { get; init; }
+    /// <summary>Published versions to choose from; null until asked for.</summary>
+    public ReleaseList? Versions { get; init; }
     internal bool FeedCheckComplete { get; init; }
 }
 
@@ -31,12 +42,31 @@ public static class ReleaseIdentity
     public const string FeedUrl = "https://cdn.gato.ovh/QuicNet/latest-v2.json";
     public static string Channel => typeof(ReleaseIdentity).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .FirstOrDefault(a => a.Key == "ReleaseChannel")?.Value == "beta" ? "beta" : "stable";
+    /// <summary>Data generation of this build. See ReleaseDataFormat in Release.props.</summary>
+    public static int DataFormat => int.Parse(typeof(ReleaseIdentity).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .First(a => a.Key == "ReleaseDataFormat").Value!, CultureInfo.InvariantCulture);
+    /// <summary>Oldest data generation able to open what this build saves. Raise it with a change that breaks older readers.</summary>
+    public const int DataFloor = 1;
+    /// <summary>First release with the current profile and signatures (1.2.19). Earlier ones cannot be chosen.</summary>
+    public const long OldestPinnableBuild = 50;
     public static bool IsValidChannel(string? channel) => channel is "stable" or "beta";
     public static string GetFeedUrl(string channel) => channel switch
     {
         "stable" => FeedUrl,
         "beta" => "https://cdn.gato.ovh/QuicNet/latest-v2-beta.json",
         _ => throw new ArgumentException("Canal de actualización desconocido.", nameof(channel))
+    };
+    /// <summary>
+    /// Package of this desktop process. It follows the process, not the machine: an x64 build that runs emulated on ARM64
+    /// is replaced by another x64 build. Null when no package exists for this architecture.
+    /// </summary>
+    public static string? DesktopPlatform => GetDesktopPlatform(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture);
+    internal static string? GetDesktopPlatform(bool windows, Architecture architecture) => (windows, architecture) switch
+    {
+        (true, Architecture.X64) => "win-x64",
+        (false, Architecture.X64) => "linux-x64",
+        (false, Architecture.Arm64) => "linux-arm64",
+        _ => null
     };
     public static string Version => typeof(ReleaseIdentity).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "1.1.0";
@@ -116,6 +146,7 @@ public static class UpdateManifest
         string extension = PlatformExtension(platform);
         if (!url.AbsolutePath.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Formato de actualización incorrecto.");
+        RejectOtherArchitecture(platform, url);
         CompressedUpdate? compressed = null;
         if (artifact.TryGetProperty("compressed", out var zstd))
         {
@@ -127,16 +158,36 @@ public static class UpdateManifest
             if (zstd.GetProperty("algorithm").GetString() != "zstd" || !compressedUrl.AbsolutePath.EndsWith(extension + ".zst", StringComparison.OrdinalIgnoreCase) ||
                 compressedSize <= 0 || compressedSize > MaximumArtifactBytes || compressedHash.Length != 64 || !compressedHash.All(Uri.IsHexDigit) || windowLog is < 10 or > 27)
                 throw new InvalidDataException("Metadatos Zstandard inválidos.");
+            RejectOtherArchitecture(platform, compressedUrl);
             compressed = new(compressedUrl, compressedHash, compressedSize, windowLog, Digest(zstd));
         }
-        return new(version, build, url, hash, size, channel!, compressed, Digest(artifact));
+        int? dataFormat = root.TryGetProperty("dataFormat", out var format) && format.TryGetInt32(out int number) && number > 0 ? number : null;
+        DateTimeOffset? published = root.TryGetProperty("publishedAt", out var date) && date.TryGetDateTimeOffset(out var when) ? when : null;
+        return new(version, build, url, hash, size, channel!, compressed, Digest(artifact)) { DataFormat = dataFormat, PublishedAt = published };
+    }
+
+    /// <summary>Channel the payload claims. Only chooses what to expect: <see cref="Parse"/> still has to verify it.</summary>
+    internal static string ClaimedChannel(ReadOnlyMemory<byte> envelope)
+    {
+        using var document = JsonDocument.Parse(envelope);
+        using var payload = JsonDocument.Parse(Convert.FromBase64String(document.RootElement.GetProperty("payload").GetString()!));
+        return payload.RootElement.TryGetProperty("channel", out var channel) ? channel.GetString() ?? "" : "";
     }
 
     public static string PlatformExtension(string platform) => platform switch
     {
-        "win-x64" => ".exe", "android-arm64" => ".apk", "linux-x64" or "ffmpeg-linux-x64" => ".bin",
+        "win-x64" => ".exe", "android-arm64" => ".apk", "linux-x64" or "linux-arm64" or "ffmpeg-linux-x64" or "ffmpeg-linux-arm64" => ".bin",
         _ => throw new InvalidDataException("Plataforma de actualización no compatible.")
     };
+
+    // Both Linux architectures use the same extension, so a mistaken entry would only show up when the program fails to start.
+    private static void RejectOtherArchitecture(string platform, Uri url)
+    {
+        string? other = platform.EndsWith("linux-x64", StringComparison.Ordinal) ? "linux-arm64"
+            : platform.EndsWith("linux-arm64", StringComparison.Ordinal) ? "linux-x64" : null;
+        if (other != null && Path.GetFileName(url.AbsolutePath).Contains(other, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("El paquete publicado es de otra arquitectura.");
+    }
 
     public static void ValidateDownloadUri(Uri feed, Uri url)
     {

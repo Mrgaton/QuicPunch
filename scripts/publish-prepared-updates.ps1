@@ -11,7 +11,9 @@ param(
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'CdnDiscovery.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseArchitecture.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseProgress.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseHistory.psm1') -Force
 $Distribution=[IO.Path]::GetFullPath($Distribution)
 $cdn=Resolve-CdnRoot -ExplicitPath $CdnRoot
 $Channel=$Channel.ToLowerInvariant()
@@ -52,11 +54,14 @@ try {
             if ($required -cnotin $entries.Name) { throw "Falta la plataforma obligatoria: $required." }
         }
     }
+    # ARM64 is optional, but the application and its FFmpeg travel together.
+    if (('linux-arm64' -cin $entries.Name) -ne ('ffmpeg-linux-arm64' -cin $entries.Name)) { throw 'Linux ARM64 necesita la aplicación y su FFmpeg.' }
     foreach($entry in $entries) {
-        $file=switch -CaseSensitive ($entry.Name){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}'ffmpeg-linux-x64'{'QuicNet-ffmpeg-linux-x64.bin'}default{throw 'Plataforma desconocida.'}}
+        $file=Get-ReleaseFileName $entry.Name
         $artifact=$entry.Value
-        if ($entry.Name -ceq 'ffmpeg-linux-x64') {
-            if ($artifact.size -gt 64MB -or $artifact.source.url -cne "$releaseRelative/ffmpeg-linux-source.tar.gz") { throw 'Ruta o tamaño del paquete FFmpeg inválido.' }
+        if ($entry.Name -clike 'ffmpeg-*') {
+            $sourceName=Get-FfmpegSourceName ($entry.Name -creplace '^ffmpeg-')
+            if ($artifact.size -gt 64MB -or $artifact.source.url -cne "$releaseRelative/$sourceName") { throw 'Ruta o tamaño del paquete FFmpeg inválido.' }
             Assert-File (Join-Path $Distribution $artifact.source.url) $artifact.source
         }
         if($artifact.url -cne "$releaseRelative/$file" -or $artifact.compressed.url -cne "$releaseRelative/$file.zst" -or
@@ -153,7 +158,7 @@ try {
     Send-Uploads
     foreach($entry in $entries) {
         Assert-File (Join-Path $cdn $entry.Value.compressed.url) $entry.Value.compressed
-        if ($entry.Name -ceq 'ffmpeg-linux-x64') { Assert-File (Join-Path $cdn $entry.Value.source.url) $entry.Value.source }
+        if ($entry.Name -clike 'ffmpeg-*') { Assert-File (Join-Path $cdn $entry.Value.source.url) $entry.Value.source }
     }
     function Activate-Feed([string]$Name) {
         $destination=Join-Path $cdn $Name
@@ -164,9 +169,17 @@ try {
             [IO.File]::Move($temporary,$destination,$true)
         } finally { [IO.File]::Delete($temporary) }
     }
+    # The list of versions that the application can pin. It is a convenience: failing it never stops a release.
+    function Save-History {
+        try { $null=Update-ReleaseHistory -CdnRoot $cdn -Rsa $rsa }
+        catch { Write-Warning "No se actualizó la lista de versiones: $($_.Exception.Message)" }
+    }
+    # Before the feeds move, so that the release they replace is kept.
+    Save-History
     if (!$resume) { Activate-Feed $feed }
     Add-Upload $pageFile (Join-Path $cdn 'index.html')
     Send-Uploads
     if ($bridge) { Activate-Feed $legacyFeed }
+    Save-History
     Write-Host "Publicado $($manifest.version) ($($manifest.build)), canal $Channel; paquetes preparados, firma y hashes verificados."
 } finally {if ($lock) { $lock.Dispose() }; $rsa.Dispose()}

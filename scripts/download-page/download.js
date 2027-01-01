@@ -33,17 +33,30 @@ function render(){
   $('platform').disabled=$('channel').disabled=busy||loading;
   const platform=$('platform').value,channel=$('channel').value;
   selected=feeds.filter(f=>(channel==='beta'||f.channel==='stable')&&f.artifacts[platform]).sort((a,b)=>b.build-a.build||Number(a.channel==='beta')-Number(b.channel==='beta'))[0];
-  $('release').textContent=loading?'Buscando la última versión…':selected?`QuicNet ${selected.version} · Build ${selected.build} · ${selected.channel==='beta'?'Beta':'Release'}`:feedError?'No se pudo comprobar si hay una versión disponible.':channel==='stable' && feeds.some(f=>f.channel==='beta')?'Aún no hay una versión estable v2. Puedes elegir Beta para probarla.':'No hay una versión disponible para esta selección.';
+  $('release').textContent=loading?'Buscando la última versión…':selected?`QuicNet ${selected.version} · Build ${selected.build} · ${selected.channel==='beta'?'Beta':'Release'}`:feedError?'No se pudo comprobar si hay una versión disponible.':channel==='stable' && feeds.some(f=>f.channel==='beta'&&f.artifacts[platform])?(feeds.some(f=>f.channel==='stable')?'Aún no hay una versión estable para este dispositivo. Puedes elegir Beta para probarla.':'Aún no hay una versión estable v2. Puedes elegir Beta para probarla.'):'No hay una versión disponible para esta selección.';
   $('download').disabled=busy||loading||!selected?.artifacts[platform]?.compressed;
   $('retry').hidden=!feedError;$('retry').disabled=busy||loading;
   $('cancel').hidden=!busy;
   $('download').textContent=busy?'Descargando y verificando…':'Descargar QuicNet';
-  $('linuxHelp').hidden=platform!=='linux-x64';
+  $('linuxHelp').hidden=!platform.startsWith('linux-');
   $('windowsHelp').hidden=platform!=='win-x64';$('androidHelp').hidden=platform!=='android-arm64';
+}
+// Chromium reports "Linux x86_64" in the user agent on every Linux, so ARM64 is only chosen when the client hints
+// or an explicit user agent (Firefox) say so. Anything unclear keeps the usual 64-bit PC.
+async function detectPlatform(){
+  const agent=navigator.userAgent;
+  if(/Android/i.test(agent))return 'android-arm64';
+  if(!/Linux/i.test(agent))return null;
+  if(/\b(aarch64|arm64)\b/i.test(agent))return 'linux-arm64';
+  try{
+    const hints=await navigator.userAgentData?.getHighEntropyValues(['architecture','bitness']);
+    if(hints?.platform==='Linux'&&hints.architecture==='arm'&&hints.bitness==='64')return 'linux-arm64';
+  }catch{}
+  return 'linux-x64';
 }
 async function init(){
   $('verification').hidden=true;$('status').textContent='';$('status').className='';
-  if(!detected){if(/Android/i.test(navigator.userAgent))$('platform').value='android-arm64';else if(/Linux/i.test(navigator.userAgent))$('platform').value='linux-x64';detected=true;}
+  if(!detected){const platform=await detectPlatform();if(platform)$('platform').value=platform;detected=true;}
   if(!globalThis.crypto?.subtle)throw Error('Este navegador no permite verificar la descarga. Abre esta página por HTTPS en un navegador actualizado.');
   const {response:keyResponse,bytes:keyBytes}=await fetchMetadata(new URL('release-public.pem',base),16384);
   if(!keyResponse.ok)throw Error('No se pudo consultar la clave pública de las descargas. Reintenta en unos instantes.');
@@ -66,7 +79,7 @@ async function init(){
     if(!verifyRelease(from64(anchor),payload,from64(envelope.mlDsa65)))
       throw Error('Firma ML-DSA-65 de publicación inválida.');
     for(const [platform,artifact] of Object.entries(item.artifacts)){
-      for(const entry of [artifact,platform==='ffmpeg-linux-x64'?artifact.source:artifact.compressed])
+      for(const entry of [artifact,platform.startsWith('ffmpeg-')?artifact.source:artifact.compressed])
         if(!/^[a-f0-9]{96}$/i.test(entry?.sha3_384||''))throw Error('Falta el hash de publicación SHA3-384.');
     }
     return item;
@@ -88,7 +101,7 @@ $('download').addEventListener('click',async()=>{
     const artifact=selected.artifacts[$('platform').value],packed=artifact.compressed;
     if(packed.algorithm!=='zstd'||!Number.isSafeInteger(packed.size)||packed.size<=0||packed.size>limit||!Number.isSafeInteger(artifact.size)||artifact.size<=0||artifact.size>limit||!Number.isInteger(packed.windowLog)||packed.windowLog>27||packed.windowLog<10||!/^[a-f0-9]{64}$/i.test(packed.sha256)||!/^[a-f0-9]{64}$/i.test(artifact.sha256))throw Error('Metadatos de descarga inválidos.');
     const raw=relative(artifact.url),url=relative(packed.url);
-    const extension={'win-x64':'.exe','linux-x64':'.bin','android-arm64':'.apk'}[$('platform').value];
+    const extension={'win-x64':'.exe','linux-x64':'.bin','linux-arm64':'.bin','android-arm64':'.apk'}[$('platform').value];
     if(!raw.pathname.endsWith(extension)||!url.pathname.endsWith(extension+'.zst'))throw Error('Formato de descarga incorrecto.');
     resetDeadline();const response=await fetch(url,{redirect:'error',signal:controller.signal});if(!response.ok)throw Error('No se pudo descargar la aplicación. Vuelve a intentarlo.');
     if(response.headers.has('content-length')&&Number(response.headers.get('content-length'))!==packed.size)throw Error('Tamaño de descarga incorrecto.');

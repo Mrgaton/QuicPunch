@@ -18,6 +18,7 @@ internal static class AutoUpdateTests
     public static async Task RunAsync()
     {
         await CompressedUpdateTests.RunAsync();
+        await VersionPinTests.RunAsync();
         using var signer = new UpdateSigner();
         var publicKey = signer.Keys;
         byte[] binary = Enumerable.Range(0, 150000).Select(i => (byte)i).ToArray();

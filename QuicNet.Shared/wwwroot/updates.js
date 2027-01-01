@@ -1,14 +1,16 @@
 (() => {
   const app = window.QP;
   if (!app) return;
-  let actionPending = false, channelPending = false, automaticPending = false, lastStatus;
+  let actionPending = false, channelPending = false, automaticPending = false, pinPending = false, lastStatus;
+  let versionsRequested = false, versionsKey, versionButtons = [];
   let failureState;
   const failureTitles = {
     verification:'No se pudo verificar la actualización',
     permission:'Faltan permisos para actualizar',
     tor:'Tor todavía no está listo',
     network:'No se pudo conectar con el servidor',
-    download:'No se pudo completar la descarga'
+    download:'No se pudo completar la descarga',
+    pinned:'No se encuentra la versión fijada'
   };
   // Errors classified by the updater carry exception text. Explain the recovery
   // and keep the original under technical details.
@@ -36,14 +38,24 @@
   const verifying = status => status.Stage === 'downloading' && status.DownloadPhase === 'verifying';
   const percentOf = status => status.Total > 0 ? Math.min(100, Math.floor(status.Downloaded * 100 / status.Total)) : null;
   // With automatic updates off, a pending version is only offered in Settings.
-  const announces = status => status.Automatic !== false && status.LatestBuild > status.CurrentBuild;
+  const pinned = status => status.PinnedBuild != null;
+  const announces = status => status.Automatic !== false && !pinned(status) && status.LatestBuild > status.CurrentBuild;
   function renderNotices(status) {
     const blocked = failureState?.kind === 'verification';
     const disconnected = app.state.isWsConnected === false;
     const channelSelect = document.getElementById('updateChannel');
-    if (channelSelect) channelSelect.disabled = disconnected || channelPending || actionPending || automaticPending || busyStages.includes(status.Stage);
+    if (channelSelect) channelSelect.disabled = disconnected || channelPending || actionPending || automaticPending || pinPending || busyStages.includes(status.Stage);
     const automatic = document.getElementById('updateAutomatic');
-    if (automatic) automatic.disabled = disconnected || automaticPending;
+    if (automatic) {
+      automatic.disabled = disconnected || automaticPending || pinned(status);
+      app.setUnavailable?.(automatic.closest?.('.set-row'), pinned(status) ? 'Versión fijada' : '',
+        'Con una versión fijada QuicNet no descarga ni instala versiones nuevas. Quita la fijación para volver a actualizar.');
+    }
+    // Choosing is possible while a download runs: it stops it.
+    const locked = disconnected || actionPending || channelPending || automaticPending || pinPending || status.Stage === 'installing';
+    const pin = document.getElementById('updatePin');
+    if (pin) pin.disabled = locked;
+    for (const button of versionButtons) button.disabled = locked || button.dataset.selectable === 'false';
     const newer = status.LatestBuild > status.CurrentBuild;
     const android = status.Platform === 'android-arm64';
     const announced = announces(status);
@@ -78,11 +90,13 @@
       button.textContent = actionPending ? 'Preparando…' : verifying(status) ? 'Verificando…' : status.Stage === 'downloading' ? 'Descargando…'
         : status.Stage === 'installing' ? 'Instalando…' : android ? 'Instalar actualización' : 'Instalar y reiniciar';
     }
-    document.getElementById('updateInstall').disabled = blocked || disconnected || actionPending || channelPending || automaticPending || busyStages.includes(status.Stage);
-    document.getElementById('updateInstall').hidden = blocked || !['available', 'ready', 'error'].includes(status.Stage) || !newer;
+    // With a pinned version, what can be installed is that one and nothing else.
+    const installable = pinned(status) ? status.PinnedBuild !== status.CurrentBuild && status.ErrorKind !== 'pinned' : newer;
+    document.getElementById('updateInstall').disabled = blocked || disconnected || actionPending || channelPending || automaticPending || pinPending || busyStages.includes(status.Stage);
+    document.getElementById('updateInstall').hidden = blocked || !['available', 'ready', 'error'].includes(status.Stage) || !installable;
     const userInstall = document.getElementById('updateInstallForUser');
     if (userInstall) {
-      userInstall.hidden = blocked || !status.CanInstallForUser || !newer || !['available', 'ready', 'error'].includes(status.Stage);
+      userInstall.hidden = blocked || !status.CanInstallForUser || !installable || !['available', 'ready', 'error'].includes(status.Stage);
       userInstall.disabled = document.getElementById('updateInstall').disabled;
     }
     document.getElementById('updateCheck').hidden = ['downloading', 'installing'].includes(status.Stage);
@@ -101,8 +115,10 @@
     document.getElementById('updateState').setAttribute('data-state', failed ? 'error' : busy ? 'busy'
       : ['available', 'ready'].includes(status.Stage) ? 'available' : status.Stage === 'current' ? 'current' : 'idle');
     const headline = failed ? failureState.title : verifying(status) ? 'Verificando la actualización'
+      : status.Stage === 'current' && pinned(status) ? 'Versión fijada'
+      : status.Stage === 'available' && pinned(status) ? 'QuicNet ' + status.PinnedVersion + ' elegida'
       : status.Stage === 'available' && status.LatestVersion ? 'QuicNet ' + status.LatestVersion + ' disponible'
-      : status.Stage === 'ready' && status.LatestVersion ? 'QuicNet ' + status.LatestVersion + ' está lista para instalar'
+      : status.Stage === 'ready' && status.LatestVersion ? 'QuicNet ' + (status.PinnedVersion || status.LatestVersion) + ' está lista para instalar'
       : labels[status.Stage] || status.Stage;
     const title = document.getElementById('updateStatus');
     if (title.textContent !== headline) title.textContent = headline;
@@ -128,6 +144,83 @@
     renderState(lastStatus);
     // Keep the available update visible if the connection or installer fails.
     if (announces(lastStatus)) document.getElementById('menuUpdateAnnouncement').textContent = error.message;
+  }
+  function renderPin(status) {
+    const button = document.getElementById('updatePin');
+    if (!button) return;
+    const other = pinned(status) && status.PinnedBuild !== status.CurrentBuild;
+    document.getElementById('updatePinTitle').textContent = pinned(status)
+      ? 'Versión fijada: ' + status.PinnedVersion : 'Versión instalada: ' + status.CurrentVersion;
+    document.getElementById('updatePinHelp').textContent = !pinned(status) ? 'Fíjala para seguir en ella aunque salgan otras.'
+      : other ? 'Sigues en la ' + status.CurrentVersion + ' hasta que la instales. Nada se actualiza por su cuenta.'
+      : 'No se descarga ni se instala nada por su cuenta.';
+    button.textContent = pinned(status) ? 'Quitar fijación' : 'Fijar';
+  }
+  function versionRow(item, status) {
+    const row = app.el('div', 'set-row'), copy = app.el('div', 'set-copy');
+    const date = item.PublishedAt ? new Date(item.PublishedAt).toLocaleDateString(document.documentElement.lang || 'es', { dateStyle: 'medium' }) : '';
+    const facts = [item.Build === status.CurrentBuild ? 'Instalada' : '', item.Build === status.PinnedBuild ? 'Fijada' : '',
+      item.Channel === 'beta' ? 'Beta' : 'Estable', date, Math.round(item.Size / 1048576) + ' MB'];
+    copy.append(app.el('strong', '', item.Version + ' · compilación ' + item.Build), app.el('small', '', facts.filter(Boolean).join(' · ')));
+    if (item.Warning) copy.append(app.el('small', '', item.Warning));
+    row.append(copy);
+    if (item.Build !== status.PinnedBuild) {
+      const button = app.button(item.Build === status.CurrentBuild ? 'Fijar' : 'Instalar', '', event => chooseVersion(item, event.currentTarget));
+      button.setAttribute('aria-label', button.textContent + ' la versión ' + item.Version);
+      button.dataset.selectable = String(item.Selectable);
+      versionButtons.push(button);
+      row.append(button);
+    }
+    app.setUnavailable?.(row, item.Blocked || '', item.Warning || '');
+    return row;
+  }
+  function renderVersions(status) {
+    const list = document.getElementById('updateVersionsList');
+    if (!list) return;
+    const versions = status.Versions;
+    if (versions) versionsRequested = false;
+    else if (document.getElementById('updateVersionsDetails').open && !versionsRequested && app.state.isWsConnected !== false) loadVersions();
+    document.getElementById('updateVersionsMessage').textContent = !versions || versions.Loading ? 'Consultando las versiones publicadas…'
+      : versions.Message || (versions.Items.length ? '' : 'No hay otras versiones publicadas que se puedan elegir.');
+    // Rebuilt only when something changes, so that the focus stays put.
+    const items = versions?.Items || [], key = JSON.stringify([items, status.CurrentBuild, status.PinnedBuild]);
+    if (key === versionsKey) return;
+    versionsKey = key;
+    versionButtons = [];
+    list.replaceChildren(...items.map(item => versionRow(item, status)));
+  }
+  function loadVersions() {
+    versionsRequested = true;
+    app.wsRequest('updates.versions').catch(error => showError(error, 'No se pudo leer la lista de versiones'));
+  }
+  async function changePin(command, data) {
+    if (pinPending || actionPending || channelPending || automaticPending) return false;
+    pinPending = true;
+    if (lastStatus) renderNotices(lastStatus);
+    let failure;
+    try { await app.wsRequest(command, data); }
+    catch (error) { failure = error; }
+    finally {
+      pinPending = false;
+      if (lastStatus) renderNotices(lastStatus);
+    }
+    if (failure) showError(failure, 'No se pudo cambiar la versión fijada');
+    return !failure;
+  }
+  async function chooseVersion(item, opener) {
+    const current = lastStatus.CurrentBuild, older = item.Build < current;
+    if (item.Build !== current) {
+      const confirmed = await app.confirmAction({
+        title: (older ? '¿Volver a la versión ' : '¿Instalar la versión ') + item.Version + '?',
+        message: (item.Warning ? item.Warning + ' ' : '') + 'QuicNet se quedará en esa versión hasta que quites la fijación.',
+        cancelLabel: 'Cancelar',
+        confirmLabel: older ? 'Volver a esa versión' : 'Instalar',
+        danger: older
+      });
+      if (!confirmed) return;
+    }
+    if (await changePin('updates.pin', { build: item.Build, confirmDowngrade: older }) && item.Build !== current)
+      await runAction('install', opener);
   }
   // The update offered right after opening: it installs by itself unless the user says otherwise.
   let countdown, postponed = false;
@@ -215,6 +308,8 @@
       document.getElementById('updateInstall').textContent = status.Platform === 'android-arm64' ? 'Instalar actualización' : 'Instalar y reiniciar';
       document.getElementById('updatePlatformHelp').textContent = status.Platform === 'android-arm64'
         ? 'Si Android pide confirmación, pulsa Instalar actualización.' : '';
+      renderPin(status);
+      renderVersions(status);
       renderNotices(status);
   }
   app.on('update_status', render);
@@ -275,6 +370,14 @@
     for (const [id, path] of [['updateCheck', 'check'], ['updateInstall', 'install'],
       ...notices.map(prefix => [prefix + 'Install', 'install'])])
       document.getElementById(id)?.addEventListener('click', event => runAction(path, event?.currentTarget));
+    document.getElementById('updatePin')?.addEventListener('click', () => {
+      if (!lastStatus) return;
+      if (pinned(lastStatus)) changePin('updates.unpin');
+      else changePin('updates.pin', { build: lastStatus.CurrentBuild });
+    });
+    document.getElementById('updateVersionsDetails')?.addEventListener('toggle', event => {
+      if (event.target.open) loadVersions();
+    });
     document.getElementById('updateAutomatic')?.addEventListener('change', async event => {
       const checkbox = event.target, previous = lastStatus?.Automatic ?? !checkbox.checked;
       if (automaticPending) { checkbox.checked = previous; return; }

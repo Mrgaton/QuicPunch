@@ -32,7 +32,9 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
 | `ReleaseFinish.psm1` | Reanudar una publicación y resumir lo publicado |
 | `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado (`-Quick` sin descargar los paquetes) y las evidencias de una candidata |
-| `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1` | Módulos que usan los anteriores |
+| `add-version-history.ps1` | Añadir a la lista de versiones elegibles manifiestos firmados de publicaciones anteriores |
+| `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1`, `ReleaseHistory.psm1` | Módulos que usan los anteriores |
+| `ReleaseArchitecture.psm1` | Dar el nombre y la carpeta de cada plataforma y comprobar por la cabecera ELF que cada binario de Linux es x64 o ARM64, según su paquete |
 | `download-page/`, `download-crypto/` | Página de descargas y su verificador de firmas |
 
 ## Compilación nativa y de Linux

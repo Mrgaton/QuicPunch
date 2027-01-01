@@ -12,6 +12,10 @@ export const platforms = {
   'linux-x64': ['QuicNet-linux-x64.bin', desktop],
   'android-arm64': ['QuicNet-android-arm64.apk', ['apk-identity', 'physical-device', 'documents', 'suspend-resume']]
 };
+// Added platforms: a candidate without them is still valid, but one that includes them needs the same evidence.
+export const optional = {
+  'linux-arm64': ['QuicNet-linux-arm64.bin', desktop]
+};
 export const common = ['lan-pooling', 'vpn-policy', 'multiplexer', 'session-recovery', 'resumable-files',
   'critical-reliability', 'virtual-disk', 'webui-security', 'webui-status', 'aot-json', 'updates',
   'nostr-mailbox', 'nostr-trust', 'tor-privacy', 'watch-reliability', 'screen-audio', 'virtual-devices',
@@ -43,7 +47,8 @@ export async function checkCandidate(folder, revision, version, build) {
   }
   verifyIdentity(manifest);
   requireChecks(manifest, common);
-  for (const [platform, [file, checks]] of Object.entries(platforms)) {
+  const present = Object.entries(optional).filter(([platform]) => manifest.artifacts?.[platform]);
+  for (const [platform, [file, checks]] of [...Object.entries(platforms), ...present]) {
     const report = await read(platform);
     verifyIdentity(report);
     const sha256 = await digest(join(folder, file));
@@ -56,5 +61,5 @@ export async function checkCandidate(folder, revision, version, build) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , folder, revision, version, build] = process.argv;
   await checkCandidate(folder, revision, version, Number(build));
-  console.log('Candidate evidence matches the three local packages.');
+  console.log('Candidate evidence matches the local packages.');
 }

@@ -45,6 +45,16 @@ internal static class UpdatesApiModule
                     throw new ArgumentException("Elige el canal estable o beta.");
                 await updater.SetChannelAsync(channel.GetString()!);
                 _ = updater.CheckAsync(); break;
+            // The list reaches the page with the status, so a slow CDN never holds up this connection.
+            case "updates.versions": _ = updater.LoadVersionsAsync(); break;
+            case "updates.pin":
+                if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("build", out var build) ||
+                    build.ValueKind != JsonValueKind.Number || !build.TryGetInt64(out long chosen)) throw new ArgumentException("Elige una versión.");
+                await updater.SelectVersionAsync(chosen, data.TryGetProperty("confirmDowngrade", out var down) && down.ValueKind == JsonValueKind.True);
+                break;
+            case "updates.unpin":
+                await updater.ClearPinAsync();
+                _ = updater.CheckAsync(); break;
             default: throw new ArgumentException("Comando desconocido.");
         }
         return updater.Status;

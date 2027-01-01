@@ -66,7 +66,8 @@ public sealed partial class WebUiServer
             DoNotDisturb = notifications.DoNotDisturb && (notifications.DoNotDisturbUntil is not { } until || DateTimeOffset.Now < until),
             DoNotDisturbUntil = notifications.DoNotDisturbUntil,
             UpdateStage = update?.Stage,
-            UpdateVersion = update?.LatestVersion
+            // With a pinned version, what can be installed is that one, not the newest.
+            UpdateVersion = update?.PinnedVersion ?? update?.LatestVersion
         };
     }
 

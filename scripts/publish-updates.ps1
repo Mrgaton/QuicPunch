@@ -7,8 +7,13 @@ param(
     [string]$CdnRoot,
     [string[]]$Platforms,
     [string]$LinuxArtifact,
+    [string]$LinuxArm64Artifact,
     [string]$WindowsArtifact,
     [switch]$WithLinux,
+    # Añade el paquete opcional de Linux ARM64. Una versión sin él sigue siendo válida: esos equipos conservan la que tienen.
+    [switch]$WithLinuxArm64,
+    # En Linux, dónde se compila el escritorio: el contenedor Ubuntu 24.04 (compatible con otras distribuciones) o este mismo sistema.
+    [ValidateSet('container','host')][string]$LinuxBuild,
     [string]$WslDistribution='Ubuntu',
     [string]$SigningKey,
     [string]$AndroidKeyStore,
@@ -33,11 +38,15 @@ Import-Module (Join-Path $PSScriptRoot 'ReleaseSecrets.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleasePostQuantum.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseProgress.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ReleaseToolchain.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ReleaseArchitecture.psm1') -Force
 if (!(Test-ReleaseAnchor)) { throw 'Falta el ancla ML-DSA-65. No se puede preparar una publicación v2.' }
 if (!$Platforms) { $Platforms=@($(if($IsWindows){'win-x64'}else{'linux-x64'}),'android-arm64') }
 $Platforms=@($Platforms|ForEach-Object {$_.Split(',')}|Select-Object -Unique)
-foreach($platform in $Platforms){if($platform -notin @('win-x64','linux-x64','android-arm64')){throw "Plataforma desconocida: $platform"}}
+foreach($platform in $Platforms){if($platform -notin @('win-x64','linux-x64','linux-arm64','android-arm64')){throw "Plataforma desconocida: $platform"}}
 if ($LinuxArtifact -and 'linux-x64' -notin $Platforms) {$Platforms+='linux-x64'}
+if ($LinuxArm64Artifact -and 'linux-arm64' -notin $Platforms) {$Platforms+='linux-arm64'}
+if ($WithLinuxArm64 -and !$IsWindows -and 'linux-arm64' -notin $Platforms) {$Platforms+='linux-arm64'}
+if (!$LinuxBuild) {$LinuxBuild=if(Get-Command podman -ErrorAction SilentlyContinue){'container'}else{'host'}}
 if ($WindowsArtifact -and 'win-x64' -notin $Platforms) {$Platforms+='win-x64'}
 if (!$LocalOnly) { $CdnRoot=Resolve-CdnRoot -ExplicitPath $CdnRoot; Write-Host "CDN detectado: $CdnRoot" }
 $anchorFile = Join-Path $repo 'QuicNet.Shared/Updates/release-mldsa65.der'
@@ -57,6 +66,8 @@ if ($Bridge -and ('android-arm64' -notin $Platforms -or 'win-x64' -notin $Platfo
 [xml]$currentProps=Get-Content -LiteralPath (Join-Path $repo 'Release.props')
 $currentVersion=[version]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText
 $currentBuild=[long]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText
+# Data generation of the release: the application warns before going back to one with an older format.
+$dataFormat=[int]$currentProps.SelectSingleNode('/Project/PropertyGroup/ReleaseDataFormat').InnerText
 if (!$Build) {
     $published=$currentBuild
     foreach($feed in $feeds) {
@@ -94,31 +105,44 @@ $manifestName = Get-ReleaseFeedName $Channel
 $work = Join-Path $repo ".artifacts/releases/$releaseName"
 $distribution = Join-Path $work 'cdn'
 $native = Join-Path $work 'native'
-$desktop = Join-Path $work 'desktop'
 $android = Join-Path $work 'android'
 $releaseDir = Join-Path $distribution "releases/$releaseName"
 New-Item -ItemType Directory -Force $releaseDir, $native | Out-Null
 $linuxJob=$null
-if($WithLinux -and $IsWindows -and !$LinuxArtifact) {
+$wslBuilds=@()
+if($IsWindows -and $WithLinux -and !$LinuxArtifact) {
     $LinuxArtifact=Join-Path $work 'linux'
+    $wslBuilds+=@{Version=$Version;Build=$Build;Channel=$Channel;Distribution=$WslDistribution;OutputDirectory=$LinuxArtifact}
+    if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
+}
+if($IsWindows -and $WithLinuxArm64 -and !$LinuxArm64Artifact) {
+    $LinuxArm64Artifact=Join-Path $work 'linux-arm64'
+    $wslBuilds+=@{Version=$Version;Build=$Build;Channel=$Channel;Distribution=$WslDistribution;OutputDirectory=$LinuxArm64Artifact;Platform='linux-arm64'}
+    if('linux-arm64' -notin $Platforms){$Platforms+='linux-arm64'}
+}
+# Carpetas ya compiladas en otro equipo o en WSL; las demás se compilan aquí.
+$imported=@{'win-x64'=$WindowsArtifact;'linux-x64'=$LinuxArtifact;'linux-arm64'=$LinuxArm64Artifact}
+if($wslBuilds) {
     if (!$SkipBuild) {
         Start-ReleasePhase 'Copiar las fuentes a WSL'
-        New-Item -ItemType Directory -Force $LinuxArtifact | Out-Null
-        $linuxMarker=Join-Path $LinuxArtifact '.sources-copied'
+        foreach($item in $wslBuilds) {
+            New-Item -ItemType Directory -Force $item.OutputDirectory | Out-Null
+            $item.DotNetSdkVersion=($LinuxDotNetSdkVersion ? $LinuxDotNetSdkVersion : $DotNetSdkVersion)
+            $item.SkipTests=[bool]$SkipTests
+        }
+        $linuxMarker=Join-Path $wslBuilds[0].OutputDirectory '.sources-copied'
         Remove-Item -LiteralPath $linuxMarker -Force -ErrorAction SilentlyContinue
         $linuxLog=Join-Path $work 'linux-build.log'
-        $linuxArguments=@{Version=$Version;Build=$Build;Channel=$Channel;Distribution=$WslDistribution;OutputDirectory=$LinuxArtifact
-            DotNetSdkVersion=($LinuxDotNetSdkVersion ? $LinuxDotNetSdkVersion : $DotNetSdkVersion);SkipTests=[bool]$SkipTests}
         # Linux compiles its own copy of the sources inside WSL, so it can run beside the Windows builds.
-        $linuxJob=Start-ThreadJob -ArgumentList (Join-Path $PSScriptRoot 'build-linux-wsl.ps1'),$linuxArguments,$linuxLog {
-            param($script,$arguments,$log)
+        # Both architectures share the source caches in WSL: one after the other.
+        $linuxJob=Start-ThreadJob -ArgumentList (Join-Path $PSScriptRoot 'build-linux-wsl.ps1'),$wslBuilds,$linuxLog {
+            param($script,$builds,$log)
             $ErrorActionPreference='Stop'
-            & $script @arguments *>&1 | Out-File -LiteralPath $log
+            & { foreach($arguments in $builds) { & $script @arguments } } *>&1 | Out-File -LiteralPath $log
         }
         while (!(Test-Path -LiteralPath $linuxMarker) -and $linuxJob.State -in 'NotStarted','Running') { Start-Sleep -Milliseconds 500 }
         Write-Host "Linux se compila en paralelo. Registro: $linuxLog"
     }
-    if('linux-x64' -notin $Platforms){$Platforms+='linux-x64'}
 }
 $androidJob=$null
 $androidLog=Join-Path $work 'android-build.log'
@@ -169,13 +193,24 @@ if (!$SkipBuild) {
             Write-Host "Android se compila en paralelo. Registro: $androidLog"
         }
     }
-    foreach($platform in @('win-x64','linux-x64')) {
+    foreach($platform in @('win-x64','linux-x64','linux-arm64')) {
         if($platform -notin $Platforms){continue}
-        $import=if($platform -eq 'win-x64'){$WindowsArtifact}else{$LinuxArtifact}
-        if($import){continue}
-        if(($platform -eq 'win-x64') -ne $IsWindows){throw "Para $platform importa su carpeta Native AOT con -WindowsArtifact o -LinuxArtifact. Native AOT se compila en el sistema de destino."}
-        $output=if($platform -eq 'win-x64'){$desktop}else{Join-Path $work 'linux'}
+        if($imported[$platform]){continue}
+        if(($platform -eq 'win-x64') -ne $IsWindows){throw "Para $platform importa su carpeta Native AOT con -WindowsArtifact, -LinuxArtifact o -LinuxArm64Artifact. Native AOT se compila en el sistema de destino."}
+        $folder=Get-ReleaseFolder $platform
+        $output=Join-Path $work $folder
         Start-ReleasePhase "Compilar $platform"
+        if($IsLinux -and $LinuxBuild -eq 'container') {
+            # The published packages must run on any distribution with the glibc of Ubuntu 24.04 or newer.
+            $arguments=@((Join-Path $PSScriptRoot 'build-linux-container.sh'),($platform -replace '^linux-'),'run','--','pwsh','-NoProfile','-File','scripts/build-desktop-release.ps1',
+                '-Platform',$platform,'-Version',$Version,'-Build',[string]$Build,'-Channel',$Channel,'-OutputDirectory',"/output/$folder",'-DotNetSdkVersion',$DotNetSdkVersion)
+            if($SkipTests){$arguments+='-SkipTests'}
+            $previousOutput=$env:QUICNET_LINUX_OUTPUT
+            $env:QUICNET_LINUX_OUTPUT=$work
+            try { & bash @arguments | Out-Host } finally { $env:QUICNET_LINUX_OUTPUT=$previousOutput }
+            if($LASTEXITCODE -ne 0){throw "Falló la compilación de $platform en el contenedor."}
+            continue
+        }
         & (Join-Path $PSScriptRoot 'build-desktop-release.ps1') -Platform $platform -Version $Version -Build $Build -Channel $Channel -OutputDirectory $output -DotNetSdkVersion $DotNetSdkVersion -SkipTests:$SkipTests
     }
     if($androidJob) {
@@ -217,7 +252,7 @@ if(Test-Path -LiteralPath $cachedManifest){
     }
 }
 foreach($platform in $Platforms) {
-    $fileName=switch($platform){'win-x64'{'QuicNet-win-x64.exe'}'linux-x64'{'QuicNet-linux-x64.bin'}'android-arm64'{'QuicNet-android-arm64.apk'}}
+    $fileName=Get-ReleaseFileName $platform
     $dir=$null; $info=$null; $compression=$null
     if($platform -eq 'android-arm64') {
         $apk=Get-ChildItem -LiteralPath $android -Recurse -Filter '*-Signed.apk'|Select-Object -First 1
@@ -257,11 +292,12 @@ foreach($platform in $Platforms) {
         Write-Host 'APK verificada: firma original y cuatro bibliotecas multimedia actuales, sin generador Debug.'
         $source=$apk.FullName
     } else {
-        $dir=if($platform -eq 'win-x64'){if($WindowsArtifact){$WindowsArtifact}else{$desktop}}else{if($LinuxArtifact){$LinuxArtifact}else{Join-Path $work 'linux'}}
+        $dir=$imported[$platform] ? $imported[$platform] : (Join-Path $work (Get-ReleaseFolder $platform))
         $source=Join-Path $dir $(if($platform -eq 'win-x64'){'QuicNet.exe'}else{'QuicNet'})
         $info=Get-Content -LiteralPath (Join-Path $dir 'build-info.json') -Raw|ConvertFrom-Json
         if($info.updateAnchor -cne $anchorHash -or $info.platform -cne $platform -or $info.version -cne $Version -or $info.build -ne $Build -or $info.channel -cne $Channel -or $info.sha256 -ine (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Artefacto importado incorrecto: $source"}
-        if(($platform -eq 'win-x64') -eq $IsWindows){
+        if($platform -ne 'win-x64'){Assert-LinuxArchitecture $source $platform}
+        if(Test-RunsHere $platform){
             if((& $source --version --update-anchor | Select-Object -Last 1) -cne $anchorHash){throw 'El ejecutable contiene otra ancla de publicación.'}
             if((& $source --version|Select-Object -Last 1) -cne "$Version ($Build) AOT=True"){throw 'Identidad del binario incorrecta.'}
             if (!$SkipTests) {
@@ -298,23 +334,26 @@ foreach($item in $pending) {
     $file=Get-Item -LiteralPath $destination
     $packed=Get-Item -LiteralPath $zstd
     $artifacts[$platform]=[ordered]@{url="releases/$releaseName/$fileName";sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant();size=$file.Length;compressed=[ordered]@{algorithm='zstd';url="releases/$releaseName/$fileName.zst";sha256=(Get-FileHash -LiteralPath $zstd -Algorithm SHA256).Hash.ToLowerInvariant();size=$packed.Length;windowLog=27}}
-    if ($platform -eq 'linux-x64') {
-        $mediaName='QuicNet-ffmpeg-linux-x64.bin'
+    if ($platform -like 'linux-*') {
+        $mediaName=Get-ReleaseFileName "ffmpeg-$platform"
         $mediaSourceName='ffmpeg-linux-source.tar.gz'
+        $publishedSourceName=Get-FfmpegSourceName $platform
         $mediaBinary=Join-Path $dir $mediaName
         $mediaSources=Join-Path $dir $mediaSourceName
         if ($info.ffmpegSha256 -ine (Get-FileHash -LiteralPath $mediaBinary).Hash -or
             $info.ffmpegSourceSha256 -ine (Get-FileHash -LiteralPath $mediaSources).Hash) { throw 'El FFmpeg preparado o sus fuentes no coinciden con build-info.json.' }
-        Copy-Item -LiteralPath $mediaBinary,$mediaSources -Destination $releaseDir -Force
+        Assert-LinuxArchitecture $mediaBinary $platform
+        Copy-Item -LiteralPath $mediaBinary -Destination $releaseDir -Force
+        Copy-Item -LiteralPath $mediaSources -Destination (Join-Path $releaseDir $publishedSourceName) -Force
         $mediaFile=Get-Item -LiteralPath (Join-Path $releaseDir $mediaName)
         if ($mediaFile.Length -le 0 -or $mediaFile.Length -gt 64MB) { throw 'Tamaño del paquete FFmpeg inválido.' }
         $mediaZstd=$mediaFile.FullName+'.zst'
         & dotnet $compressor compress $mediaFile.FullName $mediaZstd
         if($LASTEXITCODE -ne 0){throw "No se pudo comprimir $mediaName."}
-        $artifacts['ffmpeg-linux-x64']=[ordered]@{
+        $artifacts["ffmpeg-$platform"]=[ordered]@{
             url="releases/$releaseName/$mediaName"; sha256=$info.ffmpegSha256; size=$mediaFile.Length
             compressed=[ordered]@{algorithm='zstd';url="releases/$releaseName/$mediaName.zst";sha256=(Get-FileHash -LiteralPath $mediaZstd -Algorithm SHA256).Hash.ToLowerInvariant();size=(Get-Item -LiteralPath $mediaZstd).Length;windowLog=27}
-            source=[ordered]@{url="releases/$releaseName/$mediaSourceName"; sha256=$info.ffmpegSourceSha256; size=(Get-Item -LiteralPath $mediaSources).Length}
+            source=[ordered]@{url="releases/$releaseName/$publishedSourceName"; sha256=$info.ffmpegSourceSha256; size=(Get-Item -LiteralPath $mediaSources).Length}
         }
     }
 }
@@ -345,7 +384,7 @@ foreach ($page in $pages) {
 }
 $document = [ordered]@{ schema = 1; channel = $Channel; version = $Version; build = $Build;
     signaturePolicy = 'rsa+mldsa65-v2'; legacyBridge = [bool]$Bridge;
-    publishedAt = [DateTimeOffset]::UtcNow.ToString('O'); artifacts = $artifacts }
+    publishedAt = [DateTimeOffset]::UtcNow.ToString('O'); dataFormat = $dataFormat; artifacts = $artifacts }
 foreach ($artifact in $artifacts.Values) {
     foreach ($variant in @($artifact,$artifact.compressed,$artifact.source)) {
         if ($variant) { $variant.sha3_384 = Get-ReleaseSha384 (Join-Path $distribution $variant.url) }

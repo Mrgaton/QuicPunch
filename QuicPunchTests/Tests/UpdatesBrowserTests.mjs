@@ -39,6 +39,14 @@ try {
         status={...status,Channel:request.data.channel,Stage:'current',LatestBuild:null,LatestVersion:null};
       }
       if(request.command==='updates.automatic')status={...status,Automatic:request.data.enabled};
+      if (request.command === 'updates.versions') status = { ...status, Versions: { Items: [
+        { Version:'1.0.5', Build:1, Channel:'beta', PublishedAt:'2026-12-01T10:00:00Z', Size:52428800, Data:'unknown', Selectable:true,
+          Warning:'No se puede comprobar qué entiende de tus datos. Antes de cambiar se guarda una copia.' },
+        { Version:'1.0.4', Build:0, Channel:'stable', Size:52428800, Data:'unknown', Selectable:false, Blocked:'Android no permite volver atrás',
+          Warning:'Habría que desinstalar QuicNet.' }] } };
+      if (request.command === 'updates.pin') status = { ...status, Stage: request.data.build === status.CurrentBuild ? 'current' : 'available',
+        ErrorKind: null, PinnedBuild: request.data.build, PinnedVersion: request.data.build === status.CurrentBuild ? status.CurrentVersion : '1.0.5' };
+      if (request.command === 'updates.unpin') status = { ...status, PinnedBuild: null, PinnedVersion: null, Stage: 'current' };
       if (request.command === 'updates.install') {
         if (callActive && request.data?.endCalls !== true) {
           route.send(JSON.stringify({type:'response', id:request.id, success:true, data:{...status, ConfirmEndCalls:true}}));
@@ -290,6 +298,40 @@ try {
   assert.equal(await page.locator('#updateInstallForUser').isVisible(),false);
   assert.equal(await page.locator('#mobileUpdateInstall').isDisabled(),true);
   assert.equal(await page.locator('#updateCheck').isEnabled(),true);
+  status = { ...status, Platform:'win-x64', Stage:'current', ErrorKind:null, CanInstallForUser:false, LatestBuild:3, LatestVersion:'1.2.0',
+    Message:'Hay una versión posterior.', LastInstallResult:null };
+  await refresh();
+  await page.setViewportSize({ width:1280, height:900 });
+  await page.getByRole('button', { name:'Fijar', exact:true }).click();
+  await page.locator('#updateStatus').filter({ hasText:'Versión fijada' }).waitFor();
+  assert.equal(await automatic.isDisabled(), true);
+  assert.equal(await page.locator('.update-preferences .set-blocked').textContent(), 'Versión fijada');
+  assert.equal(await trigger.isVisible(), false, 'A pinned version is never announced');
+  await page.locator('#updateVersionsDetails > summary').click();
+  const older = page.getByRole('button', { name:'Instalar la versión 1.0.5' });
+  await older.waitFor();
+  assert.equal(await page.getByRole('button', { name:'Instalar la versión 1.0.4' }).isDisabled(), true);
+  assert.equal(await page.locator('#updateVersionsList .set-blocked').textContent(), 'Android no permite volver atrás');
+  const beforeChoice = installs;
+  await older.click();
+  const downgrade = page.getByRole('dialog', { name:'¿Volver a la versión 1.0.5?' });
+  await downgrade.getByRole('button', { name:'Cancelar' }).click();
+  await downgrade.waitFor({ state:'hidden' });
+  assert.equal(installs, beforeChoice, 'Canceling the warning keeps the installed version');
+  await older.click();
+  await downgrade.getByRole('button', { name:'Volver a esa versión' }).click();
+  await page.waitForFunction(() => QP.state.updates?.PinnedBuild === 1);
+  for (let i = 0; installs === beforeChoice && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(installs, beforeChoice + 1, 'Confirming installs the chosen version once');
+  if (process.env.QUICNET_PIN_SCREENSHOT) await page.locator('#settings-updates').screenshot({ path: process.env.QUICNET_PIN_SCREENSHOT });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height:800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Version list overflows at ${width}px`);
+  }
+  await page.setViewportSize({ width:1280, height:900 });
+  await page.getByRole('button', { name:'Quitar fijación' }).click();
+  await page.waitForFunction(() => !document.getElementById('updateAutomatic').disabled);
+  assert.equal(await page.locator('.update-preferences .set-blocked').count(), 0);
   assert.deepEqual(errors, [], 'Shared application scripts produced no uncaught errors');
   console.log('PASS WebSocket updates: push/progress, commands, reconnect/replay, stale revision, zero HTTP polling, channel guards and responsive notices');
 } finally {

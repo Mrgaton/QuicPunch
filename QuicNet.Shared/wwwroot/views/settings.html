@@ -164,6 +164,18 @@
       <select class="select set-control" id="updateChannel" aria-describedby="updateChannelHelp" disabled><option value="stable">Estable</option><option value="beta">Beta</option></select></div>
     </div>
   </section>
+  <section class="set-group update-versions" aria-labelledby="updateVersionsTitle">
+    <h3 id="updateVersionsTitle">Fijar versión</h3>
+    <div class="set-list">
+      <div class="set-row"><div class="set-copy"><strong id="updatePinTitle">Versión instalada</strong><small id="updatePinHelp">Fíjala para seguir en ella aunque salgan otras.</small></div>
+        <button class="btn" type="button" id="updatePin" aria-describedby="updatePinHelp" disabled>Fijar</button></div>
+      <details class="set-more" id="updateVersionsDetails">
+        <summary><span>Elegir otra versión</span></summary>
+        <p class="set-note" id="updateVersionsMessage" role="status"></p>
+        <div id="updateVersionsList"></div>
+      </details>
+    </div>
+  </section>
 </div>
 <div id="settings-privacy" data-settings-panel="privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" tabindex="0" hidden>
 <header class="set-head"><div><h2>Privacidad</h2><p>Elige qué comparte QuicNet y qué conservas en este dispositivo.</p></div><div class="set-actions"><button class="btn" type="button" id="privacyReview" hidden>Revisar novedades de privacidad</button><a href="/privacy.html" data-privacy-page>Consultar el aviso de privacidad</a></div></header>

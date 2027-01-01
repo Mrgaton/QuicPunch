@@ -232,7 +232,7 @@ internal static class ReleaseSmokeTest
             ?? throw new InvalidDataException("Native QUIC provenance is missing from the release.");
         using var document = JsonDocument.Parse(manifest);
         var metadata = document.RootElement;
-        string rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
+        string rid = QuicNet.Updates.ReleaseIdentity.DesktopPlatform ?? throw new PlatformNotSupportedException();
         string[] expected = OperatingSystem.IsWindows() ? ["msquic.dll", "qp_transport.dll"] : ["libmsquic.so", "libqp_transport.so"];
         var files = metadata.GetProperty("files").EnumerateArray()
             .ToDictionary(file => file.GetProperty("name").GetString()!, file => file.GetProperty("sha256").GetString());

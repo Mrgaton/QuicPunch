@@ -2,6 +2,7 @@
 
 ## Sin publicar
 
+- **Quédate en la versión que quieras.** En Ajustes → Actualizaciones puedes fijar la versión instalada o volver a una publicada antes. Con una versión fijada nada se actualiza por su cuenta, y antes de bajar se avisa de lo que puede fallar y se guarda una copia de los ajustes, la agenda y los permisos. En Android no se puede bajar de versión.
 - **Se repara sin reiniciar.** Si QuicNet arranca sin red, o falla Tor o una tarea interna, vuelve a intentar solo esa parte y no corta las conexiones abiertas.
 - **El puerto se abre aunque el equipo tenga cortafuegos.** En Linux con ufw (activo en Omarchy y en muchas distribuciones) QuicNet no encontraba el router por UPnP: el cortafuegos descartaba su respuesta. Si el router calla, ahora le pide sus datos directamente. Además, vuelve a buscarlo si deja de contestar en la dirección conocida, y Ajustes → Conexión explica por qué falla cada método.
 - **Mejor conexión directa con datos móviles.** Algunas redes móviles dejaban mudo el camino nada más abrirlo, y algunos routers lo estropeaban si el otro equipo llamaba antes de tiempo. La conexión tardaba varios segundos o no llegaba a hacerse. Actualiza al menos el móvil; mejor los dos equipos.

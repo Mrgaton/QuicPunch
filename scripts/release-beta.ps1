@@ -10,6 +10,7 @@ param(
     [switch]$AcceptAndroidSdkLicenses,
     [switch]$ReplaceBridge,
     [switch]$SkipLinux,
+    [switch]$WithLinuxArm64,
     [switch]$CheckOnly,
     [switch]$Resume
 )

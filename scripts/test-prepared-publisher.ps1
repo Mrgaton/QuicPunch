@@ -10,7 +10,7 @@ try {
     $scripts=Join-Path $root 'scripts'
     $updates=Join-Path $root 'QuicNet.Shared/Updates'
     New-Item -ItemType Directory -Force $scripts,$updates|Out-Null
-    foreach ($file in 'publish-prepared-updates.ps1','ReleasePostQuantum.psm1','ReleaseSecrets.psm1','CdnDiscovery.psm1','ReleaseProgress.psm1') {
+    foreach ($file in 'publish-prepared-updates.ps1','ReleasePostQuantum.psm1','ReleaseArchitecture.psm1','ReleaseSecrets.psm1','CdnDiscovery.psm1','ReleaseProgress.psm1','ReleaseHistory.psm1','add-version-history.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $scripts
     }
     Import-Module (Join-Path $scripts 'ReleasePostQuantum.psm1') -Force
@@ -41,19 +41,20 @@ try {
         [IO.File]::WriteAllBytes($file,[byte[]](1,2,3,4))
         return @{url=$url;size=4;sha256=(Get-FileHash $file).Hash;sha3_384=Get-ReleaseSha384 $file}
     }
-    function Prepare([long]$Build,[switch]$UnsafeUrl,[switch]$Bridge,[switch]$Incomplete) {
+    function Prepare([long]$Build,[switch]$UnsafeUrl,[switch]$Bridge,[switch]$Incomplete,[string[]]$Arm64) {
         $name="9.0.0-$Build-beta"
         $prefix="releases/$name"
         $directory=Join-Path $distribution $prefix
         $assets="web-assets/$name-abc"
         New-Item -ItemType Directory -Force $directory,(Join-Path $distribution $assets)|Out-Null
         $artifacts=@{}
-        foreach($platform in 'win-x64','android-arm64','linux-x64','ffmpeg-linux-x64'){
+        foreach($platform in @('win-x64','android-arm64','linux-x64','ffmpeg-linux-x64')+$Arm64 | Where-Object {$_}){
             if ($Incomplete -and $platform -eq 'android-arm64') {continue}
             $ext=switch($platform){'win-x64'{'exe'}'android-arm64'{'apk'}default{'bin'}}
             $url="$prefix/QuicNet-$platform.$ext"
             $item=New-Variant $url
             if($platform -eq 'ffmpeg-linux-x64'){$item.source=New-Variant "$prefix/ffmpeg-linux-source.tar.gz"}
+            if($platform -eq 'ffmpeg-linux-arm64'){$item.source=New-Variant "$prefix/ffmpeg-linux-arm64-source.tar.gz"}
             $item.compressed=New-Variant "$url.zst";$item.compressed.algorithm='zstd';$item.compressed.windowLog=27
             $artifacts[$platform]=$item
         }
@@ -128,7 +129,42 @@ try {
     if(Get-ChildItem $cdn -Recurse -Filter *.partial){throw 'Partial files were left behind'}
     Prepare 103;Publish
     if((Get-FileHash $old).Hash -ne $replacement -or (Get-FileHash $stable).Hash -ne $stableHash){throw 'Replaced bridge is not frozen'}
-    Write-Host 'PASS isolated bridge, explicit replacement, resumption, integrity, channel isolation, frozen legacy feed and rollback protection.'
+    # ARM64 is an added platform: complete it is published with its own sources; half of it is refused.
+    Prepare 104 -Arm64 'linux-arm64';Reject {Publish}
+    Remove-Item -LiteralPath (Join-Path $distribution 'releases/9.0.0-104-beta') -Recurse
+    Prepare 104 -Arm64 'linux-arm64','ffmpeg-linux-arm64'
+    $sources=Join-Path $distribution 'releases/9.0.0-104-beta/ffmpeg-linux-arm64-source.tar.gz'
+    [IO.File]::WriteAllText($sources,'tampered');Reject {Publish}
+    [IO.File]::WriteAllBytes($sources,[byte[]](1,2,3,4))
+    Publish
+    $uploaded=(Get-ChildItem (Join-Path $cdn 'releases/9.0.0-104-beta') -File | ForEach-Object Name | Sort-Object) -join ' '
+    if($uploaded -cne 'ffmpeg-linux-arm64-source.tar.gz ffmpeg-linux-source.tar.gz QuicNet-android-arm64.apk.zst QuicNet-ffmpeg-linux-arm64.bin.zst QuicNet-ffmpeg-linux-x64.bin.zst QuicNet-linux-arm64.bin.zst QuicNet-linux-x64.bin.zst QuicNet-win-x64.exe.zst'){throw "Unexpected ARM64 release files: $uploaded"}
+    # The version list keeps every published release that can still be downloaded.
+    function Get-History {
+        @((Get-Content (Join-Path $cdn 'versions-v2.json') -Raw | ConvertFrom-Json).releases |
+            ForEach-Object { ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.payload)) | ConvertFrom-Json).build }) -join ' '
+    }
+    if((Get-History) -cne '104 103 102 101 100'){throw "Unexpected version list: $(Get-History)"}
+    function Add-History($path) {& (Join-Path $scripts 'add-version-history.ps1') -Manifests $path -CdnRoot $cdn -PublicKeyPath $public}
+    # Backfilling an older release kept by the publisher, and refusing what cannot be downloaded or verified.
+    $index=Join-Path $cdn 'versions-v2.json'
+    $kept=Join-Path $root 'kept.json'
+    $variant=@{url='releases/9.0.0-100-beta/QuicNet-win-x64.exe';size=4;compressed=@{url='releases/9.0.0-100-beta/QuicNet-win-x64.exe.zst';size=4}}
+    Write-Manifest @{schema=1;channel='beta';version='9.0.0';build=60;signaturePolicy='rsa+mldsa65-v2';artifacts=@{'win-x64'=$variant}} $kept
+    Add-History $kept
+    if((Get-History) -cne '104 103 102 101 100 60'){throw "The kept release was not added: $(Get-History)"}
+    $before=(Get-FileHash $index).Hash
+    Write-Manifest @{schema=1;channel='beta';version='9.0.0';build=61;artifacts=@{'win-x64'=$variant}} $kept -Legacy
+    Reject {Add-History $kept}
+    $variant.compressed.url='releases/9.0.0-61-beta/QuicNet-win-x64.exe.zst'
+    Write-Manifest @{schema=1;channel='beta';version='9.0.0';build=61;signaturePolicy='rsa+mldsa65-v2';artifacts=@{'win-x64'=$variant}} $kept
+    Reject {Add-History $kept}
+    if((Get-FileHash $index).Hash -cne $before){throw 'A rejected release changed the version list'}
+    # Deleted packages leave the list.
+    Remove-Item -LiteralPath (Join-Path $cdn 'releases/9.0.0-101-beta') -Recurse
+    Add-History (Join-Path $cdn 'latest-v2-beta.json')
+    if((Get-History) -cne '104 103 102 100 60'){throw "A release without packages is still listed: $(Get-History)"}
+    Write-Host 'PASS optional Linux ARM64, isolated bridge, explicit replacement, resumption, integrity, channel isolation, frozen legacy feed and rollback protection.'
 } finally {
     $rsa.Dispose();$resolved=[IO.Path]::GetFullPath($root)
     if(!$resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))){throw 'Directorio temporal fuera del espacio esperado.'}

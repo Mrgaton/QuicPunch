@@ -120,6 +120,8 @@ internal static class AndroidAutoUpdate
         string? path = _pendingPermissionPackage;
         _pendingPermissionPackage = null;
         if (path == null || !activity.PackageManager!.CanRequestPackageInstalls()) return;
+        // Meanwhile the user may have pinned another version: that package must not be installed.
+        if (QuicNet.WebUi.WebUiServer.Instance?.Updates?.ReadyPath != path) return;
         if (!QuicNet.Protocols.VoiceCallHandler.ActiveCalls.IsEmpty)
         {
             QuicNet.WebUi.WebUiServer.Instance?.Updates?.SetWaitingForCalls();

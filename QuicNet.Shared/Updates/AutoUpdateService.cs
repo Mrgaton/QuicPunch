@@ -97,6 +97,7 @@ public sealed partial class AutoUpdateService : IDisposable
             CanInstallForUser = userInstaller != null,
             LastInstallResult = ReadInstallResult()
         };
+        LoadPin();
         // Enrollment must survive installing a stable binary on a beta device,
         // including when the user has never touched the channel selector.
         if (!File.Exists(_channelSettings) || File.ReadAllText(_channelSettings).Trim() != channel) PersistChannel(channel);
@@ -128,6 +129,8 @@ public sealed partial class AutoUpdateService : IDisposable
         lock (_automaticGate)
         {
             if (!enabled) CancelCountdown();
+            // A choice made here replaces the one a pin made on its own.
+            if (_pin is { AutomaticPaused: true } pin) SavePin(pin with { AutomaticPaused = false, RestoreAutomatic = false });
             string temporary = _settings + ".tmp";
             File.WriteAllText(temporary, enabled ? "true" : "false");
             File.Move(temporary, _settings, true);
@@ -151,7 +154,7 @@ public sealed partial class AutoUpdateService : IDisposable
             _available = null;
             _readyPath = null;
             Set(s => s with { Channel = channel, Stage = "idle", LatestVersion = null, LatestBuild = null, LatestChannel = null,
-                Downloaded = 0, Total = 0, LastCheck = null, Message = "Canal cambiado. Buscando nuevas versiones…" });
+                Downloaded = 0, Total = 0, LastCheck = null, Versions = null, Message = "Canal cambiado. Buscando nuevas versiones…" });
         }
         finally { _gate.Release(); }
     }
@@ -176,7 +179,9 @@ public sealed partial class AutoUpdateService : IDisposable
             using var input = await response.Content.ReadAsStreamAsync(token);
             byte[] bytes = await ReadLimitedAsync(input, UpdateManifest.MaximumManifestBytes, token);
             // Each feed retains its own signed channel identity, even for beta subscribers.
-            return (UpdateManifest.ParseWithAnchor(bytes, new Uri(feedUrl), Status.Platform, _publicKey, channel, _anchor), null);
+            var release = UpdateManifest.ParseWithAnchor(bytes, new Uri(feedUrl), Status.Platform, _publicKey, channel, _anchor);
+            Remember(bytes, release);
+            return (release, null);
         }
         catch (Exception ex) { return (null, ex); }
     }
@@ -230,6 +235,11 @@ public sealed partial class AutoUpdateService : IDisposable
             linked.Token.ThrowIfCancellationRequested();
             var candidate = results.Where(result => result.Artifact != null).Select(result => result.Artifact!)
                 .OrderByDescending(artifact => artifact.Build).ThenBy(artifact => artifact.Channel == "stable" ? 0 : 1).FirstOrDefault();
+            if (_pin is { } pin)
+            {
+                await ApplyPinAsync(pin, candidate, results.Select(result => result.Error).FirstOrDefault(error => error != null), linked.Token);
+                return;
+            }
             // A newer release replaces a pending beta. An offline/older feed must
             // still preserve a package whose download has already been verified.
             if (_readyPath != null && _available != null && (candidate == null || candidate.Build < _available.Build || candidate == _available))
@@ -289,7 +299,7 @@ public sealed partial class AutoUpdateService : IDisposable
 
     private async Task InstallAutomaticallyCoreAsync(CancellationToken token)
     {
-        if (_available == null || !Status.Automatic || Status.Stage == "installing") return;
+        if (_available == null || Held || !Status.Automatic || Status.Stage == "installing") return;
         if (File.Exists(FailedMarker(_available)))
         {
             Set(s => s with { Stage = "error", ErrorKind = "installation", Message = "La instalación anterior falló. Se conserva la versión actual; espera otra publicación o pulsa Instalar para reintentar." });
@@ -304,7 +314,7 @@ public sealed partial class AutoUpdateService : IDisposable
             }
             await DownloadCoreAsync(token);
         }
-        if (!Status.Automatic) return;
+        if (Held || !Status.Automatic) return;
         if (_canStartAutomaticInstallation?.Invoke(_available) == false)
         {
             Set(s => s with { Stage = "ready", Message = _manualInstallationMessage ?? "Actualización verificada. Pulsa Instalar para completarla en Android." });
@@ -316,7 +326,7 @@ public sealed partial class AutoUpdateService : IDisposable
     private string FailedMarker(UpdateArtifact artifact) =>
         Path.Combine(_directory, "release-" + artifact.Build + UpdateManifest.PlatformExtension(Status.Platform) + ".failed");
 
-    internal bool CanApplyAutomatically() => Status.Automatic && !DeviceBusy &&
+    internal bool CanApplyAutomatically() => Status.Automatic && !Held && !DeviceBusy &&
         ((_startupApproved && WithinStartupWindow) || _getIdleTime?.Invoke() >= RequiredIdleTime);
 
     internal bool TryCommitAutomaticInstallation(Action commit)
@@ -332,6 +342,7 @@ public sealed partial class AutoUpdateService : IDisposable
 
     private void SetWaitingForIdle()
     {
+        if (Held) return;
         Set(s => !s.Automatic
             ? (_readyPath == null ? s : s with { Stage = "ready", Message = "Actualización verificada. Puedes instalarla cuando quieras." })
             : s with { Stage = _readyPath == null ? "available" : "ready", Message = _readyPath == null
@@ -352,6 +363,9 @@ public sealed partial class AutoUpdateService : IDisposable
             if (Status.Stage == "installing") return;
             if (forUser && _userInstaller == null) throw new InvalidOperationException("No está disponible la instalación para tu usuario.");
             if (_available == null) throw new InvalidOperationException("Comprueba primero si hay una actualización disponible.");
+            // Only the pinned release, if there is one; otherwise only a newer one.
+            if (_pin is { } pin ? _available.Build != pin.Build : _available.Build <= ReleaseIdentity.Build)
+                throw new InvalidOperationException("La actualización preparada no es la versión elegida. Vuelve a buscar.");
             if (_readyPath == null) await DownloadCoreAsync(linked.Token);
             await InstallCoreAsync(false, linked.Token, endCalls, forUser ? _userInstaller : null);
         }
@@ -365,6 +379,16 @@ public sealed partial class AutoUpdateService : IDisposable
     }
 
     private async Task DownloadCoreAsync(CancellationToken token)
+    {
+        var interrupt = _interrupt.Token;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, interrupt);
+        try { await DownloadPackageAsync(linked.Token); }
+        // The user is choosing a version: the part received stays and nothing else follows.
+        catch (OperationCanceledException) when (interrupt.IsCancellationRequested && !token.IsCancellationRequested)
+        { Set(s => s with { Stage = "available", Message = "Descarga detenida." }); }
+    }
+
+    private async Task DownloadPackageAsync(CancellationToken token)
     {
         var artifact = _available!;
         string destination = Path.Combine(_directory, "release-" + artifact.Build + UpdateManifest.PlatformExtension(Status.Platform));
@@ -478,7 +502,12 @@ public sealed partial class AutoUpdateService : IDisposable
         {
             token.ThrowIfCancellationRequested();
             // A confirmed preference change and the installer handoff must be ordered.
-            installation = automatic && !CanApplyAutomatically() ? null : (installer ?? _installer)(_readyPath, _available, automatic);
+            if (automatic && !CanApplyAutomatically()) installation = null;
+            else
+            {
+                PrepareReplacement(_available);
+                installation = (installer ?? _installer)(_readyPath, _available, automatic);
+            }
         }
         if (installation == null)
         {

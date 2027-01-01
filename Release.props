@@ -3,6 +3,8 @@
     <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">1.2.30</ReleaseVersion>
     <ReleaseNumber Condition="'$(ReleaseNumber)' == ''">61</ReleaseNumber>
     <ReleaseChannel Condition="'$(ReleaseChannel)' == ''">stable</ReleaseChannel>
+    <!-- Súbelo cuando una versión guarde datos que las anteriores no entiendan: se avisa antes de volver a una de ellas. -->
+    <ReleaseDataFormat>2</ReleaseDataFormat>
     <Version>$(ReleaseVersion)</Version>
     <InformationalVersion>$(ReleaseVersion)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -15,6 +17,7 @@
   <ItemGroup>
     <AssemblyMetadata Include="ReleaseNumber" Value="$(ReleaseNumber)" />
     <AssemblyMetadata Include="ReleaseChannel" Value="$(ReleaseChannel)" />
+    <AssemblyMetadata Include="ReleaseDataFormat" Value="$(ReleaseDataFormat)" />
   </ItemGroup>
   <ItemGroup Condition="'$(_CoreLogsPostKey)' != ''">
     <AssemblyMetadata Include="CoreLogsPostKey" Value="$(_CoreLogsPostKey)" />

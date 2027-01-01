@@ -31,7 +31,7 @@ if ($manifest.legacyBridge) {
 $packages=[ordered]@{}
 foreach($entry in $manifest.artifacts.PSObject.Properties){
     $artifact=$entry.Value
-    $isFfmpeg=$entry.Name -ceq 'ffmpeg-linux-x64'
+    $isFfmpeg=$entry.Name -clike 'ffmpeg-*'
     # Only the compressed package is published; the original is rebuilt below.
     $variants=@($artifact.compressed)
     if($isFfmpeg){$variants+=$artifact.source}

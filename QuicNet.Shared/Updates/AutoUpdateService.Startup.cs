@@ -29,7 +29,7 @@ public sealed partial class AutoUpdateService
         UpdateArtifact artifact;
         try
         {
-            if (!WithinStartupWindow) return true;
+            if (!WithinStartupWindow || Held) return true;
             if (Status.Stage is "current") return Status.FeedCheckComplete;
             if (_available == null || Status.Stage is not ("available" or "ready")) return false;
             artifact = _available;
@@ -64,7 +64,7 @@ public sealed partial class AutoUpdateService
             {
                 lock (_automaticGate)
                 {
-                    if (countdown.IsCancellationRequested || !Status.Automatic || DeviceBusy ||
+                    if (countdown.IsCancellationRequested || Held || !Status.Automatic || DeviceBusy ||
                         _available != artifact || _readyPath == null || Status.Stage != "ready") return false;
                     if (!WithinStartupWindow) { SetWaitingForIdle(); return false; }
                     if (left == 0)

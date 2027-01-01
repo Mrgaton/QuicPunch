@@ -55,9 +55,30 @@ Con PowerShell 7, `./scripts/publish-updates.ps1` compila el escritorio del sist
 
 En Linux también puedes ejecutar `bash scripts/publish-updates.sh`, con los mismos parámetros, por ejemplo `-Channel beta`. Requiere .NET SDK 11 fijado, PowerShell 7, clang/gcc, cmake, make, nasm, perl y las dependencias de MsQuic descritas en el workflow nativo; para Android, el workload y SDK/JDK. `ANDROID_HOME`, `JAVA_HOME`, `-AndroidSdkDirectory` y `-JavaSdkDirectory` permiten elegir las instalaciones. `-AndroidKeyStore` debe apuntar al mismo keystore de los dispositivos existentes; no crees una identidad nueva. Las claves de publicación permanecen fuera del CDN.
 
-Native AOT requiere el sistema de destino: Linux compila Linux y Android; Windows compila Windows y Android. Para publicar las tres plataformas desde Linux, importa la carpeta generada por el builder Windows con `-WindowsArtifact /ruta/desktop`; desde Windows se admite `-LinuxArtifact /ruta/linux` o `-WithLinux`. Cada carpeta contiene el binario probado y `build-info.json`; se comprueban plataforma, versión, Build, canal y SHA-256 antes de firmar. `-Platforms linux-x64,android-arm64` permite seleccionar explícitamente los destinos. No se presentan binarios JIT como AOT ni se mezclan Builds de equipos distintos. En WSL se usa una copia de fuentes y caché nativa persistentes en el disco Linux para evitar la lentitud de NTFS/NFS.
+Native AOT requiere el sistema de destino: Linux compila Linux (x64 y ARM64) y Android; Windows compila Windows y Android. Para publicar las tres plataformas desde Linux, importa la carpeta generada por el builder Windows con `-WindowsArtifact /ruta/desktop`; desde Windows se admite `-LinuxArtifact /ruta/linux` o `-WithLinux`. Cada carpeta contiene el binario probado y `build-info.json`; se comprueban plataforma, versión, Build, canal y SHA-256 antes de firmar. `-Platforms linux-x64,android-arm64` permite seleccionar explícitamente los destinos. No se presentan binarios JIT como AOT ni se mezclan Builds de equipos distintos. En WSL se usa una copia de fuentes y caché nativa persistentes en el disco Linux para evitar la lentitud de NTFS/NFS.
 
 También se puede separar la preparación de la copia al servidor. Tras ejecutar `publish-updates.ps1 -LocalOnly`, `publish-prepared-updates.ps1 -Distribution /ruta/cdn -CdnRoot /montaje/cdn/QuicNet` publica los mismos paquetes y el mismo manifiesto firmado desde Windows o Linux. No recompila, no requiere las claves privadas ni el SDK Android en el equipo que copia. Verifica la clave pública de los clientes, las rutas, tamaños y hashes de todos los artefactos, conserva las versiones inmutables y reemplaza el manifiesto al final mediante un renombrado. `-Channel beta` selecciona el manifiesto beta. Es útil si una unidad NFS funciona desde Linux pero el cliente de Windows no responde; la copia debe ejecutarse como el usuario con permisos de escritura en el servidor. `scripts/test-prepared-publisher.ps1` comprueba alteraciones, rutas, versiones y fallos sin tocar el CDN.
+
+## Linux ARM64
+
+`linux-arm64` es una plataforma añadida, con sus propias entradas `linux-arm64` y `ffmpeg-linux-arm64` en el manifiesto. Es opcional: una versión sin ella es válida, no cambia nada para Windows, Android y Linux x64, y los equipos ARM64 conservan la que tienen (su actualizador muestra un error hasta la siguiente versión que la incluya). `publish-prepared-updates.ps1` rechaza una versión que solo lleve una de las dos entradas.
+
+Cada instalación pide el paquete de la arquitectura de su propio proceso (`ReleaseIdentity.DesktopPlatform`), nunca el de la otra, y rechaza una entrada cuyo archivo se llame como el de la otra arquitectura. Al preparar la versión se lee además la cabecera ELF del ejecutable, de FFmpeg y de cada biblioteca incluida (`scripts/ReleaseArchitecture.psm1`).
+
+Se compila en cruzado desde x64:
+
+```powershell
+# En Linux, dentro del contenedor Ubuntu 24.04 (podman): no depende de la distribución del equipo
+./scripts/publish-updates.ps1 -Platforms linux-x64,linux-arm64 -Channel beta -LocalOnly
+# En Windows, dentro de WSL, junto a las demás plataformas
+./scripts/publish-updates.ps1 -WithLinux -WithLinuxArm64 -Channel beta -LocalOnly
+# Importar un paquete ARM64 ya preparado
+./scripts/publish-updates.ps1 -WithLinux -LinuxArm64Artifact /ruta/linux-arm64 -LocalOnly
+```
+
+En Linux, los paquetes de escritorio se compilan en el contenedor de `scripts/linux-release.Dockerfile` si está `podman`, también los de x64: así funcionan en cualquier distribución con la glibc de Ubuntu 24.04 o posterior. `-LinuxBuild host` compila en el propio sistema; úsalo solo en Ubuntu 24.04. En WSL hacen falta los paquetes cruzados que instala ese mismo archivo.
+
+La identidad del binario ARM64 se comprueba ejecutándolo, así que el equipo necesita `qemu-user-static` registrado en binfmt; sin él la preparación se detiene en lugar de omitir la comprobación.
 
 ## Zstandard y página de descarga
 
@@ -65,13 +86,13 @@ Desde 1.1.12 (Build 14), cada plataforma incluye un `.zst`, comprimido con nivel
 
 El actualizador valida la firma y la URL HTTPS, limita el tamaño y ventana, verifica el SHA-256 comprimido, descomprime a un temporal con límite de salida y verifica de nuevo tamaño/SHA-256 antes de instalar. Un fallo no expone un archivo parcial al instalador. Windows y Linux mantienen sustitución, confirmación de arranque y restauración; Linux conserva el permiso de ejecución. Android sigue requiriendo la confirmación de instalación del sistema.
 
-La raíz del CDN contiene `index.html`: permite elegir Android, Windows o Linux y Estable/Beta. Beta elige la compilación más reciente entre pruebas y releases. Usa WebCrypto para RSA y SHA-256, el verificador local para ML-DSA-65 y SHA3-384 y un worker WebAssembly para descomprimir en el dispositivo antes de guardar el EXE/APK/BIN; no necesita una API ni dependencias de terceros durante la visita. El decodificador zstddec y sus licencias se alojan en el mismo CDN. El uso desde móvil y PC se comprueba con `DownloadPageBrowserTests.mjs`.
+La raíz del CDN contiene `index.html`: permite elegir Android, Windows, Linux o Linux ARM64 y Estable/Beta. Solo propone ARM64 si el navegador lo indica (client hints de Chromium o un agente de usuario `aarch64`); Chromium se presenta como x86_64 en todos los Linux, así que en caso de duda propone el PC de 64 bits. Beta elige la compilación más reciente entre pruebas y releases. Usa WebCrypto para RSA y SHA-256, el verificador local para ML-DSA-65 y SHA3-384 y un worker WebAssembly para descomprimir en el dispositivo antes de guardar el EXE/APK/BIN; no necesita una API ni dependencias de terceros durante la visita. El decodificador zstddec y sus licencias se alojan en el mismo CDN. El uso desde móvil y PC se comprueba con `DownloadPageBrowserTests.mjs`.
 
 Los recursos del portal se publican en `web-assets/<versión-build-hash>/` para no recibir JavaScript antiguo por la caché inmutable del CDN. El hash incluye todos los recursos publicados; las rutas antiguas `download-assets/` deben conservarse mientras puedan existir páginas en caché que las referencien. La documentación de infraestructura permanece en el repositorio y no se incluye en nuevas publicaciones. Si Cloudflare responde a los canales con `cf-mitigated: challenge`, la página ofrece «Verificar navegador» y «Reintentar»: la comprobación se completa manualmente en una pestaña del servidor, nunca se intenta resolver o eludir desde el script. La verificación automática de la publicación comprueba por HTTPS las firmas y los seis archivos; las pruebas del navegador usan además un servidor aislado para comprobar la descompresión completa y este caso de protección.
 
-Linux x64 usa Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana nativa no puede abrirse, QuicNet abre la interfaz local en el navegador predeterminado. El parámetro `--browser` permite abrir directamente el navegador. El visor de pantallas requiere la ventana de QuicNet; en Wayland la ventana usa XWayland.
+Linux x64 y ARM64 usan Ubuntu 24.04 como base de compilación. Tras descargar el BIN, ejecuta `chmod +x QuicNet-linux-x64.bin` (o `QuicNet-linux-arm64.bin`) y ábrelo. Photino usa GTK 3 y WebKitGTK 4.1. Si la ventana no puede abrirse, QuicNet [explica el motivo y permite reintentar](../webui-and-apps/startup-and-notifications.md#la-ventana-es-siempre-la-de-quicnet). El parámetro `--browser` permite abrir directamente el navegador. El visor de pantallas requiere la ventana de QuicNet; en Wayland la ventana usa XWayland.
 
-El BIN incluye las bibliotecas del visor y un ejecutable FFmpeg estático con H.264 por CPU, así que ver y compartir pantalla no requiere instalar ni descargar nada, tampoco en modo temporal. Si el sistema tiene un FFmpeg con x11grab, libx264 y mjpeg, QuicNet lo prefiere para aprovechar sus codificadores de GPU. En la ventana de escritorio también puedes elegir otro binario. El artefacto `ffmpeg-linux-x64` se publica aparte, también solo como `.zst`; las versiones que no saben descomprimirlo tienen que actualizar QuicNet, que ya lo incluye. También se incluye un sustituto de `libnuma`, que solo se carga si el sistema no la tiene.
+El BIN incluye las bibliotecas del visor y un ejecutable FFmpeg estático con H.264 por CPU, así que ver y compartir pantalla no requiere instalar ni descargar nada, tampoco en modo temporal. Si el sistema tiene un FFmpeg con x11grab, libx264 y mjpeg, QuicNet lo prefiere para aprovechar sus codificadores de GPU. En la ventana de escritorio también puedes elegir otro binario. El artefacto `ffmpeg-linux-x64` (`ffmpeg-linux-arm64` en ARM64) se publica aparte, también solo como `.zst`; las versiones que no saben descomprimirlo tienen que actualizar QuicNet, que ya lo incluye. También se incluye un sustituto de `libnuma`, que solo se carga si el sistema no la tiene.
 
 ## Desinstalar QuicNet en Windows
 
@@ -124,7 +145,7 @@ En Ajustes → Actualizaciones puedes elegir **Estable** o **Beta**. La elecció
 - El canal forma parte del contenido firmado y se valida contra el feed de origen. Los manifiestos antiguos sin canal se consideran estables. Si un feed falla, Beta puede usar una publicación válida del otro; nunca instala un manifiesto con firma o canal incorrectos.
 - La suscripción a Beta se guarda incluso sin tocar el selector y se conserva al instalar una release estable. Así esos dispositivos recibirán también las siguientes betas. `CurrentChannel` describe la compilación instalada, `Channel` la suscripción y `LatestChannel` la actualización ofrecida.
 - Cambiar de canal descarta cualquier paquete pendiente del canal anterior y comprueba el nuevo. Durante una descarga o instalación no se permite cambiarlo.
-- No hay degradaciones: al volver de Beta a Estable, se conserva la versión instalada hasta que haya una estable con Build superior. Los números Build siguen aumentando entre ambos canales y plataformas.
+- No hay degradaciones automáticas (solo una [versión elegida por el usuario](#fijar-una-versión)): al volver de Beta a Estable, se conserva la versión instalada hasta que haya una estable con Build superior. Los números Build siguen aumentando entre ambos canales y plataformas.
 - Las descargas e instalaciones automáticas respetan la preferencia de cada dispositivo. Una nueva release puede sustituir una beta pendiente de instalar; si falla la comprobación, se conserva cualquier descarga ya verificada.
 
 Para preparar una prueba, elige un Build superior al de **los dos** manifiestos publicados:
@@ -207,11 +228,30 @@ La carpeta de firma y los archivos privados tienen permisos restringidos al prop
 
 Para un keystore personalizado usa -AndroidKeyStore y -AndroidKeyAlias. Las contraseñas se suministran por QUICNET_ANDROID_STORE_PASS y QUICNET_ANDROID_KEY_PASS, nunca se suben al CDN. Si no se indican, se usan las credenciales estándar del keystore de desarrollo. Guarda también una copia privada de ese keystore.
 
+## Fijar una versión
+
+En Ajustes → Actualizaciones → Fijar versión se puede fijar la instalada o elegir otra publicada. La lógica es común a Windows, Linux y Android (`AutoUpdateService.Versions.cs`).
+
+- Con una versión fijada no se descarga ni se instala nada por sí solo: ni al arrancar, ni por inactividad, ni un paquete que ya estuviera preparado. Elegir detiene una cuenta atrás o una descarga en curso. La comprobación sigue informando de la última publicada, sin avisos fuera de Ajustes. La fijación se guarda en `updates/pin.json`; si está dañado, se conserva la versión instalada. «Quitar fijación» vuelve al comportamiento normal.
+- Instalar la versión elegida es siempre un paso explícito. Bajar de versión exige además confirmar el aviso de datos (`updates.pin` con `confirmDowngrade`). Un manifiesto o un índice manipulado no pueden forzarlo: solo un comando local fija una compilación, y cada manifiesto se verifica con las dos firmas, el canal, los hashes y la identidad del paquete, como cualquier actualización.
+- La lista sale de `versions-v2.json`, de los canales publicados, del puente anterior y de los manifiestos que este equipo ya había visto (`updates/history/`). El índice es `{"schema":1,"releases":[sobres firmados]}`: no lleva firma propia porque cada sobre la lleva, así que el CDN puede ocultar versiones, pero no inventarlas ni cambiarlas. Solo se ofrecen compilaciones desde la 50 (1.2.19), la primera con el perfil y la doble firma actuales.
+- `ReleaseDataFormat` de `Release.props` viaja como `dataFormat` en cada manifiesto. Súbelo cuando una versión guarde datos que las anteriores no entiendan: la aplicación avisa antes de volver a una de formato menor. Si un cambio impide además abrirlos, sube `ReleaseIdentity.DataFloor` y esas versiones dejan de poder elegirse. Antes de bajar se copian `ui-settings.json`, `peers.v2.db` y `permissions.json` a `updates/backup-<compilación>/`; no se copian claves ni el historial del chat.
+- Las versiones sin `dataFormat` (hasta la 1.2.30) no conocen la fijación. Al instalar una, la actualización automática se desactiva para que no la sustituya; «Quitar fijación» la recupera. Si el usuario la vuelve a activar dentro de la versión antigua, la fijación se descarta.
+- Android no instala un `versionCode` inferior sin desinstalar, y desinstalar borra los datos: allí solo se puede fijar la instalada o una posterior.
+
+El publicador mantiene `versions-v2.json` al subir cada versión (`scripts/ReleaseHistory.psm1`): conserva hasta 40 cuyos paquetes de aplicación sigan en el CDN. Para añadir publicaciones anteriores cuyo manifiesto firmado conserves (no necesita claves privadas):
+
+~~~powershell
+./scripts/add-version-history.ps1 -Manifests (Get-ChildItem .artifacts/releases/*/cdn/latest-v2-beta.json)
+~~~
+
+Sin índice, hoy solo se pueden recuperar las compilaciones con manifiesto firmado publicado: la que anuncia cada canal y el puente (1.2.19, compilación 50). Los paquetes de las intermedias siguen en el CDN, pero sin su manifiesto no se pueden ofrecer.
+
 ## Formato y seguridad
 
 Cada manifiesto contiene payload y signature en Base64. payload es JSON UTF-8 con schema:1, channel (`stable` o `beta`), version, build, publishedAt y artifacts.win-x64 / artifacts.android-arm64. Cada artefacto tiene url relativa, sha256 y size. La firma cubre los bytes exactos de payload, sin reserializarlos. Los manifiestos existentes sin channel siguen siendo válidos para Estable.
 
-Los clientes comprueban al abrir (tras 5 segundos) y cada 15 minutos. Ante un error reintentan cada minuto. Las comprobaciones manuales no requieren reiniciar. Los clientes rechazan firmas incorrectas, archivos alterados o demasiado grandes, redirecciones HTTP, rutas fuera de /QuicNet/ y Build antiguos. El SHA-256 de una descarga debe coincidir antes de exponerla al instalador. HTTPS conserva su validación normal de certificados; no se desactiva.
+Los clientes comprueban al abrir (tras 5 segundos) y cada 15 minutos. Ante un error reintentan cada minuto. Las comprobaciones manuales no requieren reiniciar. Los clientes rechazan firmas incorrectas, archivos alterados o demasiado grandes, redirecciones HTTP, rutas fuera de /QuicNet/ y Build antiguos que el usuario no haya [elegido](#fijar-una-versión). El SHA-256 de una descarga debe coincidir antes de exponerla al instalador. HTTPS conserva su validación normal de certificados; no se desactiva.
 
 El CDN actual devuelve un año de caché inmutable. El cliente añade ?check= seguido de la ventana UTC de un minuto al pedir latest.json para no quedarse en un manifiesto antiguo. Si administras las reglas del servidor, también puedes excluir latest.json de la caché. No se envía Cache-Control: no-cache en la solicitud porque las pruebas contra este CDN activaban un desafío Cloudflare con ese encabezado. Los artefactos de releases/ son inmutables y sí pueden almacenarse en caché.
 
@@ -221,7 +261,7 @@ Al encontrar una actualización, el cliente comprueba la inactividad cada 30 seg
 
 La excepción es el arranque: si una comprobación de los primeros 3 minutos encuentra una versión nueva, con la instalación automática activada y sin llamadas, se descarga sin esperar a la inactividad y se instala tras una cuenta atrás de 10 segundos (`RestartInSeconds` en el estado). «Ahora no» envía `updates.postpone` y vuelve a aplicarse la regla de inactividad. No se ofrece cuando la plataforma exige confirmar la instalación, cuando esa descarga ya falló ni en el primer arranque tras actualizar. Si la ventana estaba minimizada, el reinicio automático la deja minimizada (`--background`).
 
-La interfaz recibe el estado y progreso del actualizador por el mismo WebSocket que el estado general, sin polling HTTP. Comprobar, instalar, cambiar de canal y activar o desactivar la instalación automática son comandos de esa conexión. Al reconectar recibe una instantánea completa; los cambios de progreso se agrupan y llevan revisión para descartar respuestas antiguas. La consulta del manifiesto y la descarga del CDN siguen usando HTTPS con los intervalos indicados arriba.
+La interfaz recibe el estado y progreso del actualizador por el mismo WebSocket que el estado general, sin polling HTTP. Comprobar, instalar, listar y fijar versiones, cambiar de canal y activar o desactivar la instalación automática son comandos de esa conexión. Al reconectar recibe una instantánea completa; los cambios de progreso se agrupan y llevan revisión para descartar respuestas antiguas. La consulta del manifiesto y la descarga del CDN siguen usando HTTPS con los intervalos indicados arriba.
 
 Windows x64: la distribución es un solo QuicNet.exe AOT. Extrae bibliotecas a %LOCALAPPDATA%/QuicNet/native/<hash>; no requiere que el usuario distribuya DLLs. Un proceso auxiliar espera a que termine el original, vuelve a verificar la descarga, sustituye el EXE, lo reinicia y espera una confirmación de arranque. Conserva QuicNet.exe.previous y restaura la versión anterior si el arranque falla. Si una instalación falla, marca esa descarga con .failed para evitar un bucle de reinstalaciones automáticas; una publicación nueva puede instalarse y el botón Instalar permite reintentar expresamente. El registro queda en updates/install.log. La carpeta del EXE debe permitir escritura al usuario; si no, la actualización falla conservando el original. Las versiones de desarrollo JIT permiten consultar/descargar pero indican que se necesita la distribución AOT para la sustitución automática. WebView2 Runtime sigue siendo necesario para la ventana de Windows.
 
@@ -229,7 +269,7 @@ Android ARM64: desde Android 12, QuicNet solicita la actualización de su propio
 
 ## Recuperación
 
-Si una publicación tiene un problema funcional, distribuye la corrección con un Build mayor. Para volver al código de una versión anterior, recompílalo con un Build nuevo; los clientes no se degradan por modificar latest.json. En PC también puedes cerrar QuicNet y restaurar manualmente QuicNet.exe.previous.
+Si una publicación tiene un problema funcional, distribuye la corrección con un Build mayor. Para volver al código de una versión anterior, recompílalo con un Build nuevo; los clientes no se degradan por modificar latest.json; cada usuario puede [volver a una versión publicada](#fijar-una-versión) por su cuenta. En PC también puedes cerrar QuicNet y restaurar manualmente QuicNet.exe.previous.
 
 Las aplicaciones ya instaladas sin este actualizador necesitan instalar manualmente una primera versión con el sistema nuevo. A partir de esa versión podrán descubrir las siguientes.
 

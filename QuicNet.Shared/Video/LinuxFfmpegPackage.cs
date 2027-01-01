@@ -7,14 +7,17 @@ namespace QuicNet.Video;
 
 internal static class LinuxFfmpegPackage
 {
-    internal const string Platform = "ffmpeg-linux-x64";
+    /// <summary>Package for the architecture of this process, or the x64 one where none exists.</summary>
+    internal static string Platform => GetPlatform(RuntimeInformation.ProcessArchitecture) ?? "ffmpeg-linux-x64";
+    internal static string? GetPlatform(Architecture architecture) =>
+        QuicNet.Updates.ReleaseIdentity.GetDesktopPlatform(windows: false, architecture) is { } platform ? "ffmpeg-" + platform : null;
     private const long MaximumPackageBytes = 64 * 1024 * 1024;
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
     private static readonly HttpClient Http = new(global::QuicPunch.SecureNetwork.CreateHandler());
 
     [System.Runtime.Versioning.SupportedOSPlatformGuard("linux")]
     internal static bool IsSupported => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() &&
-        RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        GetPlatform(RuntimeInformation.ProcessArchitecture) != null;
 
     /// <summary>FFmpeg embedded in the release: static, so it runs without any system package.</summary>
     internal static string? Bundled => IsSupported ? QuicPunch.Helpers.NativeAssetBundle.Find("ffmpeg") : null;
@@ -48,7 +51,7 @@ internal static class LinuxFfmpegPackage
 
     internal static async Task<FfmpegInstallResult> InstallAsync(CancellationToken token)
     {
-        if (!IsSupported) return new(false, "El paquete de FFmpeg para tu usuario está disponible en Linux x64.");
+        if (!IsSupported) return new(false, "El paquete de FFmpeg para tu usuario está disponible en Linux x64 y ARM64.");
         if (!await InstallGate.WaitAsync(0, token).ConfigureAwait(false))
             return new(false, "Ya hay una instalación de FFmpeg en curso.");
 

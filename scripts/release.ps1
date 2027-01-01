@@ -13,6 +13,8 @@ param(
     [switch]$SkipTests,
     # Publica solo Windows y Android. Los clientes Linux del canal no se actualizan hasta la siguiente versión con Linux.
     [switch]$SkipLinux,
+    # Añade Linux ARM64, compilado en cruzado en WSL. Es opcional: una versión sin él no afecta a las demás plataformas.
+    [switch]$WithLinuxArm64,
     # Comprueba requisitos y versión siguiente sin compilar ni publicar.
     [switch]$CheckOnly,
     # Termina el último intento con los paquetes ya preparados: sube lo que falte y lo comprueba.
@@ -90,6 +92,7 @@ $LinuxDotNetSdkVersion=$check.LinuxSdk
 $null=Get-ReleaseMlDsaKey -CdnRoot $cdn
 $feeds=@(Get-ReleaseFeeds $cdn)
 $bridge=(Test-ReleaseBridgeNeeded $feeds $Channel) -or $ReplaceBridge
+if($WithLinuxArm64 -and $SkipLinux){throw 'Elige entre -WithLinuxArm64 y -SkipLinux.'}
 if($bridge -and $SkipLinux){throw 'El puente necesita las tres plataformas: publica sin -SkipLinux.'}
 [xml]$props=Get-Content -LiteralPath (Join-Path $repo 'Release.props')
 $version=[version]$props.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText
@@ -135,7 +138,7 @@ if ((Test-Path -LiteralPath $mediaArchive) -and (Test-Path -LiteralPath $mediaSt
     Set-Content -LiteralPath $mediaStamp -Value $mediaInputs
 }
 & (Join-Path $PSScriptRoot 'publish-updates.ps1') -Version $version -Build $build -Channel $Channel `
-    -WithLinux:(!$SkipLinux) -WslDistribution $WslDistribution -LocalOnly -Bridge:$bridge -ReplaceBridge:$ReplaceBridge -CdnRoot $cdn -DotNetSdkVersion $DotNetSdkVersion `
+    -WithLinux:(!$SkipLinux) -WithLinuxArm64:$WithLinuxArm64 -WslDistribution $WslDistribution -LocalOnly -Bridge:$bridge -ReplaceBridge:$ReplaceBridge -CdnRoot $cdn -DotNetSdkVersion $DotNetSdkVersion `
     -LinuxDotNetSdkVersion $LinuxDotNetSdkVersion -SigningKey $SigningKey -AndroidKeyStore $AndroidKeyStore -SkipTests:$SkipTests @androidTools
 $distribution=Join-Path $repo ".artifacts/releases/$release/cdn"
 Start-ReleasePhase 'Comprobar antes de subir'
