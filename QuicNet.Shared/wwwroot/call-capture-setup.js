@@ -69,8 +69,7 @@
     };
 
     if (!issue && roomState.pendingScreenStart) addAction('continue', {
-      wayland: 'Abrir selector del escritorio',
-      x11: 'Elegir pantalla'
+      wayland: 'Abrir selector del escritorio'
     }[installation?.captureBackend] || 'Elegir pantalla o ventana', () => continueScreenStart(), true);
     if (issue === 'missing' && installation?.canInstallWithWinGet) addAction('install', 'Instalar con WinGet', () => void checkCaptureSetup('winget'), true);
     if (alternative) {

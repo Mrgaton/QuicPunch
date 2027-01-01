@@ -46,7 +46,7 @@ globalThis.QuicNetRemoteInput = (() => {
     banner.classList.toggle('is-incoming', !!session?.incoming);
     if (session) {
       status.textContent = session.incoming
-        ? session.active ? `${session.peerName} controla tu equipo${android ? '' : ' · Mantén Ctrl + Alt + F12 para detener'}`
+        ? session.active ? `${session.peerName} controla tu equipo${android || session.stopKeys === false ? '' : ' · Mantén Ctrl + Alt + F12 para detener'}`
           : `${session.peerName} solicita controlar tu ratón y teclado`
         : session.active ? `Control autorizado por ${session.peerName}` : `Esperando la confirmación de ${session.peerName}`;
       primary.hidden = !session.incoming || session.active;

@@ -2094,7 +2094,7 @@
       void refreshMediaEvidence();
       if (!androidCapture) {
         const portal = inventory.ffmpeg?.captureBackend === 'wayland';
-        if (portal && forControl) { QP.toast('En Wayland puedes compartir pantalla. El control remoto requiere X11.', 'warning'); return; }
+        if (portal && forControl && !inventory.waylandControl) { QP.toast('Este escritorio Wayland permite compartir la pantalla, pero no controlarla.', 'warning'); return; }
         await startNativeScreenShare(targetPeerId, cancelled, { usePortal: portal, forControl });
         return;
       }

@@ -27,6 +27,29 @@ X11 uses `x11grab`. On Wayland the ScreenCast portal presents the system picker,
 `quicnet-screencast` reads the authorized PipeWire stream and pipes YUV4MPEG frames to
 FFmpeg. The desktop supplies the portal and `libpipewire-0.3.so.0`; GStreamer is not used.
 
+### Linux sources
+
+- **Cameras.** `LinuxCamera` lists the V4L2 devices that deliver pictures and FFmpeg reads
+  them with `v4l2`, in X11 and in Wayland. The FFmpeg in use needs that input and the
+  `mjpeg` decoder.
+- **Windows.** In an X11 session `X11Windows` lists them and `x11grab -window_id` captures
+  one. In Wayland they are chosen in the system picker.
+- **Computer sound.** `quicnet-screencast --audio` connects to the output of each program,
+  except those of the QuicNet process tree, so the call is left out as in Windows. It needs
+  PipeWire as the sound server; with PulseAudio alone the switch stays disabled. The output
+  of effects and loopbacks is left out too, because their programs are already captured.
+- **Remote control.** X11 uses XTest. In Wayland `LinuxRemoteInput` chooses by what was shared:
+  - Hyprland, Sway and others with `zwlr_virtual_pointer_manager_v1` and
+    `zwp_virtual_keyboard_manager_v1` (`WlrRemoteInput`): whole monitors only. A monitor that
+    cannot be told apart from another one is not controllable. Keys are sent only while the
+    shared monitor has the focus, which Hyprland and Sway tell; with other compositors and
+    several monitors only the mouse works.
+  - GNOME, KDE and others with the RemoteDesktop portal (`PortalRemoteInput`): the system
+    asks for the picture and the input together, if control is allowed in the settings.
+  - `waylandControl` in `media-capabilities` is false when the desktop offers neither.
+  - Someone always has to choose the screen at the computer, so unattended access does not
+    work, and `Ctrl + Alt + F12` does not end the control: use the button in QuicNet.
+
 The viewer draws on an X11 child window of the QuicNet window. In a Wayland session the
 window therefore runs through XWayland. Without XWayland, or in a browser, QuicNet can
 share a screen but cannot show one.

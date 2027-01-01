@@ -10,7 +10,7 @@ internal sealed record RemoteInputPacket(string action, Guid id, Guid lease = de
     double? x = null, double? y = null, int? level = null, RemoteInputScaling? scaling = null);
 internal sealed record RemoteInputView(Guid id, Guid peerId, string peerName, bool incoming, bool active, bool automatic,
     bool fullKeyboard, RemoteInputMonitor[]? monitors, bool clipboardAllowed, bool clipboardEnabled, bool keyboardAvailable,
-    RemoteInputScaling? scaling = null);
+    RemoteInputScaling? scaling = null, bool stopKeys = true);
 internal sealed record RemoteInputStatus(long revision, RemoteInputView? session, string? message = null, bool nativeClipboard = false);
 internal sealed record RemoteInputClipboard(Guid id, string text);
 internal sealed record RemoteInputCursor(Guid id, double x, double y);
@@ -70,7 +70,7 @@ internal sealed partial class VoiceCallHandler
         internal RemoteInputScaling? Scaling;
         internal int ChangingScale;
         internal RemoteInputView View() => new(Id, Call.Peer.Id, Call.Peer.Name ?? "Contacto", Incoming, Lease != Guid.Empty, Automatic,
-            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling);
+            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling, Host?.StopKeys ?? true);
     }
 
     internal RemoteInputStatus GetRemoteInputStatus()
@@ -113,9 +113,7 @@ internal sealed partial class VoiceCallHandler
         string source = VirtualScreen.Shared.Resolve(options.Source);
         if (WindowsRemoteInput.CaptureArea(source) is { } area)
             return (profile.Generation, area, source, () => new WindowsRemoteInput(source));
-        if (X11RemoteInput.CaptureArea(source) is { } x11Area)
-            return (profile.Generation, x11Area, source, () => new X11RemoteInput());
-        return null;
+        return LinuxRemoteInput.Find(source, ScreenEncoder) is { } linux ? (profile.Generation, linux.Area, source, linux.Create) : null;
     }
 
     // Changing the picture ends the control of the old one. Whoever changes it while controlling gets the new one without

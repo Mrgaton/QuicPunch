@@ -290,13 +290,14 @@
     const source = surface === 'picker' || roomState.pickingSource ? roomState.capturePickerSource?.Id
       : roomState.nativeSharing ? roomState.voiceState.nativeSettings?.Source : '';
     const portal = roomState.nativeCapabilities?.ffmpeg?.captureBackend === 'wayland';
-    const reason = portal ? 'En Wayland solo se puede ver la pantalla, no controlarla.' :
+    const reason = portal ? roomState.nativeCapabilities.waylandControl ? '' : 'Este escritorio Wayland permite ver la pantalla, pero no controlarla.' :
       source && source !== 'desktop' && !source.startsWith('display:') ? 'Una ventana no se puede controlar. Comparte una pantalla entera.' : '';
     for (const input of controls('allowControl')) {
       input.checked = !reason && roomState.screenShareConfig.allowControl; input.disabled = !!reason;
       input.closest('label')?.setAttribute('title', reason);
     }
-    setNotes('control', reason || (roomState.screenShareConfig.allowControl
+    setNotes('control', reason || (portal && roomState.screenShareConfig.allowControl
+      ? 'Pueden pedirte el ratón y el teclado si compartes una pantalla entera. Tú aceptas cada petición, salvo las de tus administradores.' : roomState.screenShareConfig.allowControl
       ? 'Pueden pedirte el ratón y el teclado. Tú aceptas cada petición, salvo las de tus administradores.' : 'Nadie podrá pedirte el ratón ni el teclado.'), false, !reason);
   }
 

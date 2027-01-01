@@ -5,6 +5,8 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 #include "linux_pipewire.h"
+#include "linux_audio.h"
+#include "linux_remote_desktop.h"
 
 #define PORTAL_BUS "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
@@ -32,7 +34,7 @@ static gboolean request_timeout(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
-static GVariant *portal_request(GDBusConnection *bus, const char *method, const char *session,
+static GVariant *portal_request(GDBusConnection *bus, const char *interface, const char *method, const char *session,
                                GVariantBuilder *options, GError **error)
 {
     g_autofree char *token = g_uuid_string_random();
@@ -48,7 +50,7 @@ static GVariant *portal_request(GDBusConnection *bus, const char *method, const 
     GVariant *arguments = session == NULL ? g_variant_new("(a{sv})", options)
         : g_str_equal(method, "Start") ? g_variant_new("(osa{sv})", session, "", options)
         : g_variant_new("(oa{sv})", session, options);
-    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, PORTAL_BUS, PORTAL_PATH, SCREENCAST,
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, PORTAL_BUS, PORTAL_PATH, interface,
         method, arguments, G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, error);
     if (reply) {
         const char *reply_path = NULL;
@@ -71,15 +73,15 @@ static GVariant *portal_request(GDBusConnection *bus, const char *method, const 
     return request.results;
 }
 
-static guint available_sources(GDBusConnection *bus, GError **error)
+static guint portal_property(GDBusConnection *bus, const char *interface, const char *name, GError **error)
 {
     g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus, PORTAL_BUS, PORTAL_PATH,
-        "org.freedesktop.DBus.Properties", "Get", g_variant_new("(ss)", SCREENCAST, "AvailableSourceTypes"),
+        "org.freedesktop.DBus.Properties", "Get", g_variant_new("(ss)", interface, name),
         G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 3000, NULL, error);
     if (!reply) return 0;
     g_autoptr(GVariant) value = NULL;
     g_variant_get(reply, "(v)", &value);
-    return g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ? g_variant_get_uint32(value) & 3 : 0;
+    return g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ? g_variant_get_uint32(value) : 0;
 }
 
 static void parent_lifetime(gpointer data)
@@ -94,14 +96,30 @@ static void session_closed(GDBusConnection *connection, const gchar *sender, con
     g_main_loop_quit(data);
 }
 
-static int capture(GDBusConnection *bus, guint sources, guint fps, GError **error)
+// Tells QuicNet what the person chose, so that it knows which monitor may be controlled and with which devices.
+static void report_stream(GVariant *properties, guint devices)
+{
+    guint type = 0;
+    gint x = 0, y = 0, width = 0, height = 0;
+    const char *output = "";
+    g_variant_lookup(properties, "source_type", "u", &type);
+    g_variant_lookup(properties, "position", "(ii)", &x, &y);
+    g_variant_lookup(properties, "size", "(ii)", &width, &height);
+    g_variant_lookup(properties, "mapping_id", "&s", &output);
+    fprintf(stderr, "QUICNET-STREAM %u %d %d %d %d %u %s\n", type, x, y, width, height, devices, output);
+    fflush(stderr);
+}
+
+static int capture(GDBusConnection *bus, guint sources, guint devices, guint fps, GError **error)
 {
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     g_autofree char *session_token = g_uuid_string_random();
     g_strdelimit(session_token, "-", '_');
     g_variant_builder_add(&options, "{sv}", "session_handle_token", g_variant_new_string(session_token));
-    g_autoptr(GVariant) created = portal_request(bus, "CreateSession", NULL, &options, error);
+    // With RemoteDesktop the same question of the system covers the picture, the mouse and the keyboard.
+    const char *owner = devices ? REMOTE_DESKTOP : SCREENCAST;
+    g_autoptr(GVariant) created = portal_request(bus, owner, "CreateSession", NULL, &options, error);
     if (!created) return 1;
     const char *session = NULL;
     if (!g_variant_lookup(created, "session_handle", "&s", &session) || !g_variant_is_object_path(session)) {
@@ -109,12 +127,18 @@ static int capture(GDBusConnection *bus, guint sources, guint fps, GError **erro
         return 1;
     }
 
+    if (devices) {
+        g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(devices));
+        g_autoptr(GVariant) allowed = portal_request(bus, REMOTE_DESKTOP, "SelectDevices", session, &options, error);
+        if (!allowed) return 1;
+    }
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(sources));
-    g_autoptr(GVariant) selected = portal_request(bus, "SelectSources", session, &options, error);
+    g_autoptr(GVariant) selected = portal_request(bus, SCREENCAST, "SelectSources", session, &options, error);
     if (!selected) return 1;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-    g_autoptr(GVariant) started = portal_request(bus, "Start", session, &options, error);
+    g_autoptr(GVariant) started = portal_request(bus, owner, "Start", session, &options, error);
     if (!started) return 1;
     g_autoptr(GVariant) streams = g_variant_lookup_value(started, "streams", G_VARIANT_TYPE("a(ua{sv})"));
     if (!streams || g_variant_n_children(streams) != 1) {
@@ -124,6 +148,9 @@ static int capture(GDBusConnection *bus, guint sources, guint fps, GError **erro
     guint node;
     g_autoptr(GVariant) properties = NULL;
     g_variant_get_child(streams, 0, "(u@a{sv})", &node, &properties);
+    guint granted = 0;
+    if (devices) g_variant_lookup(started, "devices", "u", &granted);
+    report_stream(properties, granted & devices);
 
     g_autoptr(GUnixFDList) fds = NULL;
     g_autoptr(GVariant) remote = g_dbus_connection_call_with_unix_fd_list_sync(bus, PORTAL_BUS, PORTAL_PATH,
@@ -140,22 +167,39 @@ static int capture(GDBusConnection *bus, guint sources, guint fps, GError **erro
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     g_dbus_connection_signal_subscribe(bus, PORTAL_BUS, SESSION, "Closed",
         session, NULL, G_DBUS_SIGNAL_FLAGS_NONE, session_closed, loop, NULL);
+    if (granted & devices) listen_remote_input(bus, session, node, granted & devices);
     return stream_video(fd, node, serial, fps, loop, error) ? 0 : 1;
 }
 
+static int sound(gboolean check)
+{
+    g_autoptr(GError) error = NULL;
+    if (!load_pipewire())
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No se encuentra la biblioteca PipeWire del escritorio (libpipewire-0.3).");
+    const gboolean done = !error && share_audio(getppid(), check, &error);
+    if (error) fprintf(stderr, "%s\n", error->message);
+    return done ? 0 : 1;
+}
+
+// quicnet-screencast <fps> [--control] | --check | --audio | --check-audio | --version
 int main(int argc, char **argv)
 {
-    if (argc == 2 && g_str_equal(argv[1], "--version")) {
-        puts("QuicNet ScreenCast 2");
+    const char *command = argc >= 2 ? argv[1] : "";
+    if (argc == 2 && g_str_equal(command, "--version")) {
+        puts("QuicNet ScreenCast 3");
         return 0;
     }
-    gboolean check = argc == 2 && g_str_equal(argv[1], "--check");
-    guint64 fps = argc == 2 && !check ? g_ascii_strtoull(argv[1], NULL, 10) : 30;
-    if (argc != 2 || fps < 1 || fps > 144) return 2;
+    const gboolean check = argc == 2 && g_str_equal(command, "--check"),
+        check_audio = argc == 2 && g_str_equal(command, "--check-audio"),
+        audio = check_audio || (argc == 2 && g_str_equal(command, "--audio")),
+        control = argc == 3 && g_str_equal(argv[2], "--control");
+    guint64 fps = check || audio ? 30 : g_ascii_strtoull(command, NULL, 10);
+    if (argc != (control ? 3 : 2) || fps < 1 || fps > 144) return 2;
     parent_lifetime(GINT_TO_POINTER(getppid()));
+    if (audio) _exit(sound(check_audio)); // The PipeWire thread is still running.
     g_autoptr(GError) error = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
-    guint sources = bus ? available_sources(bus, &error) : 0;
+    guint sources = bus ? portal_property(bus, SCREENCAST, "AvailableSourceTypes", &error) & 3 : 0;
     if (!sources) {
         fprintf(stderr, "%s\n", "El escritorio no ofrece el portal de captura de pantalla.");
         return 1;
@@ -164,8 +208,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", "No se encuentra la biblioteca PipeWire del escritorio (libpipewire-0.3).");
         return 1;
     }
-    if (check) return 0;
-    int exit_code = capture(bus, sources, (guint)fps, &error);
+    // Keyboard 1, pointer 2. Not every desktop has this portal.
+    guint devices = check || control ? portal_property(bus, REMOTE_DESKTOP, "AvailableDeviceTypes", NULL) & 3 : 0;
+    if (!(devices & 2)) devices = 0;
+    if (check) {
+        printf("%u\n", devices);
+        return 0;
+    }
+    int exit_code = capture(bus, sources, devices, (guint)fps, &error);
     if (error) fprintf(stderr, "%s\n", error->message);
     _exit(exit_code); // The PipeWire and writer threads are still running.
 }

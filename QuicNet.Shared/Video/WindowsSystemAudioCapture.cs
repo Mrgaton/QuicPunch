@@ -7,7 +7,7 @@ namespace QuicNet.Video;
 // WASAPI process loopback excludes the host and its WebView children. Ordinary
 // endpoint loopback also records the call's playback and sends it back as echo.
 // https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/ne-audioclientactivationparams-process_loopback_mode
-internal sealed partial class WindowsSystemAudioCapture : IAsyncDisposable
+internal sealed partial class WindowsSystemAudioCapture : ISystemAudioCapture
 {
     public static bool IsSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
     private readonly CancellationTokenSource _stop = new();

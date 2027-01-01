@@ -108,6 +108,7 @@ internal static class ScreenCaptureInventory
     public static IReadOnlyList<CaptureWindow> Windows()
     {
         var result = new List<CaptureWindow>();
+        if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid()) return X11Windows.List();
         if (!OperatingSystem.IsWindows()) return result;
         EnumWindows((hwnd, _) =>
         {

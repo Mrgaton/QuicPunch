@@ -12,14 +12,16 @@ public static class FfmpegScreenEncoderTests
         TestValidationAndTuning();
         TestBandwidthController(); TestQueueMonitor(); TestPlayoutClock();
         string resolvedExecutable = FfmpegScreenEncoder.Executable;
-        if (Path.IsPathRooted(resolvedExecutable))
+        // En Linux solo se garantizan las carpetas estándar: una propia de quien prueba sí depende de su PATH.
+        if (Path.IsPathRooted(resolvedExecutable) && (OperatingSystem.IsWindows() ||
+            Path.GetDirectoryName(resolvedExecutable) is "/usr/bin" or "/usr/local/bin" or "/snap/bin"))
         {
             string? oldPath = Environment.GetEnvironmentVariable("PATH");
             try
             {
                 Environment.SetEnvironmentVariable("PATH", "");
                 Assert(FfmpegScreenEncoder.Executable == resolvedExecutable && File.Exists(resolvedExecutable),
-                    "FFmpeg resolution must not depend on Explorer inheriting an updated PATH.");
+                    "FFmpeg resolution must not depend on the desktop inheriting an updated PATH.");
             }
             finally { Environment.SetEnvironmentVariable("PATH", oldPath); }
         }

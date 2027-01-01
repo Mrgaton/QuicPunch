@@ -1,6 +1,7 @@
 // Turns the monitors on when a contact asks to see the screen and keeps them on while it is being sent: with them off,
-// Windows delivers no frames to capture. Only Windows; elsewhere every call does nothing.
+// neither Windows nor a Wayland compositor delivers frames to capture. On Android every call does nothing.
 using System.Runtime.InteropServices;
+using QuicNet.Linux;
 
 namespace QuicNet.Video;
 
@@ -9,12 +10,19 @@ internal static class DisplayWake
     // Longer than this without input, the monitors may be off and need a moment to come back.
     private const uint AwayMilliseconds = 30_000;
     private static readonly object Gate = new();
+    private static readonly DesktopInhibitor Desktop = new("Compartiendo la pantalla");
     private static nint _request;
 
-    internal static bool Held { get { lock (Gate) return _request != 0; } }
+    internal static bool Held { get { lock (Gate) return _request != 0 || Desktop.Held; } }
 
     internal static async Task WakeAsync(CancellationToken ct)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            if (await Task.Run(WaylandDesktop.WakeMonitors, ct).ConfigureAwait(false))
+                await Task.Delay(1500, ct).ConfigureAwait(false);
+            return;
+        }
         if (!OperatingSystem.IsWindows() || !Environment.UserInteractive) return;
         var last = new LastInput { Size = (uint)Marshal.SizeOf<LastInput>() };
         bool away = GetLastInputInfo(ref last) && unchecked((uint)Environment.TickCount - last.Time) > AwayMilliseconds;
@@ -25,6 +33,7 @@ internal static class DisplayWake
 
     internal static void Hold(bool required)
     {
+        _ = Desktop.Hold(required);
         if (!OperatingSystem.IsWindows()) return;
         lock (Gate)
         {

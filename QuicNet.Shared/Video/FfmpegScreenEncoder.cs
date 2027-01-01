@@ -260,17 +260,10 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
 
     internal static List<string> CaptureArguments(ScreenEncoderOptions options, string encoder)
     {
+        // A camera does not depend on the kind of desktop.
+        if (OperatingSystem.IsLinux() && options.Source.StartsWith("camera:", StringComparison.Ordinal)) return LinuxCameraArguments(options, encoder);
         if (!CaptureAvailable) throw new PlatformNotSupportedException("La captura requiere el adaptador FFmpeg nativo de este dispositivo.");
-        if (X11RemoteInput.IsSession)
-        {
-            var area = X11RemoteInput.CaptureArea(options.Source, requireInput: false)
-                ?? throw new ArgumentException("La captura X11 requiere el escritorio o un monitor disponible.");
-            var x11Args = new List<string> { "-hide_banner", "-loglevel", "warning", "-nostdin", "-f", "x11grab", "-framerate",
-                options.Fps.ToString(CultureInfo.InvariantCulture), "-video_size", $"{area.Width}x{area.Height}",
-                "-i", $"{Environment.GetEnvironmentVariable("DISPLAY")}+{area.X},{area.Y}", "-vf", ScaleFilter(options) };
-            x11Args.AddRange(EncodingArguments(options, encoder)); x11Args.AddRange(ContainerArguments(options.Codec)); x11Args.Add("pipe:1");
-            return x11Args;
-        }
+        if (X11RemoteInput.IsSession) return X11CaptureArguments(options, encoder);
         if (options.Source.StartsWith("camera:", StringComparison.Ordinal))
         {
             string name = options.Source[7..];
@@ -311,6 +304,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
 
     internal static async Task<NativeCamera[]> CamerasAsync()
     {
+        if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid()) return await Task.Run(() => LinuxCamera.List()).ConfigureAwait(false);
         if (!OperatingSystem.IsWindows()) return [];
         var start=new ProcessStartInfo(Executable){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
         foreach(string arg in new[]{"-hide_banner","-list_devices","true","-f","dshow","-i","dummy"})start.ArgumentList.Add(arg);
@@ -446,8 +440,9 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
                 yield return new(encoder, "DXGI + CPU scaling", () => DxgiCaptureArguments(options, encoder, outputIndex, direct: false));
                 if (options.Source == "dxgi:0") continue;
             }
-            string mode = !_usesDefaultCapture ? "FFmpeg" : X11RemoteInput.IsSession ? "X11 capture + CPU scaling" :
-                options.Source.StartsWith("camera:", StringComparison.Ordinal) ? "DirectShow capture" : "GDI capture + CPU scaling";
+            string mode = !_usesDefaultCapture ? "FFmpeg" :
+                options.Source.StartsWith("camera:", StringComparison.Ordinal) ? OperatingSystem.IsWindows() ? "DirectShow capture" : "V4L2 capture" :
+                X11RemoteInput.IsSession ? "X11 capture + CPU scaling" : "GDI capture + CPU scaling";
             yield return new(encoder, mode, () => _captureArguments(options, encoder));
         }
         static WindowsScreenReader.Region Region(CaptureDisplay d, int index) => new(index, d.X, d.Y, d.Width, d.Height);
@@ -504,7 +499,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
                     else
                     {
                         _process = StartProcess(attempt.Arguments!(), portal);
-                        if (portal) _portalSource = LinuxScreenPortal.Start(options.Fps);
+                        if (portal) _portalSource = LinuxScreenPortal.Start(options.Fps, options.AllowControl);
                         reader = CreateReader(options.Codec, _process.StandardOutput.BaseStream, options.Fps);
                         if (_usesDefaultCapture && OperatingSystem.IsWindows() && (options.Source == "desktop" || options.Source.StartsWith("display:", StringComparison.Ordinal)))
                             reader = new ReopeningScreenReader(reader, RestartProcess);
@@ -662,7 +657,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         LinuxScreenPortal.Stop(_portalSource);
         if (_pump != null) { try { await _pump.ConfigureAwait(false); } catch { } }
         if (_portalInput != null) { await _portalInput.ConfigureAwait(false); _portalInput = null; }
-        _portalSource?.Dispose(); _portalSource = null;
+        _portalSource?.Dispose(); _portalSource = null; _portalStream = null;
         _process?.Dispose(); _process = null;
         _captureCts?.Dispose(); _captureCts = null;
         _pump = null;
@@ -686,22 +681,23 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    private static async Task<string> ReadCaptureErrorsAsync(Process? encoder, Process? portal, CancellationToken token)
+    private async Task<string> ReadCaptureErrorsAsync(Process? encoder, Process? portal, CancellationToken token)
     {
         if (encoder == null) return "";
         var encoderErrors = ReadErrorsAsync(encoder, token);
         if (portal == null) return await encoderErrors.ConfigureAwait(false);
-        var portalErrors = ReadErrorsAsync(portal, token);
+        var portalErrors = ReadPortalErrorsAsync(portal, token);
         return (await encoderErrors.ConfigureAwait(false)) + " " + (await portalErrors.ConfigureAwait(false));
     }
 
-    private static async Task<string> ReadErrorsAsync(Process process, CancellationToken ct)
+    private static async Task<string> ReadErrorsAsync(Process process, CancellationToken ct, Func<string, bool>? consume = null)
     {
         var tail = new StringBuilder();
         try
         {
             while (await process.StandardError.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
             {
+                if (consume?.Invoke(line) == true) continue;
                 tail.AppendLine(line);
                 if (tail.Length > 8192) tail.Remove(0, tail.Length - 4096);
             }

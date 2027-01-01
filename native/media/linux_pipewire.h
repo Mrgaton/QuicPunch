@@ -12,7 +12,8 @@
 #define PIPEWIRE_FUNCTIONS(X) X(pw_init) X(pw_thread_loop_new) X(pw_thread_loop_get_loop) X(pw_thread_loop_start) \
     X(pw_thread_loop_lock) X(pw_thread_loop_unlock) X(pw_context_new) X(pw_context_connect_fd) X(pw_properties_new) \
     X(pw_stream_new) X(pw_stream_add_listener) X(pw_stream_connect) X(pw_stream_update_params) \
-    X(pw_stream_dequeue_buffer) X(pw_stream_queue_buffer)
+    X(pw_stream_dequeue_buffer) X(pw_stream_queue_buffer) X(pw_context_connect) X(pw_stream_get_node_id) \
+    X(pw_properties_free) X(pw_proxy_destroy)
 
 #define DECLARE_FUNCTION(name) __typeof__(&name) name;
 static struct { PIPEWIRE_FUNCTIONS(DECLARE_FUNCTION) } pipewire;

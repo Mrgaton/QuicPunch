@@ -175,7 +175,8 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
         XTestFakeKeyEvent(_display, key, 0, 0);
     }
 
-    private static uint Evdev(ushort scan)
+    /// <summary>X11 key code, which is the evdev one plus eight, or zero.</summary>
+    internal static uint Evdev(ushort scan)
     {
         uint code = scan switch
         {

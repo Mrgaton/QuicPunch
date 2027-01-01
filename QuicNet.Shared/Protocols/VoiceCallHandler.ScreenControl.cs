@@ -238,10 +238,12 @@ internal sealed partial class VoiceCallHandler
                 }
                 if (!FfmpegScreenEncoder.CaptureAvailable)
                 {
-                    if (forControl)
+                    if (forControl && !LinuxRemoteInput.WaylandSupported)
                         return Denied("Unsupported", "El contacto necesita una captura nativa compatible con el control remoto.");
-                    OnScreenShareRequested?.Invoke(peer, false);
-                    return Denied("ConsentRequired", "El otro dispositivo debe elegir la pantalla que quiere compartir.");
+                    OnScreenShareRequested?.Invoke(peer, forControl);
+                    return Denied("ConsentRequired", forControl
+                        ? "Cuando el contacto comparta una pantalla compatible, vuelve a solicitar el control desde el visor."
+                        : "El otro dispositivo debe elegir la pantalla que quiere compartir.");
                 }
                 if (!Allows(peer, PermissionCatalog.ScreenView)) return Denied("Denied", "Permission revoked.");
                 string source = DefaultScreenSource(ScreenCaptureInventory.Displays());
@@ -443,7 +445,7 @@ internal sealed partial class VoiceCallHandler
             if (!input.RemoteInputEnabled) return "accessibility";
             return IsLocalScreenSharing && GetRemoteInputCapture(session) == null ? "source" : null;
         }
-        if (WindowsRemoteInput.CaptureArea("desktop") == null && X11RemoteInput.CaptureArea("desktop") == null) return "platform";
+        if (WindowsRemoteInput.CaptureArea("desktop") == null && !LinuxRemoteInput.DesktopSupported) return "platform";
         if (!IsLocalScreenSharing || GetRemoteInputCapture(session) != null) return null;
         return NativeScreenSettings?.AllowControl == false ? "disabled" : "source";
     }

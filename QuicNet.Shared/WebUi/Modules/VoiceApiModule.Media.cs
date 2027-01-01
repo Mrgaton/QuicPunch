@@ -116,6 +116,7 @@ internal sealed partial class VoiceApiModule
             var platformCapture = WebUiServer.Instance?.PlatformScreenCapture;
             var nativeEncoders = platformCapture?.Encoders() ?? (ffmpeg.installed
                 ? await _voiceHandler.ScreenEncoder.CapabilitiesAsync(lifetime, refresh, portal).ConfigureAwait(false) : []);
+            await SystemAudioCapture.CheckAsync(refresh, lifetime).ConfigureAwait(false);
             var displays = ScreenCaptureInventory.Displays();
             var encoders = new List<object>
             {
@@ -125,7 +126,8 @@ internal sealed partial class VoiceApiModule
                 new global::QuicNet.Serialization.VoiceApiModuleMessage17("av1", "AV1", (bool?)null, (int?)null, "3-10 Mbps", "FFmpeg verifica la recepción con vídeo de muestra y anuncia el resultado a los participantes.")
             };
 
-            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage18("FFmpeg nativo · GPU / CPU", (platformCapture != null || ffmpeg.nativeCaptureSupported) && nativeEncoders.Any(e => e.Available), nativeEncoders, FfmpegScreenEncoder.Sources(displays), displays, new[] { 15, 24, 30, 60, 90, 120, 144 }, new[] { 360, 480, 720, 1080, 1440, 2160 }, 7680, 4320, audio.BackendName, (bool?)null, (int?)null, 30000000, encoders, ffmpeg)).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.VoiceApiModuleMessage18("FFmpeg nativo · GPU / CPU", (platformCapture != null || ffmpeg.nativeCaptureSupported) && nativeEncoders.Any(e => e.Available), nativeEncoders, FfmpegScreenEncoder.Sources(displays), displays, new[] { 15, 24, 30, 60, 90, 120, 144 }, new[] { 360, 480, 720, 1080, 1440, 2160 }, 7680, 4320, audio.BackendName, (bool?)null, (int?)null, 30000000, encoders, ffmpeg)
+                { systemAudioExcludesCall = SystemAudioCapture.IsSupported, waylandControl = LinuxRemoteInput.WaylandSupported }).ConfigureAwait(false);
             return true;
         }
         return false;

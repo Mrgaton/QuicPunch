@@ -182,6 +182,9 @@ internal static class FfmpegInstallation
         }
         if (LinuxFfmpegPackage.IsSupported && Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home)
             candidates.Add(Path.Combine(home, ".local", "bin", name));
+        // Un servicio de systemd o un acceso del escritorio pueden arrancar con un PATH recortado.
+        if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid())
+            foreach (string directory in new[] { "/usr/local/bin", "/usr/bin", "/snap/bin" }) candidates.Add(Path.Combine(directory, name));
         if (LinuxFfmpegPackage.Bundled is { } bundled) candidates.Add(bundled);
         if (QuicPunch.Helpers.ElevatedProcess.Restricted)
             candidates.RemoveAll(candidate => !QuicPunch.Helpers.ElevatedProcess.IsProtected(candidate));

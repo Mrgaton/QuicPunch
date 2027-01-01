@@ -38,6 +38,7 @@ internal sealed class WindowsLocalPresence : IDisposable
     /// <param name="used">Called for each sign of somebody, from a thread of its own. It has to return at once.</param>
     internal static IDisposable? Watch(Action used)
     {
+        if (OperatingSystem.IsLinux()) return X11LocalPresence.Watch(used);
         // The layout of the events is the 64-bit one, the only one that is published.
         if (!OperatingSystem.IsWindows() || !Environment.UserInteractive || nint.Size != 8) return null;
         var presence = new WindowsLocalPresence(used);

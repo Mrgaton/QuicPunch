@@ -56,7 +56,7 @@ internal sealed partial class VoiceCallHandler
     }
 
     private readonly SemaphoreSlim _screenAudioGate = new(1, 1);
-    private WindowsSystemAudioCapture? _systemAudioCapture;
+    private ISystemAudioCapture? _systemAudioCapture;
     internal volatile string? SystemAudioShareId;
     internal event Action<string, string>? SystemAudioCaptureFailed;
 
@@ -68,7 +68,7 @@ internal sealed partial class VoiceCallHandler
             if (!IsLocalScreenSharing || ActiveCalls.IsEmpty || LocalVideoKind != "screen" || SystemAudioShareId != shareId)
                 throw new InvalidOperationException("La pantalla que autorizó el audio ya no se está compartiendo.");
             if (_systemAudioCapture != null) return;
-            var capture = await WindowsSystemAudioCapture.StartAsync(packet =>
+            var capture = await SystemAudioCapture.StartAsync(packet =>
                 SystemAudioShareId == shareId ? SendScreenAudioAsync(packet) : Task.CompletedTask).ConfigureAwait(false);
             if (!IsLocalScreenSharing || ActiveCalls.IsEmpty || SystemAudioShareId != shareId)
             {

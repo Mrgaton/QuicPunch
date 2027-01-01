@@ -41,6 +41,7 @@ internal static class Program
         new("--test-output", _ => TestOutputTests.RunAsync()),
         new("--test-virtual-disk", _ => VirtualDiskTests.RunAsync()),
         new("--test-notifications", _ => NotificationTests.RunAsync()),
+        new("--test-linux-capture", LinuxCaptureTests.RunAsync, Description: "Cameras, windows, system audio and Wayland control on Linux, in an invisible desktop"),
         new("--test-tray-menu", _ => TrayMenuTests.RunAsync()),
         new("--test-onboarding", _ => OnboardingTests.RunAsync(), SupportsLoopback: true),
         new("--test-updates", _ => AutoUpdateTests.RunAsync()),
