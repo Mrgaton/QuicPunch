@@ -24,6 +24,7 @@ public static class MsQuicNativeLoader
     internal static void InitializeModule()
     {
         // The desktop entry point configures its session directory before extracting native assets.
+        // It only needs them to run the node, not for its windows nor for each command that talks to it.
         if (Assembly.GetEntryAssembly()?.GetName().Name != "QuicNet") EnsureLoaded();
     }
 #pragma warning restore CA2255
@@ -68,10 +69,11 @@ public static class MsQuicNativeLoader
                 ? "libmsquic.so"
                 : null;
 
-        if (libraryName == null || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+        if (libraryName == null || RuntimeInformation.ProcessArchitecture != Architecture.X64 &&
+            (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64))
         {
             throw new PlatformNotSupportedException(
-                "QuicPunch requires its application-local post-quantum MsQuic build and currently supports only Windows x64 and Linux x64.");
+                "QuicPunch requires its application-local post-quantum MsQuic build and supports only Windows x64 and Linux x64 or ARM64.");
         }
 
         string? bundledDirectory = NativeAssetBundle.Prepare();

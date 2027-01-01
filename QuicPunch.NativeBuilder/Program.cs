@@ -89,9 +89,10 @@ internal static partial class NativeBuilder
             if (!compileOnly)
             {
                 VerifyNativeDependencies(tools, builtLibrary, rid);
-                VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups);
+                VerifyOpenSslCapabilities(tools, sourceDirectory, buildLock.TlsGroups, rid);
             }
             string bridge = BuildTransportBridge(tools, repositoryRoot, sourceDirectory, opusSource, rid);
+            if (IsLinuxRid(rid)) VerifyLinuxLibrary(tools, bridge, rid, "qp_");
             if (compileOnly)
             {
                 // Never install unverified artifacts or write a provenance stamp.
@@ -138,8 +139,7 @@ internal static partial class NativeBuilder
 
     private static string BuildTransportBridge(Toolchain tools, string root, string source, string opus, string rid)
     {
-        string platform = rid == WindowsRid ? "windows" : "linux";
-        string openssl = Path.Combine(source, "build", platform, "x64_openssl", "_deps", "opensslquic-build", "openssl");
+        string openssl = Path.Combine(OpenSslBuildDirectory(source, rid), "openssl");
         if (rid == WindowsRid) openssl = Path.Combine(openssl, "release");
         string output = Path.Combine(root, "QuicPunch.NativeBuilder", "obj", "bridge", rid);
         string library = FindBuiltLibrary(source, rid);
@@ -147,6 +147,7 @@ internal static partial class NativeBuilder
         var arguments = new List<string> { "-S", Path.Combine(root, "QuicPunch.AndroidProbe", "native"), "-B", output,
             "-DMSQUIC_ROOT=" + source, "-DMSQUIC_LIBRARY=" + library, "-DOPENSSL_ROOT=" + openssl, "-DOPUS_ROOT=" + opus };
         if (rid == WindowsRid) arguments.AddRange(["-A", "x64"]);
+        arguments.AddRange(BridgeToolchain(rid));
         Run(tools.CMake, arguments, root, tools.Path);
         Run(tools.CMake, ["--build", output, "--config", "Release", "--parallel"], root, tools.Path);
         string name = rid == WindowsRid ? "qp_transport.dll" : "libqp_transport.so";
@@ -156,24 +157,26 @@ internal static partial class NativeBuilder
     private static string ParseRid(string[] args)
     {
         if (args.Length == 0)
-            return OperatingSystem.IsWindows() ? WindowsRid : LinuxRid;
+            return OperatingSystem.IsWindows() ? WindowsRid :
+                RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? LinuxArmRid : LinuxRid;
 
-        if (args.Length == 2 && args[0] == "--rid" && args[1] is WindowsRid or LinuxRid)
+        if (args.Length == 2 && args[0] == "--rid" && args[1] is WindowsRid or LinuxRid or LinuxArmRid)
             return args[1];
 
-        throw new ArgumentException("Usage: dotnet run --project QuicPunch.NativeBuilder -- [--rid win-x64|linux-x64 | --prepare-source]");
+        throw new ArgumentException("Usage: dotnet run --project QuicPunch.NativeBuilder -- [--rid win-x64|linux-x64|linux-arm64 | --prepare-source]");
     }
 
     private static void ValidateHost(string rid)
     {
         bool matchesHost = rid == WindowsRid && OperatingSystem.IsWindows() ||
-                           rid == LinuxRid && OperatingSystem.IsLinux();
+                           IsLinuxRid(rid) && OperatingSystem.IsLinux();
         if (!matchesHost)
             throw new PlatformNotSupportedException(
                 $"RID '{rid}' must be built on its matching operating system. Use the matrix CI build to produce both artifacts.");
 
-        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            throw new PlatformNotSupportedException("The native builder currently supports x64 hosts only.");
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 &&
+            (rid != LinuxArmRid || RuntimeInformation.ProcessArchitecture != Architecture.Arm64))
+            throw new PlatformNotSupportedException("The native builder supports x64 hosts, and ARM64 hosts for linux-arm64 only.");
     }
 
     private static async Task<BuildLock> ReadLockAsync()
@@ -214,7 +217,8 @@ internal static partial class NativeBuilder
             _ = FindVisualStudio();
         else
         {
-            _ = FindAnyTool(["clang", "gcc"], path);
+            if (IsCross(rid)) _ = FindTool(ArmTriplet + "-gcc", path);
+            else _ = FindAnyTool(["clang", "gcc"], path);
             _ = FindTool("make", path);
         }
 
@@ -366,8 +370,8 @@ internal static partial class NativeBuilder
         else
         {
             arguments.Add(Path.Combine(sourceDirectory, "scripts", "build.ps1"));
-            arguments.AddRange(["-Config", "Release", "-Arch", "x64", "-Platform", "linux", "-Tls", "openssl",
-                "-DisableTest", "-DisableTools", "-DisablePerf", "-Parallel", "0"]);
+            arguments.AddRange(["-Config", "Release", "-Tls", "openssl", "-DisableTest", "-DisableTools", "-DisablePerf", "-Parallel", "0"]);
+            AddLinuxTarget(arguments, sourceDirectory, rid);
         }
 
         Run(tools.Shell, arguments, sourceDirectory, tools.Path);
@@ -376,8 +380,7 @@ internal static partial class NativeBuilder
     private static string FindBuiltLibrary(string sourceDirectory, string rid)
     {
         string fileName = rid == WindowsRid ? "msquic.dll" : "libmsquic.so";
-        string platform = rid == WindowsRid ? "windows" : "linux";
-        string expected = Path.Combine(sourceDirectory, "artifacts", "bin", platform, "x64_Release_openssl", fileName);
+        string expected = Path.Combine(sourceDirectory, "artifacts", "bin", PlatformOf(rid), ArchitectureOf(rid) + "_Release_openssl", fileName);
         if (!File.Exists(expected))
             throw new FileNotFoundException("MsQuic did not produce the expected native library.", expected);
         return expected;
@@ -385,8 +388,7 @@ internal static partial class NativeBuilder
 
     private static void BuildOpenSslCli(Toolchain tools, string sourceDirectory, string rid)
     {
-        string platform = rid == WindowsRid ? "windows" : "linux";
-        string buildDirectory = Path.Combine(sourceDirectory, "build", platform, "x64_openssl", "_deps", "opensslquic-build", "submodules", "openssl");
+        string buildDirectory = Path.Combine(OpenSslBuildDirectory(sourceDirectory, rid), "submodules", "openssl");
         if (rid == WindowsRid) buildDirectory = Path.Combine(buildDirectory, "release");
         if (!Directory.Exists(buildDirectory))
             throw new DirectoryNotFoundException($"The expected OpenSSL build directory was not produced: {buildDirectory}");
@@ -408,12 +410,9 @@ internal static partial class NativeBuilder
 
     private static void VerifyNativeDependencies(Toolchain tools, string library, string rid)
     {
-        if (rid == LinuxRid)
+        if (IsLinuxRid(rid))
         {
-            string ldd = FindTool("ldd", tools.Path);
-            string dependencies = Run(ldd, [library], null, tools.Path, captureOutput: true);
-            if (DependencyRegex().IsMatch(dependencies))
-                throw new InvalidDataException("MsQuic unexpectedly has a dynamic dependency on libssl or libcrypto.");
+            VerifyLinuxLibrary(tools, library, rid, "MsQuic");
             return;
         }
 
@@ -423,17 +422,20 @@ internal static partial class NativeBuilder
             throw new InvalidDataException("MsQuic unexpectedly references a dynamic OpenSSL library.");
     }
 
-    private static void VerifyOpenSslCapabilities(Toolchain tools, string sourceDirectory, string expectedGroups)
+    private static void VerifyOpenSslCapabilities(Toolchain tools, string sourceDirectory, string expectedGroups, string rid)
     {
         string executableName = OperatingSystem.IsWindows() ? "openssl.exe" : "openssl";
         string buildRoot = Path.Combine(sourceDirectory, "build");
-        string? executable = OperatingSystem.IsLinux() ? Path.Combine(sourceDirectory, "build", "linux", "x64_openssl", "_deps", "opensslquic-build", "submodules", "openssl", "apps", "openssl") :
+        string? executable = OperatingSystem.IsLinux() ? Path.Combine(OpenSslBuildDirectory(sourceDirectory, rid), "submodules", "openssl", "apps", "openssl") :
             Directory.EnumerateFiles(buildRoot, executableName, SearchOption.AllDirectories)
             .FirstOrDefault(path => path.Contains($"{Path.DirectorySeparatorChar}apps{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
         if (executable == null)
             throw new FileNotFoundException("The OpenSSL command-line executable was not produced, so PQC capabilities cannot be verified.");
 
+        // An ARM64 program runs on x64 through the binfmt entry of qemu-user.
         string version = Run(executable, ["version", "-a"], null, tools.Path, captureOutput: true);
+        if (IsLinuxRid(rid) && !version.Contains(rid == LinuxArmRid ? "platform: linux-aarch64" : "platform: linux-x86_64", StringComparison.Ordinal))
+            throw new InvalidDataException($"OpenSSL was not configured for {rid}: {version}");
         string kems = Run(executable, ["list", "-kem-algorithms"], null, tools.Path, captureOutput: true);
         string groups = Run(executable, ["list", "-tls1_3", "-tls-groups"], null, tools.Path, captureOutput: true);
         string signatures = Run(executable, ["list", "-signature-algorithms"], null, tools.Path, captureOutput: true);

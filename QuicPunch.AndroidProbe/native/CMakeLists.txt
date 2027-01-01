@@ -27,7 +27,10 @@ if(WIN32)
   target_link_libraries(qp_transport PRIVATE "${MSQUIC_LIBRARY}" "${OPENSSL_ROOT}/lib/libcrypto.lib" ws2_32 crypt32 bcrypt advapi32 user32)
 else()
   target_link_libraries(qp_transport PRIVATE "${MSQUIC_LIBRARY}" "${OPENSSL_ROOT}/lib/libcrypto.a" pthread dl m)
-  target_link_options(qp_transport PRIVATE "-Wl,--exclude-libs,libopus.a")
+  # OpenSSL and Opus stay private to the bridge. Their assembly calls its own helpers with arguments in
+  # registers that the lazy PLT resolver overwrites (keccak1600x4-avx512vl passes the state in r10), so an
+  # exported helper crashes on its first call on AVX-512 processors. Hidden symbols are called directly.
+  target_link_options(qp_transport PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,now")
   target_link_libraries(qp_network_probe PRIVATE "${MSQUIC_LIBRARY}")
   set_target_properties(qp_transport PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
 endif()

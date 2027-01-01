@@ -18,7 +18,7 @@ checkout https://code.videolan.org/videolan/dav1d.git dav1d 1.5.1 "$dav1d_commit
 if [[ "$platform" == sources || "$platform" == win-x64 ]]; then
     checkout https://github.com/FFmpeg/nv-codec-headers.git nv-codec-headers n12.2.72.0 c69278340ab1d5559c7d7bf0edf615dc33ddbba7
 fi
-if [[ "$platform" == sources || "$platform" == linux-x64 ]]; then
+if [[ "$platform" == sources || "$platform" == linux-* ]]; then
     # Only the headers are used: the Wayland helper loads the desktop's own libpipewire.
     checkout https://gitlab.freedesktop.org/pipewire/pipewire.git pipewire 1.0.5 "$pipewire_commit"
 fi
@@ -29,10 +29,18 @@ build="$cache/$platform"
 mkdir -p "$prefix" "$build"
 common=(--prefix="$prefix" --pkg-config=pkg-config --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-everything --enable-avcodec --enable-avutil --enable-swscale --disable-avformat --disable-avfilter --disable-avdevice --disable-swresample --enable-decoder=h264,hevc,vp9,libdav1d --enable-parser=h264,hevc,vp9,av1 --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,av1_metadata --enable-libdav1d --enable-shared --disable-static --enable-pic --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib")
 case "$platform" in
-linux-x64)
-    cc=gcc; cxx=g++; ar=ar; strip=strip; system=linux; cpu=x86_64
+linux-x64|linux-arm64)
+    system=linux; cpu=x86_64; cross=""
+    if [[ "$platform" == linux-arm64 ]]; then cpu=aarch64; fi
     ffextra=(--enable-decoder=av1)
-    destination="$repo/QuicNet.Shared/bin/native/linux-x64"
+    if [[ "$platform" == linux-arm64 && "$(uname -m)" != aarch64 ]]; then
+        # Cross build from x64, with the arm64 development packages of scripts/linux-release.Dockerfile.
+        cross=aarch64-linux-gnu-
+        ffextra+=(--target-os=linux --arch="$cpu" --enable-cross-compile --cross-prefix="$cross")
+        system_pkgconfig="/usr/lib/${cross%-}/pkgconfig:/usr/share/pkgconfig"
+    fi
+    cc="${cross}gcc"; cxx="${cross}g++"; ar="${cross}ar"; strip="${cross}strip"
+    destination="$repo/QuicNet.Shared/bin/native/$platform"
     ;;
 android-arm64|android-x64)
     ndk="${ANDROID_NDK_HOME:-/opt/android/android-ndk-r27c}"
@@ -87,12 +95,13 @@ if [[ "${2:-}" != --bridge-only ]]; then
     make install
 fi
 mkdir -p "$destination"
-if [[ "$platform" == linux-x64 ]]; then
+if [[ "$platform" == linux-* ]]; then
     "$cxx" -std=c++17 -O2 -fPIC -shared -pthread -I"$prefix/include" "$repo/native/media/nettt_media.cpp" \
         -L"$prefix/lib" -lavcodec -lavutil -lswscale -lX11 -lXext -Wl,-rpath,'$ORIGIN' -o "$destination/libnettt_media.so"
     for library in libavcodec.so.62 libavutil.so.60 libswscale.so.9; do
         cp -L "$prefix/lib/$library" "$destination/$library"
     done
+    if [[ -n "${system_pkgconfig:-}" ]]; then export PKG_CONFIG_LIBDIR="$system_pkgconfig"; fi
     portal_config="$(pkg-config --cflags --libs gio-unix-2.0)"
     read -r -a portal_flags <<< "$portal_config"
     mkdir -p "$build/pipewire/pipewire"

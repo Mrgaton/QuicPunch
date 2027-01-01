@@ -11,6 +11,8 @@
     <Version>0.1.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <IsAotCompatible>true</IsAotCompatible>
+    <RelayLinuxRid>linux-x64</RelayLinuxRid>
+    <RelayLinuxRid Condition="'$(RuntimeIdentifier)' == 'linux-arm64' or ('$(RuntimeIdentifier)' == '' and '$(NETCoreSdkRuntimeIdentifier)' == 'linux-arm64')">linux-arm64</RelayLinuxRid>
   </PropertyGroup>
 
   <ItemGroup>
@@ -37,8 +39,8 @@
 
   <!-- Solo aportan ML-KEM donde el sistema no lo trae. Los genera QuicPunch; aquí no se compilan. -->
   <ItemGroup>
-    <None Include="..\QuicPunch\runtimes\win-x64\native\*.dll" Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(RuntimeIdentifier)' != 'linux-x64'" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="..\QuicPunch\runtimes\linux-x64\native\*.so" Condition="$([MSBuild]::IsOSPlatform('Linux')) or '$(RuntimeIdentifier)' == 'linux-x64'" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\QuicPunch\runtimes\win-x64\native\*.dll" Condition="$([MSBuild]::IsOSPlatform('Windows')) and !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('linux-'))" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\QuicPunch\runtimes\$(RelayLinuxRid)\native\*.so" Condition="$([MSBuild]::IsOSPlatform('Linux')) or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('linux-'))" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

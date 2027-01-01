@@ -19,6 +19,9 @@ on:
       - "scripts/test.ps1"
       - "scripts/test-lan-link.sh"
       - "scripts/build-native-media.sh"
+      - "scripts/build-linux-ffmpeg.sh"
+      - "scripts/build-linux-container.sh"
+      - "scripts/linux-release.Dockerfile"
       - "scripts/verify-android-apk.ps1"
       - "scripts/check-development-guide.mjs"
       - "doc/architecture/development-map.md"
@@ -40,6 +43,9 @@ on:
       - "scripts/test.ps1"
       - "scripts/test-lan-link.sh"
       - "scripts/build-native-media.sh"
+      - "scripts/build-linux-ffmpeg.sh"
+      - "scripts/build-linux-container.sh"
+      - "scripts/linux-release.Dockerfile"
       - "scripts/verify-android-apk.ps1"
       - "scripts/check-development-guide.mjs"
       - "doc/architecture/development-map.md"
@@ -87,8 +93,12 @@ jobs:
       - name: Check direct DNS and default HTTP clients
         shell: pwsh
         run: |
-          git grep -n -E 'Dns\.GetHost|new HttpClient\(\)|new HttpClientHandler|new SocketsHttpHandler|\.ConnectAsync\("' -- 'QuicPunch/*.cs' 'QuicNet/*.cs' 'QuicNet.Shared/*.cs' 'QuicNet.AndroidApp/*.cs' 'QuicNet.MsQuicProbe*/*.cs' ':!QuicPunch/Shared/**' ':!QuicNet/ReleaseSmokeTest.cs' ':!QuicPunch/Discovery/UpnpPortMapper.cs'
-          if ($LASTEXITCODE -ne 1) { throw 'Review public connections for SecureNetwork use.' }
+          $found = @(git grep -n -E 'Dns\.GetHost|new HttpClient\(\)|new HttpClientHandler|new SocketsHttpHandler|\.ConnectAsync\("' -- 'QuicPunch/*.cs' 'QuicNet/*.cs' 'QuicNet.Shared/*.cs' 'QuicNet.AndroidApp/*.cs' 'QuicNet.MsQuicProbe*/*.cs' ':!QuicPunch/Shared/**' ':!QuicNet/ReleaseSmokeTest.cs' ':!QuicPunch/Discovery/UpnpPortMapper.cs')
+          if ($LASTEXITCODE -gt 1) { throw 'The search failed.' }
+          # Only the network diagnosis asks the system resolver: to tell blocked encrypted DNS apart, and for the proxy of the local network.
+          $allowed = '^QuicPunch/Security/SecureNetwork\.Access\.cs:\d+:.*Dns\.GetHostAddressesAsync\((NeutralHost|proxy\.IdnHost), token\)'
+          $unexpected = @($found | Where-Object { $_ -notmatch $allowed })
+          if ($unexpected) { $unexpected; throw 'Review public connections for SecureNetwork use.' }
           exit 0
       - name: Verify managed reliability and security
         shell: pwsh
@@ -113,6 +123,33 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
+          if-no-files-found: error
+
+  # Cross-compiled in the same container as the releases. qemu runs the ARM64 programs that verify the result.
+  linux-arm64-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x
+      - name: Install the ARM64 emulator and PowerShell for the container
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman qemu-user-static
+          dotnet tool install --tool-path "$DOTNET_ROOT/tools" PowerShell
+      - name: Build and verify MsQuic, the media libraries and FFmpeg
+        shell: bash
+        run: QUICNET_LINUX_OUTPUT="$PWD/bin/linux-arm64" bash scripts/build-linux-container.sh arm64
+      - uses: actions/upload-artifact@v5
+        with:
+          name: msquic-linux-arm64
+          path: |
+            QuicPunch/runtimes/linux-arm64/native
+            QuicNet.Shared/bin/native/linux-arm64
+            bin/linux-arm64
           if-no-files-found: error
 
   android-native:
@@ -147,7 +184,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes cmake meson ninja-build nasm perl
-          sdkmanager "ndk;$ANDROID_NDK_VERSION" 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS_VERSION"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION" 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS_VERSION"
           dotnet workload install android --skip-manifest-update
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
       - name: Build and verify the Android transport libraries

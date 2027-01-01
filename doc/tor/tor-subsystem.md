@@ -20,10 +20,11 @@
 ## Portable Tor Runtime Extraction & Verification
 
 [`TorRuntimeManager.cs`](../../QuicPunch/Tor/TorRuntimeManager.cs) enforces strict binary supply chain security:
-1. **Pinned Bundle Version**: Downloads official `tor-expert-bundle` version `15.0.19` (Tor `0.4.9.11`).
+1. **Pinned Bundle Version**: Downloads official `tor-expert-bundle` version `16.0.1` (Tor `0.4.9.16`).
 2. **SHA-256 Hash Verification**:
-   - Windows x64: `6ac067402c7b4a3dc37887ed3754b3914b67fdc220c966190683e9ccf91abf0f`
-   - Linux x64: `5a8f19f5f119b5fa2a8fd799a3a532e3236ad36164241800d6302e32f0e1c2a9`
+   - Windows x64: `9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b`
+   - Linux x64: `7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725`
+   - Linux ARM64: `67040520d44c87ccaaf5aa7df0dc1ff122eb938dbb600ae7722e8b6b75282a4b`
 3. **Safe Tar Extraction**: Validates archive paths against path traversal vulnerabilities (Zip Slip defense).
 4. **Dynamic Configuration (`quicpunch.torrc`)**:
    ```ini

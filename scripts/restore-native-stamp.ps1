@@ -11,7 +11,7 @@ La llama QuicPunch.csproj antes de compilar.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('win-x64', 'linux-x64')] [string] $Rid,
+    [Parameter(Mandatory)] [ValidateSet('win-x64', 'linux-x64', 'linux-arm64')] [string] $Rid,
     [string] $Repository = (Split-Path -Parent $PSScriptRoot)
 )
 

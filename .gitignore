@@ -389,6 +389,7 @@ FodyWeavers.xsd
 /QuicPunch.AndroidProbe/native/arm64-v8a/libtor.so
 /QuicPunch/runtimes/win-x64/native/msquic.dll
 /QuicPunch/runtimes/linux-x64/native/libmsquic.so
+/QuicPunch/runtimes/linux-arm64/native/*.so
 # NativeBuilder source, submodule, compiler, and CMake caches.
 /.artifacts/
 /NativeBuild/

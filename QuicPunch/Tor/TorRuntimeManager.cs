@@ -39,6 +39,11 @@ public sealed class TorRuntimeManager : IAsyncDisposable
     public const string LinuxX64Sha256 =
         "7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725";
 
+    public const string LinuxArm64Url =
+        BundleRoot + "/tor-expert-bundle-linux-aarch64-" + PinnedBundleVersion + ".tar.gz";
+    public const string LinuxArm64Sha256 =
+        "67040520d44c87ccaaf5aa7df0dc1ff122eb938dbb600ae7722e8b6b75282a4b";
+
     private const long MaxBundleBytes = 128L * 1024 * 1024;
     private const int MaxLogLines = 300;
 
@@ -917,23 +922,18 @@ public sealed class TorRuntimeManager : IAsyncDisposable
         return File.Exists(custom) ? Path.GetFullPath(custom) : null;
     }
 
-    private static TorBundleDescriptor GetBundleForCurrentPlatform()
+    private static TorBundleDescriptor GetBundleForCurrentPlatform() =>
+        GetBundle(OperatingSystem.IsWindows(), OperatingSystem.IsLinux(), RuntimeInformation.OSArchitecture);
+
+    internal static TorBundleDescriptor GetBundle(bool windows, bool linux, Architecture architecture) => (windows, linux, architecture) switch
     {
-        Architecture architecture = RuntimeInformation.OSArchitecture;
-        if (architecture != Architecture.X64)
-        {
-            throw new PlatformNotSupportedException(
-                $"The pinned stable Tor Expert Bundle used by this class supports x64 here. Current architecture: {architecture}. " +
-                "Do not silently fall back to an alpha Tor build; update the pinned descriptor explicitly when a stable build exists.");
-        }
-
-        if (OperatingSystem.IsWindows())
-            return new("windows-x86_64", WindowsX64Url, WindowsX64Sha256);
-        if (OperatingSystem.IsLinux())
-            return new("linux-x86_64", LinuxX64Url, LinuxX64Sha256);
-
-        throw new PlatformNotSupportedException("TorRuntimeManager currently supports Windows x64 and Linux x64.");
-    }
+        (true, _, Architecture.X64) => new("windows-x86_64", WindowsX64Url, WindowsX64Sha256),
+        (_, true, Architecture.X64) => new("linux-x86_64", LinuxX64Url, LinuxX64Sha256),
+        (_, true, Architecture.Arm64) => new("linux-aarch64", LinuxArm64Url, LinuxArm64Sha256),
+        // Never fall back to an alpha Tor build: pin a new descriptor when a stable one exists.
+        _ => throw new PlatformNotSupportedException(
+            $"The pinned stable Tor Expert Bundle supports Windows x64 and Linux x64 or ARM64, not {architecture} here.")
+    };
 
     private static string FindTorExecutable(string root)
     {
@@ -1166,7 +1166,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
             AppContext.BaseDirectory,
             "Tor",
             PinnedBundleVersion,
-            OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+            OperatingSystem.IsWindows() ? "windows-x64" : RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "linux-arm64" : "linux-x64");
 
     private static string GetDefaultDataDirectory()
     {
@@ -1239,7 +1239,7 @@ public sealed class TorRuntimeManager : IAsyncDisposable
     private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    private sealed record TorBundleDescriptor(
+    internal sealed record TorBundleDescriptor(
         string Platform,
         string Url,
         string Sha256);

@@ -9,6 +9,9 @@
     <AssemblyTitle></AssemblyTitle>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- Plataforma de MsQuic y su puente. Solo difiere del equipo al compilar linux-arm64 desde x64: no puede salir
+         de RuntimeIdentifier, que no llega a este proyecto al publicar la aplicación. -->
+    <QuicNativeRid Condition="'$(QuicNativeRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</QuicNativeRid>
   </PropertyGroup>
 
   <ItemGroup>
@@ -29,30 +32,31 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="runtimes\win-x64\native\qp_transport.dll" Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="qp_transport.dll" Pack="true" PackagePath="runtimes/win-x64/native/" />
-    <None Include="runtimes\linux-x64\native\libqp_transport.so" Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'linux-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="libqp_transport.so" Pack="true" PackagePath="runtimes/linux-x64/native/" />
-    <None Include="runtimes\win-x64\native\msquic.dll" Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'">
+    <None Include="runtimes\win-x64\native\qp_transport.dll" Condition="'$(QuicNativeRid)' == 'win-x64'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="qp_transport.dll" Pack="true" PackagePath="runtimes/win-x64/native/" />
+    <None Include="runtimes\$(QuicNativeRid)\native\libqp_transport.so" Condition="$(QuicNativeRid.StartsWith('linux-'))" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="libqp_transport.so" Pack="true" PackagePath="runtimes/$(QuicNativeRid)/native/" />
+    <None Include="runtimes\win-x64\native\msquic.dll" Condition="'$(QuicNativeRid)' == 'win-x64'">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <TargetPath>msquic.dll</TargetPath>
       <Pack>true</Pack>
       <PackagePath>runtimes/win-x64/native/</PackagePath>
     </None>
-    <None Include="runtimes\linux-x64\native\libmsquic.so" Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'linux-x64'">
+    <None Include="runtimes\$(QuicNativeRid)\native\libmsquic.so" Condition="$(QuicNativeRid.StartsWith('linux-'))">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <TargetPath>libmsquic.so</TargetPath>
       <Pack>true</Pack>
-      <PackagePath>runtimes/linux-x64/native/</PackagePath>
+      <PackagePath>runtimes/$(QuicNativeRid)/native/</PackagePath>
     </None>
   </ItemGroup>
 
   <PropertyGroup>
-    <_NativeMsQuicRid Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'">win-x64</_NativeMsQuicRid>
-    <_NativeMsQuicRid Condition="'$(NETCoreSdkRuntimeIdentifier)' == 'linux-x64'">linux-x64</_NativeMsQuicRid>
+    <_NativeMsQuicRid Condition="'$(QuicNativeRid)' == 'win-x64' or '$(QuicNativeRid)' == 'linux-x64' or '$(QuicNativeRid)' == 'linux-arm64'">$(QuicNativeRid)</_NativeMsQuicRid>
     <_NativeMsQuicFileName Condition="'$(_NativeMsQuicRid)' == 'win-x64'">msquic.dll</_NativeMsQuicFileName>
-    <_NativeMsQuicFileName Condition="'$(_NativeMsQuicRid)' == 'linux-x64'">libmsquic.so</_NativeMsQuicFileName>
-    <_NativeBridgeFileName Condition="'$(_NativeMsQuicRid)' == 'win-x64'">qp_transport.dll</_NativeBridgeFileName><_NativeBridgeFileName Condition="'$(_NativeMsQuicRid)' == 'linux-x64'">libqp_transport.so</_NativeBridgeFileName><_NativeMsQuicOutput>$(MSBuildProjectDirectory)\runtimes\$(_NativeMsQuicRid)\native\$(_NativeMsQuicFileName)</_NativeMsQuicOutput>
+    <_NativeMsQuicFileName Condition="$(_NativeMsQuicRid.StartsWith('linux-'))">libmsquic.so</_NativeMsQuicFileName>
+    <_NativeBridgeFileName Condition="'$(_NativeMsQuicRid)' == 'win-x64'">qp_transport.dll</_NativeBridgeFileName>
+    <_NativeBridgeFileName Condition="$(_NativeMsQuicRid.StartsWith('linux-'))">libqp_transport.so</_NativeBridgeFileName>
+    <_NativeMsQuicOutput>$(MSBuildProjectDirectory)\runtimes\$(_NativeMsQuicRid)\native\$(_NativeMsQuicFileName)</_NativeMsQuicOutput>
     <_NativeBridgeOutput>$(MSBuildProjectDirectory)\runtimes\$(_NativeMsQuicRid)\native\$(_NativeBridgeFileName)</_NativeBridgeOutput>
     <_NativeVerificationStamp>$(MSBuildProjectDirectory)\obj\native\$(_NativeMsQuicRid)\verified.txt</_NativeVerificationStamp>
     <_NativeProvenance>$(MSBuildProjectDirectory)\runtimes\$(_NativeMsQuicRid)\native\native-provenance.json</_NativeProvenance>
@@ -60,7 +64,7 @@
   </PropertyGroup>
 
   <Target Name="ValidateNativeMsQuicHost" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(_NativeMsQuicRid)' == ''" Text="QuicPunch's mandatory post-quantum MsQuic build currently requires a win-x64 or linux-x64 .NET SDK host." />
+    <Error Condition="'$(_NativeMsQuicRid)' == ''" Text="QuicPunch's mandatory post-quantum MsQuic build requires a win-x64, linux-x64 or linux-arm64 .NET SDK host, or one of those values in QuicNativeRid." />
   </Target>
 
   <Target Name="InvalidateMissingNativeAssets" Condition="'$(_NativeMsQuicRid)' != ''">
@@ -72,7 +76,7 @@
     <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)\..\scripts\restore-native-stamp.ps1&quot; -Rid $(_NativeMsQuicRid)" ContinueOnError="true" />
   </Target>
 
-  <Target Name="BuildNativeMsQuic" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences;ValidateNativeMsQuicHost;InvalidateMissingNativeAssets;RestoreNativeStamp" Condition="'$(DesignTimeBuild)' != 'true' and '$(_NativeMsQuicRid)' != ''" Inputs="$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\Program.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\NativeBuildProvenance.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\QuicPunch.NativeBuilder.csproj;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\native-build.lock.json;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl-pqc.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-callback-query.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-ack-frequency.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-migration-guard.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl4.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-cms.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-bbr-implicit.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-mask.patch;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_identity.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_transport.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_opus.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_platform.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_datagram_queue.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\CMakeLists.txt" Outputs="$(_NativeVerificationStamp)">
+  <Target Name="BuildNativeMsQuic" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences;ValidateNativeMsQuicHost;InvalidateMissingNativeAssets;RestoreNativeStamp" Condition="'$(DesignTimeBuild)' != 'true' and '$(_NativeMsQuicRid)' != ''" Inputs="$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\Program.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\NativeBuilder.Linux.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\NativeBuildProvenance.cs;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\QuicPunch.NativeBuilder.csproj;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\native-build.lock.json;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl-pqc.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-callback-query.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-ack-frequency.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-migration-guard.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-openssl4.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-cms.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-bbr-implicit.patch;$(MSBuildProjectDirectory)\..\QuicPunch.NativeBuilder\msquic-mask.patch;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_identity.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_transport.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_opus.c;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_platform.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\qp_datagram_queue.h;$(MSBuildProjectDirectory)\..\QuicPunch.AndroidProbe\native\CMakeLists.txt" Outputs="$(_NativeVerificationStamp)">
     <Message Importance="high" Text="Building mandatory application-local MsQuic/OpenSSL PQC library for $(_NativeMsQuicRid)..." />
     <Exec Command="dotnet &quot;$(_NativeBuilderAssembly)&quot; --rid $(_NativeMsQuicRid)" />
     <Error Condition="!Exists('$(_NativeMsQuicOutput)')" Text="The native builder completed without producing '$(_NativeMsQuicOutput)'." />
