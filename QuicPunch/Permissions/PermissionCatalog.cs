@@ -31,7 +31,8 @@ public static class PermissionCatalog
     public const string Chat = "chat", Voice = "voice", VoiceSilent = "voice.silent", Camera = "camera",
         Microphone = "microphone", MicrophoneReceive = "microphone.lend", ScreenView = "screen.view",
         ScreenConfigure = "screen.configure", Input = "input", DiskConnect = "disk.connect", DiskExplore = "disk.explore",
-        Vpn = "vpn", SpeedTest = "speedtest", Watch = "watch", ProtocolPrefix = "protocol:";
+        Vpn = "vpn", SpeedTest = "speedtest", Watch = "watch",
+        SystemView = "system.view", SystemManage = "system.manage", ProtocolPrefix = "protocol:";
 
     private const string Talk = "Comunicación", Control = "Control de este equipo", Files = "Archivos", Network = "Red";
 
@@ -68,6 +69,14 @@ public static class PermissionCatalog
         new(MicrophoneReceive, "Prestarte su micrófono", Control, "Conectar su micrófono como entrada de audio de este equipo.",
             "Los programas que usan el micrófono de este equipo oirán lo que él envíe.",
             PermissionRisk.Medium, PermissionEffect.Ask, PermissionEffect.Code),
+
+        // Nacen denegados y con código, y nunca preguntan: quien los usa no espera a que haya alguien delante.
+        new(SystemView, "Ver el estado del equipo", Control, "Consultar memoria, discos, servicios y registros de este equipo.",
+            "Ve qué programas funcionan y lo que apuntan en sus registros, que puede incluir datos privados.",
+            PermissionRisk.Medium, PermissionEffect.Deny, PermissionEffect.Code, CanAsk: false),
+        new(SystemManage, "Administrar el sistema", Control, "Iniciar y parar servicios de este equipo, reiniciarlo o apagarlo.",
+            "Puede dejar sin servicio este equipo. Solo actúa donde se haya instalado la administración, y en los servicios elegidos al hacerlo.",
+            PermissionRisk.High, PermissionEffect.Deny, PermissionEffect.Code, CanAsk: false),
 
         new(DiskConnect, "Abrir tus carpetas compartidas", Files, "Conectar con las carpetas a las que le has dado acceso.",
             "Entra sin que lo confirmes, solo en las carpetas compartidas con él y con el permiso de cada una.",

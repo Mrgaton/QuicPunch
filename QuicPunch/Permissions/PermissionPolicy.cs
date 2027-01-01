@@ -50,11 +50,15 @@ public sealed class PermissionPolicy : IDisposable
 
     public void SetUnattended(bool unattended) => Update(null, state => state with { Unattended = unattended });
 
-    /// <summary>Con efecto nulo la capacidad vuelve a heredar.</summary>
+    /// <summary>Con efecto nulo la capacidad vuelve a heredar. En los perfiles de fábrica, elegir el valor que ya
+    /// tenían de origen hace lo mismo: no queda como cambio.</summary>
     public void SetProfileRule(string profile, string capability, PermissionEffect? effect) => Update(null, state =>
     {
         var current = state.Profiles.GetValueOrDefault(profile) ?? throw new ArgumentException("Ese perfil ya no existe.");
-        return state with { Profiles = state.Profiles.SetItem(profile, current with { Rules = Apply(current.Rules, capability, effect) }) };
+        var known = Known(capability);
+        var changed = state with { Profiles = state.Profiles.SetItem(profile, current with { Rules = Apply(current.Rules, capability, effect) }) };
+        return effect == null || changed.Overrides(profile, known) ? changed
+            : state with { Profiles = state.Profiles.SetItem(profile, current with { Rules = current.Rules.Remove(known.Id) }) };
     });
 
     public PermissionProfile AddProfile(string name, string? copyFrom = null)

@@ -688,6 +688,7 @@
       !p.isTrusted && !canReview(p) && !connecting && by('Conectar y revisar', 'connect', 'contact-icon-connect'), '-',
       {label:'Ver identidad', icon:'voice-icon-user', restoreFocus:false, action:() => QP.identity.showDialog(p, document.activeElement)},
       p.isTrusted && by('Diagnosticar conexión', 'diagnose', 'network-icon-wan'),
+      p.isTrusted && p.id && connected && {label:'Estado y servicios del equipo', icon:'ui-icon-code', restoreFocus:false, action:() => void QP.systemAdmin.open(p)},
       p.isTrusted && listed && {label:'Ajustes del contacto', icon:'ui-icon-contact-settings', restoreFocus:false, action:() => {
         selectedContact = expandedContact = p.certHash || p.id;
         QP.navigate('dashboard'); contactSignature = ''; renderContacts();

@@ -59,6 +59,7 @@ public sealed partial class WebUiServer
     private readonly SpeedTestApiModule? _speedTestModule;
     private readonly PeerApiModule? _peerModule;
     private readonly AdminAccessApiModule? _adminModule;
+    private readonly SystemAdminApiModule? _systemModule;
     private readonly PermissionsApiModule? _permissionsModule;
     private readonly PoolsApiModule? _poolsModule;
     private readonly StatusApiModule? _statusModule;
@@ -252,6 +253,7 @@ public sealed partial class WebUiServer
         _permissionsModule = new(_qcc);
         _poolsModule = new(_qcc);
         _adminModule = new(_qcc, _voiceHandler, (title, message, pin) => Notifications.Publish("system", title, message, "/", pin));
+        _systemModule = new(_qcc, (title, message, pin) => Notifications.Publish("system", title, message, "/", pin));
         Func<AppPreferences, Task>? startNode = null;
         if (startAfterOnboarding != null)
         {
@@ -393,6 +395,7 @@ public sealed partial class WebUiServer
         _voiceModule?.Dispose();
         _diskModule?.Dispose();
         _adminModule?.Dispose();
+        _systemModule?.Dispose();
         _lanModule?.Invitations?.Dispose();
         _contactReviews?.Dispose();
         Notifications?.Dispose();
@@ -685,6 +688,7 @@ public sealed partial class WebUiServer
             if (_permissionsModule != null && await _permissionsModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_poolsModule != null && await _poolsModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_adminModule != null && await _adminModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_systemModule != null && await _systemModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_peerModule != null && await _peerModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
 
             await WebUiContext.WriteJsonAsync(resp, new global::QuicNet.Serialization.WebUiServerMessage2(false, "Not found."), 404).ConfigureAwait(false);

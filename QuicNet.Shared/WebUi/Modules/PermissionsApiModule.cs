@@ -112,7 +112,9 @@ internal sealed class PermissionsApiModule(QuicPunch.QuicPunch node)
             state.Profiles.Values.OrderBy(profile => profile.Id != PermissionProfile.DefaultId).ThenBy(profile => profile.Id != PermissionProfile.AdministratorId)
                 .ThenBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(profile => new PermissionProfileInfo(profile.Id, profile.Name, profile.BuiltIn, usage.GetValueOrDefault(profile.Id),
-                    profile.Rules.ToDictionary(rule => rule.Key, rule => PermissionPolicy.Text(rule.Value)),
+                    // Las reglas iguales al origen que ya estuvieran guardadas no se presentan como cambios.
+                    profile.Rules.Where(rule => PermissionCatalog.Find(rule.Key) is not { } item || state.Overrides(profile.Id, item))
+                        .ToDictionary(rule => rule.Key, rule => PermissionPolicy.Text(rule.Value)),
                     PermissionCatalog.All.ToDictionary(item => item.Id, item => PermissionPolicy.Text(state.ResolveProfile(profile.Id, item).Effect)))).ToArray());
     }
 

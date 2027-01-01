@@ -67,6 +67,16 @@ public sealed record PermissionState(bool Unattended, ImmutableDictionary<string
             ? (capability.Restrict(usual), PermissionSource.Defaults) : (capability.Default, PermissionSource.Catalog);
     }
 
+    /// <summary>Si la regla propia de un perfil cuenta como cambio. En los de fábrica solo cuando difiere de lo que
+    /// heredaría sin ella; en los del usuario siempre, porque fija el valor aunque cambie «Contacto».</summary>
+    public bool Overrides(string profile, PermissionCapability capability)
+    {
+        if (!Profiles.TryGetValue(profile, out var current) || !current.Rules.TryGetValue(capability.Id, out var effect)) return false;
+        if (!current.BuiltIn) return true;
+        var without = this with { Profiles = Profiles.SetItem(profile, current with { Rules = current.Rules.Remove(capability.Id) }) };
+        return without.ResolveProfile(profile, capability).Effect != capability.Restrict(effect);
+    }
+
     /// <summary>Lo elegido para un contacto, sin contar pases de dos pasos.</summary>
     public (PermissionEffect Effect, PermissionSource Source, DateTime? UntilUtc) Resolve(string key, PermissionCapability capability, DateTime utcNow)
     {

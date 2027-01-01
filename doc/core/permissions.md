@@ -27,10 +27,12 @@ Lo que no admite preguntas pasa de «Con código» sin pase a denegado. El catá
 | Prestarte su micrófono | `microphone.lend` | Preguntar | Con código |
 | Abrir tus carpetas compartidas | `disk.connect` | Preguntar | Permitir |
 | Explorar todos los archivos | `disk.explore` | Denegar | Con código |
+| Ver el estado del equipo | `system.view` | Denegar | Con código |
+| Administrar el sistema | `system.manage` | Denegar | Con código |
 | Redes privadas | `vpn` | Preguntar | Permitir |
 | Pruebas de velocidad | `speedtest` | Preguntar | Permitir |
 
-Un protocolo registrado por otro programa sin `IProtocolHandler.Capability` usa `protocol:<guid>` y pregunta. Una función nueva se añade al catálogo y aparece sola en Ajustes. El id no puede pasar de 16 bytes. QuicNet no apaga equipos ni ejecuta comandos a distancia; si se añade, debe nacer en Denegar y con código. Quien controla el ratón y el teclado ya puede hacer las dos cosas, y la interfaz lo advierte.
+Un protocolo registrado por otro programa sin `IProtocolHandler.Capability` usa `protocol:<guid>` y pregunta. Una función nueva se añade al catálogo y aparece sola en Ajustes. El id no puede pasar de 16 bytes. QuicNet no ejecuta comandos a distancia; si se añade, debe nacer en Denegar y con código. Reiniciar servicios o el equipo es posible solo donde se instala la [administración del sistema](../architecture/system-administration.md). Quien controla el ratón y el teclado ya puede hacer las dos cosas, y la interfaz lo advierte.
 
 ## De dónde sale cada decisión
 

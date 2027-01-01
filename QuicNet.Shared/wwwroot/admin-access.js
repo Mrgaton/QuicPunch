@@ -613,5 +613,6 @@
   }, 30000);
 
   QP.on('status_updated', renderAlerts);
-  QP.adminGuard = {grant: item => configure(item, {choose: true}), setup: item => configure(item), askCode: askCurrent, dialog: openDialog, summary, remoteBlock, ensure, locked, renderAlerts};
+  QP.adminGuard = {grant: item => configure(item, {choose: true}), setup: item => configure(item), askCode: askCurrent, dialog: openDialog,
+    unlock: async peerId => await codeDialog(peerId, peerName(peerId), {optional: false}) === 'unlocked', summary, remoteBlock, ensure, locked, renderAlerts};
 })();

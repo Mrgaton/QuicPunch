@@ -22,6 +22,7 @@ internal sealed class AdminAccessApiModule : IDisposable
     private readonly AdminAccessHandler _handler;
     private readonly Dictionary<string, Setup> _setups = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
+    internal AdminAccessHandler Handler => _handler;
 
     internal AdminAccessApiModule(QuicPunch.QuicPunch node, VoiceCallHandler voice, Action<string, string, string> notify)
     {

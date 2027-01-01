@@ -137,6 +137,19 @@ public static class PermissionTests
         Require(Effect(pin, SpeedTest) == PermissionEffect.Deny && Effect(pin, Vpn) == PermissionEffect.Allow, "Removing a profile lost the exceptions.");
         policy.ResetContact(pin);
         Require(Effect(pin, Vpn) == PermissionEffect.Ask, "The exceptions could not be cleared.");
+
+        // Cambiar un permiso de fábrica y dejarlo como estaba no lo marca como cambiado.
+        var watch = Find(Watch)!;
+        foreach (var (level, original) in new[] { (PermissionProfile.DefaultId, watch.Default), (PermissionProfile.AdministratorId, watch.Administrator) })
+        {
+            policy.SetProfileRule(level, Watch, original == PermissionEffect.Deny ? PermissionEffect.Allow : PermissionEffect.Deny);
+            Require(policy.State.Overrides(level, watch), "A changed built-in permission was not reported.");
+            policy.SetProfileRule(level, Watch, original);
+            Require(!policy.State.Profiles[level].Rules.ContainsKey(Watch), "Going back to the original value left a change behind.");
+        }
+        var pinned = policy.AddProfile("Fijado");
+        policy.SetProfileRule(pinned.Id, Watch, watch.Default);
+        Require(policy.State.Overrides(pinned.Id, watch), "A user profile lost a value it fixes on purpose.");
     }
 
     private static void Files(string path)
