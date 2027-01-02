@@ -12,7 +12,6 @@ internal sealed class ContactReviewNotifier : IDisposable
     // The signed availability probe runs after 20 seconds of inactivity. Allow one missed probe.
     internal static readonly TimeSpan MaximumConfirmationGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan FreshConfirmationAge = TimeSpan.FromSeconds(10);
-    private const int RememberedContactLimit = 4096;
 
     private readonly QuicPunch.QuicPunch _node;
     private readonly AppPreferencesStore _preferences;
@@ -21,8 +20,6 @@ internal sealed class ContactReviewNotifier : IDisposable
     private readonly PeriodicTimer _timer = new(TimeSpan.FromSeconds(5)); // Below FreshConfirmationAge, or a contact could be missed.
     private readonly object _sync = new();
     private readonly ConditionalWeakTable<PeerInfo, PresenceWindow> _windows = new();
-    private readonly HashSet<string> _notified = new(StringComparer.Ordinal);
-    private readonly Queue<string> _notificationOrder = new();
     private Dictionary<PeerInfo, QualifiedSession> _eligible = new(ReferenceEqualityComparer.Instance);
     private bool _disposed;
 
@@ -98,21 +95,23 @@ internal sealed class ContactReviewNotifier : IDisposable
             return null;
 
         if (!window.Handled && Stopwatch.GetElapsedTime(proof.Timestamp) <= FreshConfirmationAge)
-            NotifyPeer(peer, certHash, window);
+        {
+            window.Handled = true;
+            Announce(_preferences, _notifications, peer, certHash);
+        }
         return new(proof, lifetime);
     }
 
-    private void NotifyPeer(PeerInfo peer, byte[] certHash, PresenceWindow window)
+    /// <summary>Announces an identity once, also across restarts. The review list keeps it until the user decides.</summary>
+    internal static void Announce(AppPreferencesStore preferences, AppNotificationService notifications, PeerInfo peer, byte[] certHash)
     {
-        window.Handled = true;
         string identity = Convert.ToBase64String(certHash);
-        if (_notified.Contains(identity) || _preferences.Snapshot().ReviewedUntrustedPeers.Contains(identity)) return;
-
-        _notified.Add(identity);
-        _notificationOrder.Enqueue(identity);
-        if (_notificationOrder.Count > RememberedContactLimit) _notified.Remove(_notificationOrder.Dequeue());
-        _notifications.Publish("system", "Contacto por revisar", peer.Name ?? "Nuevo dispositivo", "/",
-            Convert.ToHexString(certHash), "peer:" + peer.Id);
+        var current = preferences.Snapshot();
+        if (current.ReviewedUntrustedPeers.Contains(identity) || current.AnnouncedUntrustedPeers.Contains(identity)) return;
+        // A silenced notice is not remembered: nobody has seen it yet.
+        if (notifications.Publish("system", "Contacto por revisar", peer.Name ?? "Nuevo dispositivo", "/",
+                Convert.ToHexString(certHash), "peer:" + peer.Id))
+            preferences.Update(p => p.AnnouncedUntrustedPeers = [.. p.AnnouncedUntrustedPeers, identity]);
     }
 
     internal sealed class PresenceWindow

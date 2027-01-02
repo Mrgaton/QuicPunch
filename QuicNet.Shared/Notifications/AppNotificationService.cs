@@ -302,21 +302,22 @@ internal sealed partial class AppNotificationService : IDisposable
         return new(id, category, settings.Preview ? title : "QuicNet", settings.Preview ? message : "Tienes una nueva notificación.", url,
             feature.Popup && contact.Popup, settings.Sound && feature.Sound && contact.Sound && settings.Volume > 0, settings.Volume, settings.Tone);
     }
+    /// <returns>False when the notice is a repeat or the user's settings silence it.</returns>
     /// <param name="tag">What the notice is about; see <see cref="AppNotice.Tag"/>. The video of a contact has its own.</param>
-    public void Publish(string category, string title, string message, string url = "/", string? certHash = null, string? id = null,
+    public bool Publish(string category, string title, string message, string url = "/", string? certHash = null, string? id = null,
         bool playSound = true, Guid? chatPeerId = null, string? tag = null, string? call = null)
     {
         var now = DateTimeOffset.UtcNow;
         foreach (var old in _seen.Where(p => now - p.Value > TimeSpan.FromMinutes(2))) _seen.TryRemove(old.Key, out _);
-        if (id != null && !_seen.TryAdd(id, now)) return;
+        if (id != null && !_seen.TryAdd(id, now)) return false;
         if (tag == null && chatPeerId == null && category == "screen" && certHash != null) tag = VideoTag(certHash);
         var settings = _preferences.Snapshot().Notifications;
         lock (_presenceGate)
         {
-            if (chatPeerId is Guid peerId && IsChatOpen(peerId, now)) return;
+            if (chatPeerId is Guid peerId && IsChatOpen(peerId, now)) return false;
             bool focused = IsFocused(now);
             var notice = Decide(settings, category, title, message, url, certHash, focused, now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
-            if (notice == null) return;
+            if (notice == null) return false;
             notice = notice with { ChatPeerId = chatPeerId, Tag = tag, Call = call };
             // Last, so that a notice without sound does not silence the next one.
             notice = notice with { Sound = notice.Sound && playSound && MaySound(chatPeerId?.ToString() ?? tag, chatPeerId != null, now) };
@@ -326,6 +327,7 @@ internal sealed partial class AppNotificationService : IDisposable
             if ((settings.Desktop && notice.Popup && !seen) || notice.Sound)
                 _queue.Writer.TryWrite(new(notice, certHash, now, _chatOpenVersion, seen));
         }
+        return true;
     }
     private async Task RunAsync()
     {

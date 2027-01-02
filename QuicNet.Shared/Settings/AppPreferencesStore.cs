@@ -52,7 +52,7 @@ internal sealed class AppPreferencesStore
         if (File.Exists(store._path) && (store._current.OnboardingCompleted || store._current.PreviousProfileReviewed)) return;
         var imported = new AppPreferencesStore(source).Snapshot();
         imported.OnboardingCompleted = imported.PreviousProfileReviewed = false;
-        imported.ReviewedUntrustedPeers = [];
+        imported.ReviewedUntrustedPeers = imported.AnnouncedUntrustedPeers = [];
         Normalize(imported);
         store._current = imported;
         store.SaveLocked();
@@ -144,6 +144,7 @@ internal sealed class AppPreferencesStore
         Notifications = value.Notifications.Clone(),
         OutgoingCallTone = value.OutgoingCallTone,
         ReviewedUntrustedPeers = [.. value.ReviewedUntrustedPeers],
+        AnnouncedUntrustedPeers = [.. value.AnnouncedUntrustedPeers],
         DisplayName = value.DisplayName,
         TorDisplayName = value.TorDisplayName,
         PresenceIdleMinutes = value.PresenceIdleMinutes,
@@ -191,7 +192,8 @@ internal sealed class AppPreferencesStore
         if (!value.TorNostrDiscoveryEnabled) value.TorDiscoveryRiskAcknowledged = false;
         value.Notifications ??= new();
         value.Notifications.Validate();
-        value.ReviewedUntrustedPeers = (value.ReviewedUntrustedPeers ?? []).Where(hash => !string.IsNullOrWhiteSpace(hash)).Distinct(StringComparer.Ordinal).TakeLast(4096).ToArray();
+        value.ReviewedUntrustedPeers = RecentIdentities(value.ReviewedUntrustedPeers);
+        value.AnnouncedUntrustedPeers = RecentIdentities(value.AnnouncedUntrustedPeers);
         value.TorVirtualPort = Math.Clamp(value.TorVirtualPort, 0, ushort.MaxValue);
         if (!Enum.TryParse<global::QuicPunch.TorTransportMode>(value.TorTransportMode, out var transport) || value.TorTransportMode != transport.ToString())
             value.TorTransportMode = nameof(global::QuicPunch.TorTransportMode.AutoCascade);
@@ -199,6 +201,9 @@ internal sealed class AppPreferencesStore
         value.TorDisplayName = LocalUserProfile.Normalize(value.TorDisplayName);
         value.PresenceIdleMinutes = Math.Clamp(value.PresenceIdleMinutes, 1, 60);
     }
+
+    private static string[] RecentIdentities(string[]? hashes) =>
+        (hashes ?? []).Where(hash => !string.IsNullOrWhiteSpace(hash)).Distinct(StringComparer.Ordinal).TakeLast(4096).ToArray();
 
     private void SaveLocked()
     {
@@ -222,6 +227,8 @@ internal sealed class AppPreferences
     public NotificationPreferences Notifications { get; set; } = new();
     public bool OutgoingCallTone { get; set; } = true;
     public string[] ReviewedUntrustedPeers { get; set; } = [];
+    /// <summary>Identities whose review notice was already shown. They stay pending until reviewed.</summary>
+    public string[] AnnouncedUntrustedPeers { get; set; } = [];
     public string DisplayName { get; set; } = "";
     public string TorDisplayName { get; set; } = "";
     public int PresenceIdleMinutes { get; set; } = 5;

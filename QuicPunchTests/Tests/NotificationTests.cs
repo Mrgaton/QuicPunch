@@ -116,6 +116,7 @@ internal static partial class NotificationTests
             Check(Equals(before, afterKey?.GetValue("")), "Development build changed the installed protocol handler");
         }
         TestContactReviewPresence();
+        TestContactReviewNoticeOnce();
         var presencePrefs = new AppPreferences();
         var presenceNow = DateTimeOffset.Now;
         var available = QuicNet.Presence.UserPresenceService.Evaluate(presencePrefs, TimeSpan.FromMinutes(4.99), presenceNow, "system");
@@ -513,6 +514,38 @@ internal static partial class NotificationTests
             Check(!reconnecting.Confirm(Proof(seconds, restartedNonce), restartedTransport.Token), "Local restart inherited previous presence");
         Check(reconnecting.Confirm(Proof(426, restartedNonce), restartedTransport.Token), "Reconnected peer never qualified again");
         Console.WriteLine("PASS contact review presence: minimum duration, fresh proof, missed probe, and reconnection");
+    }
+
+    private static void TestContactReviewNoticeOnce()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "quicnet-review-notice-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(directory, "ui-settings.json");
+        byte[] certHash = Enumerable.Repeat((byte)7, 32).ToArray();
+        using var peer = new QuicPunch.PeerInfo { Name = "Laura" };
+        try
+        {
+            int shown = 0;
+            void Start(Action<AppPreferencesStore> change)
+            {
+                // A new store and service, as after restarting the application.
+                var store = new AppPreferencesStore(path);
+                change(store);
+                using var notifications = new AppNotificationService(store, _ => shown++);
+                ContactReviewNotifier.Announce(store, notifications, peer, certHash);
+            }
+
+            Start(store => store.Update(p => p.Notifications.DoNotDisturb = true));
+            Check(shown == 0, "Do not disturb showed the review notice");
+            Start(store => store.Update(p => p.Notifications.DoNotDisturb = false));
+            Check(shown == 1, "A silenced review notice was lost");
+            Start(_ => { });
+            Start(_ => { });
+            Check(shown == 1, "The review notice came back after a restart");
+            Check(new AppPreferencesStore(path).Snapshot().ReviewedUntrustedPeers.Length == 0,
+                "Showing the notice marked the contact as reviewed");
+        }
+        finally { try { Directory.Delete(directory, true); } catch { } }
+        Console.WriteLine("PASS contact review notice: once per identity, also after restarting");
     }
 
     private static async Task UntilAsync(Func<bool> condition, string message)
