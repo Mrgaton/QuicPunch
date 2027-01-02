@@ -36,7 +36,6 @@ internal sealed partial class VoiceCallHandler
     internal event Action<RemoteInputClipboard>? RemoteClipboardReceived;
     internal event Action<RemoteInputCursor>? RemoteCursorReceived;
     private (IPlatformRemoteInput Device, long Generation)? _platformRemoteInput;
-    internal IRemoteSessionClipboard? RemoteSessionClipboard { get; set; }
 
     private sealed class RemoteInputSession(VoiceCallSession call, Guid id, bool incoming, bool automatic, long generation = 0,
         RemoteInputArea? area = null, IRemoteInputDevice? host = null)
@@ -72,20 +71,23 @@ internal sealed partial class VoiceCallHandler
         internal RemoteInputScaling? Scaling;
         internal int ChangingScale;
         internal RemoteInputView View() => new(Id, Call.Peer.Id, Call.Peer.Name ?? "Contacto", Incoming, Lease != Guid.Empty, Automatic,
-            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling, Host?.StopKeys ?? true, Mouse);
+            SupportsExtensions, Monitors, ClipboardAllowed,
+            Call.Owner.SharesClipboard(Call) ? Call.ClipOut.Id != Guid.Empty || Call.ClipIn.Id != Guid.Empty : ClipboardEnabled, KeyboardAvailable, Scaling, Host?.StopKeys ?? true, Mouse);
     }
 
     internal RemoteInputStatus GetRemoteInputStatus()
     {
-        lock (_remoteInputGate) return new(_remoteInputRevision, _remoteInput?.View(), nativeClipboard: RemoteSessionClipboard != null);
+        lock (_remoteInputGate) return new(_remoteInputRevision, _remoteInput?.View(), nativeClipboard: WatchedClipboard != null);
     }
+
+    private IRemoteSessionClipboard? WatchedClipboard => RemoteSessionClipboard is { CanWatch: true } clipboard ? clipboard : null;
 
     private void PublishRemoteInput(string? message = null)
     {
         _remoteInputRevision++;
         ScreenController = _remoteInput is { Incoming: true } control && control.Lease != Guid.Empty ? control.Call : null;
         NativeVideoRuntime.Instance.SetControlledPeer(_remoteInput is { Incoming: false } session && session.Lease != Guid.Empty ? session.Call.Peer.Id : null);
-        RemoteInputChanged?.Invoke(new(_remoteInputRevision, _remoteInput?.View(), message, RemoteSessionClipboard != null));
+        RemoteInputChanged?.Invoke(new(_remoteInputRevision, _remoteInput?.View(), message, WatchedClipboard != null));
     }
 
     private bool IsCurrentInputCall(VoiceCallSession call) => ActiveCalls.TryGetValue(call.Peer.Id, out var current) &&
@@ -238,30 +240,63 @@ internal sealed partial class VoiceCallHandler
         _remoteInput = null;
         session.Host?.Dispose();
         if (session.Incoming) _secureDesktop?.Reader.ReleaseInput();
+        if (session.ClipboardAllowed) EndControlClipboard(session.Call);
         PublishRemoteInput(message);
+    }
+
+    // With a contact that knows the clipboard of the connection, the buttons of the control only start and stop that one.
+    // What follows is for older versions and for a page without the clipboard of its system.
+    private bool SharesClipboard(VoiceCallSession call) => ClipboardWorks(LocalClipboardAvailability) && ClipboardWorks(call.RemoteClipboard);
+
+    private bool ControlAllowsClipboard(VoiceCallSession call)
+    {
+        lock (_remoteInputGate) return _remoteInput is { Incoming: true, ClipboardAllowed: true } session && session.Call == call &&
+            session.Lease != Guid.Empty && RemoteInputAvailable(session);
+    }
+
+    private void EndControlClipboard(VoiceCallSession call) => _ = Task.Run(async () =>
+    {
+        await StopClipboardAsync(call, call.ClipOut, only: ShareGrant.Control).ConfigureAwait(false);
+        await StopClipboardAsync(call, call.ClipIn, only: ShareGrant.Control).ConfigureAwait(false);
+    });
+
+    private void ControlClipboardChanged(VoiceCallSession call)
+    {
+        lock (_remoteInputGate) if (_remoteInput is { } session && session.Call == call && session.Lease != Guid.Empty && SharesClipboard(call)) PublishRemoteInput();
+    }
+
+    private async Task SetControlClipboardAsync(VoiceCallSession call, bool enabled)
+    {
+        foreach (bool sending in new[] { true, false })
+            await (enabled ? AskClipboardAsync(call.Peer.Id, sending) : StopClipboardAsync(call.Peer.Id, sending)).ConfigureAwait(false);
     }
 
     internal async Task SetRemoteClipboardAsync(Guid id, bool enabled)
     {
         VoiceCallSession call;
         RemoteInputPacket packet;
+        bool shares, incoming;
         lock (_remoteInputGate)
         {
             if (_remoteInput is not { } session || session.Id != id || session.Lease == Guid.Empty ||
                 !session.SupportsExtensions || !RemoteInputAvailable(session))
                 throw new ArgumentException("El portapapeles remoto no está disponible.");
+            shares = SharesClipboard(session.Call);
+            incoming = session.Incoming;
+            if (shares && !incoming && enabled && !session.ClipboardAllowed) throw new ArgumentException("El otro equipo no ha permitido el portapapeles.");
             if (session.Incoming)
             {
                 session.ClipboardAllowed = enabled;
                 if (!enabled) session.ClipboardEnabled = false;
             }
-            else session.ClipboardEnabled = enabled && session.ClipboardAllowed;
+            else session.ClipboardEnabled = enabled && session.ClipboardAllowed && !shares;
             if (!session.ClipboardAllowed || !session.ClipboardEnabled) session.ClipboardBaseline = false;
             call = session.Call;
             packet = new("clipboard-setting", id, session.Lease, clipboard: session.Incoming ? session.ClipboardAllowed : session.ClipboardEnabled);
             PublishRemoteInput();
         }
-        await SendRemoteInputAsync(call, packet).ConfigureAwait(false);
+        if (!shares || incoming) await SendRemoteInputAsync(call, packet).ConfigureAwait(false);
+        if (shares && (!incoming || !enabled)) await SetControlClipboardAsync(call, enabled).ConfigureAwait(false);
     }
 
     internal async Task SendRemoteClipboardAsync(Guid id, string text)
@@ -271,6 +306,11 @@ internal sealed partial class VoiceCallHandler
         RemoteInputPacket packet;
         lock (_remoteInputGate)
         {
+            if (_remoteInput is { } control && control.Id == id && SharesClipboard(control.Call) && control.Call.ClipOut.Active)
+            {
+                SendText(control.Call, text);
+                return;
+            }
             if (_remoteInput is not { ClipboardAllowed: true, ClipboardEnabled: true } session || session.Id != id ||
                 session.Lease == Guid.Empty || !RemoteInputAvailable(session))
                 throw new ArgumentException("Ambos participantes deben activar el portapapeles.");
@@ -282,14 +322,18 @@ internal sealed partial class VoiceCallHandler
 
     internal async Task SendLocalClipboardAsync(Guid id)
     {
-        var clipboard = RemoteSessionClipboard ?? throw new ArgumentException("El portapapeles del sistema no está disponible.");
+        var clipboard = WatchedClipboard ?? throw new ArgumentException("El portapapeles del sistema no está disponible.");
+        Guid? sharing = null;
+        lock (_remoteInputGate)
+            if (_remoteInput is { } control && control.Id == id && SharesClipboard(control.Call)) sharing = control.Call.Peer.Id;
+        if (sharing is { } peer) { await SendCopiedNowAsync(peer).ConfigureAwait(false); return; }
         lock (_remoteInputGate)
         {
             if (_remoteInput is not { } session || session.Id != id || !ClipboardSessionCurrent(session))
                 throw new ArgumentException("Ambos participantes deben activar el portapapeles.");
         }
         string? text;
-        try { text = await clipboard.ReadAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        try { text = (await clipboard.ReadAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false))?.Text; }
         catch (TimeoutException) { throw new ArgumentException("El portapapeles no respondió."); }
         if (string.IsNullOrEmpty(text)) throw new ArgumentException("No hay texto que enviar en el portapapeles.");
         await SendRemoteClipboardAsync(id, text).ConfigureAwait(false);
@@ -423,7 +467,7 @@ internal sealed partial class VoiceCallHandler
                         ValidClipboard(packet.text) && Environment.TickCount64 - session.LastClipboardReceived >= 300)
                     {
                         session.LastClipboardReceived = Environment.TickCount64;
-                        if (RemoteSessionClipboard is { } clipboard)
+                        if (WatchedClipboard is { } clipboard)
                         {
                             session.ClipboardWriteInProgress = true;
                             _ = Task.Run(() => WriteLocalClipboardAsync(session, clipboard, packet.text!));
@@ -488,7 +532,7 @@ internal sealed partial class VoiceCallHandler
                 await SendRemoteInputAsync(session.Call, new("end", session.Id)).ConfigureAwait(false);
                 return;
             }
-            if (RemoteSessionClipboard is { } clipboard)
+            if (WatchedClipboard is { } clipboard)
                 await PollLocalClipboardAsync(session, clipboard).ConfigureAwait(false);
         }
     }
@@ -522,7 +566,12 @@ internal sealed partial class VoiceCallHandler
     {
         bool Permitted() { lock (_remoteInputGate) return ClipboardSessionCurrent(session); }
         bool written = false;
-        try { written = await clipboard.WriteAsync(text, Permitted).ConfigureAwait(false); }
+        try
+        {
+            long? sequence = await clipboard.WriteAsync(text, Permitted).ConfigureAwait(false);
+            written = sequence.HasValue;
+            if (written) ClipboardWritten(text, sequence!.Value);
+        }
         catch (Exception ex) { global::QuicPunch.QuicPunchLog.Recovered("Remote clipboard not written", ex); }
         lock (_remoteInputGate)
         {
@@ -542,7 +591,11 @@ internal sealed partial class VoiceCallHandler
             session.NextClipboardPoll = now + 1000;
         }
         string? text;
-        try { text = await clipboard.ReadAsync().WaitAsync(TimeSpan.FromMilliseconds(700)).ConfigureAwait(false); }
+        try
+        {
+            if (await clipboard.ReadAsync().WaitAsync(TimeSpan.FromMilliseconds(700)).ConfigureAwait(false) is not { } copied) return;
+            text = copied.Text;
+        }
         catch (Exception) { return; }
         lock (_remoteInputGate)
         {
@@ -553,7 +606,7 @@ internal sealed partial class VoiceCallHandler
                 session.ClipboardBaseline = true;
                 return;
             }
-            if (!ValidClipboard(text) || text == session.LastLocalClipboard) return;
+            if (!ValidClipboard(text) || SameText(text, session.LastLocalClipboard)) return;
             session.LastLocalClipboard = text;
         }
         try { await SendRemoteClipboardAsync(session.Id, text!).ConfigureAwait(false); }

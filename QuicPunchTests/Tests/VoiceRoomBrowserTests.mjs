@@ -439,7 +439,7 @@ try {
   await page.locator('#voiceRoomStatus').getByText('Reconectando…',{exact:true}).waitFor();
   assert.equal(await status.textContent(),'Reconectando…');
   assert.ok(await outgoingCard.isVisible(),'The participant disappeared during recovery');
-  assert.equal(await page.locator('#voicePanelScreenBtn').isDisabled(),true);
+  assert.equal(await page.locator('#voicePanelShareBtn').isDisabled(),true);
   const timer=page.locator('#voiceRoomDuration');
   const duringRecovery=await timer.textContent();
   assert.match(duringRecovery,/00:2\d/);

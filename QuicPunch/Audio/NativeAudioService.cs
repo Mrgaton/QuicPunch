@@ -3,7 +3,7 @@ using QuicPunch.Helpers;
 
 namespace QuicPunch.Audio;
 
-public sealed class NativeAudioService : IDisposable
+public sealed partial class NativeAudioService : IDisposable
 {
     private readonly INativeAudioBackend _backend;
     private readonly OpusVoiceCodec _opusCodec;
@@ -147,6 +147,7 @@ public sealed class NativeAudioService : IDisposable
         {
             _backend = backend;
             _backend.EchoCancellation = true;
+            _backend.PlaybackChannels = 2;
             return;
         }
 
@@ -163,6 +164,7 @@ public sealed class NativeAudioService : IDisposable
             _backend = new NullAudioBackend();
         }
         _backend.EchoCancellation = true;
+        _backend.PlaybackChannels = 2;
     }
 
     public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => _backend.GetInputDevices();
@@ -256,6 +258,7 @@ public sealed class NativeAudioService : IDisposable
             IsCaptureRunning = IsPlaybackRunning = false;
             foreach (var ctx in _peerAudioContexts.Values) ctx.Dispose();
             _peerAudioContexts.Clear();
+            foreach (var sound in _sounds.Values) sound.Buffer.Reset();
         }
     }
 
@@ -306,7 +309,7 @@ public sealed class NativeAudioService : IDisposable
                 lock (_stateLock)
                 {
                     if (_outputRevision != revision) return "La salida ha cambiado durante la prueba.";
-                    _backend.PlaySamples(samples);
+                    PlayMono(samples);
                     if (PlaybackError != null) return PlaybackError;
                 }
                 await Task.Delay(10).ConfigureAwait(false);
@@ -397,7 +400,7 @@ public sealed class NativeAudioService : IDisposable
         if (_isTestLoopback)
         {
             // Local loopback for microphone testing
-            _backend.PlaySamples(pcmSamples);
+            PlayMono(pcmSamples);
             return;
         }
 
@@ -446,6 +449,7 @@ public sealed class NativeAudioService : IDisposable
         {
             ctx.Dispose();
         }
+        RemoveSound(peerId);
         _peerVolumes.TryRemove(peerId, out _);
         _peerMutes.TryRemove(peerId, out _);
     }
@@ -453,8 +457,10 @@ public sealed class NativeAudioService : IDisposable
     private void MixerLoop(CancellationToken ct)
     {
         const int frameSize = OpusVoiceCodec.DefaultFrameSize; // 480 samples = 10ms
-        int[] accumulator = new int[frameSize];
-        short[] mixedOutput = new short[frameSize];
+        int channels = _backend.PlaybackChannels;
+        int[] accumulator = new int[frameSize * channels];
+        short[] mixedOutput = new short[frameSize * channels];
+        short[] sound = new short[frameSize * 2];
 
         using var windowsClock = WindowsAudioClock.TryCreate(ct);
         using var timer = windowsClock == null ? new PeriodicTimer(TimeSpan.FromMilliseconds(OpusVoiceCodec.DefaultFrameDurationMs)) : null;
@@ -485,13 +491,14 @@ public sealed class NativeAudioService : IDisposable
                 OnPeerAudioLevel?.Invoke(pair.Key, Math.Clamp((float)(Math.Sqrt(sum / samples.Length) / 32768 * 3.5), 0, 1));
                 if (_isDeafened || GetPeerMuted(pair.Key)) continue;
                 float volume = GetPeerVolume(pair.Key) * _masterVolume;
-                for (int i = 0; i < frameSize; i++) accumulator[i] += (int)(samples[i] * volume);
+                for (int i = 0; i < accumulator.Length; i++) accumulator[i] += (int)(samples[i / channels] * volume);
             }
+            hasPeers |= MixSounds(accumulator, channels, sound);
             // During a call write a continuous stream, including startup, PLC and
             // silence. Stopping writes on an empty network queue starves the device.
             if (hasPeers && !_isTestLoopback)
             {
-                for (int i = 0; i < frameSize; i++) mixedOutput[i] = (short)Math.Clamp(accumulator[i], short.MinValue, short.MaxValue);
+                for (int i = 0; i < mixedOutput.Length; i++) mixedOutput[i] = (short)Math.Clamp(accumulator[i], short.MinValue, short.MaxValue);
                 _backend.PlaySamples(mixedOutput);
             }
         }
@@ -516,6 +523,9 @@ public interface INativeAudioBackend : IDisposable
     string? PlaybackError => null;
     /// <summary>Asks the system to remove echo and noise from the microphone. It applies from the next capture.</summary>
     bool EchoCancellation { get => false; set { } }
+    /// <summary>Interleaved channels that <see cref="PlaySamples"/> takes: 1, or 2 where the output accepts stereo. It
+    /// is chosen before the first playback and a backend that only plays mono keeps 1.</summary>
+    int PlaybackChannels { get => 1; set { } }
 
     IReadOnlyList<AudioDeviceInfo> GetInputDevices();
     IReadOnlyList<AudioDeviceInfo> GetOutputDevices();

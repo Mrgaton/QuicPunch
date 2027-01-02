@@ -1,6 +1,7 @@
 // El proceso de la ventana: pinta la interfaz y el vídeo y no sabe nada de la red ni de la identidad. Se conecta al núcleo por
 // el canal local y, si el núcleo se reinicia, espera a que vuelva y carga la página otra vez.
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using QuicNet.Hosting;
 using QuicNet.Video;
@@ -110,9 +111,16 @@ internal sealed partial class WindowProcess(string data, bool hidden)
             case WindowMessages.Foreground: Answer(message, () => { if (OperatingSystem.IsWindows() && int.TryParse(message.Text, out int engine)) _ = AllowSetForegroundWindow(engine); return Task.FromResult<string?>(null); }); break;
             case WindowMessages.PickVideo: Answer(message, async () => await (await _window.Task.ConfigureAwait(false)).Videos.PickVideoFileAsync().ConfigureAwait(false)); break;
             case WindowMessages.PickFfmpeg: Answer(message, async () => (await _window.Task.ConfigureAwait(false)).Ffmpeg is { } pick ? await pick().ConfigureAwait(false) : null); break;
-            case WindowMessages.ReadClipboard: Answer(message, async () => (await _window.Task.ConfigureAwait(false)).Clipboard is { } clipboard ? await clipboard.ReadAsync().ConfigureAwait(false) : null); break;
+            case WindowMessages.ReadClipboard:
+                _ = _link?.AnswerAsync(message, async () => (null,
+                    (await _window.Task.ConfigureAwait(false)).Clipboard is { } clipboard &&
+                    await clipboard.ReadAsync(long.TryParse(message.Text, out long known) ? known : -1).ConfigureAwait(false) is { } read
+                        ? JsonSerializer.SerializeToElement(new(read.Sequence, read.Text == null ? null : Encoding.UTF8.GetBytes(read.Text), read.Private, read.TooLarge),
+                            WindowJsonContext.Default.WindowClipboard) : null));
+                break;
             case WindowMessages.WriteClipboard:
-                Answer(message, async () => (await _window.Task.ConfigureAwait(false)).Clipboard is { } clipboard && await clipboard.WriteAsync(message.Text ?? "", () => true).ConfigureAwait(false) ? "1" : "0");
+                Answer(message, async () => (await _window.Task.ConfigureAwait(false)).Clipboard is { } clipboard
+                    ? (await clipboard.WriteAsync(Encoding.UTF8.GetString(Convert.FromBase64String(message.Text ?? "")), () => true).ConfigureAwait(false))?.ToString() : null);
                 break;
             case WindowMessages.Layout:
                 Answer(message, async () =>

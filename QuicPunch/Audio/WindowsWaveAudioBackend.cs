@@ -138,7 +138,13 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
     private long _playbackRefills, _droppedPlaybackFrames;
     private int _peakPlaybackBuffers, _failedPlaybackWrites;
     private long _lastPlaybackDelivery, _longestPlaybackInterval;
-    private readonly short[] _playbackLead = new short[FrameSize];
+    private short[] _playbackLead = new short[FrameSize];
+    private int _playbackChannels = 1;
+    public int PlaybackChannels
+    {
+        get => _playbackChannels;
+        set { _playbackChannels = value; _playbackLead = new short[FrameSize * value]; }
+    }
     internal long SubmittedPlaybackFrames => Interlocked.Read(ref _submittedPlaybackFrames);
     internal long CompletedPlaybackFrames => Interlocked.Read(ref _completedPlaybackFrames);
     internal long PlaybackRefills => Interlocked.Read(ref _playbackRefills);
@@ -393,10 +399,10 @@ internal sealed class WindowsWaveAudioBackend : INativeAudioBackend
             var wfx = new WaveFormatEx
             {
                 wFormatTag = 1, // PCM
-                nChannels = Channels,
+                nChannels = (ushort)_playbackChannels,
                 nSamplesPerSec = SampleRate,
-                nAvgBytesPerSec = SampleRate * Channels * sizeof(short),
-                nBlockAlign = Channels * sizeof(short),
+                nAvgBytesPerSec = (uint)(SampleRate * _playbackChannels * sizeof(short)),
+                nBlockAlign = (ushort)(_playbackChannels * sizeof(short)),
                 wBitsPerSample = 16,
                 cbSize = 0
             };

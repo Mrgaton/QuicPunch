@@ -178,7 +178,8 @@ internal sealed partial class VoiceCallHandler
             }
         }
 
-        internal Task SendMediaAsync(byte type, ReadOnlyMemory<byte> payload)
+        /// <param name="sound">Sound of the computer on its own: it has an epoch that no screen changes.</param>
+        internal Task SendMediaAsync(byte type, ReadOnlyMemory<byte> payload, bool sound = false)
         {
             bool video = type == FrameTypeScreenShareVideo;
             bool key = video && payload.Length > 0 && (payload.Span[0] & 1) != 0;
@@ -188,7 +189,7 @@ internal sealed partial class VoiceCallHandler
             uint sequence, epoch;
             lock (_mediaGate)
             {
-                if (_disposed != 0 || payload.Length == 0) return Task.CompletedTask;
+                if (_disposed != 0 || payload.Length == 0 || sound && SoundEpoch == 0) return Task.CompletedTask;
                 bool full = video
                     ? _mediaCount - _audioCount >= VideoInFlight(bufferMs, routeMs) || _mediaBytes - _audioBytes + payload.Length > VideoBytes(bufferMs, routeMs)
                     : _audioCount >= BaseMediaInFlight || _audioBytes + payload.Length > BaseMediaBytes;
@@ -215,14 +216,14 @@ internal sealed partial class VoiceCallHandler
                     }
                     return Task.CompletedTask;
                 }
-                sequence = video ? ++_videoSequence : ++_audioSequence;
+                sequence = video ? ++_videoSequence : sound ? ++_soundSequence : ++_audioSequence;
                 if (key)
                 {
                     _lastSentVideoKey = sequence;
                     _sendNeedsKey = false;
                     _waitingKeySince = 0;
                 }
-                epoch = _sendMediaEpoch;
+                epoch = sound ? SoundEpoch : _sendMediaEpoch;
                 if (_mediaCount - _audioCount >= MaximumShardedUnits) parity = 0;
                 ++_mediaCount; _mediaBytes += payload.Length;
                 if (!video) { ++_audioCount; _audioBytes += payload.Length; }
@@ -380,7 +381,9 @@ internal sealed partial class VoiceCallHandler
                 if (stream.Type != QuicStreamType.Unidirectional) throw new InvalidDataException("Invalid media stream type.");
                 byte[] header = new byte[13];
                 await stream.ReadExactlyAsync(header, deadline.Token).ConfigureAwait(false);
-                if (!session.ReceiveVideo) return;
+                uint epoch = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(9));
+                bool sound = header[0] == FrameTypeScreenShareOpusAudio && (epoch & SoundEpochFlag) != 0;
+                if (epoch == 0 || (sound ? epoch <= Volatile.Read(ref session.EndedSoundEpoch) : !session.ReceiveVideo)) return;
                 int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(5));
                 if (header[0] is not (FrameTypeScreenShareVideo or FrameTypeVideoShard or FrameTypeScreenShareOpusAudio or FrameTypeScreenShareAudio) || length is <= 0 or > MaxMediaUnitBytes)
                     throw new InvalidDataException("Invalid media unit.");
@@ -411,11 +414,9 @@ internal sealed partial class VoiceCallHandler
                 // A reset/partial unit is never delivered to the decoder.
                 byte[] end = new byte[1];
                 if (await stream.ReadAsync(end, deadline.Token).ConfigureAwait(false) != 0) throw new InvalidDataException("Trailing media data.");
-                uint epoch = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(9));
-                if (epoch == 0) return;
                 // Independent streams may overtake Start on the control stream.
                 // Wait only within this unit's lifetime; old epochs never reach a new decoder.
-                while (Volatile.Read(ref session.RemoteMediaEpoch) != epoch)
+                while ((sound ? Volatile.Read(ref session.RemoteSoundEpoch) : Volatile.Read(ref session.RemoteMediaEpoch)) != epoch)
                     await Task.Delay(5, deadline.Token).ConfigureAwait(false);
                 uint sequence = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(1));
                 if (shard)
@@ -431,6 +432,11 @@ internal sealed partial class VoiceCallHandler
                         VideoReorderGrace(bufferMs, routeMs), deadline.Token).ConfigureAwait(false);
                 await delivery.WaitAsync(deadline.Token).ConfigureAwait(false);
                 delivering = true;
+                if (sound)
+                {
+                    if (session.AcceptSound(sequence, epoch)) DeliverSound(session, payload);
+                    return;
+                }
                 if (!session.IsRemoteScreenSharing || Volatile.Read(ref session.RemoteMediaEpoch) != epoch) return;
                 if (!session.AcceptMediaSequence(header[0], sequence, payload, epoch))
                 {

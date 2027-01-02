@@ -24,7 +24,7 @@ export function previewPermissions(people, changed, admins) {
 
   function project() {
     for (const peer of people.filter(entry => entry.isSaved)) {
-      const own = contact(peer), control = ['input', 'screen.view', 'camera', 'microphone', 'disk.explore'].map(id => catalog.find(item => item.id === id));
+      const own = contact(peer), control = ['input', 'screen.view', 'audio.listen', 'clipboard.read', 'camera', 'microphone', 'disk.explore'].map(id => catalog.find(item => item.id === id));
       peer.access = {profile: own.profile, profileName: profiles.find(profile => profile.id === own.profile).name,
         exceptions: new Set([...Object.keys(own.rules), ...Object.keys(own.temporary)]).size, codeWaived: own.waived,
         openControl: control.some(item => chosen(own, item) === 'allow' || own.waived && chosen(own, item) === 'code'),

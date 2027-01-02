@@ -18,6 +18,8 @@ internal static class SharedJson
 [JsonSerializable(typeof(QuicNet.Protocols.ScreenControlRequest))]
 [JsonSerializable(typeof(QuicNet.Protocols.ScreenControlReply))]
 [JsonSerializable(typeof(QuicNet.Protocols.ScreenControlCapabilities))]
+[JsonSerializable(typeof(QuicNet.Protocols.SharePacket))]
+[JsonSerializable(typeof(QuicNet.Protocols.ShareStatus))]
 [JsonSerializable(typeof(QuicNet.Protocols.RemoteInputPacket))]
 [JsonSerializable(typeof(QuicNet.Video.SecureDesktopStart))]
 [JsonSerializable(typeof(QuicNet.Video.SecureDesktopReady))]

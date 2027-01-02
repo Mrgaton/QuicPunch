@@ -359,7 +359,7 @@ public sealed partial class AndroidConnectionService : Service
         global::QuicPunch.QuicPunch.LogHandler = msg => { Android.Util.Log.Info("QuicPunch", msg); WebUiServer.LogEvent(msg); };
         global::QuicPunch.QuicPunch.ErrorHandler = msg => { Android.Util.Log.Error("QuicPunch", msg); WebUiServer.LogEvent(msg); };
 
-        _voiceCallHandler = new VoiceCallHandler(_qcc, new AndroidAudioBackend());
+        _voiceCallHandler = new VoiceCallHandler(_qcc, new AndroidAudioBackend()) { RemoteSessionClipboard = new AndroidSessionClipboard(this) };
         _speedTestHandler = new SpeedTestHandler();
 
         _qcc.RegisterProtocol(_chatHandler);

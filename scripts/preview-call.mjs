@@ -80,6 +80,31 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
       Receivers: remote.live ? [{ Name: 'Yo', IsRequester: true, HardwareMask: 42, SoftwareMask: 58 }, { Name: 'Mi ordenador', HardwareMask: 2, SoftwareMask: 58 }] : null } };
   }
   if (sharing) start({ source: 'display:main', codec: 'h264', encoder: 'h264_nvenc', width: 1920, height: 1080, fps: 30, bitrate: 8_000_000 });
+  // The sound of each computer: the first one answers, the phone needs its screen and the third is an old version.
+  const shares = { revision: 1, audioUnavailable: null, clipboardUnavailable: null, clipboardManual: false, peers: guests.map((person, index) => ({ peerId: person.id, peerName: person.name, supported: index !== 2,
+    audio: { sending: 'off', automatic: false, receiving: 'off', reason: null, volume: 1,
+      unavailable: index === 1 ? `El dispositivo de ${person.name} solo puede enviar su sonido junto con la pantalla. Pide que la comparta.` : null },
+    clipboard: { sending: 'off', sendAutomatic: false, sendReason: null, receiving: 'off', receiveAutomatic: false, reason: null, manual: index === 1,
+      unavailable: index === 2 ? `${person.name} tiene que actualizar QuicNet para compartir el portapapeles.` : null } })) };
+  function share({ kind, peerId, direction, action, volume }) {
+    const { audio, clipboard } = shares.peers.find(peer => peer.peerId === peerId);
+    const change = (values, flow = audio) => { Object.assign(flow, values); shares.revision++; notify('shares', shares); };
+    if (kind === 'clipboard') {
+      const [state, reason] = direction === 'out' ? ['sending', 'sendReason'] : ['receiving', 'reason'];
+      if (action === 'send') return shares;
+      change({ [state]: action === 'stop' ? 'off' : 'waiting', [reason]: null }, clipboard);
+      if (action !== 'stop') setTimeout(() => clipboard[state] === 'waiting' && change({ [state]: 'active' }, clipboard), 1500).unref();
+      return shares;
+    }
+    if (direction === 'out') change({ sending: action === 'start' ? 'active' : 'off' });
+    else if (action === 'volume') change({ volume });
+    else if (action === 'stop') change({ receiving: 'off', reason: null });
+    else {
+      change({ receiving: 'waiting', reason: null });
+      setTimeout(() => audio.receiving === 'waiting' && change({ receiving: 'active' }), 1500).unref();
+    }
+    return shares;
+  }
   const thumbnail = id => {
     const index = Math.max(0, sources.findIndex(source => source.Id === id)), hue = 200 + index * 23;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270"><rect width="480" height="270" fill="hsl(${hue} 32% 22%)"/><rect x="26" y="24" width="428" height="206" rx="8" fill="hsl(${hue} 24% 90%)"/><rect x="26" y="24" width="428" height="24" rx="8" fill="hsl(${hue} 24% 74%)"/>${
@@ -95,6 +120,7 @@ export function createCallPreview({ people, count = 2, sharing = false, receivin
       const post = method === 'POST';
       switch (path) {
         case '/api/voice/state': return state;
+        case '/api/voice/shares': return post ? share(body) : shares;
         case '/api/voice/mute': state.isMuted = body.muted; return { success: true, isMuted: state.isMuted };
         case '/api/voice/deafen': state.isDeafened = body.deafened; return { success: true, isDeafened: state.isDeafened };
         case '/api/voice/volume': {

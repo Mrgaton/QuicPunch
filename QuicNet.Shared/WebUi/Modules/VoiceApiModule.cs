@@ -74,6 +74,7 @@ internal sealed partial class VoiceApiModule : IDisposable
                     id: $"devices:{s.id}:{s.phase}", tag: DevicesTag + s.id);
             }
         };
+        ConnectShares();
         _voiceHandler.RemoteCursorReceived += item => _hub.Broadcast("remote_input_cursor", item);
         _voiceHandler.RemoteClipboardReceived += item => _hub.Broadcast("remote_input_clipboard", item);
         _voiceHandler.AudioService.OnDeviceStateChanged += BroadcastVoiceState;
@@ -275,5 +276,6 @@ internal sealed partial class VoiceApiModule : IDisposable
         await HandleScreenRouteAsync(path, req, resp).ConfigureAwait(false) ||
         await HandleMediaRouteAsync(path, req, resp).ConfigureAwait(false) ||
         await HandleRemoteInputRouteAsync(path, req, resp).ConfigureAwait(false) ||
+        await HandleSharesRouteAsync(path, req, resp).ConfigureAwait(false) ||
         await HandleVirtualDevicesRouteAsync(path, req, resp).ConfigureAwait(false);
 }

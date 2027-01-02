@@ -347,6 +347,7 @@ public static class NativeAudioServiceTests
         }
         for (int restart = 0; restart < 2; restart++)
         {
+            backend.PlaybackChannels = restart + 1; // Mono for the virtual devices, stereo for calls.
             if (!backend.StartPlayback()) throw new Exception(backend.PlaybackError);
             // Silence exercises the real driver without playing a tone or opening the microphone.
             for (int i = 0; i < 3; i++) backend.PlaySamples(new short[960]);

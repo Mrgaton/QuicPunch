@@ -108,6 +108,10 @@ const permissions=previewPermissions(people,()=>broadcast(),process.argv.include
 if(process.argv.includes('--requests'))state.pendingPetitions=[
   {requestId:'req-vpn',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'VPN invitation',notify:true,capability:'vpn',canRemember:true,detail:'Unirte a «Casa» (10.77.0.0/24). Tu IP sería 10.77.0.3.'},
   {requestId:'req-speed',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'SpeedTest',notify:true,capability:'speedtest',canRemember:true}];
+if(call&&process.argv.includes('--requests'))state.pendingPetitions=[{requestId:'req-sound',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'Sonido del equipo',
+  notify:true,capability:'audio.listen',canRemember:true,detail:'Quiere oír lo que suena en este equipo. Tu micrófono no cambia.'},
+  {requestId:'req-clip',peerId:people[1].id,peerName:people[1].name,protocolId:'',protocolName:'Portapapeles',notify:true,capability:'clipboard.write',canRemember:true,
+    detail:'Quiere que lo que copie en su equipo se pueda pegar en este. Sustituye lo que tengas copiado.'}];
 let remoteAdminUntil=0;
 const noticePictures=new Map();
 const systemServices=[['cron','Tareas programadas','active'],['nginx','Servidor web y proxy inverso','active'],['respaldo','Copia de seguridad nocturna','failed'],['ssh','Servidor OpenSSH','active'],['bluetooth','Bluetooth','inactive']]

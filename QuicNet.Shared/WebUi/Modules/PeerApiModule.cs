@@ -200,7 +200,7 @@ internal sealed partial class PeerApiModule
     public Task<HandshakeDecision> HandleHandshakeRequestAsync(HandshakeRequest request, CancellationToken ct)
     {
         PeerInfo? peer = ResolvePeer(request.PeerId, request.CertHash, request.RemoteEndPoint);
-        string protocolName = ResolveProtocolName(request.ProtocolId);
+        string protocolName = request.Title ?? ResolveProtocolName(request.ProtocolId);
         string peerName = peer?.Name ?? (request.PeerId != Guid.Empty ? $"Peer-{request.PeerId.ToString()[..6]}" : request.RemoteEndPoint.ToString());
         Guid peerId = peer?.Id ?? request.PeerId;
 

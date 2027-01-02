@@ -50,7 +50,7 @@ try{
    const dialog = page.locator('#androidScreenSharePicker');
    const audio = dialog.getByRole('checkbox', {name:'Compartir audio del dispositivo'});
    const openShare = async () => {
-    await page.locator('#voicePanelScreenBtn').click();
+    await page.locator('#voicePanelShareBtn').click();await page.locator('#voicePanelScreenBtn').click();
     await dialog.waitFor();
     assert.equal(await audio.isChecked(), false, 'Sharing audio must be a new choice each time');
    };

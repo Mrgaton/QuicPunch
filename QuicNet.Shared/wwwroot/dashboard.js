@@ -363,7 +363,7 @@ function createRequestRow(item, snapshot) {
     const info = QP.permissions.capability(item.capability);
     if (info && !legacy) title.textContent = item.detail ? info.name : info.name + ' · ' + info.summary;
   }).catch(() => {});
-  if (!legacy) actions.append(QP.button(item.capability === 'vpn' ? 'Unirme' : 'Aceptar y abrir', 'green', () => answer(true)));
+  if (!legacy) actions.append(QP.button(item.capability === 'vpn' ? 'Unirme' : item.capability === 'audio.listen' || item.capability?.startsWith('clipboard.') ? 'Permitir' : 'Aceptar y abrir', 'green', () => answer(true)));
   actions.append(QP.button('Rechazar', 'danger', () => answer(false)));
   row.prepend(copy, actions);
   return row;

@@ -27,6 +27,8 @@ internal static class TrayMenuTests
         public void SetMuted(bool muted) => Done.Add("mute " + muted);
         public void SetDeafened(bool deafened) => Done.Add("deafen " + deafened);
         public Task StopLocalVideoAsync() { Done.Add("stop video"); return Task.CompletedTask; }
+        public Task StopLocalSoundAsync() { Done.Add("stop sound"); return Task.CompletedTask; }
+        public Task StopLocalClipboardAsync() { Done.Add("stop clipboard"); return Task.CompletedTask; }
         public Task SetDoNotDisturbAsync(bool enabled, DateTimeOffset? until) { Done.Add($"dnd {enabled} {until:O}"); return Task.CompletedTask; }
         public Task InstallUpdateAsync() { Done.Add("install"); return Task.CompletedTask; }
         public void Exit() => Done.Add("exit");
@@ -86,6 +88,9 @@ internal static class TrayMenuTests
         Check(Find(menu, "Silenciar mi micrófono").Checked && !Find(menu, "Dejar de oír la llamada").Checked, "Audio switches must show their state");
         await Expect(Find(menu, "Silenciar mi micrófono"), "mute False");
         await Expect(Find(menu, "Dejar de compartir mi pantalla"), "stop video");
+        Check(menu.All(item => item.Text != "Dejar de compartir el sonido del equipo"), "Sound that is not shared must not be offered to stop");
+        await Expect(Find(Build(call with { SharedSound = true }), "Dejar de compartir el sonido del equipo"), "stop sound");
+        await Expect(Find(Build(call with { SharedClipboard = true }), "Dejar de compartir el portapapeles"), "stop clipboard");
         await Expect(Find(menu, "Colgar"), "end " + ana);
         await Expect(Find(menu, "Actualizar a 9.9.9…"), "open /settings.html?section=updates");
         await Expect(Find(menu, "Colgar y salir de QuicNet"), "exit");

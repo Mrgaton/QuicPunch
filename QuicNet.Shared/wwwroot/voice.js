@@ -281,6 +281,17 @@
   const { respondToIncomingCall, isIncomingVoiceCall, showIncomingCall, syncIncomingCall, hideIncomingCall } = QuicNetMedia.createIncomingCall({
     roomState, ensureMicrophonePermission, refreshVoice
   });
+  const { initCallShares, renderCallShares, openShares, sharedOut } = QuicNetMedia.createCallShares({
+    roomState, voiceIcon, normalizePeerId, resolvePeerName, activeCallsList, activeScreenStreams, localPeerMutes, localOutboundMutes,
+    localScreenAllowed, localVideo, exitTileFullscreen, renderVoice, toggleMute, togglePeerMute, toggleOutboundMute, toggleCamera,
+    toggleScreenShare, toggleVideoReception, openRemoteScreen
+  });
+
+  function localVideo() {
+    const on = nativeSharing || !!voiceState.isScreenSharing || !!screenStream;
+    return { camera: on && localVideoKind === 'camera', screen: on && localVideoKind !== 'camera',
+      busy: videoStartPending || !!videoStopPending || cameraPickerPending };
+  }
 
   function syncNativeScreenState(state) {
     if (state.isNativeScreenSharing) activeScreenTargetPeerId = state.screenShareTargetPeerId || null;
@@ -553,8 +564,7 @@
     const panelDeafenBtn = document.getElementById('voicePanelDeafenBtn');
     if (panelDeafenBtn) panelDeafenBtn.addEventListener('click', toggleDeafen);
 
-    const panelScreenBtn = document.getElementById('voicePanelScreenBtn');
-    if (panelScreenBtn) panelScreenBtn.addEventListener('click', toggleScreenShare);
+    initCallShares();
     document.getElementById('voiceLeaveBtn')?.addEventListener('click', hangupAll);
     const callSearch = document.getElementById('voiceContactSearch');
     const addContact = document.getElementById('voiceAddContactBtn');
@@ -1096,14 +1106,16 @@
     }
 
     // One predictable control dock; state changes do not change button size.
-    const cameraActive = localVideoKind === 'camera' && (nativeSharing || voiceState.isScreenSharing || !!screenStream);
-    const screenActive = localVideoKind !== 'camera' && (!!screenStream || !!voiceState.isScreenSharing);
+    const { camera: cameraActive, screen: screenActive } = localVideo();
     setVoiceControl('Mic', 'mic', 'Micrófono', microphoneFailed ? 'Micrófono no disponible: abre Ajustes para reintentarlo' : voiceState.isMuted ? 'Activar micrófono' : 'Silenciar micrófono', voiceState.isMuted || microphoneFailed ? 'is-muted' : '');
     setVoiceControl('Deafen', 'headphones', 'Audio', voiceState.isDeafened ? 'Activar audio de la llamada' : 'Silenciar audio de la llamada', voiceState.isDeafened ? 'is-muted' : '');
     setVoiceControl('Camera', 'camera', 'Cámara', cameraActive ? 'Desactivar cámara' : 'Activar cámara', cameraActive ? 'is-on' : '');
-    setVoiceControl('Screen', 'screen', 'Pantalla', screenActive ? 'Dejar de compartir pantalla' : 'Compartir pantalla', screenActive ? 'is-on' : '');
-    for (const id of ['voicePanelCameraBtn', 'voicePanelScreenBtn']) {
-      const button = document.getElementById(id); if (button) button.disabled = videoStartPending || !!videoStopPending || cameraPickerPending || !connected.length;
+    const shared = sharedOut(), sharedKinds = shared.kinds.filter(kind => kind !== 'cámara');
+    setVoiceControl('Share', 'share', 'Compartir', sharedKinds.length ? 'Compartir · sale: ' + sharedKinds.join(', ') : 'Compartir', sharedKinds.length ? 'is-on' : '');
+    document.getElementById('voicePanelShareBtn')?.removeAttribute('aria-pressed');
+    renderCallShares();
+    for (const id of ['voicePanelCameraBtn', 'voicePanelShareBtn']) {
+      const button = document.getElementById(id); if (button) button.disabled = !connected.length || id === 'voicePanelCameraBtn' && localVideo().busy;
       if (button && !connected.length) button.title = 'Disponible durante una llamada conectada';
     }
     const stage = document.querySelector('.voice-stage');
@@ -1117,7 +1129,7 @@
       leave.parentElement.hidden = leave.disabled;
       if (leave.disabled && restoreFocus) document.getElementById('voiceStartCallBtn')?.focus({ preventScroll: true });
     }
-    for (const id of ['voicePanelMicBtn', 'voicePanelDeafenBtn', 'voicePanelCameraBtn', 'voicePanelScreenBtn']) {
+    for (const id of ['voicePanelMicBtn', 'voicePanelDeafenBtn', 'voicePanelCameraBtn', 'voicePanelShareBtn']) {
       const button = document.getElementById(id);
       if (button) button.hidden = !calls.length;
     }
@@ -1157,7 +1169,9 @@
         if (restoreFocus && !start.hidden) start.focus({ preventScroll: true });
       }
     }
-    const dockHint = microphoneFailed ? 'El micrófono necesita atención. Abre Ajustes.' : voiceState.isMuted ? 'Tu micrófono está silenciado' : '';
+    const dockHint = microphoneFailed ? 'El micrófono necesita atención. Abre Ajustes.' : shared.hears.length ? `${shared.hears.join(' y ')} ${shared.hears.length > 1 ? 'oyen' : 'oye'} el sonido de este equipo` :
+      shared.reads.length ? `${shared.reads.join(' y ')} ${shared.reads.length > 1 ? 'reciben' : 'recibe'} lo que copias` :
+      voiceState.isMuted ? 'Tu micrófono está silenciado' : '';
     QP.setText('voiceDockHint', dockHint);
     const dockHintElement = document.getElementById('voiceDockHint');
     dockHintElement?.classList.toggle('is-warning', !!microphoneFailed);
@@ -1253,6 +1267,8 @@
         const mute = action('headphones', 'Silenciar a esta persona', togglePeerMute, true);
         const outbound = action('mic', 'Dejar de enviar mi voz', toggleOutboundMute, true);
         const screen = action('screen', 'Permitir que vea mi vídeo', togglePeerScreenShare, true);
+        const shareWith = action('share', 'Compartir o pedir', openShares);
+        shareWith.setAttribute('aria-haspopup', 'dialog');
         const divider = QP.el('div', 'voice-menu-divider'); panel.append(divider);
         const receive = action('screen-off', 'Dejar de ver su vídeo', toggleVideoReception);
         receive.hidden = true;

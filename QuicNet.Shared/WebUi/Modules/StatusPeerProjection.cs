@@ -89,7 +89,7 @@ internal sealed class StatusPeerProjection(
     // Lo que sirve a quien lo consiga para ver o manejar este equipo a distancia.
     private static readonly PermissionCapability[] ControlCapabilities = new[]
     {
-        PermissionCatalog.Input, PermissionCatalog.ScreenView, PermissionCatalog.Camera, PermissionCatalog.Microphone, PermissionCatalog.DiskExplore
+        PermissionCatalog.Input, PermissionCatalog.ScreenView, PermissionCatalog.AudioListen, PermissionCatalog.ClipboardRead, PermissionCatalog.Camera, PermissionCatalog.Microphone, PermissionCatalog.DiskExplore
     }.Select(id => PermissionCatalog.Find(id)!).ToArray();
 
     private ContactAccess? Access(PeerStore.SavedPeer? saved)

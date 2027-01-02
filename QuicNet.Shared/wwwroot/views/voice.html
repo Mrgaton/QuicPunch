@@ -1,7 +1,7 @@
 <!-- Call room: unified participants/media and a collapsible right sidebar. -->
 <div id="view-voice" class="spa-view hidden">
   <svg class="voice-icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><symbol id="voice-icon-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></symbol>
-  <symbol id="voice-icon-pointer" viewBox="0 0 24 24"><path d="M4 3l16 10-7 1-3 7z"/></symbol>
+  <symbol id="voice-icon-share" viewBox="0 0 24 24"><path d="M4 8h15m-5-5 5 5-5 5M20 16H5m5-5-5 5 5 5"/></symbol><symbol id="voice-icon-clipboard" viewBox="0 0 24 24"><path d="M9 4H6q-2 0-2 2v14q0 2 2 2h12q2 0 2-2V6q0-2-2-2h-3M8 12h8M8 16h6"/><rect x="9" y="2" width="6" height="4" rx="1"/></symbol><symbol id="voice-icon-pointer" viewBox="0 0 24 24"><path d="M4 3l16 10-7 1-3 7z"/></symbol>
   <symbol id="voice-icon-displays" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="12" rx="2"/><path d="M6 4h14q2 0 2 2v10M7 22h6m-3-3v3"/></symbol>
   <symbol id="voice-icon-eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="voice-icon-screen-off" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4M9 7l6 6m0-6-6 6"/></symbol>
@@ -74,6 +74,19 @@
               <button class="btn primary" id="voiceAddContactBtn" type="button" aria-haspopup="dialog" aria-controls="addContactDialog" hidden>Añadir contacto con invitación</button>
             </div>
           </section>
+        <div id="voiceShareRequests" class="voice-share-requests" role="region" aria-label="Peticiones" aria-live="polite" hidden></div>
+        <section id="callSharePanel" class="call-share" role="dialog" aria-labelledby="callShareTitle" hidden>
+          <div class="call-share-heading">
+            <h2 id="callShareTitle">Compartir</h2>
+            <label>Con <select id="callShareTarget" class="select"></select></label>
+            <button id="callShareClose" class="voice-invite-btn" type="button" aria-label="Cerrar"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-close"></use></svg></button>
+          </div>
+          <p id="callShareSummary" class="call-share-summary" role="status"></p>
+          <div class="call-share-tabs" role="group" aria-label="Sentido"><button id="callShareOutTab" type="button">Lo que envío</button><button id="callShareInTab" type="button">Lo que recibo</button></div>
+          <div class="call-share-columns" aria-hidden="true"><span></span><span id="callShareOutTitle" data-direction="out"></span><span id="callShareInTitle" data-direction="in"></span></div>
+          <div id="callShareRows"></div>
+          <p class="call-share-pick">Elige a una persona para pedirle algo o cambiar lo que recibes de ella.</p>
+        </section>
         <footer class="voice-dock" aria-label="Controles de llamada">
           <div id="voiceCameraOptions" class="voice-camera-options hidden"><label for="voiceCameraSelect">Cámara</label><select id="voiceCameraSelect" aria-label="Cambiar cámara durante la llamada"></select><button class="btn ghost hidden" id="voiceCameraFlipBtn" type="button">Cambiar cámara</button></div>
           <div class="voice-room-status">
@@ -85,9 +98,9 @@
           <div class="voice-dock-controls">
             <div class="voice-quick-controls">
               <button class="voice-ctrl-btn" id="voicePanelMicBtn" type="button" aria-pressed="false" title="Tu micrófono"><span class="btn-icon" id="voicePanelMicIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-mic"></use></svg></span><span class="voice-control-label" id="voicePanelMicText">Micrófono</span><span class="sr-only" id="voicePanelMicSub">Tu micrófono</span></button>
-              <button class="voice-ctrl-btn" id="voicePanelDeafenBtn" type="button" aria-pressed="false" title="Audio de la llamada"><span class="btn-icon" id="voicePanelDeafenIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-headphones"></use></svg></span><span class="voice-control-label" id="voicePanelDeafenText">Audio</span><span class="sr-only" id="voicePanelDeafenSub">Audio de la llamada</span></button>
               <button class="voice-ctrl-btn" id="voicePanelCameraBtn" type="button" aria-pressed="false" title="Activar cámara"><span class="btn-icon" id="voicePanelCameraIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-camera"></use></svg></span><span class="voice-control-label" id="voicePanelCameraText">Cámara</span><span class="sr-only" id="voicePanelCameraSub">Activar cámara</span></button>
-              <button class="voice-ctrl-btn" id="voicePanelScreenBtn" type="button" aria-pressed="false" title="Compartir pantalla"><span class="btn-icon" id="voicePanelScreenIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-screen"></use></svg></span><span class="voice-control-label" id="voicePanelScreenText">Pantalla</span><span class="sr-only" id="voicePanelScreenSub">Compartir pantalla</span></button>
+              <button class="voice-ctrl-btn" id="voicePanelShareBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="callSharePanel" title="Compartir"><span class="btn-icon" id="voicePanelShareIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-share"></use></svg></span><span class="voice-control-label" id="voicePanelShareText">Compartir</span><span class="sr-only" id="voicePanelShareSub">Compartir</span></button>
+              <button class="voice-ctrl-btn" id="voicePanelDeafenBtn" type="button" aria-pressed="false" title="Audio de la llamada"><span class="btn-icon" id="voicePanelDeafenIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-headphones"></use></svg></span><span class="voice-control-label" id="voicePanelDeafenText">Audio</span><span class="sr-only" id="voicePanelDeafenSub">Audio de la llamada</span></button>
               <button class="voice-ctrl-btn" id="voiceScreenSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="screenShareSettingsModal" title="Ajustes de audio y vídeo"><span class="btn-icon" id="voiceScreenSettingsIcon"><svg class="voice-icon" aria-hidden="true"><use href="#voice-icon-settings"></use></svg></span><span class="voice-control-label" id="voiceScreenSettingsText">Ajustes</span><span class="sr-only" id="voiceScreenSettingsSub"></span></button>
             </div>
             <div class="voice-end-call">

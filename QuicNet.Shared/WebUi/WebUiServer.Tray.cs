@@ -17,6 +17,10 @@ internal sealed record TrayState
     public bool Deafened { get; init; }
     /// <summary>"screen", "camera" or null when nothing is being sent.</summary>
     public string? SharedVideo { get; init; }
+    /// <summary>Somebody hears this computer, with or without its screen.</summary>
+    public bool SharedSound { get; init; }
+    /// <summary>Somebody receives what is copied here.</summary>
+    public bool SharedClipboard { get; init; }
     public TrayContact[] Unread { get; init; } = [];
     public TrayContact[] Connected { get; init; } = [];
     public bool DoNotDisturb { get; init; }
@@ -60,6 +64,8 @@ public sealed partial class WebUiServer
             Muted = audio?.IsMuted == true,
             Deafened = audio?.IsDeafened == true,
             SharedVideo = VoiceCallHandler.IsLocalScreenSharing ? VoiceCallHandler.LocalVideoKind : null,
+            SharedSound = _voiceModule?.SendsSound == true,
+            SharedClipboard = _voiceModule?.SendsClipboard == true,
             Unread = unread.ToArray(),
             Connected = trusted.Where(peer => _qcc.TryGetPeerMultiplexer(peer.Key, out var mux) && mux is { IsDisposed: false })
                 .Select(peer => new TrayContact(peer.Key, peer.Value)).OrderBy(peer => peer.Name, StringComparer.CurrentCultureIgnoreCase).ToArray(),
@@ -82,6 +88,8 @@ public sealed partial class WebUiServer
     internal void SetMuted(bool muted) => _voiceModule?.SetMuted(muted);
     internal void SetDeafened(bool deafened) => _voiceModule?.SetDeafened(deafened);
     internal Task StopLocalVideoAsync() => _voiceModule?.StopLocalVideoAsync() ?? Task.CompletedTask;
+    internal Task StopLocalSoundAsync() => _voiceModule?.StopSoundAsync() ?? Task.CompletedTask;
+    internal Task StopLocalClipboardAsync() => _voiceModule?.StopClipboardAsync() ?? Task.CompletedTask;
     internal Task SetDoNotDisturbAsync(bool enabled, DateTimeOffset? until) =>
         _appSettingsModule?.SetDoNotDisturbAsync(enabled, until) ?? Task.CompletedTask;
 }

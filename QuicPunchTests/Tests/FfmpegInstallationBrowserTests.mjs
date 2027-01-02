@@ -49,7 +49,7 @@ try {
   await page.goto(url + 'voice.html');
   await page.waitForFunction(() => typeof window.testFfmpeg === 'object');
   await page.evaluate(() => window.testFfmpeg.prime());
-  await page.locator('#voicePanelScreenBtn').click();
+  await page.locator('#voicePanelShareBtn').click();await page.locator('#voicePanelScreenBtn').click();
   const panel = page.locator('#ffmpegInstallationGuide');
   await panel.getByText('FFmpeg no detectado', { exact: true }).waitFor();
   assert.equal(await page.locator('#screenNativeCaptureModal').isHidden(),true,'An unavailable encoder must show help before opening the source picker');
@@ -114,7 +114,7 @@ try {
   await page.evaluate(() => window.testFfmpeg.close());
   linuxSession = 'wayland';
   await page.evaluate(() => window.testFfmpeg.load(true));
-  await page.locator('#voicePanelScreenBtn').click();
+  await page.locator('#voicePanelShareBtn').click();await page.locator('#voicePanelScreenBtn').click();
   await page.waitForFunction(() => document.querySelector('.is-local-stream'));
   assert.equal(capture.source, 'wayland-portal');
   assert.equal(await page.locator('#screenNativeCaptureModal').isHidden(), true);

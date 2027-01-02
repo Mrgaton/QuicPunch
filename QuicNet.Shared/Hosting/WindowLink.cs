@@ -11,6 +11,9 @@ namespace QuicNet.Hosting;
 /// <param name="Id">Une una petición con su respuesta. Cero si no se espera ninguna.</param>
 internal sealed record WindowMessage(string Type, string? Text = null, long Id = 0, string? Error = null, JsonElement? Data = null);
 
+/// <param name="Text">En UTF-8: como texto JSON, un megabyte de comillas ocuparía seis.</param>
+internal sealed record WindowClipboard(long Sequence, byte[]? Text, bool Private, bool TooLarge);
+
 /// <summary>Los mensajes que entienden los dos lados.</summary>
 internal static class WindowMessages
 {
@@ -27,6 +30,7 @@ internal static class WindowMessages
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(WindowMessage))]
+[JsonSerializable(typeof(WindowClipboard))]
 internal sealed partial class WindowJsonContext : JsonSerializerContext { }
 
 internal sealed class WindowLink : IDisposable

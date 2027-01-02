@@ -306,6 +306,7 @@ public sealed partial class WebUiServer
             // Un pase que se abre o caduca cambia lo que las sesiones en curso pueden hacer.
             _voiceHandler?.VirtualDevices.RefreshAuthorization(peer.CertHash);
             if (!peer.Trusted) ForgetNoticesOf(peer.CertHash);
+            _voiceHandler?.RefreshShares();
             BroadcastStatusUpdate();
         };
         store.PeerRemoved += (peer, _) => { ForgetNoticesOf(peer.CertHash); BroadcastStatusUpdate(); };

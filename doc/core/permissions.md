@@ -21,6 +21,9 @@ Lo que no admite preguntas pasa de «Con código» sin pase a denegado. El catá
 | Ver vídeos juntos | `watch` | Preguntar | Permitir |
 | Ver la pantalla | `screen.view` | Preguntar | Con código |
 | Ajustar la transmisión | `screen.configure` | Denegar | Con código |
+| Oír el sonido del equipo | `audio.listen` | Preguntar | Con código |
+| Leer tu portapapeles | `clipboard.read` | Preguntar | Con código |
+| Escribir en tu portapapeles | `clipboard.write` | Preguntar | Con código |
 | Controlar ratón y teclado | `input` | Preguntar | Con código |
 | Usar esta cámara | `camera` | Preguntar | Con código |
 | Usar este micrófono | `microphone` | Preguntar | Con código |

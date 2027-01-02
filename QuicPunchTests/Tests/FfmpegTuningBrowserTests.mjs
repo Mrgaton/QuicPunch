@@ -62,7 +62,7 @@ try {
  await page.locator('#closeScreenModalBtn').click();
  await page.evaluate(()=>tuningTest.open());assert.equal(await effortText.textContent(),'P6');
  await page.locator('#closeScreenModalBtn').click();
- await page.click('#voicePanelScreenBtn');await page.locator('#screenNativeCaptureModal').waitFor({state:'visible'});
+ await page.click('#voicePanelShareBtn');await page.click('#voicePanelScreenBtn');await page.locator('#screenNativeCaptureModal').waitFor({state:'visible'});
  assert.equal(await page.locator('#screenCaptureReceivers').count(),0,'Receiver inventory belongs only in video settings');
  assert.equal(starts.length,0,'Opening the source picker must not start capture');
  await page.locator('.capture-source-card').filter({hasText:'Editor de prueba'}).click();
@@ -158,7 +158,7 @@ try {
  assert.match(await android.locator('#mediaVideoPanel [data-plan]').textContent(),/^1920×864 · 60 FPS/,'The size comes from the phone display');
  await android.locator('#screenEncoderGroup').scrollIntoViewIfNeeded();
  await android.screenshot({path:'.artifacts/ffmpeg-tuning/android-412.png',animations:'disabled'});
- await android.locator('#closeScreenModalBtn').click();await android.locator('#voicePanelScreenBtn').click();
+ await android.locator('#closeScreenModalBtn').click();await android.locator('#voicePanelShareBtn').click();await android.locator('#voicePanelScreenBtn').click();
  await android.locator('#androidShareScreenAudio').check();await android.locator('#androidScreenSharePicker button[value=share]').click();
  await android.waitForFunction(()=>document.querySelector('.is-local-stream'));
  assert.deepEqual([sent.width,sent.height,sent.fps,sent.encoder,sent.encoderPreset,sent.rateControl,sent.shareAudio,sent.source],[1920,864,60,'auto',null,'vbr',true,'desktop']);

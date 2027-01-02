@@ -97,7 +97,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ---- Llamadas ----
   /** Los mismos mandos que la barra inferior de la llamada, con su texto y estado actuales. */
   function room() {
-    const items = [['voicePanelMicBtn'], ['voicePanelDeafenBtn'], ['voicePanelCameraBtn'], ['voicePanelScreenBtn'], ['voiceScreenSettingsBtn']].map(([id]) => {
+    const items = [['voicePanelMicBtn'], ['voicePanelCameraBtn'], ['voicePanelShareBtn'], ['voicePanelDeafenBtn'], ['voiceScreenSettingsBtn']].map(([id]) => {
       const button = $(id);
       return shown(button) && {...press(button), label:button.title || plain(button), icon:button.querySelector('use')?.getAttribute('href')?.slice(1)};
     });

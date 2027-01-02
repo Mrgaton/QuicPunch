@@ -149,6 +149,8 @@ namespace QuicPunch.Helpers
         internal string? Capability { get; init; }
         /// <summary>Qué se pide exactamente, para enseñarlo junto a la pregunta.</summary>
         internal string? Detail { get; init; }
+        /// <summary>Nombre de lo que se pide, si no es una sesión de un protocolo.</summary>
+        internal string? Title { get; init; }
     }
 
     public sealed record HandshakeDecision(

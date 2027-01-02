@@ -30,7 +30,7 @@ public static class PermissionCatalog
 {
     public const string Chat = "chat", Voice = "voice", VoiceSilent = "voice.silent", Camera = "camera",
         Microphone = "microphone", MicrophoneReceive = "microphone.lend", ScreenView = "screen.view",
-        ScreenConfigure = "screen.configure", Input = "input", DiskConnect = "disk.connect", DiskExplore = "disk.explore",
+        ScreenConfigure = "screen.configure", AudioListen = "audio.listen", ClipboardRead = "clipboard.read", ClipboardWrite = "clipboard.write", Input = "input", DiskConnect = "disk.connect", DiskExplore = "disk.explore",
         Vpn = "vpn", SpeedTest = "speedtest", Watch = "watch",
         SystemView = "system.view", SystemManage = "system.manage", ProtocolPrefix = "protocol:";
 
@@ -57,6 +57,15 @@ public static class PermissionCatalog
         new(ScreenConfigure, "Ajustar la transmisión", Control, "Cambiar la calidad, el monitor y el tamaño del escritorio que compartes.",
             "Puede elegir qué monitor se ve y cambiar el tamaño del escritorio mientras compartes.",
             PermissionRisk.Medium, PermissionEffect.Deny, PermissionEffect.Code, CanAsk: false),
+        new(AudioListen, "Oír el sonido del equipo", Control, "Escuchar lo que suena en este equipo, sin la voz de la llamada.",
+            "Oye todo lo que suene cuando quiera: vídeos, avisos y llamadas de otros programas.",
+            PermissionRisk.High, PermissionEffect.Ask, PermissionEffect.Code),
+        new(ClipboardRead, "Leer tu portapapeles", Control, "Recibir el texto que copies en este equipo durante una llamada.",
+            "Recibe todo lo que copies mientras esté activo. Puede incluir contraseñas que su programa no marque como privadas.",
+            PermissionRisk.High, PermissionEffect.Ask, PermissionEffect.Code),
+        new(ClipboardWrite, "Escribir en tu portapapeles", Control, "Que lo que copie en su equipo se pueda pegar en este.",
+            "Cambia lo que vas a pegar cuando quiera. Comprueba lo que pegas en un terminal o en un pago.",
+            PermissionRisk.Medium, PermissionEffect.Ask, PermissionEffect.Code),
         new(Input, "Controlar ratón y teclado", Control, "Manejar este equipo mientras compartes la pantalla.",
             "Es como sentarse delante: puede abrir programas, ejecutar comandos, borrar archivos y apagar el equipo.",
             PermissionRisk.High, PermissionEffect.Ask, PermissionEffect.Code),

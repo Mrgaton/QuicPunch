@@ -12,6 +12,8 @@ internal sealed partial class VoiceApiModule
     {
         _voiceHandler.OnScreenShareStopped += peer => Withdraw(AppNotificationService.VideoTag(Convert.ToHexString(peer.CertHash)));
         _voiceHandler.OnCallEnded += peer => Withdraw(AppNotificationService.VideoTag(Convert.ToHexString(peer.CertHash)));
+        _voiceHandler.OnCallEnded += peer => Withdraw(SoundTag(peer.Id));
+        _voiceHandler.OnCallEnded += peer => Withdraw(ClipboardTag(peer.Id));
         _voiceHandler.OnCallEstablished += peer => Withdraw(AppNotificationService.MissedCallTag(Convert.ToHexString(peer.CertHash)));
     }
 

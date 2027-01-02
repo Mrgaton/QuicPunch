@@ -159,6 +159,7 @@ namespace QuicNet.Protocols
         {
             _qcc = qcc ?? throw new ArgumentNullException(nameof(qcc));
             SessionStateChanged += ForgetVideoPreferences;
+            SessionStateChanged += ForgetShares;
             AudioService = new QuicPunch.Audio.NativeAudioService(audioBackend);
             VirtualDevices = new(qcc, () => GetPlatformScreenCapture?.Invoke(), () => AudioService.CurrentInputDeviceId);
             Instance = this;
@@ -185,7 +186,7 @@ namespace QuicNet.Protocols
             OnCallEnded += peer =>
             {
                 AudioService.RemovePeer(peer.Id);
-                if (ActiveCalls.IsEmpty) _ = StopSystemAudioAsync();
+                _ = ActiveCalls.IsEmpty ? StopSystemAudioAsync() : ReleaseSoundCaptureAsync();
                 if (ActiveCalls.IsEmpty) _ = AudioService.StopIfIdleAsync(() => ActiveCalls.IsEmpty);
             };
         }
@@ -225,6 +226,8 @@ namespace QuicNet.Protocols
                 Connection = connection;
                 _video = connection.SessionId == Guid.Empty ? new() :
                     owner._videoPreferences.GetOrAdd((peer.Id, connection.SessionId), static _ => new());
+                _shares = connection.SessionId == Guid.Empty ? new() :
+                    owner._shareIntents.GetOrAdd((peer.Id, connection.SessionId), static _ => new());
                 lock (owner._bitrateLock)
                     owner._sessionBitrateLimits[this] = OpusVoiceCodec.MaximumBitrate;
             }
@@ -605,6 +608,7 @@ namespace QuicNet.Protocols
             _ = SendScreenAudioCapabilitiesAsync(session);
             _ = NotifySessionScreenCodecCapabilitiesAsync(session);
             _ = SendNativeCapabilitiesAsync(session);
+            _ = SendShareHelloAsync(session);
             if (IsLocalScreenSharing)
             {
                 _ = NotifySessionScreenShareStartAsync(session);
@@ -784,7 +788,11 @@ namespace QuicNet.Protocols
 
                         case FrameTypeScreenShareAudio:
                         case FrameTypeScreenShareOpusAudio:
-                            if (session.IsRemoteScreenSharing && payload != null && payload.Length > 0)
+                            // Without native QUIC, both kinds of sound arrive here. A contact never sends the two at once.
+                            if (frameType == FrameTypeScreenShareOpusAudio && payload is { Length: > 0 } && !connection.IsNativeQuic &&
+                                Volatile.Read(ref session.RemoteSoundEpoch) != 0)
+                                DeliverSound(session, payload);
+                            else if (session.IsRemoteScreenSharing && payload != null && payload.Length > 0)
                                 DeliverScreenAudio(session, frameType, payload);
                             break;
 
@@ -831,6 +839,9 @@ namespace QuicNet.Protocols
                             if (payload != null && !connection.TransportLost &&
                                 ActiveCalls.TryGetValue(peer.Id,out var receiver) && ReferenceEquals(receiver,session))
                                 await ReceiveRemoteInputAsync(session, payload).ConfigureAwait(false);
+                            break;
+                        case FrameTypeShare:
+                            if (payload != null) ReceiveShare(session, payload);
                             break;
                         case FrameTypeVideoRecovery:
                             if (payload != null) session.ReceiveVideoRecovery(payload);
@@ -902,6 +913,7 @@ namespace QuicNet.Protocols
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             SessionStateChanged -= ForgetVideoPreferences;
+            SessionStateChanged -= ForgetShares;
             EndRemoteInput();
             // The process may close before the session that has just ended does it.
             try { DisplayScaleGuard.Shared.Restore(); }

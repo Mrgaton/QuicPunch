@@ -2,6 +2,7 @@
 // el núcleo sigue con las llamadas y los archivos y la vuelve a abrir.
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using QuicNet.Hosting;
 using QuicNet.Video;
@@ -243,10 +244,14 @@ internal sealed class EngineWindows(Func<string?, string> address, Func<bool, Di
     public void MoveCursor(NativeVideoCursor cursor) => Send(WindowMessages.Cursor, data: JsonSerializer.SerializeToElement(cursor, NativeVideoJsonContext.Default.NativeVideoCursor));
     public NativeVideoState[] States => [.. _states.Values];
 
-    // Portapapeles de una sesión de control remoto en Linux, donde solo una ventana puede leerlo.
-    public async Task<string?> ReadAsync() => (await Link.RequestAsync(WindowMessages.ReadClipboard).ConfigureAwait(false)).Text;
-    public async Task<bool> WriteAsync(string text, Func<bool> permitted) =>
-        permitted() && (await Link.RequestAsync(WindowMessages.WriteClipboard, text).ConfigureAwait(false)).Text == "1";
+    // Portapapeles compartido en Linux, donde solo una ventana puede usarlo.
+    public async Task<ClipboardContent?> ReadAsync(long known = -1) =>
+        (await Link.RequestAsync(WindowMessages.ReadClipboard, known.ToString()).ConfigureAwait(false)).Data is { } data &&
+        data.Deserialize(WindowJsonContext.Default.WindowClipboard) is { } read
+            ? new(read.Sequence, read.Text == null ? null : Encoding.UTF8.GetString(read.Text), read.Private, read.TooLarge) : null;
+
+    public async Task<long?> WriteAsync(string text, Func<bool> permitted) => permitted() && long.TryParse((await Link.RequestAsync(
+        WindowMessages.WriteClipboard, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))).ConfigureAwait(false)).Text, out long sequence) ? sequence : null;
 
     // Diálogos para elegir archivos.
     public async Task<string?> PickVideoFileAsync() => (await Link.RequestAsync(WindowMessages.PickVideo).ConfigureAwait(false)).Text;

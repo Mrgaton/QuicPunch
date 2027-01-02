@@ -799,12 +799,56 @@ public static class ScreenShareTests
             if (platform.ScaleReads != scaleReads || viewer.GetRemoteInputStatus().session?.scaling != null)
                 throw new Exception("A friend without permission for the screen was offered its size.");
             await TestSecureDesktopStopAsync(emitter, viewer, viewerPeer, store);
+
+            // Allowing the clipboard with the control needs no other question, and both end together.
+            TestClipboard controlled = new(), controller = new();
+            emitter.RemoteSessionClipboard = controlled;
+            viewer.RemoteSessionClipboard = controller;
+            emitter.ClipboardInterval = viewer.ClipboardInterval = TimeSpan.FromMilliseconds(40);
+            async Task Until(Func<bool> ready, string message)
+            {
+                for (int i = 0; i < 250 && !ready(); i++) await Task.Delay(20);
+                if (!ready()) throw new Exception(message);
+            }
+            QuicNet.Protocols.ClipboardShareStatus Shared(VoiceCallHandler side, PeerInfo peer) =>
+                side.GetShareStatus().peers.Single(item => item.peerId == peer.Id.ToString()).clipboard;
+            await Until(() => Shared(viewer, emitterPeer).unavailable == null && Shared(emitter, viewerPeer).unavailable == null, "The clipboard was not offered.");
+            await Task.Delay(5000);
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await viewer.RequestRemoteInputAsync(emitterPeer.Id);
+            manual = await pending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await emitter.RespondRemoteInputAsync(manual.id, true, confirmed: true, clipboard: true);
+            await Until(() => viewer.GetRemoteInputStatus().session is { active: true, clipboardAllowed: true, clipboardEnabled: false }, "The clipboard was not allowed with the control.");
+            await viewer.SetRemoteClipboardAsync(manual.id, true);
+            await Until(() => Shared(viewer, emitterPeer) is { sending: "active", receiving: "active" } && viewer.GetRemoteInputStatus().session?.clipboardEnabled == true,
+                "The button of the control did not share the clipboard.");
+            await Task.Delay(150);
+            controlled.Copy("del controlado");
+            await Until(() => controller.Text == "del controlado", "The controlled computer does not send what it copies.");
+            controller.Copy("del que controla");
+            await Until(() => controlled.Text == "del que controla", "The controlled computer does not receive what is copied.");
+            emitter.StopRemoteInput(manual.id);
+            await Until(() => Shared(viewer, emitterPeer) is { sending: "off", receiving: "off" } && Shared(emitter, viewerPeer) is { sending: "off", receiving: "off" },
+                "The clipboard that was allowed for the control survived it.");
         }
         finally
         {
             if (emitter.GetRemoteInputStatus().session is { } session) emitter.StopRemoteInput(session.id);
             emitter.SetPlatformRemoteInput(null, 0);
             await VoiceCallHandler.StopScreenShareAsync();
+        }
+    }
+
+    private sealed class TestClipboard : IRemoteSessionClipboard
+    {
+        private volatile ClipboardContent _content = new(1, "antes");
+        public string? Text => _content.Text;
+        public void Copy(string text) => _content = new(_content.Sequence + 1, text);
+        public Task<ClipboardContent?> ReadAsync(long known) => Task.FromResult<ClipboardContent?>(_content);
+        public Task<long?> WriteAsync(string text, Func<bool> permitted)
+        {
+            if (permitted()) Copy(text);
+            return Task.FromResult<long?>(_content.Sequence);
         }
     }
 

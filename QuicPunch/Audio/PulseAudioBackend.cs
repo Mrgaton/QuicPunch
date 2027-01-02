@@ -257,6 +257,8 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
         echo.Dispose();
     }
 
+    public int PlaybackChannels { get; set; } = 1;
+
     private static string? DeviceName(string? deviceId) =>
         string.IsNullOrWhiteSpace(deviceId) || deviceId.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : deviceId;
 
@@ -280,15 +282,15 @@ internal sealed class PulseAudioBackend : INativeAudioBackend
             {
                 Format = PA_SAMPLE_S16LE,
                 Rate = SampleRate,
-                Channels = Channels
+                Channels = (byte)PlaybackChannels
             };
 
             var attr = new PaBufferAttr
             {
                 MaxLength = uint.MaxValue,
-                TLength = FrameBytes * 2, // Low latency playback buffer
-                PreBuf = FrameBytes,
-                MinReq = FrameBytes,
+                TLength = (uint)(FrameBytes * PlaybackChannels * 2), // Low latency playback buffer
+                PreBuf = (uint)(FrameBytes * PlaybackChannels),
+                MinReq = (uint)(FrameBytes * PlaybackChannels),
                 FragSize = uint.MaxValue
             };
 

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using QuicNet;
 using QuicNet.Hosting;
@@ -112,6 +113,8 @@ internal static class EngineTests
         internal WindowLink Link = null!;
         private IDisposable _sockets = null!;
         private Task _engine = null!;
+        // The worst text that fits: written as JSON it would take six times as much as the link admits.
+        internal static readonly string Largest = new('"', ClipboardContent.MaxBytes);
         internal void Connect(EngineWindows windows)
         {
             using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -124,7 +127,8 @@ internal static class EngineTests
             _ = Link.RunAsync(message =>
             {
                 lock (Messages) Messages.Add(message);
-                if (message.Id != 0) _ = Link.AnswerAsync(message, () => Task.FromResult<(string?, JsonElement?)>((message.Type == WindowMessages.ReadClipboard ? "copied" : "1", null)));
+                if (message.Id != 0) _ = Link.AnswerAsync(message, () => Task.FromResult<(string?, JsonElement?)>(message.Type == WindowMessages.ReadClipboard
+                    ? (null, JsonSerializer.SerializeToElement(new WindowClipboard(7, Encoding.UTF8.GetBytes(Largest), false, false), WindowJsonContext.Default.WindowClipboard)) : ("1", null)));
             }, (_, _, packet) => { lock (Messages) Messages.Add(new("video", packet.Length.ToString())); }, default);
         }
         internal bool Got(string type, string? text = null) { lock (Messages) return Messages.Any(message => message.Type == type && (text == null || message.Text == text)); }
@@ -174,7 +178,7 @@ internal static class EngineTests
         await Until(() => opened[0].Got("video", "5"), "the next complete frame resumes it");
         Check(!opened[0].Got("video", "4"), "and those that depended on the lost one are not sent");
         NativeVideoRuntime.Instance.KeyFrameNeeded -= Wanted;
-        Check(await windows.ReadAsync() == "copied" && await windows.WriteAsync("x", () => true) && !await windows.WriteAsync("x", () => false), "the clipboard goes through the window, with permission");
+        Check(await windows.ReadAsync() is { Sequence: 7 } copied && copied.Text == FakeWindow.Largest && await windows.WriteAsync(FakeWindow.Largest, () => true) == 1 && await windows.WriteAsync("x", () => false) == null, "the clipboard goes through the window, with permission");
 
         await opened[0].EndAsync(closed: true);
         Check(closed == 1 && !windows.IsOpen && opened.Count == 1, "closing the window leaves the core without one");

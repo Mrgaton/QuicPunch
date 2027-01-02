@@ -27,6 +27,8 @@ internal interface ITrayActions
     void SetMuted(bool muted);
     void SetDeafened(bool deafened);
     Task StopLocalVideoAsync();
+    Task StopLocalSoundAsync();
+    Task StopLocalClipboardAsync();
     Task SetDoNotDisturbAsync(bool enabled, DateTimeOffset? until);
     Task InstallUpdateAsync();
     void Exit();
@@ -65,6 +67,8 @@ internal static class DesktopTrayMenu
                 {
                     Icon = state.SharedVideo == "camera" ? TrayMenuIcons.Camera : TrayMenuIcons.Screen
                 });
+            if (state.SharedSound) items.Add(new("Dejar de compartir el sonido del equipo", actions.StopLocalSoundAsync) { Icon = TrayMenuIcons.Speaker });
+            if (state.SharedClipboard) items.Add(new("Dejar de compartir el portapapeles", actions.StopLocalClipboardAsync) { Icon = TrayMenuIcons.Clipboard });
             items.Add(Do("Ver la llamada", TrayMenuIcons.View, () => actions.Open(CallRoute)));
             if (state.Calls is [var single]) items.Add(Do("Colgar", TrayMenuIcons.HangUp, () => actions.EndCall(single.Id)) with { Danger = true });
             else items.Add(new("Colgar")
@@ -191,6 +195,8 @@ internal sealed class DesktopTrayActions(WebUiServer web, Action<string?> open, 
     public void SetMuted(bool muted) => web.SetMuted(muted);
     public void SetDeafened(bool deafened) => web.SetDeafened(deafened);
     public Task StopLocalVideoAsync() => web.StopLocalVideoAsync();
+    public Task StopLocalSoundAsync() => web.StopLocalSoundAsync();
+    public Task StopLocalClipboardAsync() => web.StopLocalClipboardAsync();
     public Task SetDoNotDisturbAsync(bool enabled, DateTimeOffset? until) => web.SetDoNotDisturbAsync(enabled, until);
     public void Exit() => exit();
 
