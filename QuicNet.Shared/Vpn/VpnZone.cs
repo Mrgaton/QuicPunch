@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace QuicNet.Vpn;
 
 public enum VpnZoneKind { Games, Services }
@@ -5,9 +7,11 @@ public enum VpnZoneKind { Games, Services }
 public sealed record VpnZoneMember(string Identity, string Name, string Address, bool Reserved);
 
 /// <summary>The shared membership, addressing and traffic policy issued by a zone owner.</summary>
+/// <param name="Isolated">Members only reach the owner, not each other. Omitted when false: older revisions stay identical.</param>
 public sealed record VpnZone(
     Guid Id, string Name, VpnZoneKind Kind, string Subnet, string Owner, long Revision,
-    DateTimeOffset ValidUntil, bool AllowAddressRequests, VpnZoneMember[] Members)
+    DateTimeOffset ValidUntil, bool AllowAddressRequests, VpnZoneMember[] Members,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Isolated = false)
 {
     private const int MaximumMembers = 128;
     private static readonly Ipv4Prefix[] PrivateNetworks =
@@ -91,13 +95,20 @@ public sealed record VpnZone(
         return this with { Revision = checked(Revision + 1), Members = Members.Where(member => !SameIdentity(member.Identity, identity)).ToArray() };
     }
 
+    /// <summary>The members that <paramref name="localIdentity"/> may exchange traffic with.</summary>
+    public IEnumerable<VpnZoneMember> Reachable(string localIdentity)
+    {
+        bool all = !Isolated || SameIdentity(Owner, localIdentity);
+        return Members.Where(member => !SameIdentity(member.Identity, localIdentity) && (all || SameIdentity(member.Identity, Owner)));
+    }
+
     public VpnPolicy Compile(string localIdentity)
     {
         Validate();
         var local = Members.SingleOrDefault(member => SameIdentity(member.Identity, localIdentity))
             ?? throw new InvalidDataException("Este dispositivo no pertenece a la zona.");
         uint localAddress = Ipv4Prefix.Address(local.Address);
-        return new VpnPolicy(localAddress, Members.Where(member => !SameIdentity(member.Identity, localIdentity)).Select(member =>
+        return new VpnPolicy(localAddress, Reachable(localIdentity).Select(member =>
             new VpnPeerPolicy(new VpnPeerConfiguration
             {
                 CertHash = member.Identity,

@@ -10,6 +10,10 @@ namespace QuicNet.Serialization;
 [JsonSerializable(typeof(global::QuicNet.Vpn.VpnZoneInvitationPreview))]
 [JsonSerializable(typeof(global::QuicNet.Vpn.VpnZoneWorkspaceView))]
 [JsonSerializable(typeof(global::QuicNet.Vpn.VpnZoneCommandResult))]
-[JsonSerializable(typeof(global::QuicNet.Vpn.VpnZoneMtuResult))]
+[JsonSerializable(typeof(global::QuicNet.Vpn.VpnZoneSettings))]
+[JsonSerializable(typeof(global::QuicNet.Vpn.VpnStatsView))]
+[JsonSerializable(typeof(global::QuicNet.Vpn.VpnConfigText))]
+[JsonSerializable(typeof(global::QuicNet.Vpn.VpnConfigPreview))]
+[JsonSerializable(typeof(global::QuicNet.Vpn.StoredVpnUsage[]))]
 [JsonSerializable(typeof(object))]
 internal partial class SharedJsonContext : JsonSerializerContext { }

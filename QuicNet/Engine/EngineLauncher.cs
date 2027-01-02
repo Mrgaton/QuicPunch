@@ -15,7 +15,7 @@ internal static partial class EngineLauncher
     private static readonly HashSet<string> Orders = new(StringComparer.Ordinal)
     {
         "start", "stop", "restart", "status", "setup", "invite", "update", "url", "contacts", "add", "trust", "untrust", "remove", "profile",
-        "permissions", "permit", "code", "remote", "install", "uninstall", "help", "version", Foreground
+        "permissions", "permit", "code", "vpn", "remote", "install", "uninstall", "help", "version", Foreground
     };
 
     internal static bool IsOrder(string arg) => Orders.Contains(arg) || arg is "--help" or "-h";

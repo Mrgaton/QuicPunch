@@ -27,6 +27,7 @@ internal sealed partial class EngineCore : IEngineHost
     internal static EngineCore? Current { get; private set; }
     public QuicPunch.QuicPunch Node { get; private set; } = null!;
     public AutoUpdateService? Updates { get; private set; }
+    public VpnZoneWorkspace? Zones { get; private set; }
     public Administration.SystemAdminHandler System => _web.SystemAdministration!;
     public AdminAccessHandler Verification => _web.Verification!;
     public bool Configured => _preferences.Snapshot().OnboardingCompleted && _web.Onboarding?.Required != true;
@@ -136,7 +137,7 @@ internal sealed partial class EngineCore : IEngineHost
         var web = _web = new WebUiServer(node, chat, voice, speed, _preferences, _lifetime, watch?.Web, startAfterOnboarding: StartNodeAsync,
             temporary: temporary, previousProfile: profile?.PreviousDirectory, previousVersion: desktop ? WindowsAutoUpdate.PreviousVersionPath : null)
         { Headless = !_screen, StayOpen = _options.Foreground || !_screen };
-        var zones = temporary ? null : new VpnZoneWorkspace(node, QuicPunch.Vpn.Routing.VpnRouteManager.ReadSystemPrefixes);
+        var zones = Zones = temporary ? null : new VpnZoneWorkspace(node, QuicPunch.Vpn.Routing.VpnRouteManager.ReadSystemPrefixes);
         await using var zoneProtocol = zones == null ? null : new VpnZoneProtocol(node, zones, token);
         if (zones != null) web.SetVpnZones(zones);
         profile?.SeparateUpdates();

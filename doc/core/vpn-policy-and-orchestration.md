@@ -13,15 +13,18 @@ Al generar la invitación para un contacto conectado, también se le entrega ([`
 | Juegos | Admite broadcast y multicast dentro de la zona, para el descubrimiento de partidas. |
 | Servicios | Solo conexión directa por IP. |
 
-Cada dispositivo solo acepta de un miembro paquetes con su dirección de la zona y dirigidos a la IP local. Las rutas son una decisión local y explícita: «usar otro dispositivo como salida» u «ofrecer rutas» desde este equipo ([`VpnZoneRouting`](../../QuicNet.Shared/Vpn/VpnZoneRouting.cs)). El MTU se ajusta por zona y puede medirse contra los dispositivos conectados.
+Cada dispositivo solo acepta de un miembro paquetes con su dirección de la zona y dirigidos a la IP local. Además, en cada equipo se decide qué puede abrir aquí cada miembro, a qué velocidad, desde qué redes se conecta y qué tráfico de fuera de la zona pasa por él ([`VpnZoneSettings`](../../QuicNet.Shared/Vpn/VpnZoneSettings.cs)). Ese tráfico solo circula si los dos extremos lo aceptan. El MTU se acuerda con cada miembro: el menor de los dos.
 
-El código está en [`VpnZoneWorkspace`](../../QuicNet.Shared/Vpn/VpnZoneWorkspace.cs) (edición y configuración en `vpn-zones.json`), [`VpnZoneProtocol`](../../QuicNet/Vpn/VpnZoneProtocol.cs) (sesiones y paquetes), [`VpnZoneTunnel`](../../QuicNet/Vpn/VpnZoneTunnel.cs) (un adaptador por zona) y [`VpnPolicy`](../../QuicNet.Shared/Vpn/VpnPolicy.cs) (filtro de orígenes, destinos y rutas).
+Todo ello es también un archivo `.conf` que se edita, se importa y se exporta: [Redes privadas como archivos de configuración](../architecture/vpn-config.md).
+
+El código está en [`VpnZoneWorkspace`](../../QuicNet.Shared/Vpn/VpnZoneWorkspace.cs) (edición y configuración en `vpn-zones.json`, con las órdenes en `.Commands.cs` y los archivos en `.Config.cs`), [`VpnZoneProtocol`](../../QuicNet/Vpn/VpnZoneProtocol.cs) (sesiones y paquetes), [`VpnPeerGate`](../../QuicNet/Vpn/VpnPeerGate.cs) (acceso, límites y acuerdo por equipo), [`VpnZoneTunnel`](../../QuicNet/Vpn/VpnZoneTunnel.cs) (un adaptador por zona) y [`VpnPolicy`](../../QuicNet.Shared/Vpn/VpnPolicy.cs) (filtro de orígenes, destinos y rutas).
 
 API local, con las protecciones de origen y CSRF de la WebUI:
 
 - `GET`/`POST /api/vpn/zones`: vista (incluido `requiresAdmin`) y cambios.
 - `POST /api/vpn/zones/invitation`: revisar un código antes de aceptarlo.
-- `POST /api/vpn/zones/mtu`: medir y aplicar el MTU.
+- `GET /api/vpn/zones/stats`: conexión, velocidad, consumo, MTU y paquetes cortados de cada equipo.
+- `GET`/`POST /api/vpn/zones/config`: leer el archivo de una zona y revisar qué cambiaría uno editado. Para aplicarlo, la acción `import` de `/api/vpn/zones`.
 
 ## Servicio: uso diario sin elevación
 
@@ -101,6 +104,7 @@ Pruebas reproducibles:
 
 ```sh
 dotnet run --project QuicPunchTests -- --test-vpn-policy
+dotnet run --project QuicPunchTests -- --test-vpn-config
 dotnet run --project QuicPunchTests -- --test-vpn-orchestration
 dotnet run --project QuicPunchTests -- --test-vpn-broker
 node scripts/test-web.mjs --browser --filter=VpnZones

@@ -29,6 +29,7 @@ internal interface IEngineHost
     SystemAdminHandler System { get; }
     AdminAccessHandler Verification { get; }
     AutoUpdateService? Updates { get; }
+    QuicNet.Vpn.VpnZoneWorkspace? Zones { get; }
     Task SetupAsync(HeadlessSetup choices);
 }
 
@@ -37,7 +38,7 @@ internal interface IEngineHost
 /// <param name="Discovery">Anunciarse en el descubrimiento público. Nulo conserva lo elegido.</param>
 internal sealed record HeadlessSetup(string? Name, bool Tor, bool DownloadTor, bool? Discovery);
 
-internal sealed class EngineCommands(IEngineHost host)
+internal sealed partial class EngineCommands(IEngineHost host)
 {
     internal const string Usage = """
         quicnet                            Abre QuicNet. Si el núcleo no está en marcha, lo arranca
@@ -59,6 +60,14 @@ internal sealed class EngineCommands(IEngineHost host)
           quicnet permissions CONTACTO
           quicnet permit CONTACTO PERMISO deny|code|allow|default [--minutes N]
           quicnet code CONTACTO [CÓDIGO]   Configura su verificación en dos pasos
+
+        Redes privadas (por su nombre o el de su archivo)
+          quicnet vpn                      Estado, equipos conectados y consumo de cada una
+          quicnet vpn show | up | down RED
+          quicnet vpn join CÓDIGO          Entra en la red de otro con su invitación
+          quicnet vpn check [RED|ARCHIVO]  Qué cambiaría al aplicar lo que has editado en los archivos .conf
+          quicnet vpn reload [RED|ARCHIVO] Lo aplica. Con un archivo nuevo crea la red o entra en ella
+          quicnet vpn export RED MIEMBRO   El archivo que debe usar ese equipo, con su invitación
 
         Administrar otro equipo
           quicnet remote CONTACTO          Qué se puede hacer en él
@@ -104,6 +113,7 @@ internal sealed class EngineCommands(IEngineHost host)
             ("code", [var who]) => StartCode(Find(who)),
             ("code", [var who, var code]) => FinishCode(Find(who), code),
             ("remote", [var who, .. var order]) => await RemoteAsync(Find(who), order, token).ConfigureAwait(false),
+            ("vpn", _) => Vpn(rest),
             _ => new(2, Usage)
         };
     }

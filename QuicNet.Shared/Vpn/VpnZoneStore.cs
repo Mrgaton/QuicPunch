@@ -3,9 +3,18 @@ using QuicNet.Serialization;
 
 namespace QuicNet.Vpn;
 
-internal sealed record StoredVpnZone(Guid Id, string Owner, bool Enabled, int Mtu, SignedVpnZone Revision, VpnZoneRouting? Routing = null);
+/// <param name="Routing">Solo en archivos anteriores: al leerlos pasa a <paramref name="Settings"/>.</param>
+/// <param name="File">Nombre de su archivo de configuración y huella de lo último que escribió la aplicación en él.</param>
+/// <param name="Deleted">Borrada por su propietario. Se guarda hasta que caduque para poder avisar a los miembros.</param>
+internal sealed record StoredVpnZone(Guid Id, string Owner, bool Enabled, int Mtu, SignedVpnZone Revision, VpnZoneRouting? Routing = null,
+    VpnZoneSettings? Settings = null, string? File = null, string? FileHash = null, bool Deleted = false);
 
-internal sealed record VpnZoneSnapshot(VpnZone Zone, bool Enabled, int Mtu, VpnZoneRouting? Routing = null);
+internal sealed record VpnZoneSnapshot(VpnZone Zone, bool Enabled, int Mtu, VpnZoneSettings Settings)
+{
+    internal string? File { get; init; }
+    internal string? FileHash { get; init; }
+    internal bool Deleted { get; init; }
+}
 
 /// <summary>Persistent owner pins, revision high-water marks and local adapter preferences.</summary>
 internal sealed class VpnZoneStore
@@ -32,7 +41,8 @@ internal sealed class VpnZoneStore
                 throw new InvalidDataException("Zona guardada incompleta.");
             ValidateMtu(entry.Mtu);
             var zone = entry.Revision.Verify(entry.Id, entry.Owner, _clock.GetUtcNow(), allowExpired: true);
-            if (!_entries.TryAdd(entry.Id, (entry, zone))) throw new InvalidDataException("Zona duplicada.");
+            var settings = (entry.Settings ?? entry.Routing?.Convert())?.Fit(zone);
+            if (!_entries.TryAdd(entry.Id, (entry with { Settings = settings, Routing = null }, zone))) throw new InvalidDataException("Zona duplicada.");
         }
     }
 
@@ -41,7 +51,8 @@ internal sealed class VpnZoneStore
         lock (_sync)
             return _entries.Values.Select(entry => new VpnZoneSnapshot(
                 entry.Verified with { Members = [.. entry.Verified.Members] }, entry.Stored.Enabled, entry.Stored.Mtu,
-                entry.Stored.Routing is { } routing ? routing with { Routes = [.. routing.Routes] } : null)).ToArray();
+                entry.Stored.Settings ?? VpnZoneSettings.Default)
+            { File = entry.Stored.File, FileHash = entry.Stored.FileHash, Deleted = entry.Stored.Deleted }).ToArray();
     }
 
     public SignedVpnZone? GetSignedRevision(Guid id, long revision)
@@ -52,7 +63,7 @@ internal sealed class VpnZoneStore
     }
 
     public bool ApplyRevision(Guid id, string owner, SignedVpnZone signed, bool join = false, long? expectedRevision = null,
-        bool initiallyEnabled = true, int initialMtu = 1420)
+        bool initiallyEnabled = true, int initialMtu = 1420, Func<StoredVpnZone, StoredVpnZone>? change = null)
     {
         ValidateMtu(initialMtu);
         // Keep caller-owned buffers out of the persistent state.
@@ -60,7 +71,7 @@ internal sealed class VpnZoneStore
         lock (_sync)
         {
             bool exists = _entries.TryGetValue(id, out var current);
-            if (!exists && (!join || _entries.Count >= MaximumZones))
+            if (!exists && (!join || _entries.Values.Count(entry => !entry.Stored.Deleted) >= MaximumZones))
                 throw new InvalidDataException("La zona no se ha aceptado o se ha alcanzado el límite de zonas.");
             if (exists && !VpnZone.SameIdentity(owner, current.Stored.Owner))
                 throw new InvalidDataException("La identidad del propietario de la zona ha cambiado.");
@@ -75,7 +86,13 @@ internal sealed class VpnZoneStore
                 throw new InvalidDataException("La revisión recibida es antigua o contradice la revisión guardada.");
             }
 
-            var stored = exists ? current.Stored with { Revision = signed } : new(id, owner, initiallyEnabled, initialMtu, signed);
+            var stored = exists ? current.Stored with
+            {
+                Revision = signed,
+                Settings = zone.Subnet == current.Verified.Subnet ? current.Stored.Settings : current.Stored.Settings?.Fit(zone)
+            } : new(id, owner, initiallyEnabled, initialMtu, signed);
+            if (change != null) stored = change(stored);
+            ValidateMtu(stored.Mtu);
             Commit(new(_entries) { [id] = (stored, zone) });
             return true;
         }
@@ -93,13 +110,25 @@ internal sealed class VpnZoneStore
         }
     }
 
-    public void SetRouting(Guid id, long expectedRevision, VpnZoneRouting? routing)
+    /// <param name="expectedRevision">Nulo cuando el cambio no depende de lo que el usuario estaba viendo.</param>
+    public void Update(Guid id, long? expectedRevision, Func<StoredVpnZone, StoredVpnZone> change)
     {
         lock (_sync)
         {
-            if (!_entries.TryGetValue(id, out var current) || current.Verified.Revision != expectedRevision)
+            if (!_entries.TryGetValue(id, out var current) || expectedRevision is { } expected && current.Verified.Revision != expected)
                 throw new InvalidDataException("La zona ha cambiado. Vuelve a abrirla antes de guardar.");
-            Commit(new(_entries) { [id] = (current.Stored with { Routing = routing }, current.Verified) });
+            var next = change(current.Stored);
+            ValidateMtu(next.Mtu);
+            if (next != current.Stored) Commit(new(_entries) { [id] = (next, current.Verified) });
+        }
+    }
+
+    public void Remove(Guid id)
+    {
+        lock (_sync)
+        {
+            var entries = new Dictionary<Guid, (StoredVpnZone Stored, VpnZone Verified)>(_entries);
+            if (entries.Remove(id)) Commit(entries);
         }
     }
 
@@ -122,7 +151,7 @@ internal sealed class VpnZoneStore
         _entries = entries;
     }
 
-    private static void ValidateMtu(int mtu)
+    internal static void ValidateMtu(int mtu)
     {
         if (mtu is < 1200 or > 9000) throw new InvalidDataException("La MTU debe estar entre 1200 y 9000 bytes.");
     }

@@ -902,9 +902,20 @@ namespace QuicPunchTests.Tests;
             var zone = result.GetProperty("workspace").GetProperty("zones")[0].GetProperty("zone");
             if (id != zone.GetProperty("id").GetGuid() || zone.GetProperty("subnet").GetString() != subnet)
                 throw new Exception("The live VPN zones endpoint did not persist and serialize the created zone.");
-            using var mtu = await Post(endpoint + "/mtu", JsonSerializer.Serialize(new { id, revision = 1 }), true);
-            if (mtu.StatusCode != HttpStatusCode.BadRequest) throw new Exception("MTU API must fail visibly when the zone has no active adapter.");
-            Console.WriteLine("[PASS] live zone creation and MTU API use the protected WebUI routes and typed response contracts");
+            using (var measured = JsonDocument.Parse(await client.GetStringAsync(endpoint + "/stats")))
+                if (measured.RootElement.GetProperty("zones")[0] is var stats && (stats.GetProperty("id").GetGuid() != id || stats.GetProperty("connected").GetInt32() != 0))
+                    throw new Exception("The VPN statistics do not describe the created zone.");
+            using var file = JsonDocument.Parse(await client.GetStringAsync($"{endpoint}/config?id={id}"));
+            string edited = JsonSerializer.Serialize(new { config = file.RootElement.GetProperty("text").GetString()!.Replace("Allow = all", "Allow = icmp"), file = file.RootElement.GetProperty("file").GetString() });
+            using (var denied = await Post(endpoint + "/config", edited, false))
+                if (denied.StatusCode != HttpStatusCode.Forbidden) throw new Exception("VPN config API accepted an unauthorized request.");
+            using (var review = await Post(endpoint + "/config", edited, true))
+            using (var preview = JsonDocument.Parse(await review.Content.ReadAsStringAsync()))
+                if (!review.IsSuccessStatusCode || preview.RootElement.GetProperty("kind").GetString() != "update" || preview.RootElement.GetProperty("changes").GetArrayLength() != 1)
+                    throw new Exception("The VPN config review did not explain the edited file.");
+            using (var invalid = await Post(endpoint + "/config", JsonSerializer.Serialize(new { config = "[Interface]\nDNS = 1.1.1.1" }), true))
+                if (invalid.StatusCode != HttpStatusCode.BadRequest) throw new Exception("An unknown key in a VPN file must be rejected.");
+            Console.WriteLine("[PASS] zones, statistics and configuration files use the protected WebUI routes and typed response contracts");
         }
 
         // Any local program can open the loopback port. It must get nothing without the session.

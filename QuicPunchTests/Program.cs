@@ -59,6 +59,7 @@ internal static class Program
         new("--test-resumable-files", _ => ResumableFileTests.RunAsync()),
         new("--test-session-recovery", _ => SessionRecoveryTests.RunAsync()),
         new("--test-vpn-policy", _ => VpnPolicyTests.RunAsync()),
+        new("--test-vpn-config", _ => VpnConfigTests.RunAsync()),
         new("--test-vpn-orchestration", _ => VpnOrchestrationTests.RunAsync()),
         new("--test-vpn-wintun-zones", _ => VpnOrchestrationTests.ExerciseWintunZonesAsync(), Description: "Elevated Windows, two temporary VPN interfaces"),
         new("--test-vpn-broker", _ => VpnBrokerTests.RunAsync()),

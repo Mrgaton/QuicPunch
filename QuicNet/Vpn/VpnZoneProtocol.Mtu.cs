@@ -1,107 +1,67 @@
+// El MTU de cada pareja de equipos: cada extremo calcula el suyo, lo anuncia al otro y se usa el menor.
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
-using System.Net;
+using QuicPunch.Datagrams;
 
 namespace QuicNet.Vpn;
 
+/// <summary>Cuánto cabe en un datagrama de la conexión con un equipo, sin perseguir cada paso de su búsqueda de MTU.</summary>
+internal sealed class VpnPathMtu
+{
+    // Por debajo del mínimo de IPv6 no compensa reducir: se parte el paquete en el transporte.
+    internal const int Smallest = 1280;
+    private const long Settled = 10_000;
+    private int _value, _candidate;
+    private long _since;
+
+    /// <summary>0 mientras no se sabe. TCP recuerda diez minutos un tamaño pequeño, así que solo se baja a uno que ya es estable.</summary>
+    public int Value => Volatile.Read(ref _value);
+
+    public void Sample(int capacity, long now)
+    {
+        int current = Value;
+        if (capacity == current) { _candidate = 0; return; }
+        if (capacity > current) { Volatile.Write(ref _value, capacity); _candidate = 0; return; }
+        if (_candidate != capacity) { _candidate = capacity; _since = now; }
+        else if (now - _since >= Settled) { Volatile.Write(ref _value, capacity); _candidate = 0; }
+    }
+
+    /// <param name="ceiling">MTU de la interfaz, o el que el usuario ha fijado para ese equipo.</param>
+    public int Fit(int ceiling) => Value >= Smallest ? Math.Min(ceiling, Value) : ceiling;
+}
+
 internal sealed partial class VpnZoneProtocol
 {
-    // IPv4 packets always start with version 4. Probe data follows the exact same frame and transport.
+    // Versiones anteriores miden a mano mandando paquetes de prueba. IPv4 empieza siempre por 4: no se confunden.
     private const byte MtuMarker = 0x21;
     private const int ProbeHeader = 20;
     private const byte ProbeRequest = 1, ProbeAccepted = 2, ProbeTooLarge = 3;
-    private readonly ConcurrentDictionary<Guid, byte> _measuring = new();
-    private readonly ConcurrentDictionary<Guid, PendingProbe> _probes = new();
-
-    private sealed record ProbePath(Link Link, bool Datagram, EndPoint? Local, EndPoint? Remote);
-    private sealed record PendingProbe(Guid Zone, Link Link, bool Datagram, int Size, TaskCompletionSource<bool> Reply);
 
     private Link[] ConnectedLinks(VpnZoneTunnel tunnel) => _links.Values.Where(link => link.Contains(tunnel.Id) &&
-        !ExplicitlyDenied(link.Peer) && Authorizes(tunnel, link.Identity)).OrderBy(link => link.Peer.Id).ToArray();
+        !ExplicitlyDenied(link.Peer) && Authorizes(tunnel, link)).OrderBy(link => link.Peer.Id).ToArray();
 
-    internal async Task<VpnZoneMtuResult> OptimizeMtuAsync(Guid id, long revision)
+    /// <summary>Por un flujo no hay tamaño que respetar. Por datagramas, lo que entra en uno junto a las cabeceras.</summary>
+    private static int PathCapacity(Link link) => !CanUseDatagrams(link) ? 0 :
+        Math.Max(0, link.Connection.DatagramChannel!.MaxSendDatagramLength - QuicDatagramEnvelope.FragmentedHeaderSize - ZoneIdLength);
+
+    /// <summary>Lo que este equipo admite con el otro.</summary>
+    private static int LocalMtu(VpnZoneTunnel tunnel, Link link)
     {
-        if (!_measuring.TryAdd(id, 0)) throw new InvalidDataException("Ya hay una medición de MTU en curso para esta zona.");
-        try
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(40));
-            var token = deadline.Token;
-            if (!_node.WanEnabled || !_tunnels.TryGetValue(id, out var tunnel) || !tunnel.IsActive || tunnel.Settings.Zone.Revision != revision)
-                throw new InvalidDataException("Activa la zona y vuelve a abrirla para medir su MTU.");
-            int previous = tunnel.Settings.Mtu;
-            var paths = ConnectedLinks(tunnel).Select(link => new ProbePath(link, CanUseDatagrams(link),
-                link.Connection.LocalEndPoint, link.Connection.RemoteEndPoint)).ToArray();
-            if (paths.Length == 0) throw new InvalidDataException("Conecta al menos un dispositivo de la zona antes de medir.");
-
-            int[] limits = await Task.WhenAll(paths.Select(path => VpnZoneMtuSearch.FindAsync(
-                (size, cancel) => ProbeAsync(id, path, size, cancel), token))).ConfigureAwait(false);
-            int mtu = limits.Min();
-            lock (_reconcileGate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!_node.WanEnabled || !_tunnels.TryGetValue(id, out var current) || !ReferenceEquals(tunnel, current) ||
-                    !ConnectedLinks(tunnel).SequenceEqual(paths.Select(path => path.Link)) || paths.Any(path => !PathMatches(path)))
-                    throw new InvalidDataException("Las conexiones de la zona han cambiado durante la medición. Prueba de nuevo.");
-                _workspace.ApplyMeasuredMtu(id, revision, previous, mtu, tunnel.SetMtu);
-            }
-            return new(true, mtu, limits.Length, _workspace.GetView());
-        }
-        catch (OperationCanceledException ex) { throw new InvalidDataException("La medición de MTU se ha interrumpido.", ex); }
-        catch (IOException ex) { throw new InvalidDataException($"No se pudo aplicar el MTU de la zona. {ex.Message}", ex); }
-        finally { _measuring.TryRemove(id, out _); }
+        int ceiling = tunnel.Settings.Mtu;
+        return tunnel.Gate(link.Identity).Settings.Mtu is { } chosen ? Math.Min(ceiling, chosen) : link.PathMtu.Fit(ceiling);
     }
 
-    private static bool PathMatches(ProbePath path) => CanUseDatagrams(path.Link) == path.Datagram &&
-        Equals(path.Local, path.Link.Connection.LocalEndPoint) && Equals(path.Remote, path.Link.Connection.RemoteEndPoint);
-
-    private async Task<bool> ProbeAsync(Guid zone, ProbePath path, int size, CancellationToken token)
+    private static void ReceiveMtuProbe(VpnZoneTunnel tunnel, Link link, ReadOnlySpan<byte> packet, bool datagram)
     {
-        if (!_node.WanEnabled || !path.Link.Contains(zone) || !PathMatches(path) || ExplicitlyDenied(path.Link.Peer))
-            throw new InvalidDataException("Un dispositivo cambió de conexión durante la medición.");
-        Guid nonce = Guid.NewGuid();
-        var pending = new PendingProbe(zone, path.Link, path.Datagram, size, new(TaskCreationOptions.RunContinuationsAsynchronously));
-        if (!_probes.TryAdd(nonce, pending)) return false;
-        try
-        {
-            if (!SendFrame(path.Link, MakeProbe(zone, ProbeRequest, nonce, size, size), path.Datagram)) return false;
-            try { return await pending.Reply.Task.WaitAsync(TimeSpan.FromMilliseconds(600), token).ConfigureAwait(false); }
-            catch (TimeoutException) { return false; }
-        }
-        finally { _probes.TryRemove(nonce, out _); }
-    }
-
-    private void ReceiveMtuProbe(VpnZoneTunnel tunnel, Link link, ReadOnlySpan<byte> packet, bool datagram)
-    {
-        if (packet.Length < ProbeHeader) return;
-        byte kind = packet[1];
-        Guid nonce = new(packet.Slice(2, 16));
+        if (packet.Length < ProbeHeader || packet[1] != ProbeRequest) return;
         int size = BinaryPrimitives.ReadUInt16LittleEndian(packet[18..]);
-        if (size is < VpnZoneMtuSearch.Minimum or > VpnZoneMtuSearch.Maximum) return;
-        if (kind == ProbeRequest)
-        {
-            if (packet.Length != size || (datagram && !CanUseDatagrams(link)) || !link.ProbeBudget.TryTake()) return;
-            bool accepted = size <= tunnel.Settings.Mtu;
-            SendFrame(link, MakeProbe(tunnel.Id, accepted ? ProbeAccepted : ProbeTooLarge, nonce, size, accepted ? size : ProbeHeader), datagram);
-        }
-        else if ((kind == ProbeAccepted && packet.Length == size || kind == ProbeTooLarge && packet.Length == ProbeHeader) &&
-            _probes.TryGetValue(nonce, out var pending) && pending.Zone == tunnel.Id && ReferenceEquals(pending.Link, link) &&
-            pending.Datagram == datagram && pending.Size == size)
-        {
-            pending.Reply.TrySetResult(kind == ProbeAccepted);
-        }
-    }
-
-    private static byte[] MakeProbe(Guid zone, byte kind, Guid nonce, int size, int payloadLength)
-    {
-        byte[] frame = new byte[ZoneIdLength + payloadLength];
-        zone.TryWriteBytes(frame);
+        if (size is < 1200 or > 9000 || packet.Length != size || datagram && !CanUseDatagrams(link) || !link.ProbeBudget.TryTake()) return;
+        bool accepted = size <= tunnel.Settings.Mtu;
+        var frame = new byte[ZoneIdLength + (accepted ? size : ProbeHeader)];
+        tunnel.Id.TryWriteBytes(frame);
         var header = frame.AsSpan(ZoneIdLength);
-        header[0] = MtuMarker;
-        header[1] = kind;
-        nonce.TryWriteBytes(header[2..]);
-        BinaryPrimitives.WriteUInt16LittleEndian(header[18..], (ushort)size);
-        return frame;
+        packet[..ProbeHeader].CopyTo(header);
+        header[1] = accepted ? ProbeAccepted : ProbeTooLarge;
+        SendFrame(link, frame, datagram);
     }
 
     private sealed class PeerProbeBudget

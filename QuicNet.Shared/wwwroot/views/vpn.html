@@ -10,6 +10,7 @@
           <div class="vpn-zone-actions">
             <button class="btn primary" id="vpnCreateZone" type="button">Crear zona</button>
             <button class="btn" id="vpnJoinZone" type="button">Unirme a una zona</button>
+            <button class="btn" id="vpnImportZone" type="button">Importar archivo</button>
           </div>
         </header>
         <div id="vpnAdminNotice" class="attention hidden" role="status">
@@ -23,8 +24,9 @@
         </div>
         <p id="vpnZonesStatus" class="vpn-zone-status" role="status"></p>
         <div id="vpnZoneOverview">
-          <h2>Mis zonas</h2>
-          <div id="vpnZoneList" class="vpn-zone-list"></div>
+          <dl id="vpnSummary" class="vpn-stats hidden"></dl>
+          <div id="vpnNewFiles"></div>
+          <div id="vpnZoneList"></div>
         </div>
         <div id="vpnZoneDetail" class="hidden"></div>
       </section>

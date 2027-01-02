@@ -64,7 +64,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         _workspace.RuntimeStatus = GetStatus;
         _workspace.ConnectedMembers = id => _tunnels.TryGetValue(id, out var tunnel)
             ? ConnectedLinks(tunnel).Select(link => link.Identity).ToArray() : [];
-        _workspace.OptimizeMtu = OptimizeMtuAsync;
+        _workspace.ReadStats = ReadStats;
         _workspace.RequestAddress = RequestAddressAsync;
         _workspace.HasAdapterPermission = _hasAdapterPermission;
         _node.RegisterProtocol(this);
@@ -80,7 +80,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
     }
 
     internal bool HasConnectedPeer(Guid id, Guid peerId) => _links.TryGetValue(peerId, out var link) && link.Contains(id) &&
-        _tunnels.TryGetValue(id, out var tunnel) && Authorizes(tunnel, link.Identity);
+        _tunnels.TryGetValue(id, out var tunnel) && Authorizes(tunnel, link);
 
     private async Task RunAsync()
     {
@@ -88,7 +88,11 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         {
             do
             {
-                try { lock (_reconcileGate) Reconcile(); }
+                try
+                {
+                    lock (_reconcileGate) Reconcile();
+                    SampleTraffic();
+                }
                 catch (Exception ex) { Console.Error.WriteLine($"[VPN] Error al actualizar las zonas: {ex.Message}"); }
                 await Task.Delay(TimeSpan.FromSeconds(_tunnels.IsEmpty && !Volatile.Read(ref _known).Any(item => item.Enabled) ? 5 : 1), _stop.Token).ConfigureAwait(false);
             } while (true);
@@ -98,6 +102,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         {
             lock (_reconcileGate)
                 foreach (var id in _tunnels.Keys) StopTunnel(id);
+            _workspace.Usage.Save();
             await Task.WhenAll(_attempts.Values).ConfigureAwait(false);
         }
     }
@@ -114,11 +119,11 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         }
         var known = _workspace.Snapshot();
         Volatile.Write(ref _known, known);
-        Volatile.Write(ref _protectedZoneNetworks, [.. known.Select(item => item.Zone.Validate())] );
+        Volatile.Write(ref _protectedZoneNetworks, [.. known.Where(item => !item.Deleted).Select(item => item.Zone.Validate())] );
         var scoped = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in known.Where(item => item.Zone.Members.Any(member => VpnZone.SameIdentity(member.Identity, identity))))
         {
-            foreach (var member in item.Zone.Members.Where(member => !VpnZone.SameIdentity(member.Identity, identity)))
+            foreach (var member in item.Zone.Reachable(identity))
             {
                 bool owner = VpnZone.SameIdentity(item.Zone.Owner, member.Identity);
                 if (!item.Enabled && !owner && !VpnZone.SameIdentity(item.Zone.Owner, identity)) continue;
@@ -150,7 +155,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 if (_tunnels.TryGetValue(id, out var current) && current.IsActive &&
                     current.CanApply(item, identity, bypass))
                 {
-                    if (current.Settings.Zone.Revision != item.Zone.Revision) current.Apply(item, identity);
+                    if (current.Settings.Zone.Revision != item.Zone.Revision || !current.Settings.Settings.Same(item.Settings)) current.Apply(item, identity);
                     continue;
                 }
                 StopTunnel(id);
@@ -169,6 +174,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             }
         }
 
+        AgreeRoutes();
         foreach (var id in _attempts.Keys.Where(id => _attempts[id].IsCompleted).ToArray())
         {
             _attempts.Remove(id);
@@ -192,8 +198,8 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
 
     private string[] TransportBypasses(VpnZoneSnapshot item)
     {
-        if (item.Routing is not { Forward: false } routing) return [];
-        var prefixes = routing.Routes.Select(Ipv4Prefix.Parse).ToArray();
+        var prefixes = item.Settings.Installed.Select(Ipv4Prefix.Parse).ToArray();
+        if (prefixes.Length == 0) return [];
         var endpoints = _node.AvailablePeers.Values.SelectMany(peer =>
                 (peer.Addresses ?? []).Concat(new[] { peer.ActiveEndPoint?.Address, peer.QuicEndPoint?.Address }.OfType<IPAddress>()))
             .Concat(_node.GetStunHitsSnapshot().Keys.Select(endpoint => endpoint.Address))
@@ -285,8 +291,9 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 VpnZone.SameIdentity(item.Zone.Owner, remote)));
     }
 
-    private static bool Authorizes(VpnZoneTunnel tunnel, string identity) => tunnel.IsActive &&
-        tunnel.Settings.Zone.ValidUntil > DateTimeOffset.UtcNow && tunnel.Policy.Peer(identity) != null;
+    private static bool Authorizes(VpnZoneTunnel tunnel, Link link) => tunnel.IsActive &&
+        tunnel.Settings.Zone.ValidUntil > DateTimeOffset.UtcNow && tunnel.Policy.Peer(link.Identity) != null &&
+        tunnel.Gate(link.Identity).IsOpen(link.Connection.RemoteEndPoint);
 
     public bool? IncomingSessionPolicy(PeerInfo peer) => Eligible(peer);
 
@@ -339,6 +346,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         byte[]? previousManifest = null;
         var sentRevisions = new Dictionary<Guid, long>();
         var mtuAnnouncements = new Dictionary<Guid, int>();
+        var sentTerms = new Dictionary<Guid, byte[]>();
         string local = _workspace.LocalIdentity;
         while (!token.IsCancellationRequested && !_stop.IsCancellationRequested && _node.WanEnabled && !ExplicitlyDenied(link.Peer))
         {
@@ -356,7 +364,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
             // Replacing an adapter for a route change must not advertise a transient withdrawal.
             Guid[] zones;
             lock (_reconcileGate)
-                zones = _tunnels.Values.Where(tunnel => Authorizes(tunnel, link.Identity)).Select(tunnel => tunnel.Id).Order().ToArray();
+                zones = _tunnels.Values.Where(tunnel => Authorizes(tunnel, link)).Select(tunnel => tunnel.Id).Order().ToArray();
             byte[] manifest = new byte[ZoneIdLength + 1 + zones.Length * ZoneIdLength];
             manifest[ZoneIdLength] = ManifestMessage;
             for (int index = 0; index < zones.Length; index++) zones[index].TryWriteBytes(manifest.AsSpan(ZoneIdLength + 1 + index * ZoneIdLength, ZoneIdLength));
@@ -365,10 +373,18 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 await WriteFrameAsync(stream, header, manifest, token).ConfigureAwait(false);
                 previousManifest = manifest;
             }
+            foreach (Guid closed in sentTerms.Keys.Where(id => !zones.Contains(id)).ToArray()) sentTerms.Remove(closed);
+            link.PathMtu.Sample(PathCapacity(link), Environment.TickCount64);
             foreach (Guid zoneId in zones)
             {
                 if (!_tunnels.TryGetValue(zoneId, out var tunnel)) continue;
-                int mtu = tunnel.Settings.Mtu;
+                byte[] terms = VpnTrafficTerms.From(tunnel.Settings.Settings, link.Identity).Encode(zoneId);
+                if (!sentTerms.TryGetValue(zoneId, out var previousTerms) || !terms.AsSpan().SequenceEqual(previousTerms))
+                {
+                    await WriteFrameAsync(stream, header, terms, token).ConfigureAwait(false);
+                    sentTerms[zoneId] = terms;
+                }
+                int mtu = LocalMtu(tunnel, link);
                 if (mtuAnnouncements.GetValueOrDefault(zoneId) == mtu) continue;
                 var frame = new byte[ZoneIdLength + 20];
                 zoneId.TryWriteBytes(frame);
@@ -449,58 +465,72 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
 
     private void Receive(Link link, Guid id, ReadOnlySpan<byte> packet, bool datagram)
     {
+        // Solo se mandan al cambiar, así que valen aunque el adaptador de este lado se esté sustituyendo en ese instante.
+        if (!datagram && packet is [VpnTrafficTerms.Marker or MtuAnnouncement, ..])
+        {
+            if (!link.Contains(id)) return;
+            if (packet[0] == VpnTrafficTerms.Marker) ReceiveTerms(link, id, packet);
+            else if (packet.Length == 20 && BinaryPrimitives.ReadUInt16LittleEndian(packet[1..]) is >= 1200 and <= 9000 and var mtu) link.RemoteMtus[id] = mtu;
+            return;
+        }
         if (_node.WanEnabled && !_stop.IsCancellationRequested && !ExplicitlyDenied(link.Peer) && link.Contains(id) &&
-            _tunnels.TryGetValue(id, out var tunnel) && Authorizes(tunnel, link.Identity))
+            _tunnels.TryGetValue(id, out var tunnel) && Authorizes(tunnel, link))
         {
             if (packet is [MtuMarker, ..]) ReceiveMtuProbe(tunnel, link, packet, datagram);
-            else if (!datagram && packet.Length == 20 && packet[0] == MtuAnnouncement)
-            {
-                int mtu = BinaryPrimitives.ReadUInt16LittleEndian(packet[1..]);
-                if (mtu is >= 1200 and <= 9000) link.RemoteMtus[id] = mtu;
-            }
             else if (!datagram && packet is [AddressMarker, ..]) ReceiveAddressMessage(tunnel, link, packet);
-            else tunnel.Receive(link.Identity, packet);
+            else tunnel.Receive(link.Identity, packet, link.Terms.GetValueOrDefault(id), link.Usage(_workspace, id));
         }
     }
 
-    private void SendCaptured(VpnZoneTunnel tunnel, byte[] buffer, int length)
+    private void SendCaptured(VpnZoneTunnel tunnel, byte[] buffer, int length, in Ipv4Packet packet)
     {
         if (!_node.WanEnabled || _stop.IsCancellationRequested || tunnel.Settings.Zone.ValidUntil <= DateTimeOffset.UtcNow ||
             !_tunnels.TryGetValue(tunnel.Id, out var active) || !ReferenceEquals(tunnel, active)) return;
-        uint destination = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(16, 4));
-        bool discovery = tunnel.IsDiscovery(destination);
-        string? target = discovery ? null : tunnel.Policy.Route(destination);
+        bool discovery = tunnel.IsDiscovery(packet.Destination);
+        string? target = discovery ? null : tunnel.Policy.Route(packet.Destination);
         byte[]? frame = null;
         foreach (var link in _links.Values)
         {
-            if (!link.Contains(tunnel.Id) || ExplicitlyDenied(link.Peer) ||
-                !(discovery ? tunnel.Policy.Peer(link.Identity)?.Broadcast == true : target == link.Identity)) continue;
-            if (frame == null)
-            {
-                frame = new byte[ZoneIdLength + length];
-                tunnel.Id.TryWriteBytes(frame);
-                buffer.AsSpan(0, length).CopyTo(frame.AsSpan(ZoneIdLength));
-            }
-            int mtu = link.RemoteMtus.GetValueOrDefault(tunnel.Id, 1420);
-            if (length <= mtu) SendFrame(link, frame, CanUseDatagrams(link), "packet");
+            if (!(discovery ? tunnel.Policy.Peer(link.Identity)?.Broadcast == true : target == link.Identity) ||
+                !link.Contains(tunnel.Id) || ExplicitlyDenied(link.Peer) || !Authorizes(tunnel, link)) continue;
+            var gate = tunnel.Gate(link.Identity);
+            var usage = link.Usage(_workspace, tunnel.Id);
+            var terms = link.Terms.GetValueOrDefault(tunnel.Id);
+            if (!tunnel.AllowsOutbound(gate, buffer.AsSpan(0, length), packet, terms)) { Interlocked.Increment(ref usage.Unagreed); continue; }
+            gate.SetRemoteLimit(terms?.ReceiveLimit ?? 0);
+            int mtu = Math.Min(LocalMtu(tunnel, link), link.RemoteMtus.GetValueOrDefault(tunnel.Id, 1420));
+            if (length <= mtu) Send(link, gate, usage, frame ??= Frame(tunnel.Id, buffer.AsSpan(0, length)), "packet");
             else if (!discovery)
             {
                 tunnel.ReportRemoteMtu(buffer.AsSpan(0, length), tunnel.Policy.Peer(link.Identity)!.Address, mtu);
-                foreach (var fragment in VpnPackets.FragmentForMtu(buffer.AsSpan(0, length), mtu))
-                {
-                    byte[] part = new byte[ZoneIdLength + fragment.Length];
-                    tunnel.Id.TryWriteBytes(part);
-                    fragment.CopyTo(part, ZoneIdLength);
-                    SendFrame(link, part, CanUseDatagrams(link), "fragment");
-                }
+                foreach (var fragment in VpnPackets.FragmentForMtu(buffer.AsSpan(0, length), mtu)) Send(link, gate, usage, Frame(tunnel.Id, fragment), "fragment");
             }
         }
+    }
+
+    private static byte[] Frame(Guid zone, ReadOnlySpan<byte> packet)
+    {
+        var frame = new byte[ZoneIdLength + packet.Length];
+        zone.TryWriteBytes(frame);
+        packet.CopyTo(frame.AsSpan(ZoneIdLength));
+        return frame;
+    }
+
+    private static void Send(Link link, VpnPeerGate gate, VpnPeerUsage usage, byte[] frame, string kind)
+    {
+        if (!gate.Upload.IsNeeded) { Transmit(); return; }
+        if (gate.Upload.Enqueue(frame.Length - ZoneIdLength, Transmit)) return;
+        Interlocked.Increment(ref usage.Limited);
+        CountDrop(kind, "rate_limit");
+
+        void Transmit() { if (SendFrame(link, frame, CanUseDatagrams(link), kind)) usage.CountSent(frame.Length - ZoneIdLength); }
     }
 
     private static bool CanUseDatagrams(Link link) => link.Connection.IsNativeQuic && link.Connection.DatagramChannel is { IsSendEnabled: true };
     private static bool SendFrame(Link link, byte[] frame, bool datagram, string kind = "control")
     {
-        bool accepted = datagram ? link.Connection.SendFrame(DatagramCategory, frame) : link.Pending.Writer.TryWrite((frame, kind));
+        // Un datagrama por paquete siempre que quepa: partirlo duplica la probabilidad de perderlo.
+        bool accepted = datagram ? link.Connection.SendFrame(DatagramCategory, frame, maxFragmentSize: int.MaxValue) : link.Pending.Writer.TryWrite((frame, kind));
         if (!accepted) CountDrop(kind, datagram ? "transport_rejected" : "queue_closed");
         return accepted;
     }
@@ -511,7 +541,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         await _worker.ConfigureAwait(false);
         _workspace.RuntimeStatus = null;
         _workspace.ConnectedMembers = null;
-        _workspace.OptimizeMtu = null;
+        _workspace.ReadStats = null;
         _workspace.RequestAddress = null;
         lock (_reconcileGate) _stop.Dispose();
     }
@@ -524,6 +554,11 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
         public PeerInfo Peer { get; } = peer;
         public PeerProbeBudget ProbeBudget { get; } = new();
         public ConcurrentDictionary<Guid, int> RemoteMtus { get; } = new();
+        public ConcurrentDictionary<Guid, VpnTrafficTerms> Terms { get; } = new();
+        public VpnPathMtu PathMtu { get; } = new();
+        public DateTimeOffset Since { get; } = DateTimeOffset.UtcNow;
+        private readonly ConcurrentDictionary<Guid, VpnPeerUsage> _usage = new();
+        public VpnPeerUsage Usage(VpnZoneWorkspace workspace, Guid zone) => _usage.TryGetValue(zone, out var known) ? known : _usage[zone] = workspace.Usage.Peer(zone, Identity);
         public long LastAddressRequest;
         public Channel<(byte[] Frame, string Kind)> Pending { get; } =
             Channel.CreateBounded<(byte[] Frame, string Kind)>(new BoundedChannelOptions(128)
@@ -542,6 +577,7 @@ internal sealed partial class VpnZoneProtocol : QuicPunch.QuicPunch.IProtocolHan
                 if (id == Guid.Empty || !zones.Add(id)) throw new InvalidDataException("Identificador de zona remota inválido.");
             }
             Volatile.Write(ref _remoteZones, zones);
+            foreach (var id in Terms.Keys) if (!zones.Contains(id)) Terms.TryRemove(id, out _); // Volverá a declararlas si vuelve a la red.
         }
     }
 }

@@ -157,8 +157,8 @@ document.addEventListener('DOMContentLoaded', () => {
     return [{heading:plain(row.querySelector('strong'))}, {...press(address), label:'Copiar IP', detail:plain(address), icon:'ui-icon-copy'}, '-', ...controls(row).slice(1)];
   }, 'Dispositivo');
   register('.vpn-zone-option', row => [{heading:name(row)}, ...controls(row)], 'Ajuste de la zona');
-  register('#vpnZoneDetail', detail => controls(detail, '.vpn-zone-back, .vpn-zone-detail-ip button, .vpn-zone-device-head button'), 'Zona');
-  register('#view-vpn', () => [via($('vpnCreateZone'), 'Crear zona', 'menu-icon-plus'), via($('vpnJoinZone'), 'Unirme a una zona', 'contact-icon-connect')], 'Red privada');
+  register('#vpnZoneDetail', detail => controls(detail, '.vpn-zone-back, .vpn-zone-detail-ip button, .vpn-tabs button, .vpn-zone-device-head button'), 'Zona');
+  register('#view-vpn', () => [via($('vpnCreateZone'), 'Crear zona', 'menu-icon-plus'), via($('vpnJoinZone'), 'Unirme a una zona', 'contact-icon-connect'), via($('vpnImportZone'), 'Importar archivo', 'chat-icon-document')], 'Red privada');
 
   // ---- Disco virtual ----
   register('.disk-share', row => [via(row.querySelector('.disk-name'), 'Abrir', 'disk-icon-folder'), '-',

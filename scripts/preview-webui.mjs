@@ -72,15 +72,51 @@ if(interactive){
   state.presence={isAfk:false,acceptsNotifications:true,doNotDisturb:false,idleAfterMinutes:5,activitySource:'app'};
   state.peerPresence=Object.fromEntries(people.map(p=>[p.id,{isAfk:false,acceptsNotifications:true}]));
 }
-// Two example zones, one active and one paused, so the private network can be reviewed without a VPN.
+// Three example zones, so the private network can be reviewed without a VPN: two of this computer and one of a contact.
 const vpnMember=(identity,name,address,reserved=false)=>({identity,name,address,reserved});
-const vpnZone=(id,name,kind,subnet,enabled,members)=>({zone:{id,name,kind,subnet,revision:1,allowAddressRequests:true,members},
-  state:enabled?'active':'paused',enabled,localIdentity:'local',owned:true,mtu:1420,
+const vpnZone=(id,name,kind,subnet,enabled,members,{owner='local',allow='all',peers=[]}={})=>({zone:{id,name,kind,subnet,revision:1,allowAddressRequests:false,owner,members},
+  state:enabled?'active':'paused',enabled,localIdentity:'local',owned:owner==='local',mtu:1420,file:id+'.conf',fileChanged:false,
+  settings:{allow,uploadLimit:0,downloadLimit:0,forward:[],peers:peers.map(peer=>({blocked:false,uploadLimit:0,downloadLimit:0,routes:[],agreed:[],from:[],...peer}))},
   connectedPeers:enabled?members.length-1:0,connectedMembers:enabled?members.slice(1).map(m=>m.identity):[]});
-const vpnWorkspace={requiresAdmin:false,suggestions:['10.0.1.0/24','192.168.21.0/24'],contacts:[{identity:'ana',name:people[0].name}],zones:[
-  vpnZone('games','Juegos con amigos',0,'10.0.2.0/24',true,[vpnMember('local','Mi portátil','10.0.2.10',true),vpnMember('ana',people[0].name,'10.0.2.11')]),
-  vpnZone('services','Servicios de casa',1,'192.168.20.0/24',false,[vpnMember('local','Mi portátil','192.168.20.10',true),vpnMember('nas','Servidor multimedia','192.168.20.11',true)])
+const vpnWorkspace={requiresAdmin:false,folder:'C:\\QuicNet\\vpn',newFiles:['oficina.conf'],suggestions:['10.0.1.0/24','192.168.21.0/24'],contacts:[{identity:'ana',name:people[0].name}],zones:[
+  vpnZone('games','Juegos con amigos',0,'10.0.2.0/24',true,[vpnMember('local','Mi portátil','10.0.2.10',true),vpnMember('ana',people[0].name,'10.0.2.11'),vpnMember('luis','Luis','10.0.2.12')],{peers:[{identity:'ana',allow:'udp/27000-27050',downloadLimit:20e6},{identity:'luis',blocked:true}]}),
+  vpnZone('services','Servicios de casa',1,'192.168.20.0/24',false,[vpnMember('local','Mi portátil','192.168.20.10',true),vpnMember('nas','Servidor multimedia','192.168.20.11',true)]),
+  vpnZone('office','Oficina',1,'10.44.0.0/24',true,[vpnMember('server','Servidor de la oficina','10.44.0.1',true),vpnMember('local','Mi portátil','10.44.0.20',true),vpnMember('print','Impresión','10.44.0.30',true)],
+    {owner:'server',allow:'icmp',peers:[{identity:'server',routes:['192.168.50.0/24'],agreed:['192.168.50.0/24']}]})
 ]};
+for(const item of vpnWorkspace.zones)if(item.enabled)Object.assign(item,{connectedMembers:item.zone.members.filter(m=>['ana','server'].includes(m.identity)).map(m=>m.identity),connectedPeers:1});
+const vpnConfig=item=>`# Red privada de QuicNet. No contiene claves: cada equipo se reconoce por su identidad.
+
+[Interface]
+Name = ${item.zone.name}
+Type = ${item.zone.kind?'services':'games'}
+Address = ${item.zone.members.find(m=>m.identity==='local').address}/24
+MTU = ${item.mtu}
+Allow = ${item.settings.allow}
+
+[Zone]
+Id = ${item.zone.id}
+${item.zone.members.filter(m=>m.identity!=='local').map(m=>`
+[Peer]
+Name = ${m.name}
+Identity = ${m.identity}
+AllowedIPs = ${[m.address+'/32',...item.settings.peers.find(p=>p.identity===m.identity)?.routes||[]].join(', ')}
+`).join('')}`;
+function vpnStats(){
+  const wave=(i,base,phase)=>Math.round(base*(1+.55*Math.sin((i+phase)/6)+.3*Math.sin((i+phase)/2.3)));
+  const now=Math.floor(Date.now()/1000);
+  return {zones:vpnWorkspace.zones.map((item,z)=>{
+    const peers=item.zone.members.filter(m=>m.identity!=='local').map((m,i)=>{
+      const connected=item.connectedMembers.includes(m.identity);
+      return {identity:m.identity,connected,lastSeen:i?new Date(Date.now()-72e5).toISOString():null,sent:connected?41e6:0,received:connected?183e6:0,totalSent:(i?3:412)*1e6,totalReceived:(i?11:2940)*1e6,
+        sendRate:connected?wave(now,90e3,z):0,receiveRate:connected?wave(now,640e3,z*9):0,blockedPackets:connected?14:0,limitedPackets:0,unagreedPackets:0,mtu:connected?1372:0,localMtu:connected?1420:0,remoteMtu:connected?1372:0,
+        rtt:connected?8.4:null,endpoint:connected?'203.0.113.7:41500':null,negotiated:connected,offers:m.identity==='server'&&connected?['192.168.50.0/24']:[],uses:[],access:'all',remoteLimit:0};
+    });
+    const sum=key=>peers.reduce((total,peer)=>total+peer[key],0),history=(base,phase)=>item.enabled?Array.from({length:90},(_,i)=>wave(now-89+i,base,phase)):[];
+    return {id:item.zone.id,connected:item.connectedPeers,sent:sum('sent'),received:sum('received'),totalSent:sum('totalSent'),totalReceived:sum('totalReceived'),since:'2026-12-01T00:00:00Z',sendRate:sum('sendRate'),receiveRate:sum('receiveRate'),
+      sendHistory:history(90e3,z),receiveHistory:history(640e3,z*9),peers};
+  })};
+}
 const watchState={local:{peerId:'preview-local',name:state.node.name,token:state.node.wanToken},
   peers:people.slice(0,2).map(p=>({peerId:p.id,name:p.name,connected:p.isQuicConnected,inRoom:false,role:'Viewer'})),
   room:null,canPickMedia:false,canSelectPath:true};
@@ -214,6 +250,12 @@ const server=http.createServer(async(req,res)=>{
   }
   if(path==='/api/local-network/invitations')return json([['192.168.1.34','Wi-Fi'],['fe80::1c2a:7bff:fe12:9d04%12','Wi-Fi'],['172.24.96.1','vEthernet (WSL)']]
     .map(([address,network],i)=>({address,network,code:'qlan1.'+'AbCdEf0123456789'.repeat(4)+i})));
+  if(path==='/api/vpn/zones/stats')return json(interactive?vpnStats():{zones:[]});
+  if(path==='/api/vpn/zones/config'&&interactive){
+    const params=new URL(req.url,'http://localhost').searchParams;
+    if(req.method==='GET'){const item=vpnWorkspace.zones.find(entry=>entry.zone.id===params.get('id'))||vpnWorkspace.zones[1];return json({file:item.file,path:vpnWorkspace.folder+'\\'+item.file,text:vpnConfig(item),changed:false});}
+    return json({kind:'update',id:'games',revision:1,name:'Juegos con amigos',changes:[{level:'change',text:'Los demás podrán abrir en este equipo: icmp, tcp/443 (antes todo).'},{level:'add',text:'Marta, con la IP 10.0.2.13.'},{level:'remove',text:'Luis deja de ser miembro.'},{level:'warn',text:'Redes de este equipo que se comparten: 192.168.1.0/24.'}]});
+  }
   if(path==='/api/vpn/zones'){
     if(req.method==='GET')return json(interactive?vpnWorkspace:{...vpnWorkspace,zones:[]});
     const item=vpnWorkspace.zones.find(entry=>entry.zone.id===body.id);
@@ -221,6 +263,10 @@ const server=http.createServer(async(req,res)=>{
       item.enabled=body.enabled;item.state=body.enabled?'active':'paused';
       item.connectedMembers=body.enabled?item.zone.members.slice(1).map(m=>m.identity):[];
       item.connectedPeers=item.connectedMembers.length;
+      return json({success:true,workspace:vpnWorkspace});
+    }
+    if(interactive&&item&&body.action==='settings'){
+      item.settings=body.settings;if(body.mtu)item.mtu=body.mtu;
       return json({success:true,workspace:vpnWorkspace});
     }
     return json({success:false,error:'La vista de ejemplo no modifica zonas.'},409);

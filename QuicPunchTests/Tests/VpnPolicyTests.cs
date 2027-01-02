@@ -20,7 +20,6 @@ internal static class VpnPolicyTests
     }
     public static async Task RunAsync()
     {
-        await TestZoneMtuSearchAsync();
         TestZonePolicy();
         TestMtuFeedback();
         uint local = Ipv4Prefix.Address("10.203.0.1");
@@ -68,25 +67,6 @@ internal static class VpnPolicyTests
         Check(!VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "192.168.1.1"), new("10.203.0.1", "255.255.0.0", 1420, [])), "broker also filters packets at the privilege boundary");
         Check(VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "10.203.0.1"), new("10.203.0.1", "255.255.255.255", 1420, [], Broadcast: false)), "manual /32 address is unicast, not a directed broadcast");
         Check(VpnBrokerHost.ValidatePacket(Packet("10.203.0.2", "10.203.0.1"), new("10.203.0.1", "255.255.255.254", 1420, [], Broadcast: false)), "point-to-point /31 has no directed broadcast");
-    }
-
-    private static async Task TestZoneMtuSearchAsync()
-    {
-        var attempts = new Dictionary<int, int>();
-        Task<bool> Probe(int candidate, CancellationToken _)
-        {
-            attempts[candidate] = attempts.GetValueOrDefault(candidate) + 1;
-            return Task.FromResult(candidate <= 1377 && attempts[candidate] > 1);
-        }
-
-        Check(await QuicNet.Vpn.VpnZoneMtuSearch.FindAsync(Probe, CancellationToken.None) == 1377,
-            "MTU search returns the largest confirmed byte size and tolerates an isolated lost probe");
-        try
-        {
-            await QuicNet.Vpn.VpnZoneMtuSearch.FindAsync((_, _) => Task.FromResult(false), CancellationToken.None);
-            throw new Exception("The MTU search must fail without a verified path.");
-        }
-        catch (InvalidDataException) { Check(true, "MTU search refuses to guess when probes fail"); }
     }
 
     private static void TestZonePolicy()
@@ -196,15 +176,15 @@ internal static class VpnPolicyTests
         }
     }
 
-    internal static byte[] Packet(string source, string destination, ushort sourcePort = 1234, ushort destinationPort = 8080)
+    internal static byte[] Packet(string source, string destination, ushort sourcePort = 1234, ushort destinationPort = 8080, int size = 28, byte protocol = 17)
     {
-        byte[] bytes = new byte[28]; bytes[0] = 0x45; bytes[8] = 64; bytes[9] = 17;
+        byte[] bytes = new byte[size]; bytes[0] = 0x45; bytes[8] = 64; bytes[9] = protocol;
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(2), (ushort)bytes.Length);
         IPAddress.Parse(source).GetAddressBytes().CopyTo(bytes, 12);
         IPAddress.Parse(destination).GetAddressBytes().CopyTo(bytes, 16);
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(20), sourcePort);
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(22), destinationPort);
-        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(24), 8);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(24), (ushort)(size - 20));
         uint sum = 0; for (int i = 0; i < 20; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(i, 2));
         while (sum >> 16 != 0) sum = (sum & 65535) + (sum >> 16);
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(10), (ushort)~sum);

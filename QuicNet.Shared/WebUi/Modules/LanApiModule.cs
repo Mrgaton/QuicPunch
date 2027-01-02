@@ -361,14 +361,27 @@ trap 'chown -Rh --from=0 {getuid()}:{getgid()} -- ""$QUICNET_DATA"" 2>/dev/null 
                 WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
             return true;
         }
-        if (path == "/api/vpn/zones/mtu" && req.HttpMethod == "POST" && Zones?.OptimizeMtu is { } optimize)
+        if (path == "/api/vpn/zones/stats" && req.HttpMethod == "GET" && Zones is { } measured)
         {
-            using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
-            var id = WebUiContext.ParseGuid(body.RootElement, "id");
-            if (!body.RootElement.TryGetProperty("revision", out var revision) || !revision.TryGetInt64(out long expected))
-                throw new InvalidDataException("Falta la revisión de la zona.");
-            var mtu = await optimize(id, expected).ConfigureAwait(false);
-            await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(mtu, WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
+            await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(measured.GetStats(), WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web)))).ConfigureAwait(false);
+            return true;
+        }
+        if (path == "/api/vpn/zones/config" && Zones is { } configured)
+        {
+            var options = WebUiContext.JsonOptionsFor(new(JsonSerializerDefaults.Web));
+            if (req.HttpMethod == "GET")
+            {
+                var text = req.QueryString["file"] is { Length: > 0 } file ? configured.ReadNewFile(file)
+                    : configured.ReadConfig(Guid.TryParse(req.QueryString["id"], out var id) ? id : Guid.Empty, req.QueryString["for"]);
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(text, options)).ConfigureAwait(false);
+            }
+            else if (req.HttpMethod == "POST")
+            {
+                using var body = await WebUiContext.ReadJsonAsync(req, path).ConfigureAwait(false);
+                string? Read(string name) => body.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                await WebUiContext.WriteJsonAsync(resp, JsonSerializer.SerializeToElement(configured.PreviewConfig(Read("config") ?? "", Read("file")), options)).ConfigureAwait(false);
+            }
+            else return false;
             return true;
         }
         if (path == "/api/vpn/zones" && Zones is { } zones)
