@@ -151,7 +151,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes podman qemu-user-static
-          dotnet tool install --tool-path "$DOTNET_ROOT/tools" PowerShell
+          # The container runs the runner's own PowerShell: the "dotnet tool" package crashes there on start.
+          mkdir -p "$DOTNET_ROOT/tools"
+          cp -a "$(dirname "$(readlink -f "$(command -v pwsh)")")" "$DOTNET_ROOT/tools/powershell"
+          ln -s powershell/pwsh "$DOTNET_ROOT/tools/pwsh"
       - name: Build and verify MsQuic, the media libraries and FFmpeg
         shell: bash
         run: QUICNET_LINUX_OUTPUT="$PWD/bin/linux-arm64" bash scripts/build-linux-container.sh arm64
