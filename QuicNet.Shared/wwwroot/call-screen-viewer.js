@@ -37,8 +37,8 @@
     }
     function plan(visible, delay) {
       const due = performance.now() + delay;
-      // Reaching the edge shortens a wait that had already started.
-      if (next === visible && due >= dueAt) return;
+      // Reaching the edge shortens a wait to show that had already started; leaving never cuts the one to hide.
+      if (next === visible && (!visible || due >= dueAt)) return;
       cancel();
       next = visible; dueAt = due;
       timer = setTimeout(() => {

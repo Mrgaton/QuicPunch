@@ -121,7 +121,6 @@ internal sealed class ContactReviewNotifier : IDisposable
                 hash, "peer:" + peer.Id, tag: "review:" + hash))
             preferences.Update(p => p.AnnouncedUntrustedPeers = [.. p.AnnouncedUntrustedPeers, identity]);
     }
-    }
 
     internal sealed class PresenceWindow
     {

@@ -251,7 +251,7 @@ remote control, shows what each stage takes, the sum, and what to change about t
 the measurements stop when the picture is hidden.
 
 Each side measures its own part, as the median of the last 256 pictures. The viewer adds `waitMs` and
-`showMs` to its report (0x2E), and the sender answers with frame 0x33,
+`showMs` to its report (0x2E), and the sender answers with frame 0x34,
 `{generation, encodeMs, queueMs, networkMs}`, to a viewer that announces `timingReportVersion` 1. With
 an older version the missing part says **Sin medir** and the total is a minimum. `networkMs` is an
 estimate: the confirmation time minus half a round trip. The refresh of the monitors is not counted.

@@ -13,7 +13,7 @@ internal sealed record ScreenSendTiming(long generation, double? encodeMs, doubl
 
 internal sealed partial class VoiceCallHandler
 {
-    private const byte FrameTypeScreenTiming = 0x33;
+    private const byte FrameTypeScreenTiming = 0x34;
     private const int MaxScreenTimingBytes = 512;
 
     public sealed partial class VoiceCallSession

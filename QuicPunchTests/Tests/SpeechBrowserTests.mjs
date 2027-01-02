@@ -35,7 +35,9 @@ try {
     userAgent:'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36'}),
     page = await context.newPage(), errors = [], uploads = [];
   page.on('pageerror', error => errors.push(error.message));
-  page.on('request', request => { if (request.method() === 'POST' && (request.postDataBuffer()?.length || 0) > 2000) uploads.push(request.url()); });
+  // The page hands the application the pictures for its notices; anything else of this size would be audio.
+  page.on('request', request => { if (request.method() === 'POST' && !request.url().includes('/api/app/notice-pictures') &&
+    (request.postDataBuffer()?.length || 0) > 2000) uploads.push(request.url()); });
   await page.route('**/speech-worker.js', route => route.fulfill({contentType:'application/javascript', headers:{'cross-origin-embedder-policy':'require-corp'}, body:recognizer}));
   // A microphone that alternates speech-like noise and silence.
   await page.addInitScript(() => {
