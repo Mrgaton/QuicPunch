@@ -23,14 +23,16 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 
 | Script | Uso |
 | --- | --- |
-| `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. Comprueban lo publicado al terminar; `-Resume` acaba un intento con los paquetes ya preparados. [Guía](../doc/deployment/auto-updates.md) |
+| `release-beta.ps1`, `release.ps1` | Beta rápida y versión completa. Es lo único que se suele ejecutar a mano. Comprueban lo publicado al terminar y confirman la versión en git (`-NoCommit` para no hacerlo); `-Resume` acaba un intento con los paquetes ya preparados. [Guía](../doc/deployment/auto-updates.md) |
 | `publish-updates.ps1`, `publish-updates.sh`, `publish-prepared-updates.ps1` | Preparar, firmar y copiar al CDN |
 | `pack-warp.ps1` | Crear en `bin/packages` los paquetes NuGet de WARP, sin publicarlos. [Guía](../doc/core/cloudflare-warp.md) |
 | `publish-relay-image.ps1` | Construir la imagen del relé público y subirla a ghcr.io. Necesita Docker y `gh` con permiso `write:packages`. [Guía](../QuicNet.Relay/README.md) |
 | `ReleaseToolchain.psm1` | Comprueba SDK, CDN, WSL, Android y espacio antes de compilar |
 | `ReleaseProgress.psm1` | Fases, tiempos, subida al CDN en paralelo y verificada, y `.artifacts/release-status.json` |
 | `prepare-android-release.ps1`, `verify-android-apk.ps1` | Dependencias y comprobación del APK |
-| `ReleaseFinish.psm1` | Reanudar una publicación y resumir lo publicado |
+| `ReleaseFinish.psm1` | Reanudar una publicación, confirmar la versión y resumir lo publicado |
+| `ReleaseWorktree.psm1` | Publicar desde una copia de trabajo o desde una ruta larga sin preparar nada a mano |
+| `test-release-finish.ps1`, `test-release-worktree.ps1`, `test-prepared-publisher.ps1` | Pruebas de la publicación con carpetas temporales, sin tocar el CDN |
 | `verify-published-release.ps1`, `check-candidate.mjs` | Comprobar lo publicado (`-Quick` sin descargar los paquetes) y las evidencias de una candidata |
 | `add-version-history.ps1` | Añadir a la lista de versiones elegibles manifiestos firmados de publicaciones anteriores |
 | `CdnDiscovery.psm1`, `ReleaseSecrets.psm1`, `ReleasePostQuantum.psm1`, `SecureDownload.psm1`, `ReleaseHistory.psm1` | Módulos que usan los anteriores |

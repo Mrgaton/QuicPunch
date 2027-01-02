@@ -21,7 +21,19 @@ En este equipo Windows, haz doble clic en `Publicar-QuicNet.cmd` o ejecuta `./sc
 
 Para una beta, ejecuta `./scripts/release.ps1 -Channel beta`. Si hay varios CDN, indica `-CdnRoot`. También se pueden especificar `-SigningKey`, `-AndroidKeyStore`, `-DotNetSdkVersion` y `-WslDistribution`; por defecto se usa el SDK Windows 11.0.100. La utilidad busca primero las identidades permanentes y después las copias privadas documentadas en `%USERPROFILE%/.quicnet-release-backup/`. Nunca crea claves nuevas. La comprobación HTTPS posterior a la subida puede fallar por red o caché después de que el manifiesto ya se haya publicado: comprueba el canal antes de volver a ejecutar. Las pruebas de actualización real en un PC y un móvil siguen requiriendo dispositivos de prueba.
 
-Para publicar rápidamente una beta de las tres plataformas sin ejecutar pruebas, haz doble clic en `Publicar-Beta-QuicNet.cmd` o ejecuta `./scripts/release-beta.ps1`. Detecta el CDN y las claves existentes, calcula la siguiente versión y conserva las comprobaciones de firma e integridad de los archivos. Admite las mismas opciones de CDN, claves, SDK y WSL que `release.ps1`. La copia al CDN puede tardar varios minutos; espera a que el comando termine antes de iniciarlo de nuevo.
+Para publicar rápidamente una beta de las tres plataformas sin ejecutar pruebas, haz doble clic en `Publicar-Beta-QuicNet.cmd` o ejecuta `./scripts/release-beta.ps1`. No hace falta ninguna opción ni responder nada. Detecta el CDN y las claves existentes, calcula la siguiente versión y conserva las comprobaciones de firma e integridad de los archivos. Admite las mismas opciones de CDN, claves, SDK y WSL que `release.ps1`. La copia al CDN puede tardar varios minutos; espera a que el comando termine antes de iniciarlo de nuevo.
+
+Lo que la beta resuelve sola:
+
+- **Licencias del SDK de Android:** se aceptan al volver a descargarlo. Para impedirlo, `-AcceptAndroidSdkLicenses:$false`.
+- **Linux ARM64:** se incluye si WSL está [preparado](#preparar-wsl-para-arm64); si no, avisa y publica sin él.
+- **Bibliotecas nativas de Android:** si no corresponden al código actual, se rehacen en WSL antes de compilar.
+- **Subida interrumpida:** se reintenta dos veces con los mismos paquetes antes de pedir `-Resume`.
+- **Versión en git:** al terminar confirma `Release.props` y los puentes nativos recompilados, sin subir el commit. Con `-NoCommit` no lo hace. Si el intento falla antes de preparar los paquetes, `Release.props` vuelve a como estaba.
+- **Copias de trabajo:** trae de la carpeta principal lo que git ignora y falta (bibliotecas nativas, Tor y la clave de registros de `.env`).
+- **Rutas largas:** publica a través de un enlace `.qp-…` en el perfil del usuario, que quita al terminar, porque CMake y MSBuild fallan al pasar de 260 caracteres.
+
+Solo se hacen a mano, una vez por equipo: instalar los SDK de .NET en Windows y WSL, el NDK de Android en WSL (`~/.cache/QuicNet/android-ndk-r27c`), preparar ARM64 y recuperar las claves de firma.
 
 Lo que tarda menos y por qué (los tiempos de cada fase quedan en `.artifacts/release-status.json`):
 
@@ -33,13 +45,13 @@ Lo que tarda menos y por qué (los tiempos de cada fase quedan en `.artifacts/re
 
 `-SkipLinux` publica solo Windows y Android (si se interrumpe, reanuda con `-Resume -SkipLinux`). El manifiesto del canal deja de incluir Linux, así que los clientes y la página de descargas de Linux no encuentran esa beta y el actualizador de Linux muestra un error hasta la siguiente versión con las tres plataformas. No sirve para un puente.
 
-El publicador prepara el SDK y el JDK de Android en `%TEMP%\QuicPunch\release-dependencies\` (fuera del repositorio), el runtime Tor de Android y el archivo de fuentes multimedia. El workload Android de .NET y las herramientas de compilación de Windows y Ubuntu son requisitos del equipo. Si a ese JDK le faltan programas (una limpieza puede borrar unos y dejar otros), la publicación lo borra y lo vuelve a descargar. Si el equipo vacía la carpeta temporal, puedes volver a descargar las herramientas de Android y aceptar la licencia del SDK con este comando:
+El publicador prepara el SDK y el JDK de Android en `%TEMP%\QuicPunch\release-dependencies\` (fuera del repositorio), el runtime Tor de Android y el archivo de fuentes multimedia. El workload Android de .NET y las herramientas de compilación de Windows y Ubuntu son requisitos del equipo. Si a ese JDK le faltan programas (una limpieza puede borrar unos y dejar otros), la publicación lo borra y lo vuelve a descargar. Si el equipo vacía la carpeta temporal, la beta las vuelve a descargar sola. Una versión estable pide la aceptación expresa:
 
 ```powershell
-./scripts/release.ps1 -Channel beta -AcceptAndroidSdkLicenses
+./scripts/release.ps1 -AcceptAndroidSdkLicenses
 ```
 
-Para una estable, omite `-Channel beta`. El acceso directo `Publicar-QuicNet.cmd` también admite estos parámetros. Las identidades de firma se leen de sus ubicaciones permanentes.
+El acceso directo `Publicar-QuicNet.cmd` también admite este parámetro. Las identidades de firma se leen de sus ubicaciones permanentes.
 
 Con PowerShell 7, `./scripts/publish-updates.ps1` compila el escritorio del sistema actual y Android, incrementa versión/Build, firma y publica. Busca automáticamente `CDN/QuickPunch`, `CDN/QuicPunch` o `CDN/QuicNet` en unidades Windows locales, externas y de red, y en puntos de montaje Linux detectados con findmnt (incluidos NFS), /mnt, /media y /run/media. La búsqueda es limitada, sin recorrer todos los archivos. Si encuentra más de una carpeta exige `-CdnRoot`; nunca elige arbitrariamente entre servidores. Conserva la ruta pública `/QuicNet/` por compatibilidad con clientes instalados.
 
@@ -82,7 +94,7 @@ La identidad del binario ARM64 se comprueba ejecutándolo, así que el equipo ne
 
 ### Preparar WSL para ARM64
 
-Solo hace falta una vez por equipo, en Ubuntu 24.04 y como root. `release-beta.ps1 -WithLinuxArm64 -CheckOnly` dice si ya está.
+Solo hace falta una vez por equipo, en Ubuntu 24.04 y como root. `release-beta.ps1 -WithLinuxArm64 -CheckOnly` dice si ya está; sin esa opción, la beta lo omite con un aviso.
 
 1. Ejecuta los pasos de `scripts/linux-release.Dockerfile`: añade la arquitectura y el repositorio arm64 e instala los paquetes. En un Ubuntu que uses para más cosas, extrae de `libglib2.0-dev:arm64` solo `usr/lib/aarch64-linux-gnu`, para no sobrescribir los archivos de x64.
 2. Instala `qemu-user-static` y `binfmt-support`. WSL desactiva `systemd-binfmt`, así que el emulador no se registra solo. `binfmt-support` sí funciona y conserva el registro al reiniciar:

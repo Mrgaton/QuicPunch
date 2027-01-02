@@ -68,4 +68,25 @@ function Get-ReleaseChangedFiles {
     }
 }
 
-Export-ModuleMember -Function Find-PreparedRelease, Test-ReleaseActivated, Get-ReleaseChangedFiles
+# Confirma lo que salió en la publicación y quedó escrito en el repositorio: la versión y los puentes
+# nativos recompilados. Nada más, y nunca lo sube. Devuelve el mensaje, o $null si no había qué confirmar.
+function Save-ReleaseCommit {
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][long]$Build, [Parameter(Mandatory)][ValidateSet('stable','beta')][string]$Channel)
+    # Sin rama, el commit quedaría suelto.
+    $null = git -C $Repository symbolic-ref -q HEAD
+    if ($LASTEXITCODE -ne 0) { return $null }
+    [xml]$props = Get-Content -LiteralPath (Join-Path $Repository 'Release.props')
+    if ($props.SelectSingleNode('/Project/PropertyGroup/ReleaseVersion').InnerText -cne $Version -or
+        [long]$props.SelectSingleNode('/Project/PropertyGroup/ReleaseNumber').InnerText -ne $Build) { return $null }
+    $paths = @(git -C $Repository -c core.quotepath=off diff --name-only HEAD -- Release.props QuicPunch/runtimes)
+    if (!$paths) { return $null }
+    $message = "$(if ($Channel -eq 'beta') { 'Beta' } else { 'Versión' }) $Version ($Build)"
+    if ($paths -match '^QuicPunch/runtimes/') { $message += ', con los puentes nativos que incluye' }
+    # Con las rutas detrás de --, lo que ya estuviera preparado para otro commit no entra en este.
+    git -C $Repository commit --quiet -m $message -- @paths
+    if ($LASTEXITCODE -ne 0) { throw "git no pudo confirmar $($paths -join ', ')." }
+    return $message
+}
+
+Export-ModuleMember -Function Find-PreparedRelease, Test-ReleaseActivated, Get-ReleaseChangedFiles, Save-ReleaseCommit

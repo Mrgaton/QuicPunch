@@ -21,7 +21,8 @@ for target in "${targets[@]}"; do
     android)
       export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$cache/android-ndk-r27c}"
       # CMake remembers the source path, and this tree has a new one every time.
-      MSQUIC_ANDROID_BUILD_DIR="$tree/android-build" bash "$tree/QuicPunch.AndroidProbe/build-native-android.sh"
+      # From the tree: WSL starts in the caller's folder, and a global.json there would choose the .NET SDK.
+      (cd "$tree" && MSQUIC_ANDROID_BUILD_DIR="$tree/android-build" bash "$tree/QuicPunch.AndroidProbe/build-native-android.sh")
       cp "$tree/QuicPunch/runtimes/android-arm64/native/libmsquic.so" "$repo/QuicPunch/runtimes/android-arm64/native/"
       cp "$tree/QuicPunch.AndroidProbe/native/arm64-v8a/"{libqp_probe.so,libqp_transport.so,native-provenance.json} "$repo/QuicPunch.AndroidProbe/native/arm64-v8a/"
       ;;

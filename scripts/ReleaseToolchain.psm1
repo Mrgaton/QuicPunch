@@ -77,10 +77,17 @@ function Copy-AndroidSources([Parameter(Mandatory)][string]$Repository, [Paramet
         'QuicPunch.AndroidProbe/native', 'QuicNet.MsQuicProbe.Shared', 'native/media', 'scripts') {
         Copy-Tree $folder @('bin', 'obj', 'node_modules')
     }
-    # Prepared inputs that live under obj/.
+    # Prepared inputs that live under obj/. Without the native stamp (fresh clone) the Android build recreates it.
     Copy-Tree 'QuicNet.AndroidApp/obj/tor-runtime'
-    Copy-Tree 'QuicPunch/obj/native'
+    if (Test-Path -LiteralPath (Join-Path $Repository 'QuicPunch/obj/native')) { Copy-Tree 'QuicPunch/obj/native' }
     Copy-Item -LiteralPath (Join-Path $Repository 'Release.props') -Destination $Destination -Force
+}
+
+# Sin esto, ARM64 falla a mitad de la compilación: el compilador cruzado, sus bibliotecas y el emulador que comprueba el ejecutable.
+function Test-LinuxArm64Ready([Parameter(Mandatory)][string]$WslDistribution) {
+    $probe = 'command -v aarch64-linux-gnu-g++ && command -v ld.lld && test -e /usr/lib/aarch64-linux-gnu/pkgconfig/gio-unix-2.0.pc && test -e /proc/sys/fs/binfmt_misc/qemu-aarch64'
+    $null = & wsl.exe -d $WslDistribution --exec bash -c $probe
+    return $LASTEXITCODE -eq 0
 }
 
 # Collects every problem at once instead of stopping at the first.
@@ -96,11 +103,8 @@ function Test-ReleasePrerequisites {
         if ($LASTEXITCODE -ne 0) { throw "WSL ($WslDistribution) no pudo ejecutar dotnet." }
         $result.LinuxSdk = Select-DotNetSdk $LinuxDotNetSdkVersion $installed "WSL ($WslDistribution)"
     } catch { $problems.Add($_.Exception.Message) } }
-    if ($WithLinuxArm64 -and !$SkipLinux) {
-        # Sin esto, ARM64 falla a mitad de la compilación: el compilador cruzado, sus bibliotecas y el emulador que comprueba el ejecutable.
-        $probe = 'command -v aarch64-linux-gnu-g++ && command -v ld.lld && test -e /usr/lib/aarch64-linux-gnu/pkgconfig/gio-unix-2.0.pc && test -e /proc/sys/fs/binfmt_misc/qemu-aarch64'
-        $null = & wsl.exe -d $WslDistribution --exec bash -c $probe
-        if ($LASTEXITCODE -ne 0) { $problems.Add("WSL ($WslDistribution) no está preparado para Linux ARM64. Consulta «Preparar WSL para ARM64» en doc/deployment/auto-updates.md.") }
+    if ($WithLinuxArm64 -and !$SkipLinux -and !(Test-LinuxArm64Ready $WslDistribution)) {
+        $problems.Add("WSL ($WslDistribution) no está preparado para Linux ARM64. Consulta «Preparar WSL para ARM64» en doc/deployment/auto-updates.md.")
     }
     foreach ($command in @('npm.cmd')) {
         if (!(Get-Command $command -ErrorAction SilentlyContinue)) { $problems.Add("Falta $command en el PATH.") }
@@ -115,4 +119,4 @@ function Test-ReleasePrerequisites {
     return [pscustomobject]$result
 }
 
-Export-ModuleMember -Function Select-DotNetSdk, Find-ReleaseCdn, Test-ReleasePrerequisites, Get-MissingAndroidJdkFiles, Get-BrokenAndroidSdkFolders, Get-ReleaseInputsFingerprint, Copy-AndroidSources
+Export-ModuleMember -Function Select-DotNetSdk, Find-ReleaseCdn, Test-LinuxArm64Ready, Test-ReleasePrerequisites,Get-MissingAndroidJdkFiles, Get-BrokenAndroidSdkFolders, Get-ReleaseInputsFingerprint, Copy-AndroidSources

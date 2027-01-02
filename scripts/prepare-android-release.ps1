@@ -3,7 +3,8 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$')]
     [string]$DotNetSdkVersion = '11.0.100',
-    [switch]$AcceptAndroidSdkLicenses
+    [switch]$AcceptAndroidSdkLicenses,
+    [string]$WslDistribution = 'Ubuntu'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,4 +66,26 @@ if (@(Get-MissingAndroidJdkFiles $jdk) -or @(Get-BrokenAndroidSdkFolders $sdk) -
 }
 
 & (Join-Path $repo 'QuicNet.AndroidApp/prepare-tor-android.ps1') -Abi arm64-v8a | Out-Host
-@{ AndroidSdkDirectory = $sdk; JavaSdkDirectory = $jdk }
+
+# MsQuic y su puente para Android no se guardan en git ni los recompila el proyecto: si el código nativo ha
+# cambiado, se rehacen en WSL antes de empezar, en vez de fallar al empaquetar la APK.
+if ($IsWindows) {
+    $builder = Join-Path $repo 'QuicPunch.NativeBuilder/QuicPunch.NativeBuilder.csproj'
+    Push-Location -LiteralPath $tools
+    try {
+        & dotnet build $builder -c Release -v:quiet | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el preparador de bibliotecas nativas.' }
+        $assembly = Join-Path $repo 'QuicPunch.NativeBuilder/bin/Release/net11.0/QuicPunch.NativeBuilder.dll'
+        $check = @(& dotnet $assembly --verify-android android-arm64 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Las bibliotecas nativas de Android no corresponden al código actual. Se rehacen en WSL (varios minutos).'
+            $script = & wsl.exe -d $WslDistribution --exec wslpath -a (Join-Path $PSScriptRoot 'build-native-wsl.sh')
+            if ($LASTEXITCODE -ne 0 -or !$script) { throw "WSL ($WslDistribution) no responde: hace falta para rehacer las bibliotecas de Android." }
+            & wsl.exe -d $WslDistribution --exec bash $script.Trim() android | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'No se pudieron rehacer las bibliotecas nativas de Android en WSL. El motivo está justo encima.' }
+            & dotnet $assembly --verify-android android-arm64 | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Las bibliotecas de Android siguen sin corresponder al código después de rehacerlas.' }
+        }
+    } finally { Pop-Location }
+}
+@{AndroidSdkDirectory = $sdk; JavaSdkDirectory = $jdk }
