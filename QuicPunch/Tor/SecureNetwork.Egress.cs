@@ -194,12 +194,18 @@ public static partial class SecureNetwork
         }
     };
 
-    /// <summary>The local address the system would use toward <paramref name="remote"/>. A connected UDP socket sends nothing by itself.</summary>
+    /// <summary>The local address the system would use toward <paramref name="remote"/>, or null when there is no route,
+    /// as on a local network without Internet. A connected UDP socket sends nothing by itself.</summary>
     internal static IPAddress? LocalAddressToward(IPEndPoint remote)
     {
         if (RouterBlocked && !IPAddress.IsLoopback(remote.Address)) return null;
-        using var probe = new Socket(remote.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-        probe.Connect(remote);
-        return (probe.LocalEndPoint as IPEndPoint)?.Address;
+        try
+        {
+            using var probe = new Socket(remote.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            probe.Connect(remote);
+            return (probe.LocalEndPoint as IPEndPoint)?.Address;
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.NetworkUnreachable or SocketError.HostUnreachable
+            or SocketError.NetworkDown or SocketError.AddressNotAvailable or SocketError.AddressFamilyNotSupported) { return null; }
     }
 }
