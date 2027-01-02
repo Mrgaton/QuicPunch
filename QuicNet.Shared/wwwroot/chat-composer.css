@@ -43,6 +43,16 @@
 .chat-reply-bar .btn .icon { width:18px; height:18px; }
 .chat-mention-suggestions { margin:0 56px 6px 0; padding:4px; border:1px solid var(--line-strong); border-radius:14px; background:var(--surface); }
 .chat-mention-suggestions .btn { justify-content:flex-start; width:100%; border:0; border-radius:10px; background:var(--accent-soft); }
+/* It floats over the conversation, so that the messages do not jump with each letter. */
+.chat-composer-region { position:relative; }
+.chat-emoji-suggestions { position:absolute; inset:auto 72px calc(100% - 2px) 16px; z-index:20; box-sizing:border-box; max-width:560px; padding:6px; border:1px solid var(--line-strong); border-radius:14px; background:var(--surface); box-shadow:var(--shadow-lg); }
+.chat-emoji-suggestions[hidden] { display:none; }
+.chat-emoji-suggestions p { overflow:hidden; margin:0; padding:4px 8px 6px; color:var(--muted); font-size:12px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.chat-emoji-suggestions > div { position:relative; max-height:min(328px, 42dvh); overflow:hidden auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
+.chat-emoji-option { display:flex; align-items:center; gap:12px; width:100%; min-height:40px; padding:4px 8px; border:0; border-radius:8px; background:none; color:var(--text); font-size:14px; text-align:start; cursor:pointer; }
+.chat-emoji-option[aria-selected=true] { background:var(--accent-soft); color:var(--text-strong); }
+.chat-emoji-glyph { flex:none; width:28px; font-size:23px; line-height:1; text-align:center; }
+.chat-emoji-code { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 .voice-recording-bar, .dictation-bar { display:flex; align-items:center; gap:10px; min-width:0; min-height:48px; box-sizing:border-box; padding:2px 6px 2px 16px; border-radius:24px; background:var(--surface-2); }
 .voice-recording-bar:not(.hidden) ~ .direct-composer, .voice-recording-bar:not(.hidden) ~ .chat-composer-hint { display:none; }
@@ -71,6 +81,8 @@
   .direct-composer .textarea { height:44px; min-height:44px; padding-block:11px; }
   .chat-message-entry { padding:1px 2px; }
   .chat-reply-bar, .chat-mention-suggestions, .dictation-bar { margin-inline-end:0; }
+  .chat-emoji-suggestions { inset-inline:8px; }
+  .chat-emoji-option { min-height:44px; }
   /* Two rows on a phone: what is happening above, two full-size buttons below. */
   .dictation-bar { flex-wrap:wrap; row-gap:4px; padding:10px; }
   .dictation-bar::before { content:''; order:1; flex-basis:100%; }

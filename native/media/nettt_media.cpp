@@ -572,7 +572,8 @@ API void* qpv_encoder_open(int id,int width,int height,int fps,int bitrate,int g
     if(av_hwdevice_ctx_init(e->device)<0){failure(AVERROR_EXTERNAL,"encoder surface");delete e;return nullptr;}c->hw_device_ctx=av_buffer_ref(e->device);
     // Java persistent input surfaces must use the Java MediaCodec wrapper.
     // AMediaCodec_setInputSurface expects an NDK PersistentSurface, not a Java Surface native window.
-    AVDictionary* options=nullptr;av_dict_set(&options,"ndk_codec","0",0);av_dict_set(&options,"bitrate_mode",vbr?"vbr":"cbr",0);if(component&&*component)av_dict_set(&options,"codec_name",component,0);
+    // A still screen sends no frames: repeating the last one lets the encoder refine it.
+    AVDictionary* options=nullptr;av_dict_set(&options,"ndk_codec","0",0);av_dict_set(&options,"bitrate_mode",vbr?"vbr":"cbr",0);av_dict_set(&options,"repeat_frame_after","100000",0);if(component&&*component)av_dict_set(&options,"codec_name",component,0);
     int ret=avcodec_open2(c,codec,&options);av_dict_free(&options);if(ret<0){failure(ret,"open encoder");delete e;return nullptr;}return e;
 }
 API int qpv_encoder_read(void* handle,uint8_t* output,int capacity,int64_t* pts,int* key){

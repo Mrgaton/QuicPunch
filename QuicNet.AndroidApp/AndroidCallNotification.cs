@@ -16,7 +16,7 @@ internal static class AndroidCallNotification
     // MainActivity is exported. Only the notification holds the token for this specific request.
     private static readonly ConditionalWeakTable<WebUiServer.PendingPetitionItem, string> Tokens = new();
 
-    internal static bool TryConfigure(Context context, Notification.Builder builder, AppNotice notice)
+    internal static bool TryConfigure(Context context, Notification.Builder builder, AppNotice notice, Icon? photo)
     {
         if (!Guid.TryParseExact(notice.Id, "N", out var id) || WebUiServer.PendingCall(id) is not { } call)
             return false;
@@ -29,7 +29,7 @@ internal static class AndroidCallNotification
         builder.SetAutoCancel(false).SetOngoing(true).SetSmallIcon(Resource.Drawable.ic_call_answer).SetFullScreenIntent(screen, true);
         if (OperatingSystem.IsAndroidVersionAtLeast(31))
         {
-            var caller = new Person.Builder().SetName(string.IsNullOrWhiteSpace(notice.Title) ? "QuicNet" : notice.Title).Build();
+            var caller = new Person.Builder().SetName(string.IsNullOrWhiteSpace(notice.Title) ? "QuicNet" : notice.Title).SetIcon(photo).Build();
             builder.SetStyle(Notification.CallStyle.ForIncomingCall(caller, decline, answer)
                 .SetIsVideo(false)
                 .SetAnswerButtonColorHint(new Android.Graphics.Color(context.GetColor(Resource.Color.call_answer)))

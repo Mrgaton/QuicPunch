@@ -43,6 +43,8 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
 
     public void WithdrawNotification(string tag) { lock (_noticeGate) Manager.Cancel(tag, 0); }
 
+    public void ForgetContact(Guid peerId) { lock (_noticeGate) AndroidNoticePhoto.Forget(context, peerId); }
+
     public void CallsChanged() => (context as AndroidConnectionService)?.CallsChanged();
 
     private void PruneDismissed()
@@ -255,8 +257,15 @@ internal sealed class AndroidAppPlatform(Context context) : IAppPlatform
                     "messages" => Notification.CategoryMessage,
                     _ => Notification.CategoryEvent
                 });
-            if (notice.Call != "incoming" || !AndroidCallNotification.TryConfigure(context, builder, notice))
-                builder.SetStyle(new Notification.BigTextStyle().BigText(notice.Message));
+            var photo = AndroidNoticePhoto.Load(notice);
+            if (notice.Call != "incoming" || !AndroidCallNotification.TryConfigure(context, builder, notice, photo))
+            {
+                if (notice.ChatPeerId is not Guid chat || notice.PeerId == null || !AndroidNoticePhoto.TryUseConversation(context, builder, notice, chat, intent, photo))
+                {
+                    builder.SetStyle(new Notification.BigTextStyle().BigText(notice.Message));
+                    if (photo != null) builder.SetLargeIcon(photo);
+                }
+            }
             lock (_noticeGate)
             {
                 PruneDismissed();

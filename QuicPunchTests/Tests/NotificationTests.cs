@@ -265,6 +265,7 @@ internal static partial class NotificationTests
             await TestRingingAsync(store, hash);
             TestVideoNews();
             await TestNoticeFlowAsync(store, hash);
+            await TestNoticePicturesAsync(store, hash);
             await TestDesktopCallAsync();
             using var cts = new CancellationTokenSource();
             using var node = new QuicPunch.QuicPunch(appDataPath: directory);
@@ -500,10 +501,20 @@ internal static partial class NotificationTests
         var qualifyingProof = Proof(300);
         Check(sustained.Confirm(qualifyingProof, originalTransport.Token), "At five minutes, a fresh reply did not qualify");
         Check(sustained.IsQualified(qualifyingProof, originalTransport.Token), "A qualified session should remain eligible between probes");
+        Check(sustained.Presence == TimeSpan.FromMinutes(5) && sustained.Presence < ContactReviewNotifier.NoticePresence,
+            "Being listed for review was enough to interrupt with a notice");
         Check(!sustained.Confirm(qualifyingProof, originalTransport.Token), "A cached confirmation advanced presence");
         Check(!sustained.Confirm(Proof(299), originalTransport.Token), "An out-of-order proof qualified");
         Check(!sustained.IsQualified(qualifyingProof, restartedTransport.Token), "A local restart inherited the old session");
         Check(!sustained.Confirm(Proof(346), originalTransport.Token), "An expired session kept its eligibility");
+
+        var lasting = new ContactReviewNotifier.PresenceWindow();
+        for (int seconds = 0; seconds <= 880; seconds += 20) lasting.Confirm(Proof(seconds), originalTransport.Token);
+        Check(lasting.Presence < ContactReviewNotifier.NoticePresence, "A notice did not wait for fifteen minutes");
+        lasting.Confirm(Proof(900), originalTransport.Token);
+        Check(lasting.Presence >= ContactReviewNotifier.NoticePresence, "Fifteen minutes were not enough for a notice");
+        lasting.Confirm(Proof(960), originalTransport.Token);
+        Check(lasting.Presence == TimeSpan.Zero, "A reconnection kept the time of the previous visit");
 
         var reconnecting = new ContactReviewNotifier.PresenceWindow();
         Check(!reconnecting.Confirm(Proof(40), originalTransport.Token), "Reconnect fixture began qualified");

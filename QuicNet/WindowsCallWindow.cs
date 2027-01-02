@@ -29,23 +29,24 @@ internal sealed class WindowsCallWindow
     private readonly TrayMenuTheme.Palette _palette;
     private readonly TaskCompletionSource<WindowsCallWindow> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private float _scale = 1;
-    private nint _name, _text, _strong, _surface;
+    private nint _name, _text, _strong, _surface, _photo;
+    private readonly string? _picture;
     private int _slot, _answered;
     internal nint Window { get; private set; }
 
     /// <summary>A game or a presentation fills the screen. Windows holds its own notices then, and so does the call.</summary>
     internal static bool Busy => SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4;
 
-    private WindowsCallWindow(string title, string message, bool tor, Action<bool> answer)
+    private WindowsCallWindow(string title, string message, bool tor, Action<bool> answer, string? picture)
     {
-        _title = title; _message = message; _answer = answer;
+        _title = title; _message = message; _answer = answer; _picture = picture;
         _palette = tor ? TrayMenuTheme.Tor : TrayMenuTheme.Direct;
     }
 
     /// <summary>Ends when the window is on the screen, so that closing it always finds it.</summary>
-    internal static Task<WindowsCallWindow> ShowAsync(string title, string message, bool tor, Action<bool> answer)
+    internal static Task<WindowsCallWindow> ShowAsync(string title, string message, bool tor, Action<bool> answer, string? picture = null)
     {
-        var window = new WindowsCallWindow(title, message, tor, answer);
+        var window = new WindowsCallWindow(title, message, tor, answer, picture);
         new Thread(window.Run) { IsBackground = true, Name = "QuicNet incoming call" }.Start();
         return window._ready.Task;
     }
@@ -60,6 +61,7 @@ internal sealed class WindowsCallWindow
         try
         {
             TrayMenuTheme.EnsureGraphics();
+            if (_picture != null && GdipLoadImageFromFile(_picture, out _photo) != 0) _photo = 0;
             if (!Registered.Value) throw new InvalidOperationException("Windows no ha creado la ventana de llamada.");
             // TOPMOST | TOOLWINDOW | NOACTIVATE, POPUP | CLIPCHILDREN
             Window = CreateWindowEx(0x08000088, ClassName, "Llamada de " + _title, 0x82000000, 0, 0, 0, 0, 0, 0, GetModuleHandle(null), 0);
@@ -89,6 +91,7 @@ internal sealed class WindowsCallWindow
             Windows.TryRemove(Window, out _);
             Window = 0;
             foreach (nint handle in new[] { _name, _text, _strong, _surface }) if (handle != 0) DeleteObject(handle);
+            if (_photo != 0) GdipDisposeImage(_photo);
         }
     }
 
@@ -143,6 +146,8 @@ internal sealed class WindowsCallWindow
             FillRect(canvas, ref all, _surface);
             Draw(canvas, graphics =>
             {
+                GdipSetInterpolationMode(graphics, 7);
+                if (_photo != 0 && GdipDrawImageRectI(graphics, _photo, margin, margin, avatar, avatar) == 0) return;
                 TrayMenuTheme.FillRounded(graphics, margin, margin, avatar, avatar, avatar / 2f - 0.5f, _palette.Hover);
                 float icon = Px(22);
                 TrayMenuTheme.Stroke(graphics, TrayMenuIcons.Contact, margin + (avatar - icon) / 2, margin + (avatar - icon) / 2, icon, _palette.Accent);
@@ -238,5 +243,9 @@ internal sealed class WindowsCallWindow
     [DllImport("gdi32.dll")] private static extern uint SetTextColor(nint context, uint color);
     [DllImport("gdiplus.dll")] private static extern int GdipCreateFromHDC(nint context, out nint graphics);
     [DllImport("gdiplus.dll")] private static extern int GdipDeleteGraphics(nint graphics);
+    [DllImport("gdiplus.dll", CharSet = CharSet.Unicode)] private static extern int GdipLoadImageFromFile(string path, out nint image);
+    [DllImport("gdiplus.dll")] private static extern int GdipDisposeImage(nint image);
+    [DllImport("gdiplus.dll")] private static extern int GdipDrawImageRectI(nint graphics, nint image, int x, int y, int width, int height);
+    [DllImport("gdiplus.dll")] private static extern int GdipSetInterpolationMode(nint graphics, int mode);
     [DllImport("gdiplus.dll")] private static extern int GdipSetSmoothingMode(nint graphics, int mode);
 }

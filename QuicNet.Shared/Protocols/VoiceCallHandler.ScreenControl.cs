@@ -33,6 +33,9 @@ internal sealed partial class VoiceCallHandler
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _browserUpdates = new();
     private readonly SemaphoreSlim _screenChangeGate = new(1, 1);
     private readonly SemaphoreSlim _screenControlSlots = new(4, 4);
+    private readonly SemaphoreSlim _screenBusySlots = new(8, 8);
+    // Nobody is asked before answering what can be done. The person waiting for a dialog must not wait for a consent either.
+    private static readonly TimeSpan ScreenCapabilitiesTimeout = TimeSpan.FromSeconds(10);
     private readonly ConcurrentDictionary<Guid, DateTime> _screenConsentRequests = new();
     private readonly CancellationTokenSource _screenControlLifetime = new();
     private readonly object _screenSettingsLock = new();
@@ -100,7 +103,8 @@ internal sealed partial class VoiceCallHandler
             return new(Guid.NewGuid(), true, "Requested");
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, session.CancellationToken, _screenControlLifetime.Token);
-        linked.CancelAfter(IsScreenStartAction(action) ? global::QuicPunch.QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(10) : TimeSpan.FromSeconds(70));
+        linked.CancelAfter(IsScreenStartAction(action) ? global::QuicPunch.QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(10)
+            : action == "capabilities" ? ScreenCapabilitiesTimeout : TimeSpan.FromSeconds(70));
         var id = Guid.NewGuid();
         var completion = new TaskCompletionSource<ScreenControlReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         _screenReplies[(peerId, id)] = completion;
@@ -138,19 +142,39 @@ internal sealed partial class VoiceCallHandler
 
     private async Task ProcessScreenControlFrameAsync(VoiceCallSession session, byte[] payload)
     {
-        if (!await _screenControlSlots.WaitAsync(0).ConfigureAwait(false)) return;
+        if (!await _screenControlSlots.WaitAsync(0).ConfigureAwait(false))
+        {
+            await RefuseScreenControlAsync(session, payload).ConfigureAwait(false);
+            return;
+        }
         try
         {
             if (payload.Length > 16_384) return;
             var request = JsonSerializer.Deserialize<ScreenControlRequest>(payload, QuicNet.Serialization.SharedJson.WithOptions(ScreenControlJson));
             if (request == null || request.RequestId == Guid.Empty) return;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(session.CancellationToken, _screenControlLifetime.Token);
-            timeout.CancelAfter(IsScreenStartAction(request.Action) ? global::QuicPunch.QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(65));
+            timeout.CancelAfter(IsScreenStartAction(request.Action) ? global::QuicPunch.QuicPunch.SessionConsentTimeout + TimeSpan.FromSeconds(5)
+                : request.Action == "capabilities" ? ScreenCapabilitiesTimeout : TimeSpan.FromSeconds(65));
             var reply = await ProcessScreenControlRequestAsync(session.Peer, request, timeout.Token).ConfigureAwait(false);
             await session.SendFrameAsync(FrameTypeScreenControlReply, JsonSerializer.SerializeToUtf8Bytes(reply, QuicNet.Serialization.SharedJson.Options), timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) { QuicPunchLog.Info($"[SCREEN CONTROL] {ex.Message}"); }
         finally { _screenControlSlots.Release(); }
+    }
+
+    // Without an answer the other side waits until its own timeout. Past these few replies, requests are dropped.
+    private async Task RefuseScreenControlAsync(VoiceCallSession session, byte[] payload)
+    {
+        if (payload.Length > 16_384 || !await _screenBusySlots.WaitAsync(0).ConfigureAwait(false)) return;
+        try
+        {
+            var request = JsonSerializer.Deserialize<ScreenControlRequest>(payload, QuicNet.Serialization.SharedJson.WithOptions(ScreenControlJson));
+            if (request == null || request.RequestId == Guid.Empty) return;
+            var reply = new ScreenControlReply(request.RequestId, false, "Busy", "El otro dispositivo está atendiendo otras peticiones. Vuelve a intentarlo.");
+            await session.SendFrameAsync(FrameTypeScreenControlReply, JsonSerializer.SerializeToUtf8Bytes(reply, QuicNet.Serialization.SharedJson.Options)).ConfigureAwait(false);
+        }
+        catch (Exception ex) { QuicPunchLog.Info($"[SCREEN CONTROL] {ex.Message}"); }
+        finally { _screenBusySlots.Release(); }
     }
 
     private async Task ProcessLegacyScreenRequestAsync(VoiceCallSession session)

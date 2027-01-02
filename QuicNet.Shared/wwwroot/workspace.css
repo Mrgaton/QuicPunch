@@ -213,7 +213,6 @@ select.select {
 .data-table tbody tr:hover { background: var(--surface-2); }
 .summary-item, .kpi-card { border-radius: 14px; background: var(--surface); border-color: var(--line); }
 #watchFrame { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
-.toast { border-radius: 12px; box-shadow: var(--shadow-md); }
 
 body, .workspace-top > .topbar, .conversation-pane, #view-voice .voice-stage { background-image: var(--connection-bg-image, none); }
 .dm-pane { background-image: var(--connection-surface-image, none); }

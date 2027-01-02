@@ -57,6 +57,7 @@ La pantalla de llamada muestra el nombre aunque el bloqueo oculte el contenido d
 - **Se retira lo que ya no es cierto.** Al terminar el vídeo, la solicitud o la llamada, `Withdraw` quita su notificación del sistema y descarta la que aún esperaba en la cola.
 - **Sin copias.** Con QuicNet delante, el aviso se ve dentro y el sistema solo añade el sonido.
 - **Las llamadas siguen a la persona.** Dentro de QuicNet hay una tarjeta en cualquier página, también sobre un vídeo a pantalla completa. Si sales mientras suena, pasa al sistema: notificación en Android, ventana propia en Windows (`WindowsCallWindow`) y aviso con botones en Linux. En Windows, un juego o una presentación a pantalla completa deja solo el aviso normal.
+- **Alguien nuevo solo interrumpe si te busca.** Un equipo sin confianza entra en «Por revisar» tras 5 minutos seguidos conectado, sin aviso. `ContactReviewNotifier` avisa, una vez por identidad mientras QuicNet siga abierto, si además lleva 15 minutos seguidos y ha intentado algo contigo: abrir un chat, una llamada u otra función, o enviar su estado, cosa que la aplicación solo hace con los contactos de confianza (`PeerInfo.SoughtContact`). Durante una llamada el aviso queda en la lista de la campana. El interruptor «Avisar si un desconocido quiere contactar» apaga solo ese aviso, no la lista.
 - **Llamada perdida.** Si nadie contesta queda un aviso sin sonido, que desaparece al volver a hablar con ese contacto.
 
 Las notificaciones de mensajes, llamadas entrantes, archivos descargados, pantalla compartida y avisos del sistema pasan por `AppNotificationService`. Las reglas se aplican en C#, por lo que siguen funcionando sin una web abierta. Los mensajes duplicados no repiten avisos; la cola nativa está limitada y descarta avisos antiguos.
@@ -68,6 +69,12 @@ Se puede configurar: activación global, avisos del sistema, avisos dentro de la
 La API local aplica la protección CSRF a las acciones de guardado, presencia, prueba de notificaciones y apertura de los ajustes de batería. El estado de foco caduca si el cliente desaparece. Los cambios del host y la persistencia se validan. Si falla el registro de inicio, se conserva la preferencia anterior.
 
 La verificación incluye `--test-notifications`, `--test-webui-security`, `--test-aot-json`, pruebas web y `AppBehaviorBrowserTests.mjs`. La compilación de escritorio usa la configuración `Test` para evitar los binarios `Debug` bloqueados por una instancia abierta. `IncomingCallCardBrowserTests.mjs` cubre la tarjeta de llamada. Se compilaron los APK Debug ARM64 y x64 con el SDK Android 37 y JDK 25. Quedan pendientes las pruebas de reinicio y recepción de avisos en un teléfono físico, incluida la pantalla de llamada sobre el bloqueo y la notificación «En llamada».
+
+### Foto del contacto
+
+El aviso de un contacto lleva su foto, o sus iniciales si no tiene, redonda y con el logotipo de QuicNet en la esquina. `notice-pictures.js` la dibuja en la interfaz, en PNG, porque Windows y Linux no abren siempre el AVIF del perfil, y la envía a `/api/app/notice-pictures`. `NoticePictures` guarda una por contacto de confianza en `notice-pictures/`, así que los avisos la tienen también con la ventana cerrada. Un contacto nuevo sale sin foto hasta que la interfaz se abre una vez. Al borrarlo o dejar de ser de confianza, su foto se borra, y en Android también el acceso directo de la conversación.
+
+Con «Mostrar nombre y contenido» desactivado tampoco se entrega la foto. Windows la recibe como imagen grande del globo, Linux en `image-path` y la ventana de llamada en su círculo. En Android los mensajes se publican como conversación (`MessagingStyle` y un acceso directo que no aparece en el icono de la aplicación), y es el sistema quien añade el logotipo.
 
 ## Consumo de QuicNet en Android
 

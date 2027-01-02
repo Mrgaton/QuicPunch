@@ -67,7 +67,7 @@ if(process.argv.includes('--chat')){state.chatMessages=chatPreview(people);state
 let statusRevision=0;
 let previewProfile={customName:'',displayName:state.node.name,deviceName:'Mi portátil'};
 let previewOutgoingTone = true;
-let previewPreferences={startWithSystem:false,runInBackground:true,notifications:{enabled:true,desktop:true,inApp:true,sound:true,preview:true,whileFocused:false,doNotDisturb:false,quietHours:false,tone:'soft',volume:50,quietStart:1320,quietEnd:480,doNotDisturbUntil:null,features:{},contacts:{}}};
+let previewPreferences={startWithSystem:false,runInBackground:true,notifications:{enabled:true,newContacts:true,desktop:true,inApp:true,sound:true,preview:true,whileFocused:false,doNotDisturb:false,quietHours:false,tone:'soft',volume:50,quietStart:1320,quietEnd:480,doNotDisturbUntil:null,features:{},contacts:{}}};
 if(interactive){
   state.presence={isAfk:false,acceptsNotifications:true,doNotDisturb:false,idleAfterMinutes:5,activitySource:'app'};
   state.peerPresence=Object.fromEntries(people.map(p=>[p.id,{isAfk:false,acceptsNotifications:true}]));
@@ -109,6 +109,7 @@ if(process.argv.includes('--requests'))state.pendingPetitions=[
   {requestId:'req-vpn',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'VPN invitation',notify:true,capability:'vpn',canRemember:true,detail:'Unirte a «Casa» (10.77.0.0/24). Tu IP sería 10.77.0.3.'},
   {requestId:'req-speed',peerId:people[0].id,peerName:people[0].name,protocolId:'',protocolName:'SpeedTest',notify:true,capability:'speedtest',canRemember:true}];
 let remoteAdminUntil=0;
+const noticePictures=new Map();
 const systemServices=[['cron','Tareas programadas','active'],['nginx','Servidor web y proxy inverso','active'],['respaldo','Copia de seguridad nocturna','failed'],['ssh','Servidor OpenSSH','active'],['bluetooth','Bluetooth','inactive']]
   .map(([name,description,active])=>({name:name+'.service',description,active,detail:''}));
 const adminContact=certHash=>people.find(p=>p.certHash===certHash);
@@ -116,7 +117,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,'http://127.0.0.1');const path=url.pathname;
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
-  let body={};if(req.method==='POST'){let raw='';for await(const part of req)raw+=part;body=JSON.parse(raw||'{}');}
+  let body={};if(req.method==='POST'){const parts=[];for await(const part of req)parts.push(part);const raw=Buffer.concat(parts);body=path==='/api/app/notice-pictures'?raw:JSON.parse(raw.toString()||'{}');}
   const json=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   if(path==='/api/status')return json(state);
   if(speech(path,req.method,res,json,url.searchParams))return;
@@ -334,6 +335,11 @@ const server=http.createServer(async(req,res)=>{
     state.chatMessages=state.chatMessages.filter(m=>m.peerId!==body.peerId||m.msgId!==body.msgId);
     for(const socket of sockets)send(socket,{type:'chat_message_deleted',data:{peerId:body.peerId,msgId:body.msgId}});
     return json({success:true});
+  }
+  if(path==='/api/app/notice-pictures'){
+    if(url.searchParams.has('preview')){res.writeHead(200,{'Content-Type':'image/png'});return res.end(noticePictures.get(url.searchParams.get('preview'))?.body);}
+    if(req.method!=='POST')return json(Object.fromEntries([...noticePictures].map(([id,picture])=>[id,picture.version])));
+    noticePictures.set(url.searchParams.get('peer'),{version:url.searchParams.get('v'),body});res.writeHead(204);return res.end();
   }
   if(path==='/api/chat-send'){
     if(!state.activeChats.some(c=>c.peerId===body.peerId))return json({success:false,error:'Contacto de prueba desconectado.'},409);

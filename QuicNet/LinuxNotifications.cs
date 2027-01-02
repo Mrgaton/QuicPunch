@@ -26,13 +26,14 @@ internal sealed class LinuxNotifications
 
     /// <summary>Shows a notice, in the place of the one with the same tag. Zero when the desktop refuses it.</summary>
     /// <param name="actions">Pairs of key and text. "default" is pressing the notice itself.</param>
-    internal uint Show(string title, string message, string? tag, bool call, string[] actions, Action<string>? chosen)
+    /// <param name="picture">File with the photo of the contact. The icon of QuicNet stays as the application.</param>
+    internal uint Show(string title, string message, string? tag, bool call, string[] actions, Action<string>? chosen, string? picture = null)
     {
         // The lock also holds back a press that arrives before the number of the notice.
         lock (_gate)
         {
             uint previous = tag == null ? 0 : _shown.FirstOrDefault(entry => entry.Value.Tag == tag).Key;
-            if (_bus.Call(Service, ObjectPath, Service, "Notify", out string? failure, Arguments(_icon, previous, title, message, _markup, call, actions), 3000, start: true)
+            if (_bus.Call(Service, ObjectPath, Service, "Notify", out string? failure, Arguments(_icon, previous, title, message, _markup, call, actions, picture), 3000, start: true)
                 is not [{ Number: > 0 } number])
             {
                 WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] El escritorio ha rechazado el aviso: " + failure);
@@ -44,10 +45,11 @@ internal sealed class LinuxNotifications
         }
     }
 
-    internal static string Arguments(string icon, uint previous, string title, string message, bool markup, bool call, string[] actions)
+    internal static string Arguments(string icon, uint previous, string title, string message, bool markup, bool call, string[] actions, string? picture = null)
     {
         if (markup) message = message.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
-        string hints = "'suppress-sound': <true>, 'desktop-entry': <'quicnet'>" + (call ? ", 'urgency': <byte 2>, 'category': <'call.incoming'>" : "");
+        string hints = "'suppress-sound': <true>, 'desktop-entry': <'quicnet'>" + (call ? ", 'urgency': <byte 2>, 'category': <'call.incoming'>" : "") +
+            (picture == null ? "" : $", 'image-path': <{SessionBus.Quote(picture)}>");
         return $"('QuicNet', uint32 {previous}, {SessionBus.Quote(icon)}, {SessionBus.Quote(title)}, {SessionBus.Quote(message)}, " +
             $"@as [{string.Join(", ", actions.Select(SessionBus.Quote))}], {{{hints}}}, {(call ? 0 : 8000)})";
     }

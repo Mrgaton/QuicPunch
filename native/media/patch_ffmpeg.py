@@ -97,6 +97,17 @@ int av_mediacodec_request_sync_frame(AVCodecContext *avctx);
 
 #endif /* AVCODEC_MEDIACODEC_H */''')
 
+# A virtual display only produces a frame when something changes. A still screen would keep the coarse first picture of
+# the encoder: repeating the last frame a few times lets the following ones refine it.
+replace('libavcodec/mediacodecenc.c', '    int operating_rate;\n', '    int operating_rate;\n    int repeat_frame_after;\n')
+replace('libavcodec/mediacodecenc.c', '        ff_AMediaFormat_setInt32(format, "operating-rate", s->operating_rate);', '''        ff_AMediaFormat_setInt32(format, "operating-rate", s->operating_rate);
+    if (s->repeat_frame_after > 0)
+        ff_AMediaFormat_setInt64(format, "repeat-previous-frame-after", s->repeat_frame_after);''')
+replace('libavcodec/mediacodecenc.c', '                    OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VE },                  \\\n', '''                    OFFSET(operating_rate), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VE },                  \\
+    { "repeat_frame_after", "Microseconds without a new surface frame before the previous one is encoded again",    \\
+                    OFFSET(repeat_frame_after), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, VE },              \\
+''')
+
 # QuicNet paces acquisition once for the whole desktop. Per-monitor waits would
 # otherwise add up when several screens are static or refresh at different rates.
 replace('libavfilter/vsrc_ddagrab.c', '    int        dup_frames;', '    int        dup_frames;\n    int        application_paced;')

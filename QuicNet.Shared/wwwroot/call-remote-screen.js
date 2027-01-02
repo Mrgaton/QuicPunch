@@ -8,7 +8,26 @@
   const configKey = 'qp_remote_screen_config';
 
   const command = (peerId, action, extra = {}) => QP.api('/api/voice/screen-share/remote', { method: 'POST',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peerId, action, ...extra }) });
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ peerId, action, ...extra }),
+    // A question is answered at once or not at all. Left open, a few of them take every connection of the page with the application.
+    signal: action === 'capabilities' ? AbortSignal.timeout(12000) : undefined });
+
+  // The menu, the bar and the dialog ask at the same time: they share one question to each computer.
+  const questions = new Map();
+  function askCapabilities(peerId) {
+    const id = normalizePeerId(peerId), pending = questions.get(id);
+    if (pending) return pending;
+    const question = command(peerId, 'capabilities').then(reply => reply?.Success ? reply.Capabilities : null, () => null)
+      .finally(() => { if (questions.get(id) === question) questions.delete(id); });
+    questions.set(id, question);
+    return question;
+  }
+  // Whatever was asked before a change describes the previous state.
+  async function change(peerId, action, extra) {
+    const id = normalizePeerId(peerId);
+    questions.delete(id);
+    try { return await command(peerId, action, extra); } finally { questions.delete(id); }
+  }
 
   // --- What the other computer offers ---
   // Only the sender knows what we may do there. Older senders and partial grants do not confirm full access.
@@ -34,13 +53,12 @@
   }
 
   async function installVirtualScreen(peerId) {
-    const reply = await command(peerId, 'install-virtual-screen');
+    const reply = await change(peerId, 'install-virtual-screen');
     if (!reply.Success) throw new Error(reply.Error || reply.Code);
   }
 
   async function remoteScreenState(peerId) {
-    const reply = await command(peerId, 'capabilities').catch(() => null);
-    const caps = reply?.Success ? reply.Capabilities : null;
+    const caps = await askCapabilities(peerId);
     let screens = null;
     if (canManage(caps) && caps.Displays?.length > 1) {
       try {
@@ -167,14 +185,21 @@
   }
 
   // --- The dialog ---
+  let opening = false;
   async function openRemoteScreen(peerId, { live = false, resumeControl = false, switchTo = null } = {}) {
     if (roomState.remoteShare) return;
     if (!await QP.adminGuard.ensure(peerId, 'screen.view') || roomState.remoteShare) return;
     const name = resolvePeerName(peerId);
+    let known = null;
     if (live && !switchTo) {
-      // Nothing of the dialog would work: say why instead of opening it.
-      const { manageIssue: issue } = await remoteScreenState(peerId);
+      // A second click while it answers would only ask again.
+      if (opening) return;
+      opening = true;
+      const slow = setTimeout(() => QP.toast(`Consultando el equipo de ${name}…`), 600);
+      try { known = await askCapabilities(peerId); } finally { clearTimeout(slow); opening = false; }
       if (roomState.remoteShare) return;
+      // Nothing of the dialog would work: say why instead of opening it.
+      const issue = manageIssue(known, peerId);
       if (issue) { QP.toast(issue, 'warning'); return; }
     }
     // Until its computer answers there is nothing to choose.
@@ -183,9 +208,10 @@
     let active = true, configured = false, offered = [];
 
     async function getSources() {
-      const reply = await command(peerId, 'capabilities').catch(() => null);
+      // The dialog opens with the answer that allowed it. Updating it asks again.
+      const caps = known ?? await askCapabilities(peerId);
+      known = null;
       if (!active) throw new Error('Se cerró el selector de pantalla.');
-      const caps = reply?.Success ? reply.Capabilities : null;
       if (live && !canManage(caps)) throw new Error(manageIssue(caps, peerId));
       if (!caps || !canStart(caps) && !canManage(caps)) {
         roomState.remoteShare = { ...waiting, config: roomState.remoteShare?.config ?? waiting.config, controlIssue: controlIssue(caps, peerId) };
@@ -216,7 +242,7 @@
       const source = offered.find(item => item.Id === id);
       const previous = isVirtual(share.caps.Current.Source) ? virtualSource(share.caps.Current.Source) : offered.find(item => item.Id === share.caps.Current.Source);
       const scale = resumeControl && globalThis.QuicNetRemoteInput?.scaleForSwitch(peerId, previous, source);
-      const reply = await command(peerId, share.live ? 'configure' : control ? 'start-control' : 'start', { revision: share.caps.Revision, settings: settingsFor(share, source) });
+      const reply = await change(peerId, share.live ? 'configure' : control ? 'start-control' : 'start', { revision: share.caps.Revision, settings: settingsFor(share, source) });
       if (reply.Code === 'Conflict') return { retry: `Las opciones de ${name} han cambiado. Revísalas y vuelve a intentarlo.` };
       if (!reply.Success) throw new Error(reply.Error || reply.Code);
       if (id && share.config.source !== id) { share.config.source = id; QuicNetMedia.callChoices.write(configKey, share.config); }

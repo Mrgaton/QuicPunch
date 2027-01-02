@@ -2,7 +2,7 @@
   const $ = id => document.getElementById(id);
   const features = { messages: 'Mensajes', calls: 'Llamadas', files: 'Archivos', screen: 'Pantalla compartida', system: 'Avisos de la aplicación' };
   const contactFields = { enabled: 'Avisos', popup: 'Ventanas', sound: 'Sonido' };
-  const flags = { Enabled: 'enabled', Desktop: 'desktop', InApp: 'inApp', Sound: 'sound', Preview: 'preview', WhileFocused: 'whileFocused', Dnd: 'doNotDisturb', QuietHours: 'quietHours' };
+  const flags = { Enabled: 'enabled', Desktop: 'desktop', InApp: 'inApp', Sound: 'sound', Preview: 'preview', WhileFocused: 'whileFocused', NewContacts: 'newContacts', Dnd: 'doNotDisturb', QuietHours: 'quietHours' };
   let settings, confirmed, retry, loading = false, revision = 0, savedRevision = 0, saving, saveTimer;
   let latestPresence, presenceRevision = 0, testNoticeOpener = null;
   let systemControlsSound = false;
@@ -484,9 +484,14 @@
       const tag = notice.Tag || notice.tag || '';
       // In the call, the video itself is the news.
       if (tag.startsWith('video:') && QP.currentPage === 'voice') return;
-      const label = (notice.Call || notice.call) === 'missed' ? 'Ver llamadas' : {messages:'Abrir conversación',calls:'Ver llamada',files:'Ver archivo',screen:'Ver pantalla'}[category] || 'Abrir';
-      QP.toast((notice.Title || notice.title) + ': ' + (notice.Message || notice.message), category === 'error' ? 'error' : '',
-        {label, href:notice.Url || notice.url, chatPeerId, category, tag, noticeId:notice.Id || notice.id || ''});
+      const title = notice.Title || notice.title, text = notice.Message || notice.message, id = notice.Id || notice.id || '';
+      const review = tag.startsWith('review:');
+      // Somebody new can wait until the call ends: it stays in the list of notices.
+      if (review && QP.currentPage === 'voice') { QP.emit('notice_history', {message:title + ': ' + text, id, category, tag}); return; }
+      const label = review ? 'Revisar' : (notice.Call || notice.call) === 'missed' ? 'Ver llamadas' : {messages:'Abrir conversación',calls:'Ver llamada',files:'Ver archivo',screen:'Ver pantalla'}[category] || 'Abrir';
+      QP.toast(title + ': ' + text, category === 'error' ? 'error' : '',
+        {title, text, label, href:notice.Url || notice.url, chatPeerId, category, tag, noticeId:id, peerId:notice.PeerId || notice.peerId,
+          opened:review ? () => $('openUntrustedBtn')?.click() : undefined});
     });
     const updatePresence = () => presence();
     QP.on('view_changed', updatePresence);

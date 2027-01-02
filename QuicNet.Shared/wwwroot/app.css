@@ -150,7 +150,6 @@ body[data-page=watch] #view-watch { display: flex; flex-direction: column; flex:
   .btn.icon-btn, .composer-btn { min-width: 44px; }
   .message .message-quote { min-height: 44px; }
   .chat-pinned-bar .btn { width: 100%; justify-content: flex-start; }
-  .toast button { min-width: 44px; min-height: 44px; }
 }
 
 /* Bounded local telemetry, drawn only while the diagnostic panel is visible. */

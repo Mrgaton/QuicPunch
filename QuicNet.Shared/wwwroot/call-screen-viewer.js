@@ -26,7 +26,7 @@
   function createEdgeBar(entry, body) {
     const { cardEl: tile, headerEl: bar } = entry;
     const fine = matchMedia('(hover:hover) and (pointer:fine)');
-    let timer, next = null, active = false;
+    let timer, next = null, dueAt = 0, active = false;
     const cancel = () => { clearTimeout(timer); next = null; };
     const shown = () => tile.classList.contains('show-edge-bar');
     function show(visible) {
@@ -36,9 +36,11 @@
       tile.classList.toggle('show-edge-bar', visible);
     }
     function plan(visible, delay) {
-      if (next === visible) return;
+      const due = performance.now() + delay;
+      // Reaching the edge shortens a wait that had already started.
+      if (next === visible && due >= dueAt) return;
       cancel();
-      next = visible;
+      next = visible; dueAt = due;
       timer = setTimeout(() => {
         next = null;
         if (!visible && (bar.matches(':hover') || bar.querySelector('details[open]') ||
@@ -48,11 +50,12 @@
     }
     tile.addEventListener('pointermove', event => {
       if (!active || event.pointerType !== 'mouse') return;
-      const near = event.clientY <= 2 || shown() && bar.contains(event.target);
+      const near = event.clientY <= 12 || shown() && bar.contains(event.target);
       if (near === shown()) cancel();
       else if (!near) plan(false, 700);
       // The wait ignores a pointer on its way to a screen above; a pressed button is a drag.
-      else if (!event.buttons) plan(true, 120);
+      // While controlling, the top of the picture belongs to the other computer: short of the edge, it takes staying there.
+      else if (!event.buttons) plan(true, entry.remoteInput?.driving && event.clientY > 2 ? 600 : 120);
     });
     tile.addEventListener('pointerleave', event => {
       if (!active || event.pointerType !== 'mouse') return;

@@ -614,8 +614,10 @@ namespace QuicPunch.Multiplexer
             switch (msg.Type)
             {
                 case ControlMessageType.UserPresence:
-                    if (_accessCheck(_peer) && msg.ErrorCode is >= 0 and <= 3 && msg.Flags == 0 && msg.SessionShortId == 0 &&
-                        msg.SessionGuid == Guid.Empty && msg.ProtocolId == Guid.Empty)
+                    if (msg.ErrorCode is < 0 or > 3 || msg.Flags != 0 || msg.SessionShortId != 0 ||
+                        msg.SessionGuid != Guid.Empty || msg.ProtocolId != Guid.Empty) break;
+                    if (!_accessCheck(_peer)) _peer.MarkSoughtContact();
+                    else
                     {
                         Volatile.Write(ref _remoteUserPresence, new UserPresence((msg.ErrorCode & 1) != 0, (msg.ErrorCode & 2) == 0));
                         Volatile.Write(ref _presenceReceivedAt, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -734,6 +736,7 @@ namespace QuicPunch.Multiplexer
             try
             {
                 bool authorized = CanAccess(msg.ProtocolId);
+                if (!authorized) _peer.MarkSoughtContact();
                 var handler = _protocolLookup(msg.ProtocolId);
                 bool recoverable = (msg.Flags & 4) != 0;
                 bool resume = (msg.Flags & 8) != 0;

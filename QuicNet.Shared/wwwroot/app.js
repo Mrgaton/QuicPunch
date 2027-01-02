@@ -802,19 +802,23 @@
       for (const shown of [...toastHost.children]) if (shown.dataset.tag === action.tag) shown.remove();
       node.dataset.tag = action.tag;
     }
-    node.appendChild(el('span', '', message));
+    const person = action?.peerId && [...(state.status?.peers || []), ...(state.status?.savedPeers || [])].find(peer => peer.id === action.peerId);
+    if (person) { const photo = el('span', 'toast-photo'); paintAvatar(photo, person); node.classList.add('has-photo'); node.append(photo); }
+    const copy = el('span', 'toast-copy', action?.title ? undefined : message);
+    if (action?.title) copy.append(el('strong', '', action.title), ' ', el('span', '', action.text));
+    node.append(copy);
     if (action?.href) {
       try {
         const target = new URL(action.href, location.origin);
         if (target.origin === location.origin && target.protocol === location.protocol) {
           const open = el('button', 'toast-action', action.label || 'Abrir');
           open.type = 'button';
-          open.addEventListener('click', () => { navigate(target.pathname + target.search + target.hash); node.remove(); });
-          node.appendChild(open); node.classList.add('toast-with-action');
+          open.addEventListener('click', () => { navigate(target.pathname + target.search + target.hash); node.remove(); action.opened?.(); });
+          node.appendChild(open);
         }
       } catch { /* Invalid notification links must never navigate away from the app. */ }
     }
-    const close = el('button', '', '×');
+    const close = el('button', 'toast-close', '×');
     close.setAttribute('aria-label', 'Cerrar aviso');
     close.onclick = () => node.remove();
     node.appendChild(close);

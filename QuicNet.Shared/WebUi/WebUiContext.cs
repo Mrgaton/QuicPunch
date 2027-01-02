@@ -27,6 +27,7 @@ public static class WebUiContext
     {
         Modules.FeedbackApiModule.Path => 8 * 1024,
         "/api/profile/avatar" => QuicNet.Settings.ProfileAvatarStore.MaxBytes,
+        Notifications.NoticePictures.Route => Notifications.NoticePictures.MaxBytes,
         "/api/voice-send" => MaxVoiceBodyBytes,
         "/api/voice/remote-input" => 64 * 1024,
         "/api/chat-send" or "/api/chat/save-image" => MaxChatBodyBytes,

@@ -64,6 +64,7 @@ public sealed partial class WebUiServer
     private readonly PoolsApiModule? _poolsModule;
     private readonly StatusApiModule? _statusModule;
     private readonly AppSettingsApiModule? _appSettingsModule;
+    private readonly QuicNet.Notifications.NoticePictures? _noticePictures;
     private readonly QuicNet.Presence.UserPresenceService? _presence;
     private readonly QuicNet.Notifications.ContactReviewNotifier? _contactReviews;
     internal QuicNet.Notifications.AppNotificationService? Notifications { get; }
@@ -237,6 +238,9 @@ public sealed partial class WebUiServer
         _hub = new WebUiWebSocketHub(_cts, shutdownWhenNoClients: Capabilities.Platform != "android");
         _hub.KeepRunning = () => StayOpen || !temporary && _preferences.Snapshot().RunInBackground;
         Notifications = new(_preferences, notice => _hub.Broadcast("app_notice", notice));
+        _noticePictures = new(Path.Combine(preferences.StorageDirectory, "notice-pictures"), peer => qcc.IsTrustedPeer(peer) ||
+            qcc.PeerStore?.SavedPeers.Any(saved => new Guid(System.IO.Hashing.XxHash128.Hash(saved.CertHash)) == peer && qcc.IsTrustedPeer(saved.CertHash)) == true);
+        Notifications.PictureOf = _noticePictures.Find;
         _contactReviews = new(qcc, preferences, Notifications, () => ScheduleStatusBroadcast(), cts.Token);
         if (_diskModule != null)
             _diskModule.Service.FileReceived += receipt => Notifications.Publish("files", "Archivo recibido",
@@ -301,9 +305,18 @@ public sealed partial class WebUiServer
         {
             // Un pase que se abre o caduca cambia lo que las sesiones en curso pueden hacer.
             _voiceHandler?.VirtualDevices.RefreshAuthorization(peer.CertHash);
+            if (!peer.Trusted) ForgetNoticesOf(peer.CertHash);
             BroadcastStatusUpdate();
         };
-        store.PeerRemoved += (_, _) => BroadcastStatusUpdate();
+        store.PeerRemoved += (peer, _) => { ForgetNoticesOf(peer.CertHash); BroadcastStatusUpdate(); };
+    }
+
+    // Whoever stops being a contact leaves no photo here nor in the system.
+    private void ForgetNoticesOf(byte[] certHash)
+    {
+        var id = new Guid(System.IO.Hashing.XxHash128.Hash(certHash));
+        _noticePictures?.Forget(id);
+        Notifications?.Platform?.ForgetContact(id);
     }
 
     internal Task RecoverTorAsync() => _peerModule?.RecoverTorAsync() ?? Task.CompletedTask;
@@ -674,6 +687,7 @@ public sealed partial class WebUiServer
 
             if (await UpdatesApiModule.HandleAsync(Updates, path, req, resp).ConfigureAwait(false)) return;
             if (_appSettingsModule != null && await _appSettingsModule.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
+            if (_noticePictures != null && await _noticePictures.HandleAsync(path, req, resp).ConfigureAwait(false)) return;
             // Route through sub-modules if available
             if (_profileModule != null && await _profileModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;
             if (_statusModule != null && await _statusModule.HandleRequestAsync(path, req, resp).ConfigureAwait(false)) return;

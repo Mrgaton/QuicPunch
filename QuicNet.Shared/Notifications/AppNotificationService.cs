@@ -12,6 +12,11 @@ public sealed record AppNotice(string Id, string Category, string Title, string 
     public string? Tag { get; init; }
     /// <summary>"incoming" while a call can be answered, "missed" when nobody answered it, null for everything else.</summary>
     public string? Call { get; init; }
+    /// <summary>Who the notice is about, for the interface to show the photo.</summary>
+    public Guid? PeerId { get; init; }
+    /// <summary>PNG with the photo of that contact, for the system. Null without a photo or when the preview is hidden.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? Picture { get; init; }
 }
 internal sealed record NotificationTestResult(bool success, bool sent, string? reason, string message);
 public sealed record NotificationPlatformStatus(bool Enabled, bool SoundEnabled, bool CanOpenSettings, bool SystemControlsSound, string Message,
@@ -58,6 +63,8 @@ public interface IAppPlatform
     /// <summary>A call started or ended, or its microphone was muted. It may come several times in a row.</summary>
     void CallsChanged() { }
     void DismissChatNotifications(Guid peerId) { }
+    /// <summary>Somebody is no longer a contact: the system must not keep their name and photo.</summary>
+    void ForgetContact(Guid peerId) { }
     /// <summary>Ofrece una imagen PNG a las demás aplicaciones del dispositivo.</summary>
     Task ShareImageAsync(byte[] png, string name) => Task.FromException(new NotSupportedException("Guarda la imagen para enviarla desde este sistema."));
     bool IsInBackground => false;
@@ -87,6 +94,13 @@ internal sealed partial class AppNotificationService : IDisposable
     private readonly Dictionary<Guid, (long Version, DateTimeOffset Opened)> _lastChatOpen = new();
     private long _chatOpenVersion;
     public IAppPlatform? Platform { get; set; }
+    /// <summary>The file with the photo of a contact.</summary>
+    internal Func<Guid, string?>? PictureOf { get; set; }
+
+    private static Guid? PeerOf(string? certHash) =>
+        certHash is { Length: 64 } ? new Guid(System.IO.Hashing.XxHash128.Hash(Convert.FromHexString(certHash))) : null;
+    private AppNotice WithPicture(AppNotice notice, NotificationPreferences settings, string? certHash) =>
+        settings.Preview && PeerOf(certHash) is { } peer ? notice with { PeerId = peer, Picture = PictureOf?.Invoke(peer) } : notice;
     public AppNotificationService(AppPreferencesStore preferences, Action<AppNotice> broadcast)
     {
         _preferences = preferences; _broadcast = broadcast;
@@ -318,7 +332,7 @@ internal sealed partial class AppNotificationService : IDisposable
             bool focused = IsFocused(now);
             var notice = Decide(settings, category, title, message, url, certHash, focused, now.ToLocalTime(), id ?? Guid.NewGuid().ToString("N"));
             if (notice == null) return false;
-            notice = notice with { ChatPeerId = chatPeerId, Tag = tag, Call = call };
+            notice = notice with { ChatPeerId = chatPeerId, Tag = tag, Call = call, PeerId = settings.Preview ? PeerOf(certHash) : null };
             // Last, so that a notice without sound does not silence the next one.
             notice = notice with { Sound = notice.Sound && playSound && MaySound(chatPeerId?.ToString() ?? tag, chatPeerId != null, now) };
             bool seen = settings.InApp && notice.Popup && focused;
@@ -347,7 +361,7 @@ internal sealed partial class AppNotificationService : IDisposable
                         var notice = Decide(current, item.Notice.Category, item.Notice.Title, item.Notice.Message, item.Notice.Url,
                             item.Hash, IsFocused(now), now.ToLocalTime(), item.Notice.Id);
                         if (notice == null || Platform is not { } platform) continue;
-                        delivery = platform.NotifyAsync(notice with
+                        delivery = platform.NotifyAsync(WithPicture(notice, current, item.Hash) with
                         {
                             ChatPeerId = item.Notice.ChatPeerId, Tag = item.Notice.Tag, Call = item.Notice.Call,
                             Sound = notice.Sound && item.Notice.Sound

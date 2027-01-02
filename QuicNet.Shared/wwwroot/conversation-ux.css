@@ -73,7 +73,7 @@
 .chat-history-settings>summary .icon { width:20px; height:20px; flex:none; }
 .chat-history-settings.has-expiry>summary { color:var(--warn); }
 .chat-history-settings[open]>summary, .chat-history-settings>summary:hover { background:var(--surface-2); }
-.chat-history-settings-panel { position:absolute; z-index:60; top:calc(100% + 4px); inset-inline-end:0; width:min(340px,calc(100vw - 32px)); max-height:min(440px,50dvh); overflow:auto; padding:6px; background:var(--surface); border:1px solid var(--line-strong); border-radius:10px; box-shadow:var(--shadow-md); }
+.chat-history-settings-panel { position:absolute; z-index:60; top:calc(100% + 4px); inset-inline-end:0; width:min(340px,calc(100vw - 32px)); max-height:min(440px,50dvh); overflow:auto; padding:6px; background:var(--surface); border:1px solid var(--line-strong); border-radius:10px; color:var(--text); box-shadow:var(--shadow-md); }
 .chat-history-settings-panel p { font-size:12px; line-height:1.45; margin:6px 6px 4px; padding-top:10px; border-top:1px solid var(--line); }
 .chat-expiry-option { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-height:42px; padding:10px 12px; border:0; border-radius:6px; background:transparent; color:var(--text); font:inherit; font-size:13px; text-align:left; cursor:pointer; }
 .chat-expiry-option:hover:not(:disabled), .chat-expiry-option:focus-visible { background:var(--surface-2); }
@@ -91,15 +91,23 @@
 #chatClearError { color:var(--danger); }
 
 /* Feedback floats above the workspace; it never shrinks the history or editor. */
-.toast-host, body[data-page=chat] .toast-host { position:fixed; inset:auto 16px 120px auto; display:flex; flex-direction:column; width:min(380px,calc(100vw - 32px)); max-height:40dvh; min-height:0; margin:0; gap:8px; overflow:auto; z-index:500; pointer-events:none; }
-.toast-host .toast { pointer-events:none; padding:12px 14px; min-height:48px; font-size:13px; flex-shrink:0; }
-.toast-host .toast button { pointer-events:auto; min-width:32px; min-height:32px; }
-.toast-host .toast > span { min-width:0; overflow-wrap:anywhere; }
-.toast-host .toast button { flex-shrink:0; }
-.toast-host .toast-with-action { display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:4px 8px; }
-.toast-host .toast-with-action > span { grid-column:1; grid-row:1; }
-.toast-host .toast-with-action > .toast-action { grid-column:1; grid-row:2; justify-self:start; margin:0; padding:6px 0; font-size:13px; font-weight:600; color:var(--accent); min-height:44px; text-align:left; }
-.toast-host .toast-with-action > button:last-child { grid-column:2; grid-row:1 / span 2; align-self:start; }
+.toast-host { position:fixed; inset:auto 16px 120px auto; display:flex; flex-direction:column; align-items:flex-end; width:min(360px,calc(100vw - 32px)); max-height:40dvh; min-height:0; margin:0; gap:6px; overflow:auto; z-index:500; pointer-events:none; }
+/* One line that takes only the room of its text, and clicks around its buttons reach what is below. */
+.toast-host .toast { --toast-tone:var(--accent); display:flex; align-items:center; gap:2px; flex-shrink:0; max-width:100%; min-height:40px; box-sizing:border-box; padding:4px 4px 4px 12px; border:1px solid var(--line-strong); border-radius:10px; background:var(--surface); color:var(--text); box-shadow:0 4px 16px #0004; font-size:13px; line-height:1.35; pointer-events:none; animation:toast-in .16s ease-out; }
+.toast-host .toast:is(.warn,.warning) { --toast-tone:var(--warn); }
+.toast-host .toast::before { content:""; flex:none; width:6px; height:6px; margin-right:9px; border-radius:50%; background:var(--toast-tone); }
+.toast-host .toast.has-photo { padding-left:6px; }
+.toast-host .toast.has-photo::before { display:none; }
+.toast-photo { display:grid; place-items:center; flex:none; overflow:hidden; width:32px; height:32px; margin-right:9px; border-radius:50%; background:var(--accent-soft); color:var(--accent); font-size:12px; font-weight:650; }
+.toast-photo img { display:block; width:100%; height:100%; object-fit:cover; }
+.toast-copy { flex:1; min-width:0; padding:4px 0; overflow-wrap:anywhere; }
+.toast-copy strong { display:block; font-weight:600; }
+.toast-copy strong ~ span { color:var(--muted); }
+.toast-host .toast button { flex-shrink:0; min-width:30px; min-height:30px; margin:0; padding:0; border:0; border-radius:7px; color:var(--muted); background:transparent; pointer-events:auto; }
+.toast-host .toast button:hover { background:color-mix(in srgb,var(--text) 9%,transparent); }
+.toast-host .toast .toast-action { margin-left:8px; padding:0 10px; color:var(--accent); font-size:13px; font-weight:600; }
+.toast-host .toast .toast-close { font-size:17px; }
+@keyframes toast-in { from { opacity:0; } }
 @media (max-width:680px), (any-pointer:coarse) {
  .toast-host .toast button { min-width:44px; min-height:44px; }
  #view-vpn details > summary { min-height:44px; display:flex; align-items:center; }
@@ -124,6 +132,7 @@
  .chat-header-actions .btn { padding:6px; }
  #chatConnectBtn .chat-retry-label { display:none; }
  #chatConnectBtn .chat-retry-icon { display:block; }
- .toast-host, body[data-page=chat] .toast-host { inset:calc(12px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto max(8px, env(safe-area-inset-left)); width:auto; max-height:30dvh; pointer-events:none; z-index:10000; }
+ .toast-host { inset:calc(12px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) auto max(8px, env(safe-area-inset-left)); width:auto; max-height:30dvh; pointer-events:none; z-index:10000; }
+ .toast-host .toast { width:100%; }
 }
 

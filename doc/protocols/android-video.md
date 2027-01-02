@@ -8,6 +8,21 @@ MediaCodec produce H264 sobre una Surface, sin leer píxeles por JavaScript ni i
 
 Hay una transmisión de vídeo por emisor: cambiar entre cámara y pantalla detiene y libera la anterior. El byte opcional 11 del mensaje de inicio identifica cámara (`1`); la ausencia identifica pantalla. Los clientes antiguos pueden reproducirla como una pantalla. Los paquetes de vídeo no cambian.
 
+## Cambiar la calidad mientras se comparte
+
+Cambiar el códec, la resolución, los FPS o la tasa, también desde el equipo de un contacto autorizado, sustituye solo el codificador: se conservan el consentimiento y la pantalla virtual. El tamaño elegido es un límite, así que un teléfono vertical a 1440p envía como mucho 2560 píxeles de alto y nunca amplía su pantalla.
+
+Una pantalla virtual solo entrega fotogramas cuando cambia algo. Sin más, una pantalla quieta se quedaría con la primera imagen del codificador, que es la menos nítida. Por eso se pide a MediaCodec que repita el último fotograma tras 100 ms sin cambios ([`repeat-previous-frame-after`](https://developer.android.com/reference/android/media/MediaFormat#KEY_REPEAT_PREVIOUS_FRAME_AFTER)): las repeticiones afinan la imagen. FFmpeg no expone esa clave; la añade `native/media/patch_ffmpeg.py`.
+
+## Al apagar la pantalla
+
+Desde Android 15 QPR1, el sistema [termina la captura cuando el teléfono se bloquea](https://developer.android.com/media/grow/media-projection). Apagar la pantalla no la corta por sí solo, pero el botón de encendido suele bloquear al instante. QuicNet avisa con «Pantalla en pausa» y vuelve a pedir el consentimiento al abrir la aplicación con el teléfono desbloqueado. Una aplicación no puede concederse una excepción. La persona sí puede evitar el corte:
+
+- **Retrasar el bloqueo.** En los ajustes de bloqueo del teléfono, desactiva que el botón de encendido bloquee al instante y elige un margen mayor. Durante ese margen, cualquiera que coja el teléfono puede usarlo.
+- **Eximir solo a QuicNet.** Con la depuración USB activada, `adb shell appops set org.quicpunch.androidprobe PROJECT_MEDIA allow`. Se deshace con `default` en lugar de `allow`. Con este permiso Android puede dejar de mostrar su consentimiento, también cuando la captura la pide un contacto autorizado: revisa antes quién tiene permiso para ver la pantalla.
+
+Las excepciones están en [`MediaProjectionStopController`](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/services/core/java/com/android/server/media/projection/MediaProjectionStopController.java); el fabricante puede cambiarlas. Con la pantalla apagada no hay imagen nueva que enviar.
+
 ## Verificación
 
 - Compilar el proyecto Android real para verificar manifiesto y wrappers Java, además del proyecto de pruebas de escritorio.

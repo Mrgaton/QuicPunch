@@ -122,6 +122,10 @@
           <div class="chat-composer-region">
             <div id="chatReplyBar" class="chat-reply-bar hidden"><div><strong id="chatReplyAuthor"></strong><span id="chatReplyExcerpt"></span></div><button id="chatReplyCancel" class="btn ghost" type="button" aria-label="Cancelar respuesta" title="Cancelar respuesta"><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#presence-icon-close"/></svg></button></div>
             <div id="chatMentionSuggestions" class="chat-mention-suggestions hidden" role="listbox" aria-label="Mencionar a una persona"></div>
+            <div id="chatEmojiSuggestions" class="chat-emoji-suggestions" hidden>
+              <p id="chatEmojiTitle"></p>
+              <div id="chatEmojiList" role="listbox" aria-labelledby="chatEmojiTitle"></div>
+            </div>
             <div id="dictationBar" class="dictation-bar" role="group" aria-label="Dictado" hidden>
               <canvas id="dictationLevel" class="voice-level" aria-hidden="true"></canvas>
               <span id="dictationStatus" class="dictation-status" role="status"></span>
@@ -142,7 +146,7 @@
             <div class="composer direct-composer">
               <div class="chat-message-entry">
                 <button class="btn composer-btn" id="attachBtn" type="button" aria-label="Adjuntar" title="Adjuntar" disabled><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#chat-icon-attach"/></svg></button>
-                <textarea rows="1" aria-label="Escribe un mensaje" aria-describedby="chatComposerHint" aria-autocomplete="list" aria-controls="chatMentionSuggestions" id="messageInput" class="textarea" placeholder="Mensaje…" data-menu-field disabled></textarea>
+                <textarea rows="1" aria-label="Escribe un mensaje" aria-describedby="chatComposerHint" aria-autocomplete="list" aria-controls="chatMentionSuggestions chatEmojiList" id="messageInput" class="textarea" placeholder="Mensaje…" data-menu-field disabled></textarea>
                 <button class="btn composer-btn" id="emojiBtn" type="button" aria-label="Insertar emoji" aria-controls="emojiPopover" aria-expanded="false" aria-haspopup="dialog" title="Insertar emoji" disabled><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#chat-icon-reaction"/></svg></button>
                 <button class="btn composer-btn" id="dictateBtn" type="button" aria-label="Dictar" title="Dictar: habla y se escribe. Mantén pulsado para las opciones" aria-pressed="false" disabled><svg class="icon ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#voice-icon-mic"/></svg></button>
               </div>

@@ -32,6 +32,8 @@ public sealed class NotificationPreferences
     public bool Sound { get; set; } = true;
     public bool Preview { get; set; } = true;
     public bool WhileFocused { get; set; } = true;
+    /// <summary>A notice when somebody without our trust seeks contact. The list of contacts to review does not depend on it.</summary>
+    public bool NewContacts { get; set; } = true;
     public bool DoNotDisturb { get; set; }
     public DateTimeOffset? DoNotDisturbUntil { get; set; }
     public bool QuietHours { get; set; }
@@ -46,7 +48,7 @@ public sealed class NotificationPreferences
     public NotificationPreferences Clone() => new()
     {
         Enabled = Enabled, Desktop = Desktop, InApp = InApp, Sound = Sound, Preview = Preview,
-        WhileFocused = WhileFocused, DoNotDisturb = DoNotDisturb, DoNotDisturbUntil = DoNotDisturbUntil,
+        WhileFocused = WhileFocused, NewContacts = NewContacts, DoNotDisturb = DoNotDisturb, DoNotDisturbUntil = DoNotDisturbUntil,
         QuietHours = QuietHours, QuietStart = QuietStart, QuietEnd = QuietEnd, Volume = Volume, Tone = Tone,
         Features = Features.ToDictionary(p => p.Key, p => p.Value.Clone()),
         ContactDefaults = ContactDefaults.Clone(),

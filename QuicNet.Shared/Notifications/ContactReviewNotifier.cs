@@ -8,7 +8,9 @@ namespace QuicNet.Notifications;
 
 internal sealed class ContactReviewNotifier : IDisposable
 {
+    // In the list of contacts to review. A notice interrupts, so it also needs NoticePresence and a contact that wants something.
     internal static readonly TimeSpan MinimumPresence = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan NoticePresence = TimeSpan.FromMinutes(15);
     // The signed availability probe runs after 20 seconds of inactivity. Allow one missed probe.
     internal static readonly TimeSpan MaximumConfirmationGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan FreshConfirmationAge = TimeSpan.FromSeconds(10);
@@ -94,7 +96,8 @@ internal sealed class ContactReviewNotifier : IDisposable
             !ReferenceEquals(current, peer) || _node.IsTrustedPeer(peer))
             return null;
 
-        if (!window.Handled && Stopwatch.GetElapsedTime(proof.Timestamp) <= FreshConfirmationAge)
+        if (!window.Handled && window.Presence >= NoticePresence && SoughtContact(peer) &&
+            Stopwatch.GetElapsedTime(proof.Timestamp) <= FreshConfirmationAge && _preferences.Snapshot().Notifications.NewContacts)
         {
             window.Handled = true;
             Announce(_preferences, _notifications, peer, certHash);
@@ -102,16 +105,22 @@ internal sealed class ContactReviewNotifier : IDisposable
         return new(proof, lifetime);
     }
 
+    // The transport may still hold an earlier description of the same contact.
+    private bool SoughtContact(PeerInfo peer) => peer.SoughtContact ||
+        _node.TryGetPeerMultiplexer(peer.Id, out var mux) && mux?.Peer.SoughtContact == true;
+
     /// <summary>Announces an identity once, also across restarts. The review list keeps it until the user decides.</summary>
     internal static void Announce(AppPreferencesStore preferences, AppNotificationService notifications, PeerInfo peer, byte[] certHash)
     {
         string identity = Convert.ToBase64String(certHash);
         var current = preferences.Snapshot();
         if (current.ReviewedUntrustedPeers.Contains(identity) || current.AnnouncedUntrustedPeers.Contains(identity)) return;
+        string hash = Convert.ToHexString(certHash);
         // A silenced notice is not remembered: nobody has seen it yet.
-        if (notifications.Publish("system", "Contacto por revisar", peer.Name ?? "Nuevo dispositivo", "/",
-                Convert.ToHexString(certHash), "peer:" + peer.Id))
+        if (notifications.Publish("system", "Contacto por revisar", (peer.Name ?? "Un dispositivo nuevo") + " quiere contactar contigo.", "/",
+                hash, "peer:" + peer.Id, tag: "review:" + hash))
             preferences.Update(p => p.AnnouncedUntrustedPeers = [.. p.AnnouncedUntrustedPeers, identity]);
+    }
     }
 
     internal sealed class PresenceWindow
@@ -120,6 +129,7 @@ internal sealed class ContactReviewNotifier : IDisposable
         private PeerInfo.AvailabilityConfirmation? _last;
         private CancellationToken _transportLifetime;
         internal bool Handled { get; set; }
+        internal TimeSpan Presence => _last is { } last ? Stopwatch.GetElapsedTime(_startedAt, last.Timestamp) : TimeSpan.Zero;
 
         internal bool IsQualified(PeerInfo.AvailabilityConfirmation proof, CancellationToken transportLifetime) =>
             ReferenceEquals(_last, proof) && _transportLifetime == transportLifetime &&

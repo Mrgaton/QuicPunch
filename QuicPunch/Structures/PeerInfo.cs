@@ -164,6 +164,11 @@ namespace QuicPunch
 
         public void MarkSeen() => MarkSeen(confirmsAvailability: false);
 
+        private int _soughtContact;
+        /// <summary>Without our trust, it opened a session or reported its presence. An application only does that with the contacts it trusts.</summary>
+        internal bool SoughtContact => Volatile.Read(ref _soughtContact) != 0;
+        internal void MarkSoughtContact() => Volatile.Write(ref _soughtContact, 1);
+
         internal void MarkAvailabilityConfirmed() => MarkSeen(confirmsAvailability: true);
 
         private void MarkSeen(bool confirmsAvailability)

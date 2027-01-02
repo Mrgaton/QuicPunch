@@ -55,7 +55,7 @@ internal sealed partial class DesktopAppPlatform
 
     /// <summary>False when there is no notification service and another way has to be tried.</summary>
     private async Task<bool> ShowLinuxNoticeAsync(AppNotice notice) => await _linuxNotices.ConfigureAwait(false) is { } notices &&
-        await Task.Run(() => notices.Show(notice.Title, notice.Message, notice.Tag, call: false, ["default", "Abrir"], _ => Open(notice.Url))).ConfigureAwait(false) != 0;
+        await Task.Run(() => notices.Show(notice.Title, notice.Message, notice.Tag, call: false, ["default", "Abrir"], _ => Open(notice.Url), notice.Picture)).ConfigureAwait(false) != 0;
 
     private async Task<bool> ShowLinuxCallAsync(AppNotice notice)
     {
@@ -64,7 +64,7 @@ internal sealed partial class DesktopAppPlatform
         {
             if (action == "default") Open(notice.Url);
             else if (action is "answer" or "decline") Answer(notice, action == "answer");
-        })).ConfigureAwait(false);
+        }, notice.Picture)).ConfigureAwait(false);
         if (number == 0) return false;
         _calls[notice.Id] = () => _ = Task.Run(() => notices.Close(number));
         return true;

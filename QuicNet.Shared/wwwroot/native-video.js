@@ -10,10 +10,15 @@ globalThis.QuicNetNativeVideo = (() => {
       while(updates.has(peer)){
         const value=updates.get(peer);updates.delete(peer);
         try {
-          await QP.api('/api/voice/native-video/layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+          // Only one is sent at a time: without a limit, one that gets stuck leaves the video above every menu and dialog.
+          await QP.api('/api/voice/native-video/layout',{method:'POST',signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
           if (value.visible && controlling === peer) await QP.returnToLive?.(peer);
         }
-        catch(error){geometry.delete(peer);const entry=streams.get(peer);if(entry){entry.loadingEl.textContent='Visor nativo: '+error.message;entry.loadingEl.classList.remove('hidden');}break;}
+        catch(error){
+          geometry.delete(peer);
+          if(error.name==='TimeoutError'){if(!updates.has(peer)){if(streams.has(peer))schedule();else updates.set(peer,value);}continue;}
+          const entry=streams.get(peer);if(entry){entry.loadingEl.textContent='Visor nativo: '+error.message;entry.loadingEl.classList.remove('hidden');}break;
+        }
       }
     }finally{sending.delete(peer);}
   }
@@ -38,7 +43,7 @@ globalThis.QuicNetNativeVideo = (() => {
   }
   function layout() {
     const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open]');
-    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.incoming-call-banner:not(.hidden)');
+    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.incoming-call-banner:not(.hidden),.context-menu-panel,.toast-host > .toast');
     const contactsCover = matchMedia('(max-width:760px)').matches && !!document.querySelector('#voiceDrawer:not([hidden])');
     const keepDecoding = contactsCover || !!document.querySelector('#screenShareSettingsModal:not(.hidden)');
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.is-tile-fullscreen');
@@ -309,6 +314,8 @@ globalThis.QuicNetNativeVideo = (() => {
   document.addEventListener('webkitfullscreenchange',schedule);
   document.addEventListener('focusin',schedule);
   document.addEventListener('focusout',schedule);
+  // A menu grows into place: measure it again once it stops, or its edges stay under the video.
+  document.addEventListener('animationend',event=>{if(event.target.matches?.('.context-menu-panel'))schedule();});
   new MutationObserver(changes=>{if(changes.some(c=>c.type==='childList'||c.target.matches?.('.modal-backdrop,.spa-view,dialog,body,.screen-tile,.screen-share-grid,.voice-person-menu,.voice-menu-action,.screen-tile-actions > *,#view-voice,#voiceDrawer,.remote-input-banner')))schedule();}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','open','hidden']});
   QP.on('native_video_state',state);
   QP.on('native_video_capabilities',caps=>{snapshot.local=caps;});

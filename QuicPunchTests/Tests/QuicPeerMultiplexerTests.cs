@@ -180,6 +180,13 @@ namespace QuicPunchTests.Tests
                 while (clientMux.RemoteUserPresence is not { IsAfk: false, AcceptsNotifications: true }) await Task.Delay(10, presenceDeadline.Token);
             serverTrusted = false;
             if (serverMux.RemoteUserPresence != null) throw new Exception("Revoked trust exposed user presence.");
+            // Whoever is not trusted here and still shares its state, or asks for a session, wants to reach this person.
+            if (clientPeer.SoughtContact) throw new Exception("A trusted contact was taken for a stranger that wants something.");
+            await clientMux.SendUserPresenceAsync(false, true);
+            using (var soughtDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+                while (!clientPeer.SoughtContact) await Task.Delay(10, soughtDeadline.Token);
+            if (serverMux.RemoteUserPresence != null || serverPeer.SoughtContact || chatAuthorizationAttempts != 0)
+                throw new Exception("Noticing that a stranger wants something gave it access or reached the wrong side.");
             serverTrusted = true;
 
             if (clientMux.GetRemoteProtocolAvailability(ChatProtocolId) != null)

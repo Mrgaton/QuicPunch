@@ -167,7 +167,8 @@
       button.addEventListener('pointerdown',event=>event.preventDefault());box.append(button);
     }
     box.classList.toggle('hidden',!mention);
-    if (mention) input.setAttribute('aria-activedescendant','chatMentionOption');else input.removeAttribute('aria-activedescendant');
+    if (mention) input.setAttribute('aria-activedescendant','chatMentionOption');
+    else if (input.getAttribute('aria-activedescendant')==='chatMentionOption') input.removeAttribute('aria-activedescendant');
   }
   function chooseMention() {
     if (!mention) return;

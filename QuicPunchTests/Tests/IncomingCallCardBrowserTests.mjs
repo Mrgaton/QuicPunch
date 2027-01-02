@@ -63,7 +63,14 @@ try {
   // A video that starts is already in view in the call. Elsewhere, the latest notice about it takes the place of the previous one.
   const video=id=>page.evaluate(id=>QP.emit('app_notice',{id,category:'screen',title:'Ana',message:'Ha compartido su pantalla '+id,url:'/call.html',tag:'video:AA'}),id);
   await video('a');assert.equal(await page.locator('.toast').count(),0);
+  // Somebody new does not interrupt a call: the notice waits in the list.
+  const stranger=id=>page.evaluate(id=>QP.emit('app_notice',{id,category:'system',title:'Contacto por revisar',message:id+' quiere contactar contigo.',url:'/',tag:'review:'+id}),id);
+  await stranger('Nora');assert.equal(await page.locator('.toast').count(),0);
   await page.evaluate(()=>QP.navigate('/'));
+  await stranger('Iris');
+  await page.locator('.toast').getByRole('button',{name:'Revisar',exact:true}).click();
+  assert.equal(await page.locator('[data-contact-filter="review"]').getAttribute('aria-pressed'),'true','The notice opens the contacts to review');
+  assert.equal(await page.locator('.toast').count(),0);
   await video('b');await video('c');
   assert.equal(await page.locator('.toast').count(),1);
   assert.match(await page.locator('.toast').textContent(),/pantalla c/);
@@ -72,6 +79,7 @@ try {
   await page.evaluate(()=>document.getElementById('openNotificationHistory').click());
   const entries=await page.locator('#notificationHistoryList li p').allTextContents();
   assert.equal(entries.filter(text=>/pantalla/.test(text)).length,1);
+  assert.ok(['Nora','Iris'].every(name=>entries.some(text=>text.includes('Contacto por revisar: '+name))));
   assert.ok(entries.some(text=>/Llamada perdida/.test(text)));
   assert.deepEqual(errors,[]);
   console.log('PASS incoming call card: answer, decline, waiting calls, over full screen video and dialogs, 3 phone sizes, one notice for each thing');

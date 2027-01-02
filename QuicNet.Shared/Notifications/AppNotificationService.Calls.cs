@@ -44,7 +44,7 @@ internal sealed partial class AppNotificationService
         {
             if (call.Shown || CallNotice(settings, request, call, focused) is not { Popup: true } notice) continue;
             call.Shown = true;
-            try { await platform.NotifyAsync(notice, true, _stop.Token).ConfigureAwait(false); }
+            try { await platform.NotifyAsync(WithPicture(notice, settings, call.Hash), true, _stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { throw; }
             catch (Exception ex) { ReportFailure("Enviar notificación de llamada", ex); }
             // It may have ended while the system was drawing it.

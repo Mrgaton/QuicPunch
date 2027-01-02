@@ -2,6 +2,7 @@ import {launchBrowser, startPreviewServer, closeBrowserFixture} from '../Fixture
 // Exercise the actual chat picker against fixture contacts; no native app or real peers.
 
 import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
 const server = startPreviewServer([]);
 let browser;
 try {
@@ -81,6 +82,78 @@ try {
     await page.screenshot({path:'.artifacts/emoji-picker-' + viewport.width + '.png'});
     await button.click();
   }
+  // Names after a colon, as in other chats.
+  await page.setViewportSize({width:1280, height:800});
+  const menu = page.locator('#chatEmojiSuggestions'), rows = menu.getByRole('option'), selected = menu.locator('[aria-selected=true]');
+  const names = () => menu.locator('.chat-emoji-code').allTextContents();
+  await input.fill('');
+  await input.pressSequentially('Hola :smil');
+  await menu.waitFor();
+  assert.deepEqual((await names()).slice(0, 2), [':smile:', ':smiley:']);
+  assert.match(await menu.locator('p').textContent(), /:smil$/);
+  assert.match(await selected.textContent(), /:smile:/, 'The best match must be ready to choose');
+  assert.equal(await input.getAttribute('aria-activedescendant'), 'chatEmojiOption0');
+  const box = await menu.boundingBox(), entry = await page.locator('.chat-message-entry').boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= entry.y + 1, 'The menu must stay above the message');
+  await page.screenshot({path:'.artifacts/emoji-suggestions.png'});
+  await input.press('ArrowDown');
+  assert.match(await selected.textContent(), /:smiley:/);
+  await input.press('ArrowUp'); await input.press('ArrowUp');
+  const last = await selected.evaluate(row => { const list = row.parentElement; return row === list.lastElementChild && row.offsetTop + row.offsetHeight <= list.scrollTop + list.clientHeight + 1; });
+  assert.equal(last, true, 'The arrows go round and the chosen row stays visible');
+  await input.press('ArrowDown'); await input.press('Enter');
+  assert.equal(await input.inputValue(), 'Hola 😄 ', 'Enter chooses the emoji, it does not send');
+  assert.equal(await menu.isVisible(), false);
+  await input.pressSequentially(':corazon'); await menu.waitFor();
+  assert.ok((await menu.locator('.chat-emoji-glyph').allTextContents()).includes('❤️'), 'Spanish names work too');
+  await rows.nth(1).click();
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await input.evaluate(node => node === document.activeElement), true);
+  await input.fill(''); await input.pressSequentially(':fire:');
+  assert.equal(await input.inputValue(), '🔥 ', 'The whole name between colons becomes the emoji');
+  // Two characters open the menu and one does not, also when going back.
+  await input.fill(''); await input.pressSequentially(':');
+  assert.equal(await menu.isVisible(), false, 'The colon alone opens nothing');
+  await input.press('s');
+  assert.equal(await menu.isVisible(), false, 'One character opens nothing');
+  await input.press('m'); await menu.waitFor();
+  await input.press('Backspace');
+  assert.equal(await menu.isVisible(), false, 'Back to one character closes it');
+  await input.fill(''); await input.pressSequentially(':10'); await menu.waitFor();
+  assert.equal((await names())[0], ':100:');
+  await input.fill(''); await input.pressSequentially(':+1'); await menu.waitFor();
+  assert.ok((await menu.locator('.chat-emoji-glyph').first().textContent()).startsWith('👍'));
+  // The one this person uses goes first among equals.
+  await input.fill(''); await input.pressSequentially(':smi'); await menu.waitFor();
+  await rows.filter({hasText:':smiley:'}).click();
+  await input.fill(''); await input.pressSequentially(':smi'); await input.press('Escape');
+  assert.equal(await menu.isVisible(), false, 'Escape leaves the text as it is');
+  assert.equal(await input.inputValue(), ':smi');
+  await input.pressSequentially('l'); await menu.waitFor();
+  assert.ok((await names()).slice(0, 2).includes(':smiley:'));
+  for (const text of ['10:30', 'https://quic', ':D', ':)', ':-D', ':xD', ':30', 'a:smile', ':xqzw']) {
+    await input.fill(''); await input.pressSequentially(text);
+    assert.equal(await menu.isVisible(), false, text + ' is not the name of an emoji');
+  }
+  await page.setViewportSize({width:390, height:700});
+  await input.fill(''); await input.pressSequentially(':cat'); await menu.waitFor();
+  const narrow = await menu.boundingBox();
+  assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 390 && narrow.y >= 0, 'The menu must fit on a phone');
+  await page.screenshot({path:'.artifacts/emoji-suggestions-phone.png'});
+  await input.fill('');
+  // The photo of each contact, for the notices of the system.
+  const endpoint = new URL('/api/app/notice-pictures', url).href;
+  let known = {};
+  for (let wait = 0; Object.keys(known).length < 2 && wait < 50; wait++) { await page.waitForTimeout(100); known = await (await page.request.get(endpoint)).json(); }
+  assert.ok(Object.keys(known).length >= 2 && Object.values(known).every(version => /^[0-9a-f]{16}$/.test(version)), 'Each contact needs its picture');
+  const picture = await (await page.request.get(endpoint + '?preview=' + Object.keys(known)[0])).body();
+  assert.ok(picture.subarray(1, 4).toString() === 'PNG' && picture.readUInt32BE(16) === 192 && picture.length < 256 * 1024);
+  await writeFile('.artifacts/notice-picture.png', picture);
+  // The second section gathers what was chosen more than once.
+  await page.evaluate(() => { const hand = EmojiPicker.search('thumbsup', 1)[0]; EmojiPicker.used(hand); EmojiPicker.used(hand); });
+  await button.click();
+  assert.ok((await picker.locator('.emoji-section[data-group="Más usados"] .emoji-item').allTextContents()).some(emoji => emoji.startsWith('👍')));
+  await button.click();
   assert.deepEqual(errors, []);
-  console.log('PASS emoji picker: full set, categories, recent, skin tone, bundled font, Spanish/English/accent/symbol search, empty results, caret insertion, outside pointer/focus, Escape, trigger, blur, navigation and viewport placement');
+  console.log('PASS emoji picker: suggestions after a colon, full set, categories, recent, skin tone, bundled font, Spanish/English/accent/symbol search, empty results, caret insertion, outside pointer/focus, Escape, trigger, blur, navigation and viewport placement');
 } finally { await closeBrowserFixture(browser, server); }

@@ -81,8 +81,33 @@ try {
   await page.goto(url + 'virtual-disk.html'); await right(page.locator('#view-virtual-disk h1'), 'Actualizar'); await dismiss();
 
   // Calls
+  // The native video is drawn above the page, so it must leave a hole with the size of each open menu.
+  const layouts = new Map();
+  await page.route('**/api/voice/native-video/layout', route => { const value = route.request().postDataJSON(); layouts.set(value.peerId, value); return route.fulfill({json:{success:true}}); });
+  const uncovered = async (panel, name) => {
+    let box, seen;
+    for (let tries = 0; tries < 40; tries++) {
+      box = await panel.boundingBox();
+      seen = [...layouts.values()].filter(({visible, x, y, clipX, clipY, clipWidth, clipHeight}) => visible && box.x < x + clipX + clipWidth && box.x + box.width > x + clipX &&
+        box.y < y + clipY + clipHeight && box.y + box.height > y + clipY);
+      if (seen.length && seen.every(({overlays = []}) => overlays.some(hole => Math.abs(hole.x - box.x) < 1 && Math.abs(hole.y - box.y) < 1 &&
+        Math.abs(hole.width - box.width) < 1 && Math.abs(hole.height - box.height) < 1))) return;
+      await page.waitForTimeout(50);
+    }
+    assert.fail(`The native video covers ${name}: ${JSON.stringify({box, seen})}`);
+  };
   await page.goto(callUrl + 'call.html'); await page.locator('.screen-tile').first().waitFor();
   await right(page.locator('.screen-tile').first(), 'Pantalla completa', 'Silenciar audio del vídeo', 'Ajustes de lo que recibo'); await dismiss();
+  await page.locator('.screen-tile-body').first().click({button:'right'}); await menu.waitFor();
+  await uncovered(menu.locator('.context-menu-panel'), 'the menu of a video'); await dismiss();
+  for (let tries = 0; tries < 40 && [...layouts.values()].some(({overlays = []}) => overlays.some(hole => hole.width >= 208)); tries++) await page.waitForTimeout(50);
+  assert.ok(![...layouts.values()].some(({overlays = []}) => overlays.some(hole => hole.width >= 208)), 'Closing the menu gives the video its place back');
+  // Submenus open beside the first panel and need a hole of their own.
+  await page.evaluate(() => { const tile = document.querySelector('.screen-tile-body').getBoundingClientRect();
+    QuicMenu.open({x:tile.x + 20, y:tile.y + 60, items:[{label:'Más', items:[{label:'Uno'}, {label:'Dos'}]}]}); });
+  await item('Más').click(); await item('Uno').waitFor();
+  await uncovered(menu.locator('.context-menu-panel').first(), 'a menu'); await uncovered(menu.locator('.context-menu-panel').last(), 'its submenu');
+  await page.keyboard.press('Escape'); await dismiss();
   await right(page.locator('.voice-self-tile'), 'Silenciar micrófono', 'Activar cámara', 'Finalizar todas las llamadas'); await dismiss();
   await page.locator('.voice-participant:not(.voice-self-tile):visible').first().click({button:'right'});
   await page.locator('.voice-person-menu[open] .voice-person-popover').waitFor();

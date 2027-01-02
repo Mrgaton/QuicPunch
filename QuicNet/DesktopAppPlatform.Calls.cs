@@ -37,7 +37,7 @@ internal sealed partial class DesktopAppPlatform
             {
                 if (WindowsCallWindow.Busy) return false;
                 var window = await WindowsCallWindow.ShowAsync(notice.Title, notice.Message, _torColors?.Invoke() == true,
-                    accept => Answer(notice, accept)).WaitAsync(ct).ConfigureAwait(false);
+                    accept => Answer(notice, accept), notice.Picture).WaitAsync(ct).ConfigureAwait(false);
                 _calls[notice.Id] = window.Close;
                 return true;
             }

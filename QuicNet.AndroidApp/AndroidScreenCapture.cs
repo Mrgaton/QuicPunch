@@ -55,7 +55,17 @@ internal sealed class AndroidScreenCapture(Context context) : IPlatformScreenCap
             return new NativeCamera("camera:" + id, lens?.IntValue() == (int)LensFacing.Front ? "Cámara frontal" : "Cámara trasera " + id);
         }).ToArray();
     }
-    public ScreenEncoderCapability[] Encoders() => new[] { (1, "h264"), (5, "hevc"), (4, "av1") }.Select(c => {
+    // Listing the codecs of the device is slow, every contact that opens a menu asks for it, and they do not change.
+    private ScreenEncoderCapability[]? _encoders;
+    public ScreenEncoderCapability[] Encoders()
+    {
+        if (Volatile.Read(ref _encoders) is { } known) return known;
+        var found = FindEncoders();
+        if (found.Any(encoder => encoder.Available)) Volatile.Write(ref _encoders, found);
+        return found;
+    }
+
+    private static ScreenEncoderCapability[] FindEncoders() => new[] { (1, "h264"), (5, "hevc"), (4, "av1") }.Select(c => {
         string? component = AndroidVideoHost.FindScreenEncoder(c.Item1, 640, 360, 30, 2_000_000)?.Component;
         return new ScreenEncoderCapability(c.Item2 + "_mediacodec", c.Item2, component != null,
             component == null ? "No hay codificador de hardware anunciado para 640×360." : "FFmpeg · " + component + ". El perfil final se valida al iniciar.");
@@ -198,7 +208,8 @@ public sealed class AndroidScreenCaptureService : Service
 
     private sealed class ProjectionCallback(AndroidScreenCaptureService owner) : MediaProjection.Callback
     {
-        // Since Android 15 QPR1 the system ends every capture when the device locks. No app can keep it.
+        // Since Android 15 QPR1 the system ends the capture when the device locks, not when the screen turns off.
+        // Only the person can exempt an app (doc/protocols/android-video.md), and then this is not called.
         public override void OnStop()
         {
             if (owner._capture is { } capture) capture.EndedByLock = AndroidScreenCapture.IsLocked(owner);

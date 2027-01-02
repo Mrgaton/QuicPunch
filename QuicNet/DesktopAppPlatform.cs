@@ -135,7 +135,7 @@ internal sealed partial class DesktopAppPlatform : IAppPlatform, IDisposable
     {
         if (desktop && notice.Popup && !(notice.Call == "incoming" && await ShowCallAsync(notice, ct)))
         {
-            if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url, notice.Tag);
+            if (_icon != null) _icon.Notify(notice.Title, notice.Message, notice.Url, notice.Tag, notice.Picture);
             else if (OperatingSystem.IsLinux() && !await ShowLinuxNoticeAsync(notice))
                 if (!await RunAsync("notify-send", ["--app-name=QuicNet", "--hint=boolean:suppress-sound:true", "--expire-time=8000", "--", notice.Title, System.Security.SecurityElement.Escape(notice.Message) ?? ""], ct))
                     WebUi.WebUiServer.LogEvent("[NOTIFICATIONS] Este escritorio no muestra avisos: no hay un servicio de notificaciones ni notify-send.");
@@ -190,7 +190,7 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
     private readonly Action<string?> _open;
     private readonly Action _exit;
     private readonly WndProc _procedure;
-    private nint _window;
+    private nint _window, _picture;
     private string? _target, _tag;
     private IconData _data;
     private readonly object _gate = new();
@@ -237,6 +237,7 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
                 IsReady = false;
             }
             if (icon != 0) DestroyIcon(icon);
+            if (_picture != 0) DestroyIcon(_picture);
             _ready.Set();
         }
     }
@@ -272,17 +273,34 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
             else SetTimer(_window, RetryTimer, 3000, 0);
         }
     }
-    public void Notify(string title, string message, string target, string? tag = null)
+    /// <param name="picture">PNG shown next to the text. Windows takes it as it is, at any size.</param>
+    public void Notify(string title, string message, string target, string? tag = null, string? picture = null)
     {
+        nint photo = LoadPicture(picture);
         lock (_gate)
         {
-            if (_window == 0) return;
+            if (_window == 0) { if (photo != 0) DestroyIcon(photo); return; }
             Volatile.Write(ref _target, target);
             _tag = tag;
             _data.Flags = 0x10; _data.Info = message[..Math.Min(255, message.Length)];
-            _data.Title = title[..Math.Min(63, title.Length)]; _data.InfoFlags = 0x11; // information + no OS sound
+            _data.Title = title[..Math.Min(63, title.Length)];
+            // No OS sound. The photo of the contact at its large size, or the information symbol.
+            _data.InfoFlags = photo != 0 ? 0x34u : 0x11u; _data.BalloonIcon = photo;
             ShellNotify(1, ref _data);
+            // The previous photo may have been on screen until now.
+            if (_picture != 0) DestroyIcon(_picture);
+            _picture = photo;
         }
+    }
+    internal static nint LoadPicture(string? path)
+    {
+        if (path == null) return 0;
+        try
+        {
+            byte[] png = File.ReadAllBytes(path);
+            return CreateIconFromResourceEx(png, (uint)png.Length, true, 0x00030000, 0, 0, 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
     }
     /// <summary>Takes away the balloon about something that is over, unless another one has replaced it.</summary>
     internal void Withdraw(string tag)
@@ -313,6 +331,8 @@ internal sealed partial class WindowsNotificationIcon : IDisposable
     [DllImport("user32.dll", EntryPoint = "LoadIconW", ExactSpelling = true)] private static extern nint LoadIcon(nint instance, nint name);
     [DllImport("user32.dll", EntryPoint = "LoadImageW", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern nint LoadImage(nint instance, string name, uint type, int width, int height, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint CreateIconFromResourceEx(byte[] data, uint size, [MarshalAs(UnmanagedType.Bool)] bool icon, uint version, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
     [DllImport("user32.dll")] private static extern int GetMessage(out Message message, nint window, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
