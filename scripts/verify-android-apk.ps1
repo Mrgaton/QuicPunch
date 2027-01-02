@@ -75,7 +75,7 @@ if ($manifest.rid -cne $RuntimeIdentifier -or $manifest.files.Count -ne $library
 $archive = [IO.Compression.ZipFile]::OpenRead($apkPath)
 try {
     $manifestEntries = @($archive.Entries | Where-Object Name -CEQ 'native-provenance.json')
-    if ($manifestEntries.Count -ne 1 -or $manifestEntries[0].FullName -cne 'assets/Assets/native-provenance.json' -or
+    if ($manifestEntries.Count -ne 1 -or $manifestEntries[0].FullName -cne 'assets/native-provenance.json' -or
         (Get-EntrySha256 $manifestEntries[0]) -cne (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash) {
         throw "The APK native manifest differs from the verified build for $RuntimeIdentifier."
     }

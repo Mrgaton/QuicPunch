@@ -86,7 +86,7 @@ function Copy-AndroidSources([Parameter(Mandatory)][string]$Repository, [Paramet
 # Collects every problem at once instead of stopping at the first.
 function Test-ReleasePrerequisites {
     param([string]$DotNetSdkVersion, [string]$LinuxDotNetSdkVersion, [string]$WslDistribution,
-        [string]$CdnRoot, [switch]$AcceptAndroidSdkLicenses, [switch]$SkipLinux)
+        [string]$CdnRoot, [switch]$AcceptAndroidSdkLicenses, [switch]$SkipLinux, [switch]$WithLinuxArm64)
     $problems = [Collections.Generic.List[string]]::new()
     $result = [ordered]@{ Sdk = $null; LinuxSdk = $null; Cdn = $null; Problems = $problems }
     try { $result.Cdn = Find-ReleaseCdn $CdnRoot } catch { $problems.Add($_.Exception.Message) }
@@ -96,6 +96,12 @@ function Test-ReleasePrerequisites {
         if ($LASTEXITCODE -ne 0) { throw "WSL ($WslDistribution) no pudo ejecutar dotnet." }
         $result.LinuxSdk = Select-DotNetSdk $LinuxDotNetSdkVersion $installed "WSL ($WslDistribution)"
     } catch { $problems.Add($_.Exception.Message) } }
+    if ($WithLinuxArm64 -and !$SkipLinux) {
+        # Sin esto, ARM64 falla a mitad de la compilación: el compilador cruzado, sus bibliotecas y el emulador que comprueba el ejecutable.
+        $probe = 'command -v aarch64-linux-gnu-g++ && command -v ld.lld && test -e /usr/lib/aarch64-linux-gnu/pkgconfig/gio-unix-2.0.pc && test -e /proc/sys/fs/binfmt_misc/qemu-aarch64'
+        $null = & wsl.exe -d $WslDistribution --exec bash -c $probe
+        if ($LASTEXITCODE -ne 0) { $problems.Add("WSL ($WslDistribution) no está preparado para Linux ARM64. Consulta «Preparar WSL para ARM64» en doc/deployment/auto-updates.md.") }
+    }
     foreach ($command in @('npm.cmd')) {
         if (!(Get-Command $command -ErrorAction SilentlyContinue)) { $problems.Add("Falta $command en el PATH.") }
     }

@@ -25,19 +25,24 @@ try {
     await page.locator('html[data-connection-mode=' + mode + ']').waitFor();
     for (const width of widths) {
       await page.setViewportSize({width, height:915});
-      const header = await page.evaluate(() => {
-        const bar = document.querySelector('.topbar');
-        const items = [...bar.querySelectorAll('.app-location a, .header-tool')];
-        const rects = items.map(node => node.getBoundingClientRect());
-        return {
-          height:bar.offsetHeight,
-          order:items.slice(1).map(node => node.id || node.parentElement.id),
-          aligned:rects.every((r,i) => r.top === rects[0].top && r.height >= 44 && r.width >= 44 &&
-            r.right <= innerWidth && (!i || r.left >= rects[i-1].right))
-        };
-      });
-      assert.deepEqual(header.order, ['connectionMenu','contactCodeTrigger','openNotificationHistory']);
-      assert.ok(header.height === 52 && header.aligned, mode + ' at ' + width + 'px ' + JSON.stringify(header));
+      // Linux and some phones use wider letters than the default font of this computer.
+      for (const font of ['', 'Verdana, "DejaVu Sans"']) {
+        const header = await page.evaluate(font => {
+          const bar = document.querySelector('.topbar');
+          bar.style.fontFamily = font;
+          const items = [...bar.querySelectorAll('.app-location a, .header-tool')];
+          const rects = items.map(node => node.getBoundingClientRect());
+          return {
+            height:bar.offsetHeight,
+            order:items.slice(1).map(node => node.id || node.parentElement.id),
+            aligned:rects.every((r,i) => r.top === rects[0].top && r.height >= 44 && r.width >= 44 &&
+              r.right <= innerWidth && (!i || r.left >= rects[i-1].right))
+          };
+        }, font);
+        assert.deepEqual(header.order, ['connectionMenu','contactCodeTrigger','openNotificationHistory']);
+        assert.ok(header.height === 52 && header.aligned, mode + ' at ' + width + 'px ' + font + ' ' + JSON.stringify(header));
+      }
+      await page.evaluate(() => document.querySelector('.topbar').removeAttribute('style'));
       if ([320,375,412].includes(width)) {
         await page.click('#connectionMenu summary');
         const rect = await page.locator('#connectionMenu .header-dropdown-panel').boundingBox();

@@ -66,6 +66,7 @@ if [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
 fi
 
 # Con podman sin privilegios, el root del contenedor es el usuario: los archivos quedan a su nombre.
+# La orden no es el proceso 1 del contenedor: «dotnet run» se quedaba esperando para siempre al terminar si lo era.
 inside() {
     podman run --rm --network=host --security-opt label=disable \
         --volume "$cache:/work/cache" --volume "$run/source:/work/source" --volume "$dotnet:/work/dotnet:ro" \
@@ -75,7 +76,7 @@ inside() {
         --env DOTNET_CLI_TELEMETRY_OPTOUT=1 --env DOTNET_NOLOGO=1 --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_USE_MSBUILD_SERVER=0 \
         --env NUGET_PACKAGES=/work/cache/nuget --env QUICNET_NATIVE_BUILD_CACHE=/work/cache/native \
         --env QUICNET_MEDIA_CACHE=/work/cache/media --env QUICNET_MEDIA_JOBS="$jobs" --env QUICNET_ARCH="$arch" \
-        --env CMAKE_BUILD_PARALLEL_LEVEL="$jobs" --cpus "$jobs" "$image" "$@"
+        --env CMAKE_BUILD_PARALLEL_LEVEL="$jobs" --cpus "$jobs" "$image" bash -c '"$@"; exit $?' bash "$@"
 }
 mkdir -p "$cache/home" "$cache/nuget" "$cache/native" "$cache/media"
 # El compilador comprueba el hash fijado de Opus: se puede aprovechar el archivo que ya bajó el del equipo.

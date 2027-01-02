@@ -56,7 +56,8 @@
            Text="Run QuicNet.AndroidApp/prepare-tor-android.ps1 -Abi $(_TorBridgeAbi) to prepare the Android Tor bridges." />
   </Target>
   <ItemGroup Condition="'$(_QuicProvenanceDirectory)' != ''">
-    <AndroidAsset Include="$(_QuicProvenanceDirectory)/native-provenance.json" Link="Assets/native-provenance.json" />
+    <!-- LogicalName, no Link: con Link, el nombre dentro del APK cambia según se compile en Windows o en Linux. -->
+    <AndroidAsset Include="$(_QuicProvenanceDirectory)/native-provenance.json" LogicalName="native-provenance.json" />
   </ItemGroup>
   <Target Name="VerifyAndroidQuicProvenance" BeforeTargets="CoreCompile" DependsOnTargets="ResolveProjectReferences"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(_QuicProvenanceDirectory)' != ''">

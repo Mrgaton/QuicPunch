@@ -42,6 +42,7 @@ Ejecútalos desde la raíz del repositorio. `node scripts/check-development-guid
 | Script | Uso |
 | --- | --- |
 | `build-desktop-release.ps1` | Ejecutable Native AOT de Windows o Linux |
+| `qemu-dontfrag.c` | Ayuda para probar en x64 el ejecutable ARM64 con qemu. La usa `build-desktop-release.ps1`; no se distribuye |
 | `build-linux-wsl.ps1`, `build-linux-wsl.sh` | Lo mismo para Linux, desde Windows con WSL |
 | `build-linux-container.sh`, `linux-release.Dockerfile` | Bibliotecas nativas y ejecutable de Linux x64 y ARM64 desde Linux, en un contenedor Ubuntu 24.04 con Podman |
 | `build-native-wsl.sh` | MsQuic y su puente para Linux y Android, desde WSL, instalados en el repositorio |

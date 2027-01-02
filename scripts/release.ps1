@@ -74,7 +74,7 @@ if($Resume){
 }
 Start-ReleasePhase 'Comprobaciones previas'
 $check=Test-ReleasePrerequisites -DotNetSdkVersion $DotNetSdkVersion -LinuxDotNetSdkVersion $LinuxDotNetSdkVersion `
-    -WslDistribution $WslDistribution -CdnRoot $CdnRoot -AcceptAndroidSdkLicenses:$AcceptAndroidSdkLicenses -SkipLinux:$SkipLinux
+    -WslDistribution $WslDistribution -CdnRoot $CdnRoot -AcceptAndroidSdkLicenses:$AcceptAndroidSdkLicenses -SkipLinux:$SkipLinux -WithLinuxArm64:$WithLinuxArm64
 if (!(Test-ReleaseAnchor)) { $check.Problems.Add('Falta el ancla ML-DSA-65.') }
 if(!$SigningKey){
     $SigningKey=Get-DefaultReleaseSigningKeyPath

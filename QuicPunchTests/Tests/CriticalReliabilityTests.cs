@@ -236,7 +236,8 @@ internal static class CriticalReliabilityTests
         {
             var node = new QuicPunch.QuicPunch(appDataPath: Path.Combine(root, name));
             node.EnableUpnp = false;
-            node.StunServerEndpoints = [];
+            // An empty list makes the node load the public servers, and then this local test leaves through the Internet.
+            node.StunServerEndpoints = [new IPEndPoint(IPAddress.Loopback, 9)];
             node.Discovery.LanDiscoveryPort = 0;
             node.Discovery.NostrRelays = ["ws://127.0.0.1:9"];
             node.PeerTransport = new() { AutoConnectDiscoveredPeers = false };

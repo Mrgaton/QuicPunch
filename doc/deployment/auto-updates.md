@@ -76,9 +76,23 @@ Se compila en cruzado desde x64:
 ./scripts/publish-updates.ps1 -WithLinux -LinuxArm64Artifact /ruta/linux-arm64 -LocalOnly
 ```
 
-En Linux, los paquetes de escritorio se compilan en el contenedor de `scripts/linux-release.Dockerfile` si está `podman`, también los de x64: así funcionan en cualquier distribución con la glibc de Ubuntu 24.04 o posterior. `-LinuxBuild host` compila en el propio sistema; úsalo solo en Ubuntu 24.04. En WSL hacen falta los paquetes cruzados que instala ese mismo archivo.
+En Linux, los paquetes de escritorio se compilan en el contenedor de `scripts/linux-release.Dockerfile` si está `podman`, también los de x64: así funcionan en cualquier distribución con la glibc de Ubuntu 24.04 o posterior. `-LinuxBuild host` compila en el propio sistema; úsalo solo en Ubuntu 24.04. En WSL hacen falta los paquetes cruzados que instala ese mismo archivo: consulta [Preparar WSL para ARM64](#preparar-wsl-para-arm64).
 
-La identidad del binario ARM64 se comprueba ejecutándolo, así que el equipo necesita `qemu-user-static` registrado en binfmt; sin él la preparación se detiene en lugar de omitir la comprobación.
+La identidad del binario ARM64 se comprueba ejecutándolo, así que el equipo necesita `qemu-user-static` registrado en binfmt; sin él la preparación se detiene en lugar de omitir la comprobación. La prueba del ejecutable también pasa en el emulador: `build-desktop-release.ps1` carga `scripts/qemu-dontfrag.c`, que ignora la única opción de red que qemu no admite y no se distribuye.
+
+### Preparar WSL para ARM64
+
+Solo hace falta una vez por equipo, en Ubuntu 24.04 y como root. `release-beta.ps1 -WithLinuxArm64 -CheckOnly` dice si ya está.
+
+1. Ejecuta los pasos de `scripts/linux-release.Dockerfile`: añade la arquitectura y el repositorio arm64 e instala los paquetes. En un Ubuntu que uses para más cosas, extrae de `libglib2.0-dev:arm64` solo `usr/lib/aarch64-linux-gnu`, para no sobrescribir los archivos de x64.
+2. Instala `qemu-user-static` y `binfmt-support`. WSL desactiva `systemd-binfmt`, así que el emulador no se registra solo. `binfmt-support` sí funciona y conserva el registro al reiniciar:
+
+```bash
+update-binfmts --install qemu-aarch64 /usr/libexec/qemu-binfmt/aarch64-binfmt-P --offset 0 \
+  --magic '\x7f\x45\x4c\x46\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00' \
+  --mask '\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff' \
+  --credentials yes --fix-binary yes --preserve yes
+```
 
 ## Zstandard y página de descarga
 

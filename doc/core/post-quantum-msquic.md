@@ -65,6 +65,6 @@ dotnet build .\QuicPunch.slnx -c Release
 
 The handshake test checks that only the application-local `msquic.dll` is loaded and reads `QUIC_HANDSHAKE_INFO.TlsGroup` from the client connection. Success reports IANA TLS NamedGroup `4588`, `X25519MLKEM768`. A single endpoint is sufficient to identify the shared TLS group; MsQuic may release the accepted server connection's TLS context before the application can query it.
 
-The ARM64 suites can run on x64 through `qemu-user`, which does not implement the `IPV6_DONTFRAG` socket option: the listener fails there with `0x0000005C` (`ENOPROTOOPT`). It is a limit of the emulator, not of the library. The tests pass when a preloaded `setsockopt` ignores that one error.
+The ARM64 suites can run on x64 through `qemu-user`, which does not implement the `IPV6_DONTFRAG` socket option: the listener fails there with `0x0000005C` (`ENOPROTOOPT`). It is a limit of the emulator, not of the library. The tests pass when a preloaded `setsockopt` ignores that one error: `scripts/qemu-dontfrag.c` does it, and `build-desktop-release.ps1` loads it for the ARM64 smoke test on x64.
 
 `--test-quic-optimizations` checks the native bridge with pacing and ECN configuration read back on both endpoints. ECN path capability is reported separately from the configuration. XDP activity still requires verification through Windows datapath tracing.

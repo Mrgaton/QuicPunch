@@ -78,7 +78,15 @@ $smoke=Join-Path $work "single-file-test-$Platform"
 New-Item -ItemType Directory -Force $smoke |Out-Null
 $test=Join-Path $smoke ([IO.Path]::GetFileName($binary))
 Copy-Item -LiteralPath $binary -Destination $test -Force
-& $test --release-smoke-test | Out-Host
+$emulated=$Platform -eq 'linux-arm64' -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64'
+if($emulated){
+    # qemu-user no admite una opción de red que MsQuic necesita. El ejecutable que se prueba es el mismo que se publica.
+    $shim=Join-Path $smoke 'qemu-dontfrag.so'
+    & aarch64-linux-gnu-gcc -shared -fPIC -O2 (Join-Path $PSScriptRoot 'qemu-dontfrag.c') -o $shim -ldl
+    if($LASTEXITCODE -ne 0){throw 'No se pudo compilar la ayuda del emulador ARM64.'}
+    $env:QEMU_SET_ENV="LD_PRELOAD=$shim"
+}
+try { & $test --release-smoke-test | Out-Host } finally { if($emulated){Remove-Item Env:QEMU_SET_ENV} }
 if($LASTEXITCODE -ne 0){throw 'La distribución Native AOT no superó la prueba aislada.'}
 }
 $identity=@{updateAnchor=$anchorHash;platform=$Platform;version=$Version;build=$Build;channel=$Channel;sha256=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant();nativeQuic=$nativeQuic}

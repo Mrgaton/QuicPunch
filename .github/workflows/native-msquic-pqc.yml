@@ -78,7 +78,16 @@ jobs:
         run: choco install cmake strawberryperl nasm powershell-core --yes --no-progress
       - name: Install Linux native toolchain
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes build-essential clang cmake iproute2 nftables liblttng-ust-dev libnuma-dev liburing-dev nasm perl
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential clang cmake iproute2 nftables liblttng-ust-dev libnuma-dev liburing-dev nasm perl \
+            ffmpeg meson ninja-build pkg-config libx11-dev libxext-dev libglib2.0-dev
+          # The application routing suite isolates programs in user namespaces, which Ubuntu 24.04 restricts by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The video suites load these libraries, and the build only copies them if they already exist.
+      - name: Build the Linux media libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/build-native-media.sh linux-x64
       - name: Build and verify native MsQuic
         run: dotnet run --project QuicPunch.NativeBuilder -c Release -- --rid ${{ matrix.rid }}
       - name: Build managed solution with native asset
@@ -105,7 +114,7 @@ jobs:
         # Linux pasa todas las suites; Windows, cuyos minutos cuestan el doble, solo las críticas.
         run: >-
           ./scripts/test.ps1 -Configuration Release -NoBuild -Web -Jobs 2
-          -Tests ${{ runner.os == 'Linux' && 'all' || 'doh,session-recovery,critical-reliability,sha3,antireplay,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport' }}
+          -Tests ${{ runner.os == 'Linux' && 'all' || 'doh,session-recovery,critical-reliability,sha3,peer-acl,peer-registry,connectivity-security,webui-security,webui-status,watch-reliability,aot-json,nostr-mailbox,handshake-cancellation,multiplexer,connection-recovery,automatic-transport' }}
       - name: Verify five two-node LAN scenarios
         if: runner.os == 'Linux'
         shell: bash
