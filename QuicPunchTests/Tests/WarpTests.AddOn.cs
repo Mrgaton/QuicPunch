@@ -54,6 +54,7 @@ public static partial class WarpTests
         try
         {
             await TestAddOnTcpAsync(server, token);
+            await TestAddOnUdpRecoveryAsync(tunnel, token);
             await TestAddOnUdpAsync(token);
             Check(tunnel.BadPackets == 0, "Every packet has valid headers and checksums.");
         }
@@ -114,6 +115,25 @@ public static partial class WarpTests
 
         foreach (int port in new[] { 7001, 7002, 7003, 7004, 7005 })
             Check(server.Authorities.Contains($"192.0.2.1:{port}"), $"The connection to port {port} must go through WARP.");
+    }
+
+    // Sin túnel y sin paso directo no sale nada, pero el mismo socket tiene que servir cuando el túnel vuelve.
+    private static async Task TestAddOnUdpRecoveryAsync(FakeIpTunnel tunnel, CancellationToken token)
+    {
+        var target = new IPEndPoint(IPAddress.Parse("192.0.2.7"), 5000);
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        tunnel.Refusing = true;
+        socket.SendTo("lost"u8, target);
+        await Task.Delay(500, token);
+        Check(socket.Available == 0, "Without a tunnel nothing comes back.");
+
+        tunnel.Refusing = false;
+        for (int attempt = 0; attempt < 20 && socket.Available == 0; attempt++)
+        {
+            socket.SendTo("again"u8, target);
+            await Task.Delay(250, token);
+        }
+        Check(socket.Available > 0, "The same socket must work once the tunnel is back.");
     }
 
     private static async Task TestAddOnUdpAsync(CancellationToken token)

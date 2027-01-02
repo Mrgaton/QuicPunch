@@ -129,6 +129,8 @@ public static partial class WarpTests
         }
 
         public IPEndPoint EndPoint { get; }
+        /// <summary>Cuts every new connection at once, as a server that cannot be reached.</summary>
+        public volatile bool Refusing;
         public int BadPackets => Volatile.Read(ref badPackets);
         public int Connections => Volatile.Read(ref connections);
 
@@ -148,6 +150,11 @@ public static partial class WarpTests
                 while (true)
                 {
                     var client = await listener.AcceptTcpClientAsync(stop.Token);
+                    if (Refusing)
+                    {
+                        client.Dispose();
+                        continue;
+                    }
                     lock (clients) clients.Add(client);
                     _ = ServeAsync(client);
                 }

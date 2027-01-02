@@ -10,6 +10,7 @@ namespace QuicNet.Warp.AddOn;
 internal sealed class UdpRelay : IDisposable
 {
     private static readonly TimeSpan Idle = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan RetryPause = TimeSpan.FromSeconds(1);
 
     private readonly Task<WarpClient> warp;
     private readonly bool fallback;
@@ -146,30 +147,55 @@ internal sealed class UdpRelay : IDisposable
             Socket? plain = null;
             try
             {
-                try { tunnel = await (await relay.warp.ConfigureAwait(false)).OpenUdpAsync(closed.Token).ConfigureAwait(false); }
-                catch (Exception ex) when (relay.fallback && ex is not OperationCanceledException)
+                tunnel = await OpenAsync().ConfigureAwait(false);
+                if (tunnel == null && relay.fallback)
                 {
                     plain = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp) { DualMode = true };
                     plain.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
                 }
-                var receiving = tunnel != null ? FromWarpAsync(tunnel) : FromNetworkAsync(plain!);
+                var receiving = tunnel != null ? FromWarpAsync(tunnel) : plain != null ? FromNetworkAsync(plain) : null;
+                long retry = Environment.TickCount64 + (long)RetryPause.TotalMilliseconds;
                 await foreach (var (data, target) in outgoing.Reader.ReadAllAsync(closed.Token).ConfigureAwait(false))
                 {
                     try
                     {
-                        if (tunnel != null) await tunnel.SendAsync(data, target, closed.Token).ConfigureAwait(false);
-                        else SendDirect(plain!, data, target);
+                        if (plain != null)
+                        {
+                            SendDirect(plain, data, target);
+                            continue;
+                        }
+                        // Sin paso directo el socket sigue esperando a WARP: sus datagramas se pierden mientras tanto.
+                        if (tunnel == null)
+                        {
+                            if (Environment.TickCount64 < retry) continue;
+                            tunnel = await OpenAsync().ConfigureAwait(false);
+                            retry = Environment.TickCount64 + (long)RetryPause.TotalMilliseconds;
+                            if (tunnel == null) continue;
+                            receiving = FromWarpAsync(tunnel);
+                        }
+                        await tunnel.SendAsync(data, target, closed.Token).ConfigureAwait(false);
                     }
                     // Como en cualquier red, un datagrama que no sale se pierde.
                     catch (Exception ex) when (ex is IOException or TimeoutException or SocketException) { }
                 }
-                await receiving.ConfigureAwait(false);
+                if (receiving != null) await receiving.ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException or IOException or TimeoutException) { }
             finally
             {
                 plain?.Dispose();
                 if (tunnel != null) await tunnel.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        // Null si ahora no se puede usar WARP.
+        private async Task<WarpUdp?> OpenAsync()
+        {
+            try { return await (await relay.warp.ConfigureAwait(false)).OpenUdpAsync(closed.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Trace.TraceWarning("WARP add-on cannot carry UDP: " + ex.Message);
+                return null;
             }
         }
 
