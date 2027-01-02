@@ -90,7 +90,7 @@ internal sealed partial class EngineCore : IEngineHost
         if (desktop)
         {
             Program.TryRegisterProtocolHandler();
-            WebUi.Modules.LanApiModule.RelaunchArguments = [EngineLauncher.Replace, .. _options.Arguments(EngineOptions.Core).Skip(1)
+            WebUi.Modules.LanApiModule.RelaunchArguments = [EngineLauncher.Replace, .. (_options with { GuardChannel = null }).Arguments(EngineOptions.Core).Skip(1)
                 .Where(arg => arg is not (EngineOptions.StartupOption or EngineOptions.ShowOption or EngineOptions.HealthOption) && arg != _options.UpdateHealth)];
         }
 
@@ -124,6 +124,7 @@ internal sealed partial class EngineCore : IEngineHost
             catch (Exception ex) { QuicPunch.QuicPunchLog.Info("[SCREEN SCALE] " + ex.Message); }
         }
         using var voice = new VoiceCallHandler(node);
+        if (_options.GuardChannel is { } guard) voice.ConnectSecureDesktop = ct => EngineGuard.ConnectAsync(guard, ct);
         if (!temporary && OperatingSystem.IsWindows()) voice.ConfirmVirtualScreen = WindowsVirtualScreenDialog.AskAsync;
         using var speed = new SpeedTestHandler();
         node.RegisterProtocol(chat);

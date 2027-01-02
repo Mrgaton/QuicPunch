@@ -27,7 +27,7 @@ internal static partial class ElevatedStartup
 
     internal static string? Help => DesktopIntegration.IsDevelopmentBuild ? null
         : OperatingSystem.IsWindows()
-        ? "Autoriza una tarea para iniciar todo QuicNet como administrador al entrar en tu cuenta. Requiere una cuenta administradora e instala una copia en Archivos de programa."
+        ? "Autoriza una tarea para iniciar todo QuicNet como administrador al entrar en tu cuenta. Quien ya puede manejar este equipo sin preguntar podrá hacerlo también con la pantalla bloqueada y en los avisos de administrador. Requiere una cuenta administradora e instala una copia en Archivos de programa. Si ya lo tenías activado, desactívalo y vuelve a activarlo para incluir la pantalla bloqueada."
         : OperatingSystem.IsLinux() && getuid() != 0 && File.Exists(Polkit) && File.Exists(Systemctl) && Directory.Exists("/run/systemd/system")
         ? "Autoriza a systemd a iniciar QuicNet con tu cuenta y permisos de administración de red. Los discos conservan los permisos de tu sesión."
         : null;
@@ -93,21 +93,43 @@ internal static partial class ElevatedStartup
         if (process.ExitCode != 0) throw new IOException($"{program} devolvió {process.ExitCode}.");
     }
 
+    // La tarea arranca el guardián con la cuenta del sistema, la única que Windows deja ver la pantalla de bloqueo. El núcleo lo
+    // arranca él con la cuenta de la persona (EngineGuard.Windows.cs). La prioridad normal: la de las tareas es más baja.
     internal static string TaskXml(string sid, string exe) => $"""
         <?xml version="1.0" encoding="UTF-16"?>
         <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
           <Triggers><LogonTrigger><UserId>{sid}</UserId></LogonTrigger></Triggers>
-          <Principals><Principal id="User"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+          <Principals><Principal id="Guard"><UserId>{SystemAccount}</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
           <Settings>
             <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
             <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
             <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
             <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+            <Priority>4</Priority>
           </Settings>
-          <Actions Context="User"><Exec><Command>{SecurityElement.Escape(exe)}</Command><Arguments>{Launch}</Arguments>
+          <Actions Context="Guard"><Exec><Command>{SecurityElement.Escape(exe)}</Command><Arguments>{Launch} {sid}</Arguments>
             <WorkingDirectory>{SecurityElement.Escape(Path.GetDirectoryName(exe))}</WorkingDirectory></Exec></Actions>
         </Task>
         """;
+
+    /// <summary>Vuelve a arrancar QuicNet con su tarea. Solo cambia algo si este proceso ya tiene permisos de administrador.</summary>
+    internal static bool TryStartAsSystem()
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.IsPrivilegedProcess || !StartsAsSystem(Environment.ProcessPath!)) return false;
+        using (var identity = WindowsIdentity.GetCurrent()) if (identity.IsSystem) return false;
+        try { Run(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), "/Run", "/TN", "QuicNet-" + Account()); return true; }
+        catch (Exception ex) when (ex is IOException or Win32Exception) { Console.Error.WriteLine(ex.Message); return false; }
+    }
+
+    /// <summary>La tarea de esta cuenta arranca ese ejecutable con la cuenta del sistema. La de versiones anteriores, no.</summary>
+    internal static bool StartsAsSystem(string executable)
+    {
+        if (!OperatingSystem.IsWindows() || DesktopIntegration.IsDevelopmentBuild || !executable.Equals(ManagedWindowsExecutable, StringComparison.OrdinalIgnoreCase)) return false;
+        try { return File.ReadAllText(Path.Combine(Environment.SystemDirectory, "Tasks", "QuicNet-" + Account())).Contains($"<UserId>{SystemAccount}</UserId>", StringComparison.Ordinal); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private const string SystemAccount = "S-1-5-18";
 
     private static string TaskDirectory(string sid) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "QuicNet-" + sid);

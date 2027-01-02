@@ -311,7 +311,8 @@ globalThis.createRemoteToolbar = function ({ entry, viewer, body, gestures, keyb
     help.append(QP.el('dt', '', gesture), QP.el('dd', '', result));
   const more = QP.el('details', 'remote-more'), moreTitle = QP.el('summary', '', 'Gestos y más opciones');
   moreTitle.append(icon('chevron'));
-  more.append(moreTitle, help, wheel, fullKeyboard, pin, opaque);
+  const delay = button('Ver retardo del vídeo', () => { settings(false); QP.videoDelay?.toggle(card.dataset.streamPeerId); });
+  more.append(moreTitle, help, wheel, fullKeyboard, pin, opaque, delay);
   const watch = button('Solo ver', () => viewer.pause());
   watch.prepend(icon('eye'));
   const back = button('Volver a la llamada', () => card.querySelector('.screen-fullscreen-btn').click());

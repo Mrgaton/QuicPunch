@@ -12,8 +12,12 @@ globalThis.QuicNetRemoteInput = (() => {
   let clipboardPermission, clipboardConsent, clipboardToggle, clipboardSend, clipboardReceive;
   let lastClipboard = null, pendingClipboard = null, watchClipboard = false, nativeClipboard = false;
   let queue = [], sending = false, flushTimer = 0, lastFlush = -Infinity;
-  // The other computer accepts a limited number of events per second, and a fast touch screen reports many more.
-  const flushInterval = 16;
+  // The other computer accepts a limited number of events per second, and a fast mouse or touch screen reports many more.
+  // The ones that say what their mouse can do also accept it four times as often.
+  const flushInterval = () => session?.mouse ? 4 : 16;
+  // What the browser calls its buttons, and the bit of each one in `buttons`.
+  const buttonBits = [1, 4, 2, 8, 16];
+  const maxStep = 4096;
   const viewers = new Set();
   let pendingDrive = null;
   let scaleTimer = 0;
@@ -200,15 +204,22 @@ globalThis.QuicNetRemoteInput = (() => {
   function enqueue(input) {
     if (!session?.active || session.incoming) return;
     const previous = queue.at(-1);
-    const delta = input.kind === 'scroll' && previous?.kind === 'scroll' ? previous.delta + input.delta : 0;
-    if (input.kind === 'move' && previous?.kind === 'move') queue[queue.length - 1] = input;
+    const delta = input.kind === 'scroll' && previous?.kind === 'scroll' && !input.horizontal === !previous.horizontal
+      ? previous.delta + input.delta : 0;
+    if (input.kind === 'move' && previous?.kind === 'move' && !input.relative === !previous.relative) {
+      // A position replaces the previous one; a step is added to it.
+      const dx = input.relative ? previous.dx + input.dx : 0, dy = input.relative ? previous.dy + input.dy : 0;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) > maxStep) queue.push(input);
+      else if (input.relative && !dx && !dy) queue.pop();
+      else queue[queue.length - 1] = input.relative ? { ...input, dx, dy } : input;
+    }
     else if (delta && Math.abs(delta) <= 480) queue[queue.length - 1] = { ...input, delta };
     else queue.push(input);
     if (queue.length > 64) { endOutgoing(); return; }
     scheduleFlush();
   }
   function scheduleFlush() {
-    if (!flushTimer && !sending) flushTimer = setTimeout(flush, Math.max(0, flushInterval - (performance.now() - lastFlush)));
+    if (!flushTimer && !sending) flushTimer = setTimeout(flush, Math.max(0, flushInterval() - (performance.now() - lastFlush)));
   }
 
   async function flush() {
@@ -242,6 +253,8 @@ globalThis.QuicNetRemoteInput = (() => {
     const keyboard = QP.el('button', 'btn ghost sm screen-input-btn');
     const fullKeyboard = QP.el('button', 'btn ghost sm screen-input-btn', 'Teclado completo');
     fullKeyboard.title = 'Enviar atajos · Ctrl + Alt + Mayús + Escape para salir del modo';
+    const captureMouse = QP.el('button', 'btn ghost sm screen-input-btn', 'Capturar ratón');
+    captureMouse.title = 'Para juegos y programas 3D: el ratón y el teclado quedan en el equipo remoto · Ctrl + Alt + Mayús + Escape para salir';
     const quality = QP.el('button', 'btn ghost sm screen-input-btn');
     const authorized = QP.el('span', 'remote-authorized');
     const monitors = QP.el('select', 'screen-input-monitors');
@@ -255,8 +268,8 @@ globalThis.QuicNetRemoteInput = (() => {
     field.setAttribute('autocorrect', 'off');
     field.inputMode = 'text';
     field.placeholder = 'Escribir en el equipo remoto';
-    for (const button of [control, quality, stopControl, keyboard, fullKeyboard, clipToggle, clipSend, clipReceive]) button.type = 'button';
-    actions.append(control, quality, keyboard, fullKeyboard, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
+    for (const button of [control, quality, stopControl, keyboard, fullKeyboard, captureMouse, clipToggle, clipSend, clipReceive]) button.type = 'button';
+    actions.append(control, quality, keyboard, fullKeyboard, captureMouse, monitors, clipToggle, clipSend, clipReceive, stopControl, field);
     // Buttons with an icon say what they do in their title.
     const describe = (button, label, glyph, title = label) => {
       button.title = title;
@@ -266,7 +279,7 @@ globalThis.QuicNetRemoteInput = (() => {
     describe(quality, 'Pantalla, resolución y códec', 'settings', 'Pantalla, resolución y códec que te envía');
     describe(keyboard, 'Teclado', 'keyboard', 'Escribir en el equipo remoto');
     let gestures, tools, announced;
-    let pointer = null, showKeyboard = false, captureKeys = false, monitor = null, monitorList = null, monitorSignature = '';
+    let showKeyboard = false, captureKeys = false, ownKeyboard = false, monitor = null, monitorList = null, monitorSignature = '';
     const heldKeys = new Set();
 
     if (mobile) {
@@ -306,6 +319,7 @@ globalThis.QuicNetRemoteInput = (() => {
         if (event.key === 'Escape' && event.ctrlKey && event.altKey && event.shiftKey) {
           event.preventDefault(); event.stopImmediatePropagation();
           stopKeyboard();
+          mouse.stop();
         }
         return true;
       },
@@ -323,6 +337,8 @@ globalThis.QuicNetRemoteInput = (() => {
         keyboard.hidden = !viewer.driving || session?.keyboardAvailable === false;
         fullKeyboard.hidden = keyboard.hidden || !session?.fullKeyboard;
         fullKeyboard.setAttribute('aria-pressed', String(captureKeys));
+        captureMouse.hidden = mobile || !viewer.driving || session?.mouse !== 2 || !body.requestPointerLock;
+        captureMouse.setAttribute('aria-pressed', String(mouse.captured));
         authorized.textContent = approved ? 'Control autorizado' : 'Esperando permiso…';
         authorized.hidden = mobile ? !approved : !ours || viewer.driving;
         // The answer may arrive while the bar is hidden.
@@ -367,17 +383,19 @@ globalThis.QuicNetRemoteInput = (() => {
         driving = null;
         gestures?.cancel(false);
         if (release) enqueue({ kind: 'release' });
+        mouse.stop();
         stopKeyboard(false);
         entry.cardEl.classList.remove('has-hidden-stream-header');
         entry.cardEl.closest('#view-voice')?.classList.remove('is-media-idle');
-        if (pointer && body.hasPointerCapture(pointer.id)) body.releasePointerCapture(pointer.id);
-        pointer = null; showKeyboard = false; field.value = '';
+        mouse.cancel();
+        showKeyboard = false; field.value = '';
         viewer.render();
         return true;
       },
       destroy() {
         viewer.pause();
         tools?.destroy();
+        mouse.destroy();
         window.removeEventListener('blur', deactivate);
         window.removeEventListener('orientationchange', deactivate);
         if (mobile && session?.peerId === entry.peerId && !session.incoming) banner.hidden = false;
@@ -388,9 +406,7 @@ globalThis.QuicNetRemoteInput = (() => {
     function releaseInput() {
       if (!viewer.driving) return;
       gestures?.cancel();
-      if (pointer && body.hasPointerCapture(pointer.id)) body.releasePointerCapture(pointer.id);
-      if (pointer || captureKeys) enqueue({ kind: 'release' });
-      pointer = null;
+      if (mouse.cancel() || captureKeys) enqueue({ kind: 'release' });
       stopKeyboard(false);
       tools?.clearModifiers();
     }
@@ -452,8 +468,9 @@ globalThis.QuicNetRemoteInput = (() => {
       viewer.render();
       (showKeyboard ? field : body).focus({ preventScroll: true });
     });
-    fullKeyboard.addEventListener('click', async () => {
-      if (captureKeys) { stopKeyboard(); return; }
+    fullKeyboard.addEventListener('click', () => captureKeys ? stopKeyboard() : startKeyboard());
+    captureMouse.addEventListener('click', () => mouse.captured ? mouse.stop() : mouse.capture());
+    async function startKeyboard() {
       showKeyboard = false;
       captureKeys = true;
       viewer.render();
@@ -462,7 +479,7 @@ globalThis.QuicNetRemoteInput = (() => {
         await navigator.keyboard?.lock?.();
         if (!captureKeys) navigator.keyboard?.unlock?.();
       } catch { /* Forward the keys delivered to the focused viewer. */ }
-    });
+    }
     monitors.addEventListener('change', () => {
       releaseInput();
       monitor = monitors.value === '' ? null : monitorList?.[Number(monitors.value)] ?? null;
@@ -516,40 +533,19 @@ globalThis.QuicNetRemoteInput = (() => {
       navigator.keyboard?.unlock?.();
       viewer.render();
     }
-    body.addEventListener('blur', event => { if (event.relatedTarget !== fullKeyboard) stopKeyboard(); });
+    body.addEventListener('blur', event => { if (event.relatedTarget !== fullKeyboard && event.relatedTarget !== captureMouse) stopKeyboard(); });
 
-    body.addEventListener('pointerdown', event => {
-      if (!viewer.driving || tools?.open || mobile && event.pointerType === 'touch' || pointer || event.button < 0 || event.button > 2) return;
-      const position = point(event, false);
-      if (!position) return;
-      pointer = { id: event.pointerId, button: event.button };
-      body.focus({ preventScroll: true });
-      body.setPointerCapture(event.pointerId);
-      enqueue({ kind: 'down', button: pointer.button, ...position });
+    const mouse = createRemoteMouse({
+      body, point, buttonBits, maxStep, send: enqueue,
+      active: event => viewer.driving && !tools?.open && !(mobile && event?.pointerType === 'touch'),
+      level: () => session?.mouse ?? 0,
+      // Whoever captures the mouse wants the keys held down as well.
+      captured(on) {
+        if (on && !captureKeys && session?.fullKeyboard && session.keyboardAvailable !== false) { ownKeyboard = true; void startKeyboard(); }
+        else if (!on && ownKeyboard) { ownKeyboard = false; stopKeyboard(); }
+        viewer.render();
+      }
     });
-    body.addEventListener('pointermove', event => {
-      if (!viewer.driving || tools?.open || pointer && pointer.id !== event.pointerId || !pointer && event.pointerType === 'touch') return;
-      const position = point(event, !!pointer);
-      if (position) enqueue({ kind: 'move', ...position });
-    });
-    body.addEventListener('pointerup', event => {
-      if (pointer?.id !== event.pointerId) return;
-      const position = point(event, true);
-      enqueue(position ? { kind: 'up', button: pointer.button, ...position } : { kind: 'release' });
-      pointer = null;
-    });
-    for (const name of ['lostpointercapture', 'pointercancel']) body.addEventListener(name, event => {
-      if (pointer?.id === event.pointerId) { pointer = null; enqueue({ kind: 'release' }); }
-    });
-    body.addEventListener('contextmenu', event => { if (viewer.driving) event.preventDefault(); });
-    body.addEventListener('wheel', event => {
-      if (!viewer.driving || tools?.open || !event.deltaY) return;
-      const position = point(event, false);
-      if (!position) return;
-      event.preventDefault();
-      const delta = Math.sign(event.deltaY) * Math.max(1, Math.min(4, Math.ceil(Math.abs(event.deltaY) / 120))) * 120;
-      enqueue({ kind: 'scroll', delta, ...position });
-    }, { passive: false });
     body.addEventListener('keydown', event => {
       if (!viewer.driving || tools?.open || session?.keyboardAvailable === false || event.isComposing) return;
       if (captureKeys) {

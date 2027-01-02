@@ -27,7 +27,7 @@ internal sealed partial class VoiceApiModule
             else await NativeVideoRuntime.Instance.EnsureCapabilitiesAsync().ConfigureAwait(false);
             await WebUiContext.WriteJsonAsync(resp, new QuicNet.Serialization.NativeVideoSnapshot(NativeVideoRuntime.Instance.Capabilities,
                 VoiceCallHandler.ActiveCalls.Values.Select(s => new NativeVideoPeerCapabilities(s.Peer.Id.ToString(), s.Peer.Name,
-                    s.NativeVideoCapabilities, s.VerifiedProfiles, s.ScreenReception)).ToArray(),
+                    s.NativeVideoCapabilities, s.VerifiedProfiles, s.ScreenReception, s.ComfortableFps, s.ReceivedScreenTiming, s.SentScreenTiming)).ToArray(),
                 NativeVideoRuntime.Instance.States, _voiceHandler.ScreenEncoder.Statistics ?? WebUiServer.Instance?.PlatformScreenCapture?.Statistics,
                 VoiceCallHandler.ActiveCalls.Values.Select(s => s.ScreenTransport).ToArray(),
                 _voiceHandler.ScreenEncoder.Profile ?? _voiceHandler.PlatformScreenProfile)).ConfigureAwait(false);

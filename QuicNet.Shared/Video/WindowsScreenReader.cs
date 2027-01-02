@@ -5,7 +5,7 @@ using QuicPunch.Helpers;
 
 namespace QuicNet.Video;
 
-internal sealed class WindowsScreenReader : IScreenVideoReader
+internal sealed class WindowsScreenReader : IAdjustableScreenReader
 {
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Region(int Index, int X, int Y, int Width, int Height);
@@ -16,7 +16,7 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
     private const string Library = "nettt_media";
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern nint qpv_screen_open([In] Region[] displays, int count, int codec, int width, int height,
-        int fps, int bitrate, int gop, int bufferMs, [MarshalAs(UnmanagedType.LPUTF8Str)] string preset, int vbr, int quality);
+        int fps, int bitrate, int gop, int bufferMs, [MarshalAs(UnmanagedType.LPUTF8Str)] string preset, int vbr, int quality, int backend);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int qpv_screen_read(nint handle, [Out] byte[] data, int capacity, out long pts, out int key,
         int forceKey, int bitrate, int fps, int bufferMs, out FrameTimings timings);
@@ -27,6 +27,8 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
 
     private readonly ScreenEncoderOptions _options;
     private readonly Region[] _regions;
+    private readonly string _encoder;
+    private readonly Action? _entering;
     private readonly NativeCapturePacketizer _packetizer;
     private readonly ScreenCaptureMetrics? _metrics;
     private readonly Func<bool>? _periodicKeys;
@@ -40,8 +42,10 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
     public string? WebDescription => _packetizer.Description;
 
     internal WindowsScreenReader(ScreenEncoderOptions options, Region[] regions, int width, int height, long generation,
-        ScreenCaptureMetrics? metrics = null, Func<bool>? periodicKeys = null, Func<bool>? ready = null)
+        ScreenCaptureMetrics? metrics = null, Func<bool>? periodicKeys = null, Func<bool>? ready = null, string? encoder = null, Action? entering = null)
     {
+        _entering = entering;
+        _encoder = encoder ?? options.Encoder; // What was really chosen, when the options leave it open.
         _periodicKeys = periodicKeys;
         _ready = ready;
         (_options, _regions, Width, Height) = (options, regions, width, height);
@@ -57,8 +61,8 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
         return (w & ~1, h & ~1);
     }
 
-    internal void RequestKeyFrame() => Interlocked.Exchange(ref _forceKey, 1);
-    internal void SetRate(int bitrate, int fps, int bufferMs)
+    public void RequestKeyFrame() => Interlocked.Exchange(ref _forceKey, 1);
+    public void SetRate(int bitrate, int fps, int bufferMs)
     {
         var current = Volatile.Read(ref _rate);
         if (current.Bitrate != bitrate || current.Fps != fps || current.BufferMs != bufferMs)
@@ -67,15 +71,27 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
 
     public byte[] BuildWirePacket(EncodedScreenFrame frame, long generation) =>
         _packetizer.Packet(frame.Data, frame.TimestampUs, frame.KeyFrame, updateConfiguration: false)
-        ?? throw new InvalidDataException("NVENC no ha entregado la configuración del vídeo.");
+        ?? throw new InvalidDataException("El codificador no ha entregado la configuración del vídeo.");
 
-    public async Task ReadAsync(Func<EncodedScreenFrame, Task> output, CancellationToken ct)
+    /// <summary>NVENC, or the encoder that the driver of another graphics card offers to Windows.</summary>
+    internal static bool Supports(string encoder) => encoder is "h264_nvenc" or "hevc_nvenc" || UsesMediaFoundation(encoder);
+    private static bool UsesMediaFoundation(string encoder) => encoder is "h264_mf" or "hevc_mf";
+
+    public Task ReadAsync(Func<EncodedScreenFrame, Task> output, CancellationToken ct) => CaptureThread.RunAsync(() =>
     {
-        string preset = _options.PresetFor("h264_nvenc")!;
+        _entering?.Invoke(); // Windows only captures the desktop of the calling thread.
+        Read(output, ct);
+    });
+
+    private void Read(Func<EncodedScreenFrame, Task> output, CancellationToken ct)
+    {
+        bool foundation = UsesMediaFoundation(_encoder);
+        string preset = foundation ? _options.Preset : _options.PresetFor("h264_nvenc")!;
         // The hardware-only smoke test supplies no displays and generates its own GPU surface.
         var handle = qpv_screen_open(_regions, _regions.Length, _options.CodecId, Width, Height, _options.Fps,
             _options.Bitrate, _options.KeyFrameIntervalMs, _options.BufferMs, preset, _options.RateControl == "cbr" ? 0 : 1,
-            _options.RateControl == "crf" ? Math.Max(1, _options.Quality) : 0); // Zero leaves the quality to NVENC.
+            _options.RateControl == "crf" ? Math.Max(1, _options.Quality) : 0, // Zero leaves the quality to NVENC.
+            foundation ? 1 : 0);
         if (handle == 0) throw new IOException(Error());
         using var clock = new PreciseWait();
         try
@@ -104,7 +120,7 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
                 if (size == 0)
                 {
                     if (force) RequestKeyFrame();
-                    if (timings.Captured == 0) await Task.Delay(1, ct).ConfigureAwait(false);
+                    if (timings.Captured == 0) { clock.Wait(ct.WaitHandle, 1); ct.ThrowIfCancellationRequested(); }
                     continue;
                 }
                 byte[] encoded = buffer.AsSpan(0, size).ToArray();
@@ -114,13 +130,13 @@ internal sealed class WindowsScreenReader : IScreenVideoReader
                 {
                     if (!keyFrame) continue;
                     keyFrame = _packetizer.Configure(encoded, keyFrame);
-                    if (WebDescription == null) throw new InvalidDataException("NVENC no ha entregado los parámetros AVC/HEVC.");
+                    if (WebDescription == null) throw new InvalidDataException("El codificador no ha entregado los parámetros AVC/HEVC.");
                 }
-                await output(new(encoded, keyFrame, pts, timings)).ConfigureAwait(false);
+                output(new(encoded, keyFrame, pts, timings)).GetAwaiter().GetResult();
             }
         }
         finally { qpv_screen_close(handle); }
     }
 
-    private static string Error() => Marshal.PtrToStringUTF8(qpv_screen_error()) ?? "Error de captura D3D11/NVENC.";
+    private static string Error() => Marshal.PtrToStringUTF8(qpv_screen_error()) ?? "Error de captura D3D11.";
 }

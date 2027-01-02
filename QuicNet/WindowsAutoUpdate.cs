@@ -155,6 +155,10 @@ internal static class WindowsAutoUpdate
             TryWrite(log, DateTimeOffset.Now + " " + message);
             TryDelete(package);
             TryDelete(package + ".failed");
+            // Lo ha arrancado este proceso; un reinicio lo devuelve a la tarea, que es la que puede enseñar la pantalla bloqueada.
+            if (ElevatedStartup.StartsAsSystem(target))
+                try { await QuicNet.Hosting.ControlChannel.SendAsync(new EngineOptions().Directory, new(["restart"])); }
+                catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or System.Text.Json.JsonException) { TryWrite(log, DateTimeOffset.Now + " " + ex.Message); }
             return 0;
         }
         catch (Exception ex)

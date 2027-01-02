@@ -5,7 +5,7 @@ namespace QuicNet;
 internal sealed record EngineOptions(string? Data = null)
 {
     internal const string Core = "--engine-core", Guard = "--engine-guard", DataOption = "--data", BrowserOption = "--browser",
-        StartupOption = "--startup", ShowOption = "--show", HealthOption = "--update-health";
+        StartupOption = "--startup", ShowOption = "--show", HealthOption = "--update-health", GuardOption = "--guard-channel";
 
     /// <summary>La interfaz se abre en el navegador en vez de en una ventana.</summary>
     internal bool Browser { get; init; }
@@ -20,6 +20,9 @@ internal sealed record EngineOptions(string? Data = null)
     /// <summary>Una sesión temporal, con la ventana en el mismo proceso.</summary>
     internal bool Temporary { get; init; }
 
+    /// <summary>Por dónde el guardián presta la pantalla bloqueada. Solo cuando tiene permiso para hacerlo.</summary>
+    internal string? GuardChannel { get; init; }
+
     internal IEnumerable<string> Arguments(string role)
     {
         yield return role;
@@ -27,6 +30,7 @@ internal sealed record EngineOptions(string? Data = null)
         if (Browser) yield return BrowserOption;
         if (Startup) yield return StartupOption;
         if (Show) yield return ShowOption;
+        if (GuardChannel != null) { yield return GuardOption; yield return GuardChannel; }
         if (UpdateHealth != null) { yield return HealthOption; yield return UpdateHealth; }
     }
 
@@ -38,6 +42,7 @@ internal sealed record EngineOptions(string? Data = null)
             {
                 DataOption when i + 1 < args.Length => options with { Data = Path.GetFullPath(args[++i]) },
                 HealthOption when i + 1 < args.Length => options with { UpdateHealth = args[++i] },
+                GuardOption when i + 1 < args.Length => options with { GuardChannel = args[++i] },
                 BrowserOption => options with { Browser = true },
                 StartupOption => options with { Startup = true },
                 ShowOption => options with { Show = true },

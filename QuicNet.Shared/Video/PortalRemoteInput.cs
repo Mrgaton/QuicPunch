@@ -7,7 +7,10 @@ namespace QuicNet.Video;
 
 internal sealed class PortalRemoteInput(LinuxPortalStream stream, Func<string, bool> send) : IRemoteInputDevice
 {
-    private static readonly int[] Buttons = [0x110, 0x112, 0x111]; // BTN_LEFT, BTN_MIDDLE and BTN_RIGHT.
+    private static readonly int[] Buttons = [0x110, 0x112, 0x111, 0x113, 0x114]; // BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE and BTN_EXTRA.
+    private WheelSteps _vertical, _horizontal;
+    // The portal moves the pointer by steps anywhere, also outside what is shared, and does not say where it is.
+    public RemoteMouse Mouse => RemoteMouse.Full;
     private readonly HashSet<uint> _heldKeys = [];
     private readonly HashSet<int> _heldButtons = [];
 
@@ -47,7 +50,8 @@ internal sealed class PortalRemoteInput(LinuxPortalStream stream, Func<string, b
             bool down = input.kind == "down";
             if (down ? _heldButtons.Add(button) : _heldButtons.Remove(button)) Send($"b {button} {(down ? 1 : 0)}");
         }
-        else if (input.kind == "scroll") Send($"s {Math.Sign(input.delta) * Math.Max(1, Math.Abs(input.delta) / 120)}");
+        else if (input.kind == "scroll" && (input.horizontal ? _horizontal.Add(input.delta) : _vertical.Add(input.delta)) is not 0 and var steps)
+            Send($"{(input.horizontal ? 'h' : 's')} {steps}");
     }
 
     // X keysyms: Latin-1 as it is and the rest of Unicode with a mark.

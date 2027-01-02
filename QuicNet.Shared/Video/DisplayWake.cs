@@ -67,8 +67,11 @@ internal static class DisplayWake
             if (!OperatingSystem.IsWindows() || !Environment.UserInteractive) return false;
             var desktop = OpenInputDesktop(0, false, 0x0100); // DESKTOP_SWITCHDESKTOP
             if (desktop == 0) return true;
+            // With more permissions it may be opened, but still not captured.
+            var name = new char[32];
+            bool named = GetUserObjectInformation(desktop, 2, name, name.Length * 2, out int bytes); // UOI_NAME
             CloseDesktop(desktop);
-            return false;
+            return named && new string(name, 0, Math.Max(0, bytes / 2 - 1)) is "Winlogon" or "Screen-saver";
         }
     }
 
@@ -79,6 +82,8 @@ internal static class DisplayWake
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetLastInputInfo(ref LastInput info);
     [DllImport("user32.dll")] private static extern nint OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUserObjectInformation(nint handle, int index, [Out] char[] value, int size, out int needed);
     [DllImport("kernel32.dll")] private static extern nint PowerCreateRequest(ref ReasonContext context);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PowerSetRequest(nint request, int type);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(nint handle);

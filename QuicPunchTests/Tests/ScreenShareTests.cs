@@ -97,7 +97,9 @@ public static class ScreenShareTests
             !WindowsRemoteInput.IsValid(new("keyup", key: "ControlLeft")) ||
             WindowsRemoteInput.IsValid(click with { x = double.NaN }) ||
             WindowsRemoteInput.IsValid(click with { y = -0.1 }) ||
-            WindowsRemoteInput.IsValid(click with { button = 3 }) ||
+            !WindowsRemoteInput.IsValid(click with { button = 4 }) || WindowsRemoteInput.IsValid(click with { button = 5 }) ||
+            !WindowsRemoteInput.IsValid(new("move", relative: true, dx: -40)) || WindowsRemoteInput.IsValid(new("move", relative: true)) ||
+            WindowsRemoteInput.IsValid(new("move", relative: true, dx: 5000)) || !WindowsRemoteInput.IsValid(new("down", -1, relative: true)) ||
             WindowsRemoteInput.IsValid(new("text", text: "line\nbreak")) ||
             WindowsRemoteInput.IsValid(new("key", key: "Ctrl+Alt+F12")) ||
             WindowsRemoteInput.IsValid(new("keydown", key: "F25")))
@@ -210,6 +212,18 @@ public static class ScreenShareTests
         handlerServer.OnScreenAudioReceived += CountLegacy;
         var viewer = VoiceCallHandler.ActiveCalls[serverPeer.Id];
         var other = VoiceCallHandler.ActiveCalls[clientPeer.Id];
+        // Each side tells the other its part of the delay, and only to a version that understands it.
+        var known = viewer.NativeVideoCapabilities;
+        handlerClient.PlatformScreenProfile = new("fixture", 1, 1920, 1080, 60, "avc1", null, 7);
+        viewer.NativeVideoCapabilities = new(true, "fixture", 2, 2, [], receiveReportVersion: 1);
+        await viewer.SendScreenTimingAsync();
+        await Task.Delay(150);
+        if (other.ReceivedScreenTiming != null) throw new Exception("An older viewer received the delay message.");
+        viewer.NativeVideoCapabilities = viewer.NativeVideoCapabilities with { timingReportVersion = 1 };
+        await viewer.SendScreenTimingAsync();
+        for (int i = 0; i < 100 && other.ReceivedScreenTiming == null; i++) await Task.Delay(20);
+        if (other.ReceivedScreenTiming is not { generation: 7, networkMs: >= 0 }) throw new Exception("The delay of the sender did not arrive.");
+        (viewer.NativeVideoCapabilities, handlerClient.PlatformScreenProfile) = (known, null);
         viewer.SupportsOpusScreenAudio = other.SupportsOpusScreenAudio = false;
         await VoiceCallHandler.SendScreenAudioAsync(dummyPcm);
         await Task.Delay(300);
@@ -651,6 +665,64 @@ public static class ScreenShareTests
         await VoiceCallHandler.StopScreenShareAsync();
     }
 
+    // The computer is locked in the middle of a control: the same session goes on in the lock screen, and comes back. The
+    // viewer does not know, so any earlier version can do it.
+    private static async Task TestSecureDesktopAsync(VoiceCallHandler emitter, VoiceCallHandler viewer, Guid control, TestPlatformCapture platform)
+    {
+        var desktop = new SecureDesktopTests.FakeDesktop();
+        emitter.ConnectSecureDesktop = async ct =>
+        {
+            var (client, server) = await SecureDesktopTests.PipesAsync();
+            _ = Task.Run(() => new SecureDesktopSession(server, desktop).RunAsync(CancellationToken.None));
+            return client;
+        };
+        try
+        {
+            SecureDesktopReader? Open(string codec = "h264") => emitter.ScreenEncoder.OpenSecureDesktop!(SecureDesktopTests.Options with { Codec = codec }, codec + "_nvenc", 1);
+            try { Open("av1"); throw new Exception("An unsupported format was accepted."); } catch (IOException) { }
+
+            int frames = 0;
+            var reading = Open()!.ReadAsync(_ => { frames++; return Task.CompletedTask; }, CancellationToken.None);
+            Task Press() => viewer.ForwardRemoteInputAsync(control, [new("key", key: "Enter")]);
+            await SecureDesktopTests.Until(() => { if (reading.IsFaulted) reading.GetAwaiter().GetResult(); return frames > 0; }, "The lock screen did not arrive.");
+            int plain = platform.Inputs;
+            await Press(); await Press(); await Press();
+            await SecureDesktopTests.Until(() => desktop.Input.Count == 3, "The keyboard did not reach the lock screen.");
+            if (platform.Inputs != plain) throw new Exception("The input of the lock screen was also applied to the desktop.");
+
+            desktop.Finished = true;
+            try { await reading.WaitAsync(TimeSpan.FromSeconds(5)); throw new Exception("The lock screen did not end."); }
+            catch (SecureDesktopEndedException error) when (error.End == SecureDesktopEnd.Unlocked) { }
+            await Press();
+            await SecureDesktopTests.Until(() => platform.Inputs == plain + 1, "The control did not go back to the ordinary desktop.");
+            if (emitter.GetRemoteInputStatus().session?.active != true) throw new Exception("Unlocking the computer ended the control.");
+        }
+        finally { emitter.ConnectSecureDesktop = null; }
+    }
+
+    // Accepting a control once, in front of the computer, does not include its lock screen.
+    private static async Task TestSecureDesktopStopAsync(VoiceCallHandler emitter, VoiceCallHandler viewer, PeerInfo viewerPeer, QuicPunch.Helpers.PeerStore store)
+    {
+        var desktop = new SecureDesktopTests.FakeDesktop { StopRequested = true };
+        emitter.ConnectSecureDesktop = async ct =>
+        {
+            var (client, server) = await SecureDesktopTests.PipesAsync();
+            _ = Task.Run(() => new SecureDesktopSession(server, desktop).RunAsync(CancellationToken.None));
+            return client;
+        };
+        try
+        {
+            SecureDesktopReader? Open() => emitter.ScreenEncoder.OpenSecureDesktop!(SecureDesktopTests.Options with { TargetPeerId = viewerPeer.Id }, "h264_nvenc", 1);
+            if (Open() != null) throw new Exception("A friend reached the lock screen without permission.");
+            store.GrantAdministrator(viewerPeer.CertHash);
+            try { await Open()!.ReadAsync(_ => Task.CompletedTask, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)); throw new Exception("The stop keys were ignored."); }
+            catch (SecureDesktopEndedException error) when (error.End == SecureDesktopEnd.Stopped) { }
+            await SecureDesktopTests.Until(() => viewer.GetRemoteInputStatus().session == null, "The stop keys did not end the control.");
+            try { Open(); throw new InvalidOperationException("The lock screen came back after being stopped."); } catch (IOException) { }
+        }
+        finally { emitter.ConnectSecureDesktop = null; store.RevokeAdministrator(viewerPeer.CertHash); }
+    }
+
     private static async Task TestRemoteInputConsentAsync(VoiceCallHandler emitter, VoiceCallHandler viewer,
         PeerInfo emitterPeer, PeerInfo viewerPeer, QuicPunch.Helpers.PeerStore store)
     {
@@ -679,6 +751,7 @@ public static class ScreenShareTests
                 throw new Exception("Administrator was not granted input automatically with clipboard disabled.");
             await viewer.ForwardRemoteInputAsync(session.id, [new("key", key: "Enter")]);
             await platform.Input.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await TestSecureDesktopAsync(emitter, viewer, session.id, platform);
 
             async Task<RemoteInputScaling?> Scaling(Func<RemoteInputScaling?, bool> expected)
             {
@@ -725,7 +798,7 @@ public static class ScreenShareTests
             await Task.Delay(300);
             if (platform.ScaleReads != scaleReads || viewer.GetRemoteInputStatus().session?.scaling != null)
                 throw new Exception("A friend without permission for the screen was offered its size.");
-            emitter.StopRemoteInput(manual.id);
+            await TestSecureDesktopStopAsync(emitter, viewer, viewerPeer, store);
         }
         finally
         {
@@ -740,7 +813,7 @@ public static class ScreenShareTests
         public TaskCompletionSource Input { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public RemoteInputArea? RemoteInputArea => new(0, 0, 720, 1280);
-        public int Scale, ScaleReads;
+        public int Scale, ScaleReads, Inputs;
         public ScreenEncoderCapability[] Encoders() =>
             [new("h264_mediacodec", "h264", true, null), new("hevc_mediacodec", "hevc", true, null), new("av1_mediacodec", "av1", false, null)];
         public IRemoteInputDevice CreateRemoteInputDevice() => new TestInputDevice(this);
@@ -763,7 +836,7 @@ public static class ScreenShareTests
                 platform.Scale = level;
                 return true;
             }
-            public void Apply(RemoteInputArea area, RemoteDesktopInput input) => platform.Input.TrySetResult();
+            public void Apply(RemoteInputArea area, RemoteDesktopInput input) { Interlocked.Increment(ref platform.Inputs); platform.Input.TrySetResult(); }
             public void Release() { }
             public void Dispose() => platform.Disposed.TrySetResult();
         }

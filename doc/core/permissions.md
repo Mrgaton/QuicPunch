@@ -85,6 +85,14 @@ Pruebas: C# `--test-permissions`, `--test-admin-2fa`, `--test-webui-security`, `
 
 Con la pantalla del contacto a la vista, **Solicitar control remoto** pide el ratón y el teclado desde Windows, Android o Linux. Antes de verla, **Pedir que comparta pantalla** ofrece pedir también el control. El botón queda en gris, con el motivo, si el emisor anuncia `ControlIssue`: control desactivado al compartir (`disabled`), falta el permiso de accesibilidad (`accessibility`), comparte una ventana (`source`) o su sistema no lo admite (`platform`). Las versiones que no lo anuncian se tratan como antes. El dispositivo que comparte aplica el permiso `input`: con él permitido el control empieza solo; si no, se confirma allí. El portapapeles requiere que ambos lo activen. Detener el control, cerrar la llamada, finalizar la captura o retirar el permiso termina el control concedido automáticamente.
 
+### Ratón
+
+El equipo controlado dice qué admite en el campo `mouse` de la acción `allow`: 0, tres botones y rueda vertical; 1, además botones laterales, rueda horizontal y fracciones de paso; 2, además movimientos relativos. Quien controla no envía más de lo anunciado. Las versiones que no lo mandan se tratan como 0, así que siguen funcionando igual en los dos sentidos.
+
+Los movimientos relativos (`relative`, `dx`, `dy`) son para juegos y programas 3D: el navegador captura el puntero y se envía cuánto se mueve, no dónde está. `--test-screenshare` cubre los límites, `RemoteMouseBrowserTests.mjs` la captura y `--test-linux-capture` los dispositivos de Linux.
+
+Con el equipo de Windows bloqueado, el control sigue si el contacto tiene el permiso `input` y el equipo inicia QuicNet [con permisos adicionales](../architecture/unattended-access.md).
+
 ### Tamaño del texto y las ventanas
 
 Desde el móvil, el menú de la barra de control ofrece **Normal**, **Grande** y **Máximo** cuando el equipo controlado usa Windows y el contacto tiene el permiso `screen.configure`. Cambia la escala de Windows de las pantallas compartidas, al momento y sin cerrar sesión, y no altera su resolución: la captura y el control siguen igual. El máximo lo fija Windows para cada pantalla. Los programas que no se adaptan a un cambio de escala se ven borrosos mientras dura.

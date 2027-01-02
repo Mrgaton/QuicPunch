@@ -1,5 +1,6 @@
 // DXGI acquisition (including the hardware cursor) uses FFmpeg's ddagrab filter.
-// The same D3D11 device composes directly into a pooled NV12 encoder texture.
+// The same D3D11 device composes directly into a pooled NV12 encoder texture, which goes to NVENC or, on other
+// graphics cards, to the encoder that their driver offers through Media Foundation.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -34,6 +36,22 @@ int fail(const char* operation, int status = AVERROR_EXTERNAL) {
     av_strerror(status, message, sizeof(message));
     std::snprintf(error, sizeof(error), "%s: %s", operation, message);
     return status;
+}
+
+enum Backend { NVENC = 0, MEDIA_FOUNDATION = 1 };
+
+// A game can fill the graphics card. The capture and the encoding take little of it, but they would wait for their turn
+// behind each of its pictures. Windows may refuse without special rights, and then everything stays as it was.
+void raise_gpu_priority(IDXGIDevice* device) {
+    static const bool process = [] {
+        using SetPriority = LONG(WINAPI*)(HANDLE, int);
+        auto library = GetModuleHandleW(L"gdi32.dll");
+        auto set = library ? reinterpret_cast<SetPriority>(reinterpret_cast<void*>(GetProcAddress(library, "D3DKMTSetProcessSchedulingPriorityClass"))) : nullptr;
+        constexpr int high = 4;
+        return set && set(GetCurrentProcess(), high) == 0;
+    }();
+    (void)process;
+    device->SetGPUThreadPriority(7);
 }
 
 struct DisplayRegion { int index, x, y, width, height; };
@@ -66,11 +84,15 @@ struct Encoder {
     int previous_rate = 0, previous_buffer = 0;
     HANDLE timer = nullptr;
     int width = 0, height = 0;
+    Backend backend = NVENC;
+    // Textures that an encoder working on its own may still be reading.
+    std::deque<AVFrame*> reading;
 
     ~Encoder() {
         av_packet_free(&packet);
         av_frame_free(&frame);
         avcodec_free_context(&codec);
+        for (auto texture : reading) av_frame_free(&texture);
         av_buffer_unref(&surfaces);
         av_buffer_unref(&device);
         if (timer) CloseHandle(timer);
@@ -130,6 +152,7 @@ struct Encoder {
             FAILED(d3d_device->QueryInterface(IID_PPV_ARGS(video.GetAddressOf()))) ||
             FAILED(d3d()->device_context->QueryInterface(IID_PPV_ARGS(context.GetAddressOf()))))
             return fail("query D3D11 video processor");
+        raise_gpu_priority(dxgi.Get());
 
         RECT desktop{0, 0, width, height};
         int input_width = width, input_height = height;
@@ -193,8 +216,9 @@ struct Encoder {
         static_cast<AVD3D11VAFramesContext*>(frames->hwctx)->BindFlags = D3D11_BIND_RENDER_TARGET;
         if ((status = av_hwframe_ctx_init(surfaces)) < 0) return fail("initialize NV12 textures", status);
 
-        const AVCodec* encoder = avcodec_find_encoder_by_name(codec_id == 1 ? "h264_nvenc" : "hevc_nvenc");
-        if (!encoder) return fail("NVENC unavailable", AVERROR_ENCODER_NOT_FOUND);
+        const bool nvenc = backend == NVENC;
+        const AVCodec* encoder = avcodec_find_encoder_by_name(nvenc ? codec_id == 1 ? "h264_nvenc" : "hevc_nvenc" : codec_id == 1 ? "h264_mf" : "hevc_mf");
+        if (!encoder) return fail("hardware encoder unavailable", AVERROR_ENCODER_NOT_FOUND);
         codec = avcodec_alloc_context3(encoder);
         if (!frame || !packet || !codec) return fail("allocate encoder", AVERROR(ENOMEM));
         codec->hw_frames_ctx = av_buffer_ref(surfaces);
@@ -218,6 +242,23 @@ struct Encoder {
         codec->flags |= AV_CODEC_FLAG_LOW_DELAY;
         key_interval = gop_ms ? gop_ms * 1000LL : INT64_MAX / 2;
         AVDictionary* options = nullptr;
+        if (!nvenc) {
+            DXGI_ADAPTER_DESC card{};
+            if (FAILED(adapter->GetDesc(&card))) return fail("identify graphics card");
+            int64_t luid;
+            static_assert(sizeof(luid) == sizeof(card.AdapterLuid));
+            std::memcpy(&luid, &card.AdapterLuid, sizeof(luid));
+            codec->profile = codec_id == 1 ? AV_PROFILE_H264_HIGH : AV_PROFILE_HEVC_MAIN;
+            // Zero is the fastest and a hundred the one that compresses most.
+            codec->compression_level = !std::strcmp(preset, "speed") ? 0 : !std::strcmp(preset, "quality") ? 80 : 40;
+            av_dict_set_int(&options, "adapter_luid", luid, 0);
+            av_dict_set(&options, "hw_encoding", "1", 0);
+            av_dict_set(&options, "scenario", "display_remoting", 0);
+            av_dict_set(&options, "rate_control", vbr ? "pc_vbr" : "cbr", 0);
+            status = avcodec_open2(codec, encoder, &options);
+            av_dict_free(&options);
+            return status < 0 ? fail("open Media Foundation encoder", status) : 0;
+        }
         av_dict_set(&options, "preset", preset, 0);
         av_dict_set(&options, "profile", codec_id == 1 ? "high" : "main", 0);
         av_dict_set(&options, "tune", "ull", 0);
@@ -266,9 +307,10 @@ struct Encoder {
     int receive(uint8_t* buffer, int capacity, int64_t* pts, int* key) {
         int status = avcodec_receive_packet(codec, packet);
         if (status == AVERROR(EAGAIN)) return 0;
-        if (status < 0) return fail("read NVENC packet", status);
+        if (status < 0) return fail("read encoded packet", status);
+        if (!reading.empty()) { av_frame_free(&reading.front()); reading.pop_front(); }
         int size = packet->size;
-        if (size > capacity) size = fail("NVENC packet exceeds media limit", AVERROR(ENOSPC));
+        if (size > capacity) size = fail("encoded packet exceeds media limit", AVERROR(ENOSPC));
         else {
             std::memcpy(buffer, packet->data, size);
             *pts = packet->pts;
@@ -355,10 +397,22 @@ struct Encoder {
         frame->pts = last_pts;
         frame->pict_type = force_key || last_pts >= next_key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
         if (frame->pict_type == AV_PICTURE_TYPE_I) next_key = last_pts + key_interval;
+        if (backend != NVENC) {
+            if (reading.size() >= 4) return fail("encoder does not answer", AVERROR(ETIMEDOUT));
+            auto texture = av_frame_clone(frame);
+            if (!texture) return fail("keep NV12 texture", AVERROR(ENOMEM));
+            reading.push_back(texture);
+        }
         status = avcodec_send_frame(codec, frame);
         av_frame_unref(frame);
-        if (status < 0) return fail("submit NVENC texture", status);
+        if (status < 0) return fail("submit NV12 texture", status);
         status = receive(buffer, capacity, pts, key);
+        // This encoder works on its own. Leaving now would deliver its picture with the next one.
+        if (backend != NVENC)
+            while (!status && av_gettime_relative() - start < 60000) {
+                sleep_until(av_gettime_relative() + 200);
+                status = receive(buffer, capacity, pts, key);
+            }
         timings.encode_us = av_gettime_relative() - start;
         return status;
     }
@@ -368,8 +422,8 @@ struct Encoder {
 API const char* qpv_screen_error() { return error; }
 
 API void* qpv_screen_open(const DisplayRegion* displays, int count, int codec_id, int width, int height,
-    int fps, int bitrate, int gop_ms, int buffer_ms, const char* preset, int vbr, int quality) {
-    if (count < 0 || count > 16 || (count && !displays) || (codec_id != 1 && codec_id != 5) || !preset ||
+    int fps, int bitrate, int gop_ms, int buffer_ms, const char* preset, int vbr, int quality, int backend) {
+    if ((backend != NVENC && backend != MEDIA_FOUNDATION) || count < 0 || count > 16 || (count && !displays) || (codec_id != 1 && codec_id != 5) || !preset ||
         width < 128 || width > 7680 || height < 128 || height > 4320 || ((width | height) & 1) ||
         fps < 5 || fps > 144 || bitrate < 500000 || bitrate > 100000000 || (gop_ms && gop_ms < 250) || gop_ms > 5000 || buffer_ms < 16 || buffer_ms > 250) {
         fail("screen encoder settings", AVERROR(EINVAL));
@@ -379,6 +433,7 @@ API void* qpv_screen_open(const DisplayRegion* displays, int count, int codec_id
         auto encoder = std::make_unique<Encoder>();
         encoder->width = width;
         encoder->height = height;
+        encoder->backend = static_cast<Backend>(backend);
         if (encoder->initialize(displays, count, codec_id, fps, bitrate, gop_ms, buffer_ms, preset, vbr != 0, quality) < 0) return nullptr;
         return encoder.release();
     } catch (const std::bad_alloc&) { fail("allocate screen encoder", AVERROR(ENOMEM)); return nullptr; }

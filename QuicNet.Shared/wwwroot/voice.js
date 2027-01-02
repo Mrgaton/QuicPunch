@@ -267,6 +267,7 @@
     stopScreenShare, resetScreenAudioPlayback, updateScreenAudioGain, updateDecoderWarningForStream,
     closeScreenSettingsModal, closeRemoteScreen
   });
+  QP.videoDelay = QuicNetMedia.createVideoDelay({ roomState, activeScreenStreams, normalizePeerId });
   const { openRemoteScreen, remoteScreenState, installVirtualScreen, deviceScreen } = QuicNetMedia.createRemoteScreen({
     roomState, normalizePeerId, resolvePeerName, openPicker: openSourcePicker, planTransmission: screenQuality.planTransmission,
     requestScreen: requestPeerScreenShare
@@ -340,7 +341,8 @@
     // use display limits rather than binding the choices to the last window.
     const displays = captureDisplays();
     if (!nativeSharing && !nativeStartPending) {
-      if (displays.length) return { width: Math.max(...displays.map(d => d.Width)), height: Math.max(...displays.map(d => d.Height)), exact: false };
+      if (displays.length) return { width: Math.max(...displays.map(d => d.Width)), height: Math.max(...displays.map(d => d.Height)), exact: false,
+        fps: displays.length === 1 ? displays[0].RefreshRate || undefined : undefined };
       return null;
     }
     const source = nativeCapabilities?.sources?.find(item => item.Id === sourceId);

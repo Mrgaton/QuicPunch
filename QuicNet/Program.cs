@@ -38,6 +38,16 @@ internal static class Program
         // Lo que sigue no usa la red: no carga QUIC ni toca el perfil.
         switch (args.FirstOrDefault())
         {
+            case EngineGuard.SecureDesktopCommand when OperatingSystem.IsWindows():
+                Silence();
+                NativeAssetBundle.Prepare();
+                Environment.Exit(await EngineGuard.RunSecureDesktopAsync(args, new WindowsSecureDesktop()));
+                return;
+            case ElevatedStartup.Launch when args.Length == 2 && OperatingSystem.IsWindows() && !DesktopIntegration.IsDevelopmentBuild:
+                Silence();
+                using (var identity = WindowsIdentity.GetCurrent())
+                    if (identity.IsSystem) Environment.ExitCode = await EngineGuard.RunAsSystemAsync(args[1]);
+                return;
             case SystemService.HelperCommand: Environment.ExitCode = await SystemService.RunHelperAsync(); return;
             case ServerUpdate.Command: Environment.ExitCode = await ServerUpdate.RunHelperAsync(); return;
             case EngineOptions.Guard:

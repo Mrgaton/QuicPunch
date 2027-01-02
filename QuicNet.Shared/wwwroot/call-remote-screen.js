@@ -119,15 +119,18 @@
     const modes = id => legacy ? constantQuality(id) ? ['cbr', 'crf'] : ['cbr'] : caps.RateControls.filter(mode => mode !== 'crf' || constantQuality(id));
     const encoders = caps.Backend === 'native' ? caps.Encoders.filter(id => id !== 'auto').map(id => ({ Id: id, Codec: encoderCodec(id), Available: true, RateControls: modes(id),
         // Older senders only take three levels.
-        Presets: caps.EncoderPresets?.[id] ?? [] }))
+        Presets: caps.EncoderPresets?.[id] ?? [], PixelRate: Number(caps.EncoderPixelRates?.[id]) || 0 }))
       : caps.Codecs.map(codec => ({ Id: 'auto', Codec: codec, Available: true, Hardware: true }));
     const local = QuicNetNativeVideo.snapshot.local, call = roomState.voiceState.activeCalls?.find(item => normalizePeerId(item.peerId) === normalizePeerId(peerId));
+    const ours = Array.isArray(caps.Receivers) ? caps.Receivers.find(item => item?.IsRequester === true) : null;
     const others = (Array.isArray(caps.Receivers) ? caps.Receivers.slice(0, 32) : []).filter(item => item && typeof item.Name === 'string' && item.IsRequester !== true);
     const support = (mask, id) => Number.isInteger(mask) ? !!(mask & codecMaskBit(id)) : null;
     const reception = codec => {
       const id = getCodecId(codec), own = local.decoders?.find(decoder => decoder.codecId === id);
-      return [{ name: 'Este dispositivo', hardware: own?.hardware ?? null, software: own?.software ?? null, own: true },
-        ...others.map(item => ({ name: item.Name.slice(0, 64), hardware: support(item.HardwareMask, id), software: support(item.SoftwareMask, id) }))];
+      const fps = value => Number.isInteger(value) && value > 0 ? value : 0;
+      return [{ name: 'Este dispositivo', hardware: own?.hardware ?? null, software: own?.software ?? null, own: true, displayFps: fps(local.displayFps),
+        comfortableFps: fps(ours?.MaxFps) },
+        ...others.map(item => ({ name: item.Name.slice(0, 64), displayFps: fps(item.MaxFps), hardware: support(item.HardwareMask, id), software: support(item.SoftwareMask, id) }))];
     };
     let { Width: width, Height: height } = caps.Current;
     // A phone turns the chosen box to match how it is held, so its long side counts as the width.
@@ -139,6 +142,7 @@
       bounds: { width: width * scale, height: height * scale, exact: false, estimated: true },
       receivers: (_target, id) => reception(screenCodecDefinitions.find(item => item.id === id)?.name).map(person => ({
         name: person.name, loss: person.own ? call?.network?.lossPercent ?? 0 : 0, verified: [], struggling: false,
+        displayFps: person.displayFps, comfortableFps: person.comfortableFps ?? 0,
         announced: person.own ? (local.profiles || []).filter(profile => profile.codecId === id) : [],
         incompatible: person.hardware === false && person.software === false,
         advertised: !!(person.hardware || person.software), accelerated: person.hardware === true })) };
@@ -155,7 +159,7 @@
     const heights = caps.Heights.filter(height => profile.codec !== 'h264' || height <= 2160).sort((a, b) => a - b);
     const covering = bounds.estimated && resolution === 'native' ? null : heights.find(height => height >= profile.height && height * 16 / 9 >= profile.width);
     const height = covering ?? heights.at(-1), within = (value, low, high) => Math.max(low, Math.min(high, value));
-    return { ...caps.Current, Codec: profile.codec, Width: height * 16 / 9, Height: height, Fps: profile.fps,
+    return { ...caps.Current, Codec: profile.codec, Width: height * 16 / 9, Height: height, Fps: profile.fps, AutomaticFps: profile.automaticFps,
       Bitrate: within(profile.bitrate, caps.MinBitrate, caps.MaxBitrate), Encoder: profile.encoder, Preset: profile.preset,
       ...(caps.EncoderPresets ? { EncoderPreset: profile.encoderPreset || null } : {}),
       RateControl: share.legacy && profile.rateControl === 'crf' ? 'vbr' : profile.rateControl,

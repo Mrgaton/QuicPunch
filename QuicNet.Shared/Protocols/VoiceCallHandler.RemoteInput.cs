@@ -7,10 +7,10 @@ namespace QuicNet.Protocols;
 
 internal sealed record RemoteInputPacket(string action, Guid id, Guid lease = default, RemoteDesktopInput[]? inputs = null, string? reason = null,
     RemoteInputMonitor[]? monitors = null, bool clipboard = false, string? text = null, bool? keyboardAvailable = null,
-    double? x = null, double? y = null, int? level = null, RemoteInputScaling? scaling = null);
+    double? x = null, double? y = null, int? level = null, RemoteInputScaling? scaling = null, RemoteMouse mouse = RemoteMouse.Basic);
 internal sealed record RemoteInputView(Guid id, Guid peerId, string peerName, bool incoming, bool active, bool automatic,
     bool fullKeyboard, RemoteInputMonitor[]? monitors, bool clipboardAllowed, bool clipboardEnabled, bool keyboardAvailable,
-    RemoteInputScaling? scaling = null, bool stopKeys = true);
+    RemoteInputScaling? scaling = null, bool stopKeys = true, RemoteMouse mouse = RemoteMouse.Basic);
 internal sealed record RemoteInputStatus(long revision, RemoteInputView? session, string? message = null, bool nativeClipboard = false);
 internal sealed record RemoteInputClipboard(Guid id, string text);
 internal sealed record RemoteInputCursor(Guid id, double x, double y);
@@ -22,8 +22,8 @@ internal sealed partial class VoiceCallHandler
     private const byte RemoteInputExtensionsVersion = 4;
     internal const int RemoteClipboardLimit = 8192;
     private const int MaxRemoteInputPacket = 64 * 1024;
-    private const int MaxRemoteEventsPerSecond = 120;
-    private const int MaxRemoteMovesPerSecond = 240;
+    private const int MaxRemoteEventsPerSecond = 500;
+    private const int MaxRemoteMovesPerSecond = 1000;
     private static readonly TimeSpan RemoteInputRequestDuration = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan RemoteInputLeaseDuration = TimeSpan.FromSeconds(25);
     private readonly object _remoteInputGate = new();
@@ -51,6 +51,8 @@ internal sealed partial class VoiceCallHandler
         internal readonly IRemoteInputDevice? Host = host;
         internal bool SupportsExtensions => Call.RemoteScreenControlVersion >= RemoteInputExtensionsVersion;
         internal bool KeyboardAvailable = host?.KeyboardAvailable ?? true;
+        // Told by the computer that lends its mouse. One that says nothing is an older version.
+        internal RemoteMouse Mouse = host?.Mouse ?? RemoteMouse.Basic;
         internal RemoteInputMonitor[]? Monitors;
         internal bool ClipboardAllowed;
         internal bool ClipboardEnabled;
@@ -70,7 +72,7 @@ internal sealed partial class VoiceCallHandler
         internal RemoteInputScaling? Scaling;
         internal int ChangingScale;
         internal RemoteInputView View() => new(Id, Call.Peer.Id, Call.Peer.Name ?? "Contacto", Incoming, Lease != Guid.Empty, Automatic,
-            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling, Host?.StopKeys ?? true);
+            SupportsExtensions, Monitors, ClipboardAllowed, ClipboardEnabled, KeyboardAvailable, Scaling, Host?.StopKeys ?? true, Mouse);
     }
 
     internal RemoteInputStatus GetRemoteInputStatus()
@@ -235,6 +237,7 @@ internal sealed partial class VoiceCallHandler
     {
         _remoteInput = null;
         session.Host?.Dispose();
+        if (session.Incoming) _secureDesktop?.Reader.ReleaseInput();
         PublishRemoteInput(message);
     }
 
@@ -306,6 +309,8 @@ internal sealed partial class VoiceCallHandler
                 throw new ArgumentException("La sesión de control remoto ya no está activa.");
             if (!current.SupportsExtensions && inputs?.Any(input => input.kind is "keydown" or "keyup") == true)
                 throw new ArgumentException("El contacto necesita actualizar QuicNet para usar el teclado completo.");
+            if (inputs?.Any(input => input.Needs > current.Mouse) == true)
+                throw new ArgumentException("El equipo del contacto no admite esta función del ratón.");
             session = current;
             packet = new(inputs == null ? "heartbeat" : "input", id, session.Lease, inputs);
         }
@@ -380,6 +385,7 @@ internal sealed partial class VoiceCallHandler
                 {
                     session.Lease = packet.lease;
                     session.KeyboardAvailable = packet.keyboardAvailable != false;
+                    session.Mouse = (RemoteMouse)Math.Clamp((int)packet.mouse, (int)RemoteMouse.Basic, (int)RemoteMouse.Captured);
                     if (session.SupportsExtensions)
                     {
                         session.ClipboardAllowed = packet.clipboard;
@@ -438,9 +444,8 @@ internal sealed partial class VoiceCallHandler
                         }
                         else
                         {
-                            foreach (var input in packet.inputs!)
-                                if (input.kind != "move" || ++session.MovesInWindow <= MaxRemoteMovesPerSecond)
-                                    session.Host!.Apply(session.Area!.Value, input);
+                            ApplyRemoteInputs(session, packet.inputs!.Where(input => input.Needs <= session.Mouse &&
+                                (input.kind != "move" || ++session.MovesInWindow <= MaxRemoteMovesPerSecond)).ToArray());
                         }
                     }
                 }
@@ -456,7 +461,7 @@ internal sealed partial class VoiceCallHandler
         session.Lease = Guid.NewGuid();
         RenewRemoteInputLease(session);
         return new("allow", session.Id, session.Lease, monitors: session.SupportsExtensions ? session.Monitors : null,
-            clipboard: session.ClipboardAllowed, keyboardAvailable: session.KeyboardAvailable);
+            clipboard: session.ClipboardAllowed, keyboardAvailable: session.KeyboardAvailable, mouse: session.Mouse);
     }
 
     private static void RenewRemoteInputLease(RemoteInputSession session) =>

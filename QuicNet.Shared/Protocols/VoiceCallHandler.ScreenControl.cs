@@ -10,16 +10,18 @@ namespace QuicNet.Protocols;
 internal sealed record ScreenTransmissionSettings(string Codec = "h264", int Width = 1920, int Height = 1080,
     int Fps = 60, int Bitrate = 12_000_000, string Encoder = "auto", string Preset = "balanced",
     string RateControl = "cbr", int Quality = 23, int KeyFrameIntervalMs = 1000, int BufferMs = 50,
-    string? Source = null, string? EncoderPreset = null);
+    string? Source = null, string? EncoderPreset = null, bool AutomaticFps = false);
 internal sealed record ScreenControlRequest(Guid RequestId, string Action, long Revision = 0, ScreenTransmissionSettings? Settings = null);
-internal sealed record ScreenControlReceiver(string Name, bool IsRequester, uint? HardwareMask, uint? SoftwareMask);
+/// <param name="MaxFps">What this person can follow: the rate of their screen, or less when they have fallen behind. Null if unknown.</param>
+internal sealed record ScreenControlReceiver(string Name, bool IsRequester, uint? HardwareMask, uint? SoftwareMask, int? MaxFps = null);
 internal sealed record ScreenControlCapabilities(int Version, long Revision, string Backend, bool Sharing,
     bool CanStart, bool CanConfigure, string[] Codecs, string[] Encoders, int[] Heights, int[] FrameRates,
     int MinBitrate, int MaxBitrate, ScreenTransmissionSettings Current, string[] Presets, string[] RateControls,
     int MinQuality, int MaxQuality, int MinKeyFrameIntervalMs, int MaxKeyFrameIntervalMs, int MinBufferMs, int MaxBufferMs,
     ScreenControlReceiver[]? Receivers = null, bool AdministersScreen = false,
     ScreenCaptureSource[]? Displays = null, int? HeightLimit = null, string? ControlIssue = null,
-    string? VirtualScreen = null, Dictionary<string, string[]>? EncoderPresets = null);
+    string? VirtualScreen = null, Dictionary<string, string[]>? EncoderPresets = null,
+    Dictionary<string, double>? EncoderPixelRates = null);
 internal sealed record ScreenControlReply(Guid RequestId, bool Success, string Code, string? Error = null,
     ScreenControlCapabilities? Capabilities = null);
 
@@ -27,7 +29,7 @@ internal sealed partial class VoiceCallHandler
 {
     // A capture that starts takes a few seconds, fallbacks included. The person waiting must get an answer either way.
     private static readonly TimeSpan NativeCaptureBudget = TimeSpan.FromSeconds(40);
-    private const string DesktopLockedMessage = "El equipo está bloqueado o esperando una confirmación de Windows. Desbloquéalo para ver su pantalla.";
+    private const string DesktopLockedMessage = "El equipo está bloqueado o esperando una confirmación de Windows. Desbloquéalo para ver su pantalla o activa en él «Iniciar con permisos adicionales».";
     private static readonly JsonSerializerOptions ScreenControlJson = new() { PropertyNameCaseInsensitive = true };
     private readonly ConcurrentDictionary<(Guid Peer, Guid Request), TaskCompletionSource<ScreenControlReply>> _screenReplies = new();
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _browserUpdates = new();
@@ -342,7 +344,8 @@ internal sealed partial class VoiceCallHandler
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             QuicPunchLog.Info($"[SCREEN CONTROL] {request.Action}: {ex.Message}");
-            return Denied("Failed", start && DisplayWake.DesktopLocked ? DesktopLockedMessage : ex.Message);
+            // When the guard can show the lock screen, its own reason says more.
+            return Denied("Failed", start && DisplayWake.DesktopLocked ? _secureRefused?.Reason ?? DesktopLockedMessage : ex.Message);
         }
         finally { _screenChangeGate.Release(); }
     }
@@ -381,7 +384,7 @@ internal sealed partial class VoiceCallHandler
         previous with { Source = settings.Source ?? previous.Source, Codec = settings.Codec, Width = settings.Width,
             Height = settings.Height, Fps = settings.Fps, Bitrate = settings.Bitrate, Encoder = settings.Encoder,
             Preset = settings.Preset, EncoderPreset = settings.EncoderPreset, RateControl = settings.RateControl, Quality = settings.Quality,
-            KeyFrameIntervalMs = settings.KeyFrameIntervalMs, BufferMs = settings.BufferMs };
+            KeyFrameIntervalMs = settings.KeyFrameIntervalMs, BufferMs = settings.BufferMs, AutomaticFps = settings.AutomaticFps };
 
     private async Task<ScreenControlCapabilities> GetScreenControlCapabilitiesAsync(PeerInfo peer, CancellationToken ct)
     {
@@ -390,7 +393,7 @@ internal sealed partial class VoiceCallHandler
         ActiveCalls.TryGetValue(peer.Id, out var session);
         if (platform != null && !native) return PlatformScreenCapabilities(peer, session, platform);
         uint receiverMask = session?.RemoteScreenDecoderCodecMask ?? 0;
-        var encoders = native ? (await ScreenEncoder.CapabilitiesAsync(ct).ConfigureAwait(false)).Where(e => e.Available &&
+        var encoders = native ? (await ScreenEncoder.MeasuredCapabilitiesAsync(ct).ConfigureAwait(false)).Where(e => e.Available &&
             (receiverMask == 0 || (receiverMask & (1u << ScreenEncoderOptions.CodecIdFor(e.Codec))) != 0)).ToArray() : [];
         lock (_screenSettingsLock)
         {
@@ -418,7 +421,8 @@ internal sealed partial class VoiceCallHandler
                 var monitors = VirtualScreen.Shared.Displays();
                 displays = [new("desktop", "Todas las pantallas",
                         monitors.Count == 0 ? null : monitors.Max(d => d.X + d.Width) - monitors.Min(d => d.X),
-                        monitors.Count == 0 ? null : monitors.Max(d => d.Y + d.Height) - monitors.Min(d => d.Y)),
+                        monitors.Count == 0 ? null : monitors.Max(d => d.Y + d.Height) - monitors.Min(d => d.Y),
+                        monitors is [{ RefreshRate: > 0 } only] ? only.RefreshRate : null),
                     .. monitors.Take(16).Select((d, i) => new ScreenCaptureSource("display:" + d.Id,
                         $"Pantalla {i + 1}" + (d.Primary ? " · principal" : ""), d.Width, d.Height, d.RefreshRate > 0 ? d.RefreshRate : null))];
                 current = current with { Source = IsLocalScreenSharing ? options.Source : DefaultScreenSource(monitors) };
@@ -437,7 +441,8 @@ internal sealed partial class VoiceCallHandler
                     session != null && Allows(peer, PermissionCatalog.ScreenView), Displays: displays, HeightLimit: native ? options.Height : null,
                 ControlIssue: session == null ? null : RemoteControlIssue(session, platform),
                 VirtualScreen: chooseDisplay ? OfferedVirtualScreen : null,
-                EncoderPresets: native ? encoders.DistinctBy(e => e.Id).ToDictionary(e => e.Id, e => e.Presets) : null);
+                EncoderPresets: native ? encoders.DistinctBy(e => e.Id).ToDictionary(e => e.Id, e => e.Presets) : null,
+                EncoderPixelRates: native ? encoders.Where(e => e.PixelRate > 0).DistinctBy(e => e.Id).ToDictionary(e => e.Id, e => e.PixelRate!.Value) : null);
         }
     }
 
@@ -453,7 +458,8 @@ internal sealed partial class VoiceCallHandler
                 ? nativeCapabilities.decoders.Aggregate(0u, (mask, decoder) => decoder.software == true ? mask | (1u << decoder.codecId) : mask)
                 : null;
             return new ScreenControlReceiver(name[..Math.Min(64, name.Length)], call.Peer.Id == requester.Id,
-                call.RemoteScreenDecoderHardwarePreferenceMask, software);
+                call.RemoteScreenDecoderHardwarePreferenceMask, software,
+                call.ComfortableFps ?? (nativeCapabilities?.displayFps is > 0 and var display ? display : null));
         }).ToArray();
 
     /// <summary>
@@ -516,7 +522,7 @@ internal sealed partial class VoiceCallHandler
         options.Validate();
         if (ActiveCalls.IsEmpty || options.TargetPeerId.HasValue && !ActiveCalls.ContainsKey(options.TargetPeerId.Value))
             throw new InvalidOperationException("The target call has ended.");
-        var flow = new ScreenFlow(options.Bitrate, options.Fps, options.BufferMs, AdaptiveScreenViewers, () => ScreenController != null);
+        var flow = new ScreenFlow(options.Bitrate, options.Fps, options.BufferMs, AdaptiveScreenViewers, () => ScreenController != null, options.AutomaticFps);
         ScreenEncoder.Ready = () =>
         {
             bool ready = flow.Ready();

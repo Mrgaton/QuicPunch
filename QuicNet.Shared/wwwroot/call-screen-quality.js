@@ -12,6 +12,7 @@
   const bitrates = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60, 80, 100].map(value => value * 1e6);
   const heights = [360, 480, 720, 1080, 1440, 2160, 4320];
   const rates = [15, 24, 30, 60, 90, 120, 144];
+  const ordinaryFps = 60;
 
   // Zero sends a complete picture only when a receiver asks for one.
   const gopSteps = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000, 0];
@@ -47,9 +48,10 @@
       const advertised = mask ? !!(mask & bit) : !!(decoder?.hardware || decoder?.software);
       const incompatible = mask ? !advertised : decoder?.hardware === false && decoder.software === false;
       return [{ name: info?.name || call.peerName || resolvePeerName(id), loss: call.network?.lossPercent ?? 0,
+        displayFps: info?.capabilities?.displayFps || 0, comfortableFps: info?.comfortableFps || 0,
         announced: (info?.capabilities?.profiles || []).filter(known),
         verified: (current?.status.verifiedProfiles || info?.verifiedProfiles || []).filter(known),
-        struggling: ['decoding', 'presentation'].includes(reception?.bottleneck),
+        struggling: ['decoding', 'presentation'].includes(reception?.bottleneck), receivedFps: reception?.sample?.ingressFps || 0,
         incompatible, advertised, accelerated: advertised && (hardware == null ? decoder?.hardware === true : !!(hardware & bit)) }];
     });
   }
@@ -60,13 +62,22 @@
   }
 
   // Playback evidence and announced limits come first. Without them, a decoder is trusted up to an ordinary load.
+  // Above 60 the screen that shows it has to refresh that often too, and nobody is assumed to have one.
   function canReceive(peer, size) {
     if (peer.incompatible) return false;
-    if ([...peer.verified, ...peer.announced].some(profile => covers(profile, size))) return true;
-    if (peer.announced.length || peer.struggling) return false;
-    return covers(peer.accelerated ? { width: 1920, height: 1080, fps: 60 } : peer.advertised
+    const fast = size.fps > ordinaryFps;
+    if (fast && (peer.comfortableFps && size.fps > peer.comfortableFps || peer.displayFps && size.fps > peer.displayFps + 1)) return false;
+    if (peer.verified.some(profile => covers(profile, size))) return true;
+    if (fast && !peer.displayFps) return false;
+    if (peer.announced.some(profile => covers(profile, size))) return true;
+    // Falling behind at 120 says nothing about 60.
+    if (peer.announced.length || peer.struggling && (fast || !(peer.receivedFps > ordinaryFps * 1.25))) return false;
+    return covers(peer.accelerated ? { width: 1920, height: 1080, fps: fast ? size.fps : ordinaryFps } : peer.advertised
       ? { width: 1920, height: 1080, fps: 30 } : { width: 1280, height: 720, fps: 30 }, size);
   }
+
+  // Measured at 1080p with nothing else running (FfmpegScreenEncoder.Speed.cs), so a game still needs its share.
+  const encodes = (encoder, size) => size.fps <= ordinaryFps || encoder?.PixelRate >= size.width * size.height * size.fps * 1.5;
 
   function automaticEncoder(target, share) {
     const fallback = [];
@@ -108,19 +119,23 @@
   }
 
   // Up to 1440p60 when the GPU does the work and everybody is known to follow it; 1080p is trusted to any GPU decoder.
+  // More than 60 FPS only when the shared screen, its encoder and the screen of everybody who watches can keep up.
   function automaticQuality(share, bounds, peers, encoder, codec) {
     const gpu = !share.android && !!encoder && encoderHardware(encoder);
     // Displays report 59 or 119 Hz for 59.94 and 119.88.
     const refresh = share.rates.find(rate => Math.abs(rate - bounds?.fps) <= 1) ?? bounds?.fps ?? 60;
     const lossy = peers.filter(peer => peer.loss >= 3);
-    const maximum = Math.min(gpu && !lossy.length ? 60 : 30, refresh);
+    const fast = gpu && peers.length > 0 && peers.every(peer => peer.loss < 1);
+    const maximum = Math.min(fast ? Math.max(...share.rates) : gpu && !lossy.length ? ordinaryFps : 30, refresh);
     const candidates = ['native', '1440', '1080', '720', '480', '360'].filter(value => value === 'native' || share.heights.includes(Number(value)))
-      .flatMap(resolution => [60, 30, 24, 15].filter(fps => fps <= maximum && share.rates.includes(fps))
+      .flatMap(resolution => [144, 120, 90, 60, 30, 24, 15].filter(fps => fps <= maximum && share.rates.includes(fps))
         .map(fps => ({ ...sizeFor(bounds, resolution, codec), resolution, fps })))
+      .filter(size => encodes(encoder, size))
       // A larger picture is worth it only at the full rate.
-      .filter(size => fits(size, 1080) || gpu && !lossy.length && size.fps === maximum && fits(size, 1440))
+      .filter(size => fits(size, 1080) || gpu && !lossy.length && size.fps >= Math.min(ordinaryFps, maximum) && fits(size, 1440))
       .sort((a, b) => b.width * b.height - a.width * a.height || b.fps - a.fps || Number(b.resolution === '1080') - Number(a.resolution === '1080'));
-    const usual = candidates.find(size => fits(size, 1080));
+    // Not knowing the screen of somebody is no reason to say that they limit the quality.
+    const usual = candidates.find(size => fits(size, 1080) && (size.fps <= ordinaryFps || peers.every(peer => peer.displayFps)));
     const chosen = candidates.find(size => peers.every(peer => canReceive(peer, size))) || { resolution: '720', fps: Math.min(30, maximum) };
     const area = size => (size.width || 0) * (size.height || 0);
     const limited = usual && (area(chosen) < area(usual) || area(chosen) === area(usual) && chosen.fps < usual.fps);
@@ -154,7 +169,7 @@
 
     // A periodic full frame has to fit in the buffer, so it looks worse than the still image it replaces and the
     // picture blurs at every interval. Encoders that answer requests never need one; the others get room for it.
-    const onDemand = share.android || /^(h264|hevc)_(nvenc|mediacodec)$/.test(encoder.Id);
+    const onDemand = share.android || /^(h264|hevc)_(nvenc|mf|mediacodec)$/.test(encoder.Id);
     const gop = onDemand ? [gopSteps.indexOf(0), gopSteps.indexOf(0)] : [nearestStep(gopSteps, tight ? 3000 : 2000), nearestStep(gopSteps, tight ? 4000 : 3000)];
     const buffer = onDemand ? [nearestStep(bufferSteps, tight ? 150 : 100), nearestStep(bufferSteps, tight ? 200 : 150)]
       : [nearestStep(bufferSteps, 200), nearestStep(bufferSteps, 250)];
@@ -174,7 +189,7 @@
     const quality = config.content === 'auto' ? automaticQuality(share, bounds, peers, encoder, codec) :
       config.content === 'detail' ? { resolution: 'native', fps: 30 } :
       config.content === 'motion' ? { resolution: '1080', fps: 60 } : { resolution: String(config.resolution), fps: Number(config.fps) };
-    if (share.android) quality.fps = Math.min(60, quality.fps);
+    if (share.android) quality.fps = Math.min(ordinaryFps, quality.fps);
     const size = sizeFor(bounds, quality.resolution, codec);
     const recommended = recommendedBitrate({ ...size, fps: quality.fps }, codec);
     const bitrate = config.content === 'custom' && config.bitrateExplicit ? config.bitrate : recommended;
@@ -188,7 +203,7 @@
       encoder, codec, peers, modes, presets, preset: effort, resolution: quality.resolution,
       limitedBy: quality.limitedBy || [], lossy: quality.lossy || [], recommendedBitrate: recommended,
       profile: { ...size, fps: quality.fps, codec, encoder: encoder?.Id || config.encoder || 'auto',
-        encoderPreset: presets.length ? effort : '', preset: presets.length ? config.preset || 'balanced' : effort || 'balanced', bitrate, rateControl,
+        automaticFps: config.content === 'auto', encoderPreset: presets.length ? effort : '', preset: presets.length ? config.preset || 'balanced' : effort || 'balanced', bitrate, rateControl,
         quality: config.quality ?? automatic.quality ?? 23, keyFrameIntervalMs: config.keyFrameIntervalMs ?? automatic.keyFrameIntervalMs ?? 2000,
         bufferMs: config.bufferMs ?? automatic.bufferMs ?? 100 }
     };

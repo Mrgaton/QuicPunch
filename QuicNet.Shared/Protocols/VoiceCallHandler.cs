@@ -688,7 +688,11 @@ namespace QuicNet.Protocols
                             {
                                 ViewerSeen(session);
                                 OnScreenReception?.Invoke(reception);
+                                _ = session.SendScreenTimingAsync();
                             }
+                            break;
+                        case FrameTypeScreenTiming:
+                            if (payload != null) session.ReceiveScreenTiming(payload);
                             break;
                         case FrameTypeScreenDecoderProbe:
                             if (payload is { Length: > 0 and < 65536 })

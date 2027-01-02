@@ -6,7 +6,7 @@ using QuicNet.Hosting;
 
 namespace QuicNet;
 
-internal static class EngineGuard
+internal static partial class EngineGuard
 {
     /// <summary>El núcleo pide volver a arrancar.</summary>
     internal const int Restart = 75;
@@ -16,23 +16,25 @@ internal static class EngineGuard
     private static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(10), CheckTimeout = TimeSpan.FromSeconds(10), StartLimit = TimeSpan.FromMinutes(3),
         Settled = TimeSpan.FromMinutes(10), MaxDelay = TimeSpan.FromSeconds(60);
 
-    internal static async Task<int> RunAsync(EngineOptions options)
+    /// <param name="launch">Otra manera de arrancar el núcleo, con la carpeta de su perfil. Nulo si no hay que arrancarlo.</param>
+    internal static async Task<int> RunAsync(EngineOptions options, Func<EngineOptions, CancellationToken, Task<(Process Core, string Data)?>>? launch = null)
     {
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler interrupted = (_, e) => { e.Cancel = true; stop.Cancel(); };
         Console.CancelKeyPress += interrupted;
         using var terminated = OperatingSystem.IsLinux() ? PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; stop.Cancel(); }) : null;
-        string data = options.Directory;
+        launch ??= (selected, _) => Task.FromResult<(Process, string)?>((Start(selected), selected.Directory));
         TimeSpan delay = TimeSpan.FromSeconds(1);
         while (true)
         {
             long started = Stopwatch.GetTimestamp();
-            var start = SelfProcess.StartInfo(options.Arguments(EngineOptions.Core));
-            // El núcleo no lee nada de aquí: el cierre de esta entrada le dice que el guardián ya no está.
-            start.RedirectStandardInput = true;
             int code;
-            using (var core = Process.Start(start) ?? throw new IOException("No se pudo arrancar el núcleo de QuicNet."))
-                code = await WatchAsync(core, data, stop.Token).ConfigureAwait(false);
+            try
+            {
+                if (await launch(options, stop.Token).ConfigureAwait(false) is not var (core, data)) return 0;
+                using (core) code = await WatchAsync(core, data, stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
             if (stop.IsCancellationRequested) return 0;
             if (code is 0 or Busy) return code;
             // Una versión nueva que no arranca no se reintenta: quien la instaló vuelve a la anterior.
@@ -40,11 +42,24 @@ internal static class EngineGuard
                 Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(100)) return 1;
             options = options with { Startup = false, Show = false, UpdateHealth = null };
             if (Stopwatch.GetElapsedTime(started) > Settled) delay = TimeSpan.FromSeconds(1);
-            if (code == Restart) continue;
+            if (code == Restart)
+            {
+                // Tras una actualización el guardián lo arranca quien la instaló, sin la cuenta del sistema. Aquí la recupera.
+                if (ElevatedStartup.TryStartAsSystem()) return 0;
+                continue;
+            }
             Console.Error.WriteLine($"[GUARD] El núcleo ha terminado con el código {code}. Vuelve a arrancar en {delay.TotalSeconds:0} s.");
             try { await Task.Delay(delay, stop.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return 0; }
             delay = delay * 2 < MaxDelay ? delay * 2 : MaxDelay;
         }
+    }
+
+    private static Process Start(EngineOptions options)
+    {
+        var start = SelfProcess.StartInfo(options.Arguments(EngineOptions.Core));
+        // El núcleo no lee nada de aquí: el cierre de esta entrada le dice que el guardián ya no está.
+        start.RedirectStandardInput = true;
+        return Process.Start(start) ?? throw new IOException("No se pudo arrancar el núcleo de QuicNet.");
     }
 
     private static async Task<int> WatchAsync(Process core, string data, CancellationToken stop)

@@ -7,7 +7,9 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
     private readonly nint _display = XOpenDisplay(0);
     private readonly HashSet<uint> _heldKeys = [];
     private readonly HashSet<uint> _heldButtons = [];
-    private static readonly uint[] MouseButtons = [1, 2, 3];
+    private static readonly uint[] MouseButtons = [1, 2, 3, 8, 9];
+    private WheelSteps _vertical, _horizontal;
+    public RemoteMouse Mouse => RemoteMouse.Captured;
 
     internal static bool IsSession => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() &&
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
@@ -54,6 +56,7 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
     {
         if (XRRQueryVersion(display, out int major, out int minor) == 0 || major < 1 || major == 1 && minor < 5)
             return [];
+        var rates = X11VirtualScreen.RefreshRates();
         var monitors = XRRGetMonitors(display, XDefaultRootWindow(display), 1, out int count);
         if (monitors == 0) return [];
         try
@@ -67,7 +70,7 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
                 try
                 {
                     string id = Marshal.PtrToStringUTF8(name) ?? $"X11-{index}";
-                    result.Add(new(id, id, info.Width, info.Height, 0, info.X, info.Y, info.Primary != 0));
+                    result.Add(new(id, id, info.Width, info.Height, info.Outputs > 0 ? rates.GetValueOrDefault((nuint)Marshal.ReadIntPtr(info.Output)) : 0, info.X, info.Y, info.Primary != 0));
                 }
                 finally { if (name != 0) XFree(name); }
             }
@@ -108,9 +111,19 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
                     foreach (var rune in input.text!.EnumerateRunes()) Type(rune.Value);
                 break;
             default:
-                int x = area.X + (int)Math.Round(input.x * (area.Width - 1));
-                int y = area.Y + (int)Math.Round(input.y * (area.Height - 1));
-                XTestFakeMotionEvent(_display, XDefaultScreen(_display), x, y, 0);
+                if (!input.relative)
+                {
+                    int x = area.X + (int)Math.Round(input.x * (area.Width - 1));
+                    int y = area.Y + (int)Math.Round(input.y * (area.Height - 1));
+                    XTestFakeMotionEvent(_display, XDefaultScreen(_display), x, y, 0);
+                }
+                else
+                {
+                    if (input.kind == "move") XTestFakeRelativeMotionEvent(_display, input.dx, input.dy, 0);
+                    // The steps of a captured mouse have no limit: nothing may be reached outside what is shared.
+                    if (Pointer is { } pointer && WindowsRemoteInput.Inside(area, pointer.X, pointer.Y) is var (left, top) && (left, top) != pointer)
+                        XTestFakeMotionEvent(_display, XDefaultScreen(_display), left, top, 0);
+                }
                 if (input.kind is "down" or "up")
                 {
                     uint button = MouseButtons[input.button];
@@ -119,8 +132,9 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
                 }
                 else if (input.kind == "scroll")
                 {
-                    uint button = input.delta < 0 ? 4u : 5u;
-                    for (int tick = 0; tick < Math.Max(1, Math.Abs(input.delta) / 120); tick++)
+                    int steps = input.horizontal ? _horizontal.Add(input.delta) : _vertical.Add(input.delta);
+                    uint button = (input.horizontal ? 6u : 4u) + (steps < 0 ? 0u : 1u);
+                    for (int tick = 0; tick < Math.Abs(steps); tick++)
                     {
                         XTestFakeButtonEvent(_display, button, 1, 0);
                         XTestFakeButtonEvent(_display, button, 0, 0);
@@ -272,6 +286,7 @@ internal sealed class X11RemoteInput : IRemoteInputDevice
     [DllImport("libXrandr.so.2")] private static extern void XRRFreeMonitors(nint monitors);
     [DllImport("libXtst.so.6")] private static extern int XTestQueryExtension(nint display, out int events, out int errors, out int major, out int minor);
     [DllImport("libXtst.so.6")] private static extern int XTestFakeMotionEvent(nint display, int screen, int x, int y, nuint delay);
+    [DllImport("libXtst.so.6")] private static extern int XTestFakeRelativeMotionEvent(nint display, int dx, int dy, nuint delay);
     [DllImport("libXtst.so.6")] private static extern int XTestFakeButtonEvent(nint display, uint button, int down, nuint delay);
     [DllImport("libXtst.so.6")] private static extern int XTestFakeKeyEvent(nint display, uint key, int down, nuint delay);
 }

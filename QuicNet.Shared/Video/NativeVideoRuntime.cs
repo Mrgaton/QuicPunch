@@ -59,7 +59,7 @@ internal readonly record struct NativeVideoViewport(int X, int Y, int Width, int
 internal sealed record NativeDecoderCapability(int codecId, string codec, bool? hardware, bool? software, string status, string reason, int testWidth, int testHeight, string? component = null);
 internal sealed record VideoPerformanceProfile(byte codecId, int width, int height, int fps, string mode, string source);
 internal sealed record NativeVideoCapabilities(bool available, string engine, uint decoderMask, uint hardwareMask, NativeDecoderCapability[] decoders,
-    VideoPerformanceProfile[]? profiles = null, int receiveReportVersion = 0);
+    VideoPerformanceProfile[]? profiles = null, int receiveReportVersion = 0, int displayFps = 0, int timingReportVersion = 0);
 internal sealed record VideoReceiverView(int width, int height, bool fullScreen);
 internal sealed record NativeVideoState(string peerId, string mode, int width, int height, long decoded, long presented,
     long dropped, double decodeMs, string? error, byte codecId = 0, double fps = 0, long bitrate = 0,
@@ -76,6 +76,8 @@ internal interface INativeVideoHost
     string? HardwareComponent(int codecId, int width, int height);
     bool SupportsLowLatency(string component, int codecId) => false;
     VideoPerformanceProfile[] DecoderPerformanceProfiles() => [];
+    /// <summary>How often the screen that shows the video refreshes, or 0 when it is unknown.</summary>
+    Task<int> DisplayFpsAsync() => Task.FromResult(0);
 }
 
 internal static unsafe class NativeMedia
@@ -275,7 +277,8 @@ internal sealed partial class NativeVideoRuntime : IDisposable
             }
             if(!ReferenceEquals(host,_host))return Capabilities;
             var profiles = host.DecoderPerformanceProfiles().Where(p => (hardwareMask & (1u << p.codecId)) != 0).Take(48).ToArray();
-            Capabilities = new(true, "FFmpeg " + version, mask, hardwareMask, results.ToArray(), profiles, receiveReportVersion: 1);
+            Capabilities = new(true, "FFmpeg " + version, mask, hardwareMask, results.ToArray(), profiles, receiveReportVersion: 1,
+                displayFps: await DisplayFpsAsync(host).ConfigureAwait(false), timingReportVersion: 1);
             CapabilitiesChanged?.Invoke(Capabilities);
         }
         catch (Exception ex)
@@ -285,6 +288,31 @@ internal sealed partial class NativeVideoRuntime : IDisposable
         }
         finally { _probeGate.Release(); }
         return Capabilities;
+    }
+
+    private long _displayCheckedAt;
+
+    private static async Task<int> DisplayFpsAsync(INativeVideoHost host)
+    {
+        try { return Math.Clamp(await host.DisplayFpsAsync().ConfigureAwait(false), 0, 1000); }
+        catch (Exception ex) { QuicPunch.QuicPunchLog.Info("[NATIVE VIDEO] Display rate: " + ex.Message); return 0; }
+    }
+
+    /// <summary>The window may move to a monitor with another rate. The senders choose theirs with it.</summary>
+    private async Task RefreshDisplayFpsAsync(INativeVideoHost host)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (_displayCheckedAt != 0 && Stopwatch.GetElapsedTime(_displayCheckedAt, now).TotalSeconds < 1) return;
+        _displayCheckedAt = now;
+        int fps = await DisplayFpsAsync(host).ConfigureAwait(false);
+        NativeVideoCapabilities changed;
+        lock (_capabilityGate)
+        {
+            if (!ReferenceEquals(host, _host) || _capabilityTask is not { IsCompletedSuccessfully: true } || !Capabilities.available || Capabilities.displayFps == fps) return;
+            Capabilities = changed = Capabilities with { displayFps = fps };
+            _capabilityTask = Task.FromResult(changed);
+        }
+        CapabilitiesChanged?.Invoke(changed);
     }
 
     internal static (bool Success, string Error) Probe(NativeVideoFixture fixture, bool hardware, nint surface, string? component)
@@ -370,6 +398,7 @@ internal sealed partial class NativeVideoRuntime : IDisposable
             await _host.LayoutAsync(layout).ConfigureAwait(false);
             if (_receivers.TryGetValue(layout.peerId, out var stream)) stream.SetLayout(layout);
         }
+        if (layout.visible) await RefreshDisplayFpsAsync(_host).ConfigureAwait(false);
         } finally { _lifecycle.Release(); }
     }
     internal void Enqueue(Guid peer, byte codec, byte[] packet)

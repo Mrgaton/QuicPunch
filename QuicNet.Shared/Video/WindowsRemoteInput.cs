@@ -1,17 +1,33 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 
 namespace QuicNet.Video;
 
-internal sealed record RemoteDesktopInput(string kind, double x = 0, double y = 0, int button = 0, int delta = 0, string? text = null, string? key = null);
+/// <param name="relative">The event does not place the pointer: a captured mouse says how far it moves, not where it is.</param>
+/// <param name="horizontal">The wheel turns to the sides; a positive <paramref name="delta"/> goes right.</param>
+internal sealed record RemoteDesktopInput(string kind, double x = 0, double y = 0, int button = 0, int delta = 0, string? text = null, string? key = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool relative = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool horizontal = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int dx = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int dy = 0)
+{
+    internal const int MaxStep = 4096;
+    /// <summary>What a computer must offer to understand this event. Older ones take it for something else.</summary>
+    internal RemoteMouse Needs => relative ? RemoteMouse.Captured : horizontal || button > 2 ? RemoteMouse.Full : RemoteMouse.Basic;
+}
 
-internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDevice
+internal sealed partial class WindowsRemoteInput(string? source = null) : IRemoteInputDevice
 {
     private readonly DisplayScaleSession? _scale = source == null ? null : new(DisplayScaleGuard.Shared, source);
     public IRemoteDisplayScale? DisplayScale => _scale;
+    RemoteMouse IRemoteInputDevice.Mouse => RemoteMouse.Captured;
+    /// <summary>The lock screen has no windows of other programs that the keyboard could reach.</summary>
+    internal bool AnyForeground { private get; init; }
     private int _heldButtons;
     private readonly HashSet<ushort> _heldKeys = [];
-    private static readonly uint[] ButtonDown = [0x0002, 0x0020, 0x0008];
-    private static readonly uint[] ButtonUp = [0x0004, 0x0040, 0x0010];
+    private static readonly uint[] ButtonDown = [0x0002, 0x0020, 0x0008, 0x0080, 0x0080];
+    private static readonly uint[] ButtonUp = [0x0004, 0x0040, 0x0010, 0x0100, 0x0100];
+    private static readonly int[] ButtonData = [0, 0, 0, 1, 2]; // Back and forward share their events.
     private static readonly Dictionary<string, ushort> Keys = new(StringComparer.Ordinal)
     {
         ["Backspace"] = 0x08, ["Tab"] = 0x09, ["Enter"] = 0x0D, ["Escape"] = 0x1B,
@@ -31,9 +47,11 @@ internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDe
 
     internal static bool IsValid(RemoteDesktopInput? input) => input?.kind switch
     {
+        "move" when input.relative => (input.dx | input.dy) != 0 && input.dx is >= -RemoteDesktopInput.MaxStep and <= RemoteDesktopInput.MaxStep &&
+            input.dy is >= -RemoteDesktopInput.MaxStep and <= RemoteDesktopInput.MaxStep,
         "move" => InBounds(input),
-        "down" or "up" => InBounds(input) && input.button is >= 0 and <= 2,
-        "scroll" => InBounds(input) && input.delta is >= -480 and <= 480 && input.delta != 0,
+        "down" or "up" => (input.relative || InBounds(input)) && input.button is >= 0 and <= 4,
+        "scroll" => (input.relative || InBounds(input)) && input.delta is >= -480 and <= 480 && input.delta != 0,
         "text" => input.text is { Length: > 0 and <= 64 } text && !text.Any(char.IsControl),
         "key" => input.key != null && Keys.ContainsKey(input.key),
         "keydown" or "keyup" => RemoteKeyboard.TryScan(input.key, out _),
@@ -89,6 +107,7 @@ internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDe
             return;
         }
 
+        if (input.relative) { ApplyCaptured(area, input); return; }
         var desktop = PhysicalDesktop();
         if (desktop == null) return;
         // The viewer divides monitor boundaries by the full desktop dimensions.
@@ -99,21 +118,29 @@ internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDe
             if (input.kind == "up") Release();
             return;
         }
-        var screen = desktop.Value;
+        if (Place(desktop.Value, x, y) is not { } move) { Release(); return; }
+        if (input.kind == "move") Send([move]);
+        else if (input.kind == "scroll") Send([move, Wheel(input)]);
+        else PressButton(input, [move]);
+    }
+
+    private static Input? Place(RemoteInputArea screen, int x, int y)
+    {
         int dx = (int)((((long)x - screen.X) * 65536 + 32768) / screen.Width);
         int dy = (int)((((long)y - screen.Y) * 65536 + 32768) / screen.Height);
-        if (dx is < 0 or > 65535 || dy is < 0 or > 65535) { Release(); return; }
-        var move = Mouse(0xC001, dx, dy);
-        if (input.kind == "move") Send([move]);
-        else if (input.kind == "scroll") Send([move, Mouse(0x0800, data: -input.delta)]);
-        else
-        {
-            int mask = 1 << input.button;
-            bool down = input.kind == "down";
-            if (down == ((_heldButtons & mask) != 0)) return;
-            if (Send([move, Mouse(down ? ButtonDown[input.button] : ButtonUp[input.button])]))
-                _heldButtons = down ? _heldButtons | mask : _heldButtons & ~mask;
-        }
+        return dx is < 0 or > 65535 || dy is < 0 or > 65535 ? null : Mouse(0xC001, dx, dy);
+    }
+
+    private static Input Wheel(RemoteDesktopInput input) =>
+        input.horizontal ? Mouse(0x1000, data: input.delta) : Mouse(0x0800, data: -input.delta);
+
+    private void PressButton(RemoteDesktopInput input, Input[] before)
+    {
+        int mask = 1 << input.button;
+        bool down = input.kind == "down";
+        if (down == ((_heldButtons & mask) != 0)) return;
+        if (Send([.. before, Mouse(down ? ButtonDown[input.button] : ButtonUp[input.button], data: ButtonData[input.button])]))
+            _heldButtons = down ? _heldButtons | mask : _heldButtons & ~mask;
     }
 
     /// <summary>Moves the pointer one step and back: enough for Windows to turn the monitors on.</summary>
@@ -124,7 +151,7 @@ internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDe
         foreach (ushort scan in _heldKeys.ToArray())
             if (Send([ScanKey(scan, true)])) _heldKeys.Remove(scan);
         for (int button = 0; button < ButtonUp.Length; button++)
-            if ((_heldButtons & (1 << button)) != 0 && Send([Mouse(ButtonUp[button])]))
+            if ((_heldButtons & (1 << button)) != 0 && Send([Mouse(ButtonUp[button], data: ButtonData[button])]))
                 _heldButtons &= ~(1 << button);
     }
 
@@ -158,9 +185,9 @@ internal sealed class WindowsRemoteInput(string? source = null) : IRemoteInputDe
         return area.Width > 0 && area.Height > 0 ? area : null;
     }
 
-    private static bool ForegroundOnSharedDisplay(RemoteInputArea area)
+    private bool ForegroundOnSharedDisplay(RemoteInputArea area)
     {
-        if (area == PhysicalDesktop()) return true;
+        if (AnyForeground || area == PhysicalDesktop()) return true;
         var monitor = MonitorFromWindow(GetForegroundWindow(), 0);
         return monitor != 0 && monitor == MonitorFromPoint(new Point(area.X + area.Width / 2, area.Y + area.Height / 2), 0);
     }

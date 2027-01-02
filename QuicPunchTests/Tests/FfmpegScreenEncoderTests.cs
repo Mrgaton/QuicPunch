@@ -51,6 +51,13 @@ public static class FfmpegScreenEncoderTests
         await TestRealPacketsAsync("libaom-av1", ["-cpu-used", "8", "-lag-in-frames", "0"], "av01.");
         using var encoder = new FfmpegScreenEncoder();
         var capabilities = await encoder.CapabilitiesAsync(CancellationToken.None);
+        if (capabilities.FirstOrDefault(item => item is { Available: true, Hardware: true }) is { } fast)
+        {
+            double rate = await FfmpegScreenEncoder.MeasureEncoderAsync(fast.Id, TimeSpan.Zero, CancellationToken.None);
+            // No graphics card is outside of this, so a mistake in the units would show.
+            if (rate is < 1920d * 1080 * 20 or > 1920d * 1080 * 5000) throw new Exception($"{fast.Id} cannot encode {rate} pixels per second.");
+            Console.WriteLine($"PASS: {fast.Id} measured at {rate / (1920 * 1080):0} pictures of 1080p per second, start included");
+        }
         foreach (var capability in capabilities)
         {
             Console.WriteLine($"[ENCODER] {capability.Id}: {capability.Available} {capability.Reason}");
@@ -67,7 +74,7 @@ public static class FfmpegScreenEncoderTests
         foreach (string implementation in new[] { "libx264", "h264_nvenc" })
             if (capabilities.Any(c => c.Id == implementation && c.Available)) await TestCaptureLifecycleAsync(implementation);
         if (OperatingSystem.IsWindows())
-            foreach (string implementation in new[] { "h264_nvenc", "hevc_nvenc" })
+            foreach (string implementation in new[] { "h264_nvenc", "hevc_nvenc", "h264_mf", "hevc_mf" })
                 if (capabilities.Any(c => c.Id == implementation && c.Available)) await Task.WhenAll(TestNativeWindowsEncodeAsync(implementation), TestNativeWindowsEncodeAsync(implementation, legacyReceiver: true));
         if (capabilities.Any(c => c.Id == "libx264" && c.Available)) await NativeWindowCaptureTests.RunAsync();
         if (Environment.GetEnvironmentVariable("QUICNET_SCREEN_TEST_FIXTURES") is { Length: > 0 } fixturePath)
@@ -119,6 +126,9 @@ public static class FfmpegScreenEncoderTests
         Assert(args.Contains("ull") && args.Contains("p5") && args.Contains("-cq"), "NVENC realtime tuning missing.");
         args = FfmpegScreenEncoder.EncodingArguments(options with { Encoder = "av1_amf" }, "av1_amf");
         Assert(args.Contains("ultralowlatency") && args.Contains("vbr_latency") && !args.Contains("-cq"), "AMF tuning must differ from NVENC.");
+        args = FfmpegScreenEncoder.EncodingArguments(new() { Encoder = "h264_mf" }, "h264_mf");
+        Assert(args[args.IndexOf("-hw_encoding") + 1] == "1" && args[args.IndexOf("-pix_fmt") + 1] == "nv12" && !args.Contains("high") &&
+            WindowsScreenReader.Supports("hevc_mf") && !WindowsScreenReader.Supports("h264_amf"), "Media Foundation must only be used with the graphics card.");
         string Argument(string encoder, string rateControl, string name)
         {
             var values = FfmpegScreenEncoder.EncodingArguments(new() { Codec = ScreenEncoderOptions.CodecForEncoder(encoder), Encoder = encoder,
@@ -348,7 +358,7 @@ public static class FfmpegScreenEncoderTests
                     decoder = NativeMedia.qpv_open(options.CodecId, 1, packet.Width, packet.Height, packet.Extra,
                         packet.Extra?.Length ?? 0, 0, null);
                 Assert(decoder != 0 && NativeMedia.Decode(decoder, frame.Data, packet.Timestamp, packet.Key, false) >= 0,
-                    "D3D11VA must decode NVENC's direct output.");
+                    "D3D11VA must decode the direct output of the encoder.");
                 if (packet.Key) ++keyFrames;
                 if (++count == 24 && !legacyReceiver) reader.RequestKeyFrame();
                 if (count == frames) timeout.Cancel();
@@ -356,8 +366,8 @@ public static class FfmpegScreenEncoderTests
             }, timeout.Token);
             NativeMedia.qpv_stats(decoder, out var stats);
             Assert(count == frames && stats.HardwareFrames >= frames - 1 && keyFrames == 2,
-                $"NVENC must send the first key frame and only one more: on demand, or by interval for old receivers ({count} frames, {keyFrames} keys).");
-            Console.WriteLine($"[D3D11 NVENC] {implementation}: {stats.HardwareFrames} decoded, {keyFrames} keyframes.");
+                $"{implementation} must send the first key frame and only one more: on demand, or by interval for old receivers ({count} frames, {keyFrames} keys).");
+            Console.WriteLine($"[D3D11] {implementation}: {stats.HardwareFrames} decoded, {keyFrames} keyframes.");
         }
         finally { if (decoder != 0) NativeMedia.qpv_close(decoder); }
     }

@@ -23,6 +23,8 @@ internal sealed record ScreenEncoderOptions
     public int BufferMs { get; init; } = 100;
     public Guid? TargetPeerId { get; init; }
     public bool ShareAudio { get; init; }
+    /// <summary>The rate was recommended, not chosen by a person: it may go back to 60 when somebody cannot follow it.</summary>
+    public bool AutomaticFps { get; init; }
     /// <summary>False when the person who shares does not want to receive requests to control this screen.</summary>
     public bool AllowControl { get; init; } = true;
     internal Guid? VirtualDeviceSession { get; init; }
@@ -50,7 +52,7 @@ internal sealed record ScreenEncoderOptions
         if (!string.IsNullOrEmpty(EncoderPreset) && !PresetsFor(Encoder).Contains(EncoderPreset))
             throw new ArgumentException("Preset is not supported by the selected encoder.");
     }
-    internal static readonly string[] Candidates = ["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "hevc_amf", "av1_amf", "libx264", "libx265", "libvpx-vp9", "libsvtav1", "h264_mediacodec", "hevc_mediacodec", "av1_mediacodec"];
+    internal static readonly string[] Candidates = ["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "hevc_amf", "av1_amf", "h264_mf", "hevc_mf", "libx264", "libx265", "libvpx-vp9", "libsvtav1", "h264_mediacodec", "hevc_mediacodec", "av1_mediacodec"];
     /// <summary>cbr keeps the bitrate; vbr spends less on still images; crf keeps the quality. The bitrate is always the ceiling.</summary>
     internal static readonly string[] RateControls = ["cbr", "vbr", "crf"];
     // Only the encoders that keep the ceiling while holding a constant quality offer crf.
@@ -90,6 +92,8 @@ internal sealed record ScreenEncoderCapability(string Id, string Codec, bool Ava
     public bool Hardware => ScreenEncoderOptions.IsHardware(Id);
     public string[] Presets => ScreenEncoderOptions.PresetsFor(Id);
     public string[] RateControls => ScreenEncoderOptions.RateControlsFor(Id);
+    /// <summary>Pixels per second it encodes at 1080p, or null while it has not been measured.</summary>
+    public double? PixelRate { get; init; }
 }
 internal sealed record ScreenCaptureSource(string Id, string Name, int? Width = null, int? Height = null, int? RefreshRate = null, string Kind = "display");
 internal sealed record NativeScreenProfile(string Encoder, byte CodecId, int Width, int Height, int Fps, string Codec, string? Description, long Generation, string CaptureMode = "web");
@@ -105,7 +109,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
     private Process? _portalSource;
     private Task? _portalInput;
     private CancellationTokenSource? _captureCts;
-    private WindowsScreenReader? _windowsReader;
+    private IAdjustableScreenReader? _windowsReader;
     private ScreenCaptureMetrics? _statistics;
     private Task? _pump;
     private ScreenEncoderCapability[]? _capabilities;
@@ -121,6 +125,9 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
     /// <summary>Asked before each picture; false while the connection should drain first. Only the native capture can wait.</summary>
     internal Func<bool>? Ready { get; set; }
     internal void SetRealtimeRate(int bitrate, int fps, int bufferMs) => Volatile.Read(ref _windowsReader)?.SetRate(bitrate, fps, bufferMs);
+    /// <summary>Captures the lock screen and the Windows confirmations. Null when the guard cannot, or for who may not use it.</summary>
+    internal Func<ScreenEncoderOptions, string, long, SecureDesktopReader?>? OpenSecureDesktop { get; set; }
+    internal Func<bool> DesktopLocked { get; set; } = () => DisplayWake.DesktopLocked;
     public event Action<string>? Failed;
     public static string Executable => ResolveExecutable();
 
@@ -142,7 +149,8 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         // Named physical monitors are unambiguous; legacy DXGI IDs remain accepted by the encoder.
         result.Add(new("desktop", "Escritorio completo (todos los monitores)",
             displays.Count == 0 ? null : displays.Max(d => d.X + d.Width) - displays.Min(d => d.X),
-            displays.Count == 0 ? null : displays.Max(d => d.Y + d.Height) - displays.Min(d => d.Y)));
+            displays.Count == 0 ? null : displays.Max(d => d.Y + d.Height) - displays.Min(d => d.Y),
+            displays is [{ RefreshRate: > 0 } only] ? only.RefreshRate : null));
         foreach (var display in displays)
             result.Add(new("display:" + display.Id, $"Pantalla {displays.ToList().IndexOf(display) + 1}" +
                 (display.Primary ? " · principal" : "") + $" · {display.Name}", display.Width, display.Height, display.RefreshRate));
@@ -158,6 +166,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         try
         {
             if (_capabilities != null && !refresh) return _capabilities;
+            if (refresh) Volatile.Write(ref _speeds, null);
             if (!portal && !CaptureAvailable) return _capabilities = [];
             var capabilities = new List<ScreenEncoderCapability>();
             string listing;
@@ -175,6 +184,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
             {
                 return _capabilities = ScreenEncoderOptions.Candidates.Select(e => new ScreenEncoderCapability(e, ScreenEncoderOptions.CodecForEncoder(e), false, ex.Message)).ToArray();
             }
+            var startup = new Dictionary<string, TimeSpan>();
             foreach (string encoder in ScreenEncoderOptions.Candidates)
             {
                 if (!Regex.IsMatch(listing, @"\b" + encoder + @"\b"))
@@ -190,12 +200,16 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
                     args.AddRange(["-frames:v", "2"]);
                     args.AddRange(ContainerArguments(options.Codec));
                     args.Add("pipe:1");
+                    long began = Stopwatch.GetTimestamp();
                     await VerifyEncoderOutputAsync(args, options.Codec, ct).ConfigureAwait(false);
+                    startup[encoder] = Stopwatch.GetElapsedTime(began);
                     capabilities.Add(new(encoder, options.Codec, true, null));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { capabilities.Add(new(encoder, ScreenEncoderOptions.CodecForEncoder(encoder), false, ex.Message)); }
             }
-            return _capabilities = capabilities.ToArray();
+            _capabilities = capabilities.ToArray();
+            StartMeasuring(startup);
+            return _capabilities;
         }
         finally { _probeGate.Release(); }
     }
@@ -254,6 +268,13 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         {
             args.AddRange(["-usage", "ultralowlatency", "-quality", options.PresetFor(encoder)!, "-rc", rateControl == "cbr" ? "cbr" : "vbr_latency", "-preanalysis", "0"]);
             if (options.Codec == "hevc") args.AddRange(["-header_insertion_mode", "idr"]);
+        }
+        else if (encoder.EndsWith("_mf", StringComparison.Ordinal))
+        {
+            // Without hw_encoding Windows answers with its own software encoder. It has no names for the profiles.
+            args.AddRange(["-hw_encoding", "1", "-scenario", "display_remoting", "-rate_control", rateControl == "cbr" ? "cbr" : "pc_vbr"]);
+            args[args.IndexOf("-pix_fmt") + 1] = "nv12";
+            args[args.IndexOf("-profile:v") + 1] = options.Codec == "h264" ? "100" : "1";
         }
         return args;
     }
@@ -423,12 +444,12 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         }
         foreach (string encoder in encoders)
         {
-            if (regions is { Length: > 0 and <= 16 } && encoder is "h264_nvenc" or "hevc_nvenc")
+            if (regions is { Length: > 0 and <= 16 } && WindowsScreenReader.Supports(encoder))
             {
                 var (width, height) = WindowsScreenReader.Fit(regions.Max(r => r.X + r.Width) - regions.Min(r => r.X),
                     regions.Max(r => r.Y + r.Height) - regions.Min(r => r.Y), options);
                 if (width >= 128 && height >= 128)
-                    yield return new(encoder, "D3D11 + NVENC nativo", null, regions, width, height);
+                    yield return new(encoder, encoder.EndsWith("_mf", StringComparison.Ordinal) ? "D3D11 + Media Foundation nativo" : "D3D11 + NVENC nativo", null, regions, width, height);
             }
             if (desktopGraph != null)
                 yield return new(encoder, "DXGI + composición de monitores", () => DxgiCaptureArguments(options, encoder, desktopGraph, direct: false, composed: true));
@@ -460,6 +481,7 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
         if (portal && (!LinuxScreenPortal.IsWayland || !_usesDefaultCapture))
             throw new InvalidOperationException("El portal de captura solo está disponible en una sesión Wayland.");
         var encoders = ScreenEncoderOptions.Candidates.Where(id => !id.EndsWith("_mediacodec", StringComparison.Ordinal) &&
+            (OperatingSystem.IsWindows() || !id.EndsWith("_mf", StringComparison.Ordinal)) &&
             ScreenEncoderOptions.CodecForEncoder(id) == options.Codec && (options.Encoder == "auto" || id == options.Encoder)).ToArray();
         if (_capabilities is { Length: > 0 } known && options.Encoder == "auto")
             encoders = encoders.OrderByDescending(id => known.Any(e => e.Id == id && e.Available)).ToArray();
@@ -495,20 +517,30 @@ internal sealed partial class FfmpegScreenEncoder : IDisposable
                     IScreenVideoReader reader;
                     string captured = CapturedMonitors(options.Source);
                     if (attempt.Regions != null)
-                        reader = new ReopeningScreenReader(OpenWindows(), OpenWindows);
+                        reader = new ReopeningScreenReader(OpenWindows(), OpenWindows, DesktopLocked);
+                    else if (_usesDefaultCapture && (options.Source == "desktop" || options.Source.StartsWith("display:", StringComparison.Ordinal)) && OpenSecure() is { } locked)
+                        reader = new ReopeningScreenReader(locked, RestartProcess, DesktopLocked);
                     else
                     {
                         _process = StartProcess(attempt.Arguments!(), portal);
                         if (portal) _portalSource = LinuxScreenPortal.Start(options.Fps, options.AllowControl);
                         reader = CreateReader(options.Codec, _process.StandardOutput.BaseStream, options.Fps);
                         if (_usesDefaultCapture && OperatingSystem.IsWindows() && (options.Source == "desktop" || options.Source.StartsWith("display:", StringComparison.Ordinal)))
-                            reader = new ReopeningScreenReader(reader, RestartProcess);
+                            reader = new ReopeningScreenReader(reader, RestartProcess, DesktopLocked);
                     }
-                    IScreenVideoReader OpenWindows() =>
-                        _windowsReader = new(options, attempt.Regions!, attempt.Width, attempt.Height, generation, statistics, NeedsPeriodicKeyFrames, Ready);
+                    SecureDesktopReader? OpenSecure()
+                    {
+                        if (OpenSecureDesktop is not { } open || !DesktopLocked() || open(options, encoder, generation) is not { } secure) return null;
+                        _windowsReader = secure;
+                        return secure;
+                    }
+                    IScreenVideoReader OpenWindows() => OpenSecure() ??
+                        (_windowsReader = new WindowsScreenReader(options, attempt.Regions!, attempt.Width, attempt.Height, generation, statistics, NeedsPeriodicKeyFrames, Ready, encoder));
                     IScreenVideoReader RestartProcess()
                     {
                         captureCts.Token.ThrowIfCancellationRequested();
+                        if (OpenSecure() is { } secure) return secure;
+                        _windowsReader = null;
                         // FFmpeg takes a monitor by its number, which can be another one now. Nobody chose to share that one.
                         if (CapturedMonitors(options.Source) != captured) throw new IOException("El monitor que se compartía ya no está disponible.");
                         var next = StartProcess(attempt.Arguments!());

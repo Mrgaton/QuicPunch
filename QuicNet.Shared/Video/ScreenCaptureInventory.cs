@@ -52,6 +52,14 @@ internal static class ScreenCaptureInventory
         return displays;
     }
 
+    /// <summary>The rate of the monitor that holds most of a window, or 0 when Windows does not say.</summary>
+    internal static int RefreshRateAt(nint window)
+    {
+        var info = new MonitorName { Size = Marshal.SizeOf<MonitorName>() };
+        var mode = new DisplayMode { Size = 220 };
+        return GetMonitorInfo(MonitorFromWindow(window, 2), ref info) && EnumDisplaySettings(info.Device, -1, ref mode) && mode.Frequency > 1 ? mode.Frequency : 0;
+    }
+
     // FFmpeg's ddagrab enumerates outputs on the default D3D11 adapter. Match
     // the selected Win32 display by device name and bounds, not by list order.
     internal static unsafe int? DxgiOutputIndex(CaptureDisplay display)
@@ -141,6 +149,19 @@ internal static class ScreenCaptureInventory
         public uint Flags;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceId;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint fallback);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(nint monitor, ref MonitorName info);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorName
+    {
+        public int Size;
+        private readonly int _left, _top, _right, _bottom, _workLeft, _workTop, _workRight, _workBottom;
+        private readonly uint _flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
     }
 
     // DEVMODEW's display union and active mode fields; no driver-private data.

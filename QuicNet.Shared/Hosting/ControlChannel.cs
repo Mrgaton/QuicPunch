@@ -102,7 +102,7 @@ internal sealed partial class ControlChannel : IDisposable
     {
         using var running = CancellationTokenSource.CreateLinkedTokenSource(stop);
         // Quien cierra el terminal ya no espera la respuesta.
-        _ = CancelWhenClosedAsync(stream, running);
+        Task closed = CancelWhenClosedAsync(stream, running);
         ControlReply reply;
         try { reply = await _execute(request, running.Token).ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or TimeoutException or FormatException or
@@ -110,6 +110,9 @@ internal sealed partial class ControlChannel : IDisposable
         { reply = new(1, ex is OperationCanceledException ? "No hubo respuesta a tiempo." : ex.Message); }
         await stream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(reply, ControlJsonContext.Default.ControlReply), stop).ConfigureAwait(false);
         await stream.WriteAsync("\n"u8.ToArray(), stop).ConfigureAwait(false);
+        // Windows descarta la respuesta si se cierra con esa lectura pendiente: primero cierra quien pregunta, que ya la tiene.
+        try { await closed.WaitAsync(TimeSpan.FromSeconds(5), stop).ConfigureAwait(false); }
+        catch (TimeoutException) { }
     }
 
     private static async Task CancelWhenClosedAsync(Stream stream, CancellationTokenSource running)

@@ -4,7 +4,7 @@ using QuicNet.Video;
 namespace QuicNet;
 
 // Each X11 surface owns its connection, so decoding never calls GTK.
-internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposable
+internal sealed class LinuxVideoHost(nint parent, int displayFps = 0) : INativeVideoHost, IDisposable
 {
     private readonly Dictionary<string, nint> _surfaces = [];
     private readonly object _gate = new();
@@ -25,12 +25,21 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
                 nint window = GtkWidgetWindow(widget);
                 if (window == 0 || Marshal.PtrToStringUTF8(TypeName(window)) != "GdkX11Window") continue;
                 nuint xid = X11WindowId(window);
-                if (xid != 0) return new((nint)xid);
+                if (xid != 0) return new((nint)xid, RefreshRate(window));
             }
             return null;
         }
         finally { if (windows != 0) FreeList(windows); }
     }
+
+    // Read when the window opens: GTK may only be called from its own thread.
+    private static int RefreshRate(nint window)
+    {
+        nint monitor = MonitorAtWindow(WindowDisplay(window), window);
+        return monitor == 0 ? 0 : (MonitorRefreshRate(monitor) + 500) / 1000;
+    }
+
+    public Task<int> DisplayFpsAsync() => Task.FromResult(displayFps);
 
     public Task<nint> SurfaceAsync(string peerId, bool probe = false)
     {
@@ -85,6 +94,9 @@ internal sealed class LinuxVideoHost(nint parent) : INativeVideoHost, IDisposabl
         }
     }
 
+    [DllImport("libgdk-3.so.0", EntryPoint = "gdk_window_get_display")] private static extern nint WindowDisplay(nint window);
+    [DllImport("libgdk-3.so.0", EntryPoint = "gdk_display_get_monitor_at_window")] private static extern nint MonitorAtWindow(nint display, nint window);
+    [DllImport("libgdk-3.so.0", EntryPoint = "gdk_monitor_get_refresh_rate")] private static extern int MonitorRefreshRate(nint monitor);
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_window_list_toplevels")] private static extern nint GtkWindowList();
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_window_get_title")] private static extern nint GtkWindowTitle(nint widget);
     [DllImport("libgtk-3.so.0", EntryPoint = "gtk_widget_get_window")] private static extern nint GtkWidgetWindow(nint widget);

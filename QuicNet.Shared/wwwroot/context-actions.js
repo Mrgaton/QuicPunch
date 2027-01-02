@@ -123,6 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const person = tile.querySelector('.voice-person-menu') || document.querySelector(`.voice-participant[data-call-peer-id="${CSS.escape(tile.dataset.streamPeerId || '')}"] .voice-person-menu`);
     return [button('.screen-fullscreen-btn', 'voice-icon-expand'), button('.screen-theater-btn', 'voice-icon-focus'), button('.screen-mute-btn', 'voice-icon-volume'), '-',
       button('.screen-transmission-btn', 'voice-icon-settings'), button('.screen-info-btn', 'voice-icon-info'),
+      QP.videoDelay && {label:'Ver retardo', checked:QP.videoDelay.isOpen(tile.dataset.streamPeerId), restoreFocus:false, action:() => QP.videoDelay.toggle(tile.dataset.streamPeerId)},
       tile.classList.contains('is-local-stream') ? button('.screen-tile-actions > .danger', 'voice-icon-stop', {danger:true})
         : person?.checkVisibility() && {label:'Más opciones de ' + (tile.getAttribute('aria-label') || 'esta persona'), icon:'voice-icon-more', restoreFocus:false, action:() => { person.open = true; }}];
   }, 'Vídeo');

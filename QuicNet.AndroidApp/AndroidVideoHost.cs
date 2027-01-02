@@ -151,6 +151,10 @@ internal sealed class AndroidVideoHost(MainActivity activity, FrameLayout root) 
         internal Callback? Callback;
         internal TaskCompletionSource<nint> Ready=new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
+    // What the panel can reach, not what it is doing now: Android slows it down while nothing moves.
+    public Task<int> DisplayFpsAsync() => Task.FromResult((int)Math.Round(
+        activity.WindowManager?.DefaultDisplay?.GetSupportedModes()?.Select(mode => mode.RefreshRate).DefaultIfEmpty().Max() ?? 0));
+
     private sealed class Callback(string id, Slot slot) : Java.Lang.Object, TextureView.ISurfaceTextureListener
     {
         public void OnSurfaceTextureAvailable(SurfaceTexture surface, int width, int height)

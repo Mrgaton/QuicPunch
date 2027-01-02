@@ -17,6 +17,7 @@ internal static class LinuxCaptureTests
     public static async Task RunAsync(string[] args)
     {
         if (!OperatingSystem.IsLinux()) { Console.WriteLine("SKIP: only for Linux."); return; }
+        if (args.Contains("x11")) { LinuxX11MouseTests.Run(); return; }
         if (args.Contains("nested")) { await LinuxNestedDesktopTests.RunAsync(args); return; }
         VerifyCameras();
         VerifyPortalStream();
@@ -97,11 +98,14 @@ internal static class LinuxCaptureTests
         {
             input.Apply(area, new("down", .5, 1, 2));
             input.Apply(area, new("scroll", 0, 0, delta: -240));
+            input.Apply(area, new("scroll", 0, 0, delta: 70, horizontal: true));
+            input.Apply(area, new("scroll", 0, 0, delta: 70, horizontal: true));
+            input.Apply(area, new("down", 0, 0, 3));
             input.Apply(area, new("keydown", key: "ControlLeft"));
             input.Apply(area, new("key", key: "Enter"));
             input.Apply(area, new("text", text: "ñ€"));
         }
-        Check(string.Join('|', sent) == "m 960 1080|b 273 1|m 0 0|s -2|k 29 1|k 28 1|k 28 0|y 241 1|y 241 0|y 16785580 1|y 16785580 0|k 29 0|b 273 0",
+        Check(string.Join('|', sent) == "m 960 1080|b 273 1|m 0 0|s -2|m 0 0|m 0 0|h 1|m 0 0|b 275 1|k 29 1|k 28 1|k 28 0|y 241 1|y 241 0|y 16785580 1|y 16785580 0|k 29 0|b 273 0|b 275 0",
             "The portal receives positions, buttons, keys and text, and nothing stays held");
         Check(PortalRemoteInput.Area(stream with { Devices = 0 }) == null && PortalRemoteInput.Area(stream with { Devices = 1 }) == null &&
             !new PortalRemoteInput(stream with { Devices = 2 }, _ => true).KeyboardAvailable, "What the person does not grant is not offered");

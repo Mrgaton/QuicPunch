@@ -43,7 +43,7 @@ internal static class VoiceMobilityTests
             using var stream = new SessionRecoveryTests.SilentStream();
             var transport = new Transport();
             await using var connection = QuicConnection.FromTransport(transport);
-            using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var established = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             handler.OnCallEstablished += _ => established.TrySetResult();
             Task call = handler.HandleAsync(connection, stream, peer, lifetime.Token);
@@ -118,6 +118,7 @@ internal static class VoiceMobilityTests
                 if (session.ScreenReception is not { recent: false })
                     throw new Exception("A previous route's samples remained current after migration.");
                 Console.WriteLine("PASS: only sustained presentation verifies a screen profile");
+                await TestLateViewerAsync(handler, session, sample, lifetime.Token);
                 await TestShareResumesAfterLockAsync(handler);
             }
             finally
@@ -130,6 +131,45 @@ internal static class VoiceMobilityTests
             }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task TestLateViewerAsync(VoiceCallHandler handler, VoiceCallHandler.VoiceCallSession session, ScreenReceptionSample sample, CancellationToken ct)
+    {
+        var flow = (bool automatic, int fps) => new VoiceCallHandler.ScreenFlow(12_000_000, fps, 100, () => [session], () => false, automatic);
+        var recommended = flow(true, 120);
+        recommended.Ready();
+        if (recommended.Rate.Fps != 120 || session.ComfortableFps != null) throw new Exception("The rate was limited before anybody fell behind.");
+
+        var previous = handler.PlatformScreenProfile!;
+        handler.PlatformScreenProfile = previous with { Fps = 120, Generation = 2 };
+        byte[] Report(ScreenReceptionSample value) => JsonSerializer.SerializeToUtf8Bytes(value, SharedJson.Options);
+        sample = sample with { generation = 2, ingressFps = 120, decodedFps = 120, presentedFps = 60, waitMs = 12, showMs = 4 };
+        if (session.ReceiveReception(Report(sample with { waitMs = -1 })) != null) throw new Exception("An impossible delay was accepted.");
+        for (int i = 0; i < 4; i++)
+        {
+            if (session.ReceiveReception(Report(sample)) == null) throw new Exception("A report with delays was rejected.");
+            if (i < 3 && session.ComfortableFps != null) throw new Exception("One bad moment limited the rate.");
+            await Task.Delay(1050, ct);
+        }
+        if (session.ComfortableFps != 60) throw new Exception("A viewer that shows half of the pictures did not limit the rate.");
+        recommended.Ready();
+        var chosen = flow(false, 120);
+        chosen.Ready();
+        if (recommended.Rate.Fps != 60 || chosen.Rate.Fps != 120) throw new Exception("Only a recommended rate goes back to 60.");
+
+        if (session.SentScreenTiming is not { generation: 2, encodeMs: null, networkMs: >= 0 })
+            throw new Exception("The sender does not know its part of the delay.");
+        session.ReceiveScreenTiming("""{"generation":1,"encodeMs":5,"queueMs":1,"networkMs":9}"""u8.ToArray());
+        if (session.ReceivedScreenTiming != null) throw new Exception("A delay arrived without a shared screen.");
+        session.RemoteVideo = new(Guid.NewGuid(), 1920, 1080, 1, 60, "screen");
+        foreach (string wrong in new[] { """{"queueMs":-1}""", """{"networkMs":1e9}""", "null", "{", "[]" })
+            session.ReceiveScreenTiming(System.Text.Encoding.UTF8.GetBytes(wrong));
+        if (session.ReceivedScreenTiming != null) throw new Exception("An impossible delay was accepted.");
+        session.ReceiveScreenTiming("""{"generation":1,"encodeMs":5,"queueMs":1,"networkMs":9,"later":true}"""u8.ToArray());
+        if (session.ReceivedScreenTiming is not { encodeMs: 5, queueMs: 1, networkMs: 9 }) throw new Exception("The delay of the sender was lost.");
+        session.RemoteVideo = null;
+        handler.PlatformScreenProfile = previous;
+        Console.WriteLine("PASS: a recommended rate goes back to 60 for a viewer that falls behind, and each side knows its part of the delay");
     }
 
     private static async Task RunIndependentCallAsync()

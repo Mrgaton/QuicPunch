@@ -43,7 +43,7 @@ globalThis.QuicNetNativeVideo = (() => {
   }
   function layout() {
     const covered=!!document.querySelector('.modal-backdrop:not(.hidden),dialog[open]');
-    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.incoming-call-banner:not(.hidden),.context-menu-panel,.toast-host > .toast');
+    const popovers=document.querySelectorAll('.voice-person-menu[open] .voice-person-popover,.incoming-call-banner:not(.hidden),.context-menu-panel,.toast-host > .toast,.video-delay-panel');
     const contactsCover = matchMedia('(max-width:760px)').matches && !!document.querySelector('#voiceDrawer:not([hidden])');
     const keepDecoding = contactsCover || !!document.querySelector('#screenShareSettingsModal:not(.hidden)');
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector('.is-tile-fullscreen');

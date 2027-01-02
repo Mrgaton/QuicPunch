@@ -77,7 +77,8 @@ platform permission where applicable. Cancelling a pending start also stops any
 capture that completes late.
 
 Windows tries capture paths in order and keeps the first one that works. Monitors and
-the whole desktop use `WindowsScreenReader` (D3D11 and NVENC, H.264 and HEVC only), then
+the whole desktop use `WindowsScreenReader` (D3D11 with NVENC or the Media Foundation encoder
+of the graphics card, H.264 and HEVC only), then
 desktop duplication through FFmpeg, then GDI. Windows are captured with GDI. Physical
 source bounds are used before scaling. Output preserves aspect ratio without upscaling
 or padding. Encoded output is 8-bit SDR 4:2:0.
@@ -126,7 +127,7 @@ and says which preset of the encoder each one means.
 
 `keyFrameIntervalMs` 0, the default, sends keyframes only when a receiver asks, joins or
 loses data: at a fixed interval each one has to fit in the rate buffer, so a still image
-blurs and sharpens again every time. Native NVENC and Android MediaCodec support it. The
+blurs and sharpens again every time. The native Windows capture and Android MediaCodec support it. The
 FFmpeg process cannot be asked for a keyframe, so there 0 means every 2000 ms with a buffer
 of at least 200 ms, and receivers that cannot ask also get one every 2000 ms. Values from
 250 to 5000 ms set a fixed interval.
@@ -146,6 +147,29 @@ Custom playback supports 0–500 ms and 2–96 queued units. The decoder can run
 automatic, hardware-only or software-only mode. Local preview bypasses the video
 buffer. Shared audio follows the selected buffer with a 40 ms minimum and
 its own clock. Microphone playout remains independent.
+
+### Automatic frame rate
+
+With the automatic priority the rate goes above 60 FPS (90, 120 or 144) only when everything on
+the way can follow it. `automaticQuality()` in `call-screen-quality.js` decides:
+
+- **The shared screen** refreshes that often. A window has no rate of its own and stays at 60.
+- **The encoder** of the graphics card has 1.5 times the speed it needs. `FfmpegScreenEncoder.Speed.cs`
+  measures each one at 1080p (`PixelRate`), in the background and only on a computer with a monitor
+  above 60 Hz.
+- **Everybody who watches** has a screen that refreshes that often and decodes that format with the
+  graphics card. Android also announces what its decoder reaches. Less than 1 % of losses.
+
+Without one of these facts, for example with an older version, the rate stays at 60. Each device
+announces its screen in `displayFps` (frame 0x2B) and again when the window moves to another monitor.
+The other person's computer sends `EncoderPixelRates` and `MaxFps` when its screen is requested.
+
+If a viewer then shows clearly fewer pictures than it receives in three reports in a row, a
+recommended rate (`AutomaticFps`) goes back to 60 for the rest of the share, and is not offered
+again in that call. A rate chosen by hand is never changed. Only `WindowsScreenReader` can lower it
+without a new start; other captures apply it the next time.
+
+A phone that shares stays at 60 at most.
 
 ## Virtual screen
 
@@ -218,6 +242,19 @@ decodes it to interleaved stereo, conceals up to five missing packets and hands 
 A peer that does not announce support receives video but **no audio**: raw PCM
 is never sent. Frame `0x23` (raw PCM) is still played when an older version
 shares with this one.
+
+## Delay panel
+
+**Ver retardo**, in the menu of a video (right click or long press) and in the extra options of the
+remote control, shows what each stage takes, the sum, and what to change about the slowest one.
+`call-video-delay.js` asks once per second, only while it is open. It stays over the picture, because
+the measurements stop when the picture is hidden.
+
+Each side measures its own part, as the median of the last 256 pictures. The viewer adds `waitMs` and
+`showMs` to its report (0x2E), and the sender answers with frame 0x33,
+`{generation, encodeMs, queueMs, networkMs}`, to a viewer that announces `timingReportVersion` 1. With
+an older version the missing part says **Sin medir** and the total is a minimum. `networkMs` is an
+estimate: the confirmation time minus half a round trip. The refresh of the monitors is not counted.
 
 ## Loss protection
 
@@ -321,7 +358,8 @@ What a picture goes through, and what keeps each step short:
 2. **Gate.** Before each capture `ScreenFlow.Ready()` checks the queue of the network. If it
    is longer than 1.5 frames (at least 30 ms), nothing is captured until the excess drains:
    waiting before the capture sends a recent picture, waiting after it sends an old one.
-3. **Encoding.** NVENC without B-frames. The rate buffer is at most 40 ms while this computer
+3. **Encoding.** NVENC or Media Foundation without B-frames, on a thread of its own with the
+   highest priority and, when Windows allows it, high priority on the GPU. The rate buffer is at most 40 ms while this computer
    is being controlled. Changing the rate does not restart the encoder with a keyframe.
 4. **Queue.** `VideoQueueMonitor` compares how long the acknowledgements of each unit take
    with the fastest recent ones. The difference is what waits in the network. A unit that
@@ -342,7 +380,8 @@ rate for everybody.
 `--test-screen-latency` checks a narrow and a lossy network. To compare a change, use
 `--benchmark-screen-latency [--network=lan|wifi|narrow|far|drop] [--seconds=14] [--trace]`:
 real QUIC over simulated networks with synthetic pictures, without GPU. The
-`--benchmark-screen-capture` option measures the capture and NVENC on the main monitor.
+`--benchmark-screen-capture` option measures the capture and NVENC on the main monitor, or
+Media Foundation with `--mf`.
 Both need `--verbose` to print the table.
 
 

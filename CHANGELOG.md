@@ -2,6 +2,12 @@
 
 ## Sin publicar
 
+- **Tu PC, también bloqueado.** En Windows, con **Iniciar con permisos adicionales**, quien ya puede manejar tu equipo sin preguntar lo ve y lo usa con la pantalla bloqueada y en los avisos de administrador, sin cortar la transmisión. Sirve cualquier móvil o equipo, aunque no se actualice. En la pantalla se ve quién lo usa y `Ctrl + Alt + F12` lo corta. Si ya tenías la opción activada, desactívala y vuelve a activarla.
+- **El ratón entero.** El control remoto incluye los botones laterales, la rueda horizontal, el desplazamiento suave y la captura del puntero para juegos y programas 3D. Los dos equipos tienen que actualizarse.
+- **Captura rápida con más tarjetas gráficas.** La captura directa de Windows, que antes necesitaba una NVIDIA, usa también el codificador de Media Foundation, con imágenes completas solo cuando hacen falta y ajuste a la red.
+- **Más de 60 FPS cuando se puede.** La calidad automática sube a 90, 120 o 144 FPS si la pantalla compartida, su codificador y las pantallas de quienes miran los aguantan. Si alguien no llega, vuelve sola a 60. Los equipos tienen que actualizarse.
+- **De dónde viene el retardo.** **Ver retardo**, en el menú del vídeo, enseña cuánto tarda cada paso y qué cambiar.
+- **El guardián de Windows ya no reinicia un núcleo sano.** Windows descartaba las respuestas del canal local, y las órdenes como `quicnet status` fallaban.
 - **Quédate en la versión que quieras.** En Ajustes → Actualizaciones puedes fijar la versión instalada o volver a una publicada antes. Con una versión fijada nada se actualiza por su cuenta, y antes de bajar se avisa de lo que puede fallar y se guarda una copia de los ajustes, la agenda y los permisos. En Android no se puede bajar de versión.
 - **Las conexiones no dependen de la ventana.** QuicNet se divide en un núcleo siempre encendido y una ventana que se conecta a él. Cerrar la ventana, o que falle, no corta las llamadas ni las conexiones, y si falla el núcleo vuelve a arrancar solo y la ventana se reconecta.
 - **QuicNet en un servidor, con el mismo programa.** `sudo quicnet install` lo deja como servicio en un Linux sin pantalla, y se maneja y se actualiza con órdenes. Las órdenes también sirven en tu PC: `quicnet help`.

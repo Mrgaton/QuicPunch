@@ -84,12 +84,12 @@ internal static partial class NotificationTests
             [QuicNet.ElevatedStartup.Configure, "enable", "test"]) == 2, "Development builds must reject startup installation");
         var xml = System.Xml.Linq.XDocument.Parse(QuicNet.ElevatedStartup.TaskXml("S-1-5-21-1", @"C:\A & B\QuicNet.exe"));
         var ns = xml.Root!.Name.Namespace;
-        Check(xml.Descendants(ns + "UserId").Select(e => e.Value).SequenceEqual(["S-1-5-21-1", "S-1-5-21-1"])
-            && xml.Descendants(ns + "LogonType").Single().Value == "InteractiveToken"
+        Check(xml.Descendants(ns + "UserId").Select(e => e.Value).SequenceEqual(["S-1-5-21-1", "S-1-5-18"])
+            && !xml.Descendants(ns + "LogonType").Any()
             && xml.Descendants(ns + "RunLevel").Single().Value == "HighestAvailable"
             && xml.Descendants(ns + "Command").Single().Value == @"C:\A & B\QuicNet.exe"
-            && xml.Descendants(ns + "Arguments").Single().Value == QuicNet.ElevatedStartup.Launch,
-            "Task must be an interactive login for the selected user and a fixed action");
+            && xml.Descendants(ns + "Arguments").Single().Value == QuicNet.ElevatedStartup.Launch + " S-1-5-21-1",
+            "The task must start the guard when the selected user logs in, with a fixed action");
         string unit = QuicNet.ElevatedStartup.ServiceUnit(1001, "/home/qp/100% QuicNet");
         Check(unit.Contains("User=1001") && unit.Contains("AmbientCapabilities=CAP_NET_ADMIN")
             && unit.Contains("100%% QuicNet") && unit.Contains(QuicNet.ElevatedStartup.Launch)

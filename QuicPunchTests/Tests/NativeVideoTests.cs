@@ -8,12 +8,36 @@ internal static class NativeVideoTests
 {
     private sealed class Host : INativeVideoHost
     {
-        internal int Surfaces;
+        internal int Surfaces, Fps = 144;
+        public Task<int> DisplayFpsAsync() => Task.FromResult(Fps);
         public Task<nint> SurfaceAsync(string peer,bool probe=false){Interlocked.Increment(ref Surfaces);return Task.FromResult((nint)0);}
         public Task LayoutAsync(NativeVideoLayout layout)=>Task.CompletedTask;
         public Task ReleaseAsync(string peer)=>Task.CompletedTask;
         public string? HardwareComponent(int codec,int width,int height)=>"D3D11VA";
     }
+    // The window moves to another monitor: the contacts are told once, without detecting the codecs again.
+    private static async Task TestMonitorChangeAsync()
+    {
+        using var runtime = new NativeVideoRuntime();
+        var host = new Host();
+        runtime.Attach(host);
+        await runtime.EnsureCapabilitiesAsync();
+        int probes = host.Surfaces;
+        var moved = new List<int>();
+        runtime.CapabilitiesChanged += found => { lock (moved) moved.Add(found.displayFps); };
+        string shown = Guid.NewGuid().ToString();
+        var place = new NativeVideoLayout(shown, 0, 0, 320, 180, true, 1);
+        await runtime.LayoutAsync(place);
+        host.Fps = 60;
+        await runtime.LayoutAsync(place);
+        await Task.Delay(1050);
+        await runtime.LayoutAsync(place);
+        await runtime.LayoutAsync(place);
+        Check(moved.SequenceEqual([60]) && (await runtime.EnsureCapabilitiesAsync()).displayFps == 60, "The new monitor was not announced once: " + string.Join(", ", moved));
+        Check(host.Surfaces == probes + 1, "The new monitor repeated the codec detection");
+        await runtime.StopAsync(shown);
+    }
+
     internal static async Task RunAsync()
     {
         if (OperatingSystem.IsWindows()) TestThreadExit();
@@ -32,6 +56,10 @@ internal static class NativeVideoTests
         int probes=host.Surfaces;
         await Task.WhenAll(Enumerable.Range(0,16).Select(_=>runtime.EnsureCapabilitiesAsync()));
         Check(host.Surfaces==probes,"Concurrent call joins repeated codec detection");
+        Check(capabilities is { displayFps: 144, timingReportVersion: 1 }, "The rate of the screen was not announced");
+        await TestMonitorChangeAsync();
+        if (OperatingSystem.IsWindows() && ScreenCaptureInventory.Displays() is { Count: > 0 } monitors)
+            Check(monitors.Any(monitor => monitor.RefreshRate == ScreenCaptureInventory.RefreshRateAt(0)), "The rate of the nearest monitor is not one of theirs");
         for(int i=0;i<100;i++)
         {
             var reply=runtime.CheckProfileAsync(avc.codec,1280,720,avc.description);

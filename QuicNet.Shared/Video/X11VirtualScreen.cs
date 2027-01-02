@@ -68,6 +68,29 @@ internal sealed class X11VirtualScreen : IVirtualScreenDriver
         });
     }
 
+    /// <summary>Pictures per second of each output that is on. XRandR only gives a clock and the size of the whole signal.</summary>
+    internal static Dictionary<nuint, int> RefreshRates()
+    {
+        try
+        {
+            return Use((display, _, resources) =>
+            {
+                var modes = Modes(resources).ToDictionary(mode => mode.Id, mode => Rate(mode.DotClock, mode.HTotal, mode.VTotal, mode.Flags));
+                return Active(display, resources).SelectMany(crtc => crtc.Outputs.Select(output => (output, rate: modes.GetValueOrDefault(crtc.Mode))))
+                    .DistinctBy(item => item.output).ToDictionary(item => item.output, item => item.rate);
+            });
+        }
+        catch (InvalidOperationException) { return []; }
+    }
+
+    internal static int Rate(nuint clock, uint width, uint height, nuint flags)
+    {
+        const nuint Interlaced = 0x10, DoubleScan = 0x20;
+        if (width == 0 || height == 0) return 0;
+        double rate = clock / ((double)width * height) * ((flags & Interlaced) != 0 ? 2 : 1) / ((flags & DoubleScan) != 0 ? 2 : 1);
+        return rate is > 1 and < 1000 ? (int)Math.Round(rate) : 0;
+    }
+
     private static void Arrange(nint display, nuint root, nint resources, Size size, IReadOnlyList<Crtc> crtcs)
     {
         XGrabServer(display); // The desktop only sees the final arrangement.

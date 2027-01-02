@@ -22,11 +22,12 @@ El mismo ejecutable hace un papel u otro según con qué argumento se arranca:
 | `quicnet status`, `invite`, `remote`… | Órdenes para el núcleo en marcha ([`EngineCommands`](../../QuicNet.Shared/Hosting/EngineCommands.cs)) |
 | `quicnet start`, `stop`, `restart` | Lo arranca sin ventana, lo cierra o lo reinicia |
 | `quicnet engine` | El núcleo en primer plano, para systemd u otro supervisor. [Servidores](../deployment/server.md) |
-| `--engine-guard`, `--engine-core`, `--window` | Internos: guardián, núcleo y ventana. No se escriben a mano |
+| `--engine-guard`, `--engine-core`, `--window`, `--managed-startup`, `--secure-desktop` | Internos: guardián, núcleo, ventana, guardián con permisos y captura de la pantalla bloqueada. No se escriben a mano |
 
 En un PC Linux, la versión publicada enlaza la orden `quicnet` en `~/.local/bin` si no había otra. En Windows la orden es el propio `QuicNet.exe`.
 
 - **Guardián** ([`EngineGuard`](../../QuicNet/Engine/EngineGuard.cs)). Un proceso mínimo que arranca el núcleo y le pregunta cada diez segundos si sigue ahí. Si se cae, lo levanta con una espera creciente, de uno a sesenta segundos. Si se congela, lo sustituye en unos dos minutos. Si muere el guardián, el núcleo sigue hasta que se cierre.
+  En Windows, con los permisos adicionales, lo arranca el Programador de tareas con la cuenta del sistema ([`EngineGuard.Windows.cs`](../../QuicNet/Engine/EngineGuard.Windows.cs)). Arranca el núcleo con la tuya cuando entras, lo espera si cierras la sesión y le [presta la pantalla bloqueada](unattended-access.md).
 - **Núcleo** ([`EngineCore`](../../QuicNet/Engine/EngineCore.cs)). Un bloqueo en el perfil impide que haya dos con la misma identidad.
 - **Ventana** ([`WindowProcess`](../../QuicNet/Engine/WindowProcess.cs)). No abre el perfil ni conoce la clave. Si falla, el núcleo la vuelve a abrir una vez; si falla otra vez en un minuto, lo avisa. Si es el núcleo el que se reinicia, la ventana espera hasta noventa segundos y se reconecta.
 
@@ -79,7 +80,7 @@ Hoy el núcleo de un PC arranca al iniciar sesión.
 
 Se propone el **relevo**, como opción desactivada de fábrica. Un servicio con [cuenta virtual](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-service-accounts), sin contraseña ni privilegios, ejecuta el núcleo mientras nadie ha entrado. Al iniciar sesión suelta el perfil y lo toma el núcleo del usuario; al salir, al revés. Las sesiones cortadas se retoman con la recuperación que ya existe. Antes de entrar hay mensajes y administración, pero no pantalla ni sonido.
 
-Su coste es de seguridad: la clave deja de estar cifrada con tu cuenta y pasa a estarlo [con el equipo](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata), protegida por los permisos del archivo, igual que hoy en Linux. Por eso se pregunta y no se activa solo. Ver la pantalla de bloqueo es [otro trabajo](unattended-access.md).
+Su coste es de seguridad: la clave deja de estar cifrada con tu cuenta y pasa a estarlo [con el equipo](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata), protegida por los permisos del archivo, igual que hoy en Linux. Por eso se pregunta y no se activa solo. La pantalla de bloqueo con la sesión iniciada [ya se puede ver](unattended-access.md).
 
 ## Comprobarlo
 
@@ -89,7 +90,7 @@ Su coste es de seguridad: la clave deja de estar cifrada con tu cuenta y pasa a 
 
 ## Sin comprobar
 
-- **Windows.** Compila, pero los procesos, la bandeja, el paso de foco y los avisos de permisos no se han probado en un equipo real.
+- **Windows.** El guardián y el núcleo se han probado con procesos reales en un perfil temporal: caída, reinicio, vigilancia y cierre. La bandeja, el paso de foco, los avisos de permisos y el guardián con la cuenta del sistema, no.
 - El vídeo nativo en una llamada real entre dos procesos: retraso y memoria frente a la versión anterior.
 - El ejecutable de escritorio en un servidor sin GTK. Solo enlaza con las bibliotecas básicas, así que debería arrancar.
 - **Órdenes en la consola de Windows.** El programa es de ventana y la consola no espera a que termine: la respuesta sale después del indicador. En PowerShell, `& QuicNet.exe status | Out-Host` sí espera.

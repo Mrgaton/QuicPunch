@@ -3,6 +3,7 @@
 //   m X Y        absolute position inside the shared picture, in the coordinates of the portal
 //   b CODE DOWN  mouse button, evdev code        k CODE DOWN  key, evdev code
 //   y SYM DOWN   key symbol, for text            s STEPS      wheel, positive downwards
+//   h STEPS      horizontal wheel, positive to the right
 #pragma once
 #include <gio/gio.h>
 #include <stdio.h>
@@ -31,8 +32,8 @@ static void remote_event(RemoteInput *input, const char *line)
             g_ascii_strtod(parts[1], NULL), g_ascii_strtod(parts[2], NULL)));
     else if (kind == 'b' && count == 3 && input->devices & 2)
         remote_call(input, "NotifyPointerButton", g_variant_new("(oa{sv}iu)", input->session, NULL, (gint32)value, down));
-    else if (kind == 's' && count == 2 && input->devices & 2)
-        remote_call(input, "NotifyPointerAxisDiscrete", g_variant_new("(oa{sv}ui)", input->session, NULL, 0u, (gint32)value));
+    else if ((kind == 's' || kind == 'h') && count == 2 && input->devices & 2)
+        remote_call(input, "NotifyPointerAxisDiscrete", g_variant_new("(oa{sv}ui)", input->session, NULL, kind == 'h' ? 1u : 0u, (gint32)value));
     else if (kind == 'k' && count == 3 && input->devices & 1)
         remote_call(input, "NotifyKeyboardKeycode", g_variant_new("(oa{sv}iu)", input->session, NULL, (gint32)value, down));
     else if (kind == 'y' && count == 3 && input->devices & 1)

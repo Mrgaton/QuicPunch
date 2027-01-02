@@ -48,6 +48,7 @@ internal sealed class WindowsVideoHost(PhotinoWindow window) : INativeVideoHost
         }
         return true;
     });
+    public Task<int> DisplayFpsAsync() => Invoke(() => ScreenCaptureInventory.RefreshRateAt(window.WindowHandle));
     private static void ShowControls(nint surface, NativeVideoLayout layout, NativeVideoViewport area)
     {
         nint region = 0;

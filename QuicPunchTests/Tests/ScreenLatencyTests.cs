@@ -56,11 +56,12 @@ internal static class ScreenLatencyTests
     }
 
     /// <summary>Encodes the real main monitor, in memory only, while the rate changes several times.</summary>
-    internal static async Task RunCaptureBenchmarkAsync()
+    internal static async Task RunCaptureBenchmarkAsync(string[] args)
     {
+        string encoder = args.Contains("--mf") ? "h264_mf" : "h264_nvenc";
         var display = ScreenCaptureInventory.Displays().OrderByDescending(value => value.Primary).First();
         int index = ScreenCaptureInventory.DxgiOutputIndex(display) ?? throw new Exception("This monitor has no DXGI output.");
-        var options = new ScreenEncoderOptions { Encoder = "h264_nvenc", Codec = "h264", Width = 1920, Height = 1080, Fps = 60, Bitrate = 12_000_000 };
+        var options = new ScreenEncoderOptions { Encoder = encoder, Codec = "h264", Width = 1920, Height = 1080, Fps = 60, Bitrate = 12_000_000 };
         var (width, height) = WindowsScreenReader.Fit(display.Width, display.Height, options);
         bool ready = true;
         var reader = new WindowsScreenReader(options, [new(index, display.X, display.Y, display.Width, display.Height)], width, height, 1, ready: () => ready);

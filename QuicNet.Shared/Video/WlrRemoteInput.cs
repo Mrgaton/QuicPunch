@@ -21,7 +21,9 @@ internal sealed class WlrRemoteInput : IRemoteInputDevice
     }
 
     private const string PointerManager = "zwlr_virtual_pointer_manager_v1", KeyboardManager = "zwp_virtual_keyboard_manager_v1";
-    private static readonly uint[] Buttons = [0x110, 0x112, 0x111]; // BTN_LEFT, BTN_MIDDLE and BTN_RIGHT.
+    private static readonly uint[] Buttons = [0x110, 0x112, 0x111, 0x113, 0x114]; // BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE and BTN_EXTRA.
+    private WheelSteps _vertical, _horizontal;
+    public RemoteMouse Mouse => RemoteMouse.Captured;
     private static readonly Lazy<bool> Supported = new(Probe);
 
     private readonly WaylandConnection _connection;
@@ -229,7 +231,9 @@ internal sealed class WlrRemoteInput : IRemoteInputDevice
                 return;
         }
         const uint Extent = 1 << 16;
-        _connection.Send(_pointer, 1, Now, (uint)Math.Min(input.x * Extent, Extent - 1), (uint)Math.Min(input.y * Extent, Extent - 1), Extent, Extent);
+        // A step of the mouse, in fixed point. An empty one brings the pointer back to the monitor of this device before a click.
+        if (input.relative) _connection.Send(_pointer, 0, Now, input.dx * 256, input.dy * 256);
+        else _connection.Send(_pointer, 1, Now, (uint)Math.Min(input.x * Extent, Extent - 1), (uint)Math.Min(input.y * Extent, Extent - 1), Extent, Extent);
         if (input.kind is "down" or "up")
         {
             uint button = Buttons[input.button];
@@ -238,9 +242,12 @@ internal sealed class WlrRemoteInput : IRemoteInputDevice
         }
         else if (input.kind == "scroll")
         {
-            int steps = Math.Sign(input.delta) * Math.Max(1, Math.Abs(input.delta) / 120);
-            _connection.Send(_pointer, 5, 0u); // From a wheel.
-            _connection.Send(_pointer, 7, Now, 0u, steps * 15 * 256, steps); // Fixed point with 8 bits, and whole steps.
+            int steps = input.horizontal ? _horizontal.Add(input.delta) : _vertical.Add(input.delta);
+            if (steps != 0)
+            {
+                _connection.Send(_pointer, 5, 0u); // From a wheel.
+                _connection.Send(_pointer, 7, Now, input.horizontal ? 1u : 0u, steps * 15 * 256, steps); // Fixed point with 8 bits, and whole steps.
+            }
         }
         _connection.Send(_pointer, 4);
     }

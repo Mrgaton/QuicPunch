@@ -162,6 +162,20 @@ internal static class LinuxNestedDesktopTests
             events = await window.ReadAsync();
             Check(events.Contains("wheel 0 2", StringComparison.Ordinal), "The wheel moves whole steps: " + events);
 
+            input.Apply(shared.Area, new("down", .25, .25, 3));
+            input.Apply(shared.Area, new("up", .25, .25, 3));
+            input.Apply(shared.Area, new("scroll", .25, .25, delta: 120, horizontal: true));
+            events = await window.ReadAsync();
+            Check(events.Contains("button 113 1|button 113 0", StringComparison.Ordinal) && events.Contains("wheel 1 1", StringComparison.Ordinal),
+                "The side buttons and the horizontal wheel work: " + events);
+            input.Apply(shared.Area, new("move", relative: true, dx: 40, dy: -20));
+            events = await window.ReadAsync();
+            Check(events.Contains("move 360 160", StringComparison.Ordinal), "A captured mouse moves by steps: " + events);
+            input.Apply(shared.Area, new("move", relative: true, dx: 4000));
+            input.Apply(shared.Area, new("move", relative: true, dx: -10));
+            events = await window.ReadAsync();
+            Check(events.Contains(" 160", StringComparison.Ordinal) && !events.Contains("leave", StringComparison.Ordinal), "Its steps do not leave the shared monitor: " + events);
+
             Check(window.Focused, "The window has the keyboard");
             input.Apply(shared.Area, new("keydown", key: "ShiftLeft"));
             input.Apply(shared.Area, new("keydown", key: "KeyA"));

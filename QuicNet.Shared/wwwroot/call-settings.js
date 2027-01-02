@@ -12,7 +12,7 @@
   const defaults = { codecExplicit: false, encoder: '', encoderPreset: '', preset: null, rateControl: 'vbr', quality: null,
     keyFrameIntervalMs: null, bufferMs: null };
   const contentNotes = {
-    auto: 'Se ajusta al equipo que envía y a quien lo recibe.',
+    auto: 'Se ajusta al equipo que envía y a quien lo recibe. Pasa de 60 FPS si todos los equipos y sus pantallas pueden.',
     detail: 'Tamaño original a 30 FPS. Para texto, documentos y código.',
     motion: '1080p a 60 FPS. Para juegos y vídeo.',
     custom: 'Tú decides el tamaño, los FPS y los datos.'

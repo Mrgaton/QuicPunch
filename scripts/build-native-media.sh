@@ -64,7 +64,7 @@ win-x64)
     ar=x86_64-w64-mingw32-ar; strip=x86_64-w64-mingw32-strip
     system=windows; cpu=x86_64
     ffextra=(--target-os=mingw32 --arch=x86_64 --enable-cross-compile --cross-prefix=x86_64-w64-mingw32- --cc="$cc" --cxx="$cxx" --enable-d3d11va --enable-dxva2 --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2 --enable-decoder=av1 --extra-ldflags="-L$prefix/lib -static-libgcc")
-    ffextra+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc,hevc_nvenc --enable-avfilter --enable-filter=ddagrab)
+    ffextra+=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc,hevc_nvenc --enable-mediafoundation --enable-encoder=h264_mf,hevc_mf --enable-avfilter --enable-filter=ddagrab)
     destination="$repo/QuicNet.Shared/runtimes/win-x64/native"
     ;;
 *) echo "Unsupported platform: $platform"; exit 1;;

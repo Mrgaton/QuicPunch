@@ -126,6 +126,104 @@ replace('libavfilter/vsrc_ddagrab.c', '        dda->application_paced && !need_f
 # possible frame exactly when the connection is full. NVENC applies a new rate without either.
 replace('libavcodec/nvenc.c', '            params.resetEncoder = 1;\n            params.forceIDR = 1;\n\n            needs_encode_config = 1;', '            needs_encode_config = 1;')
 
+# Media Foundation drives the encoders of Intel and AMD with the textures of the capture. FFmpeg only looks for a finished
+# picture when it gets the next one, which is a whole picture of delay; takes the first encoder of the computer, which may
+# be on another graphics card; and never changes the rate once open.
+replace('libavcodec/mf_utils.h', '} MFFunctions;', """    // Windows 10 and later: the encoders of one graphics card.
+    HRESULT (WINAPI *MFTEnum2)(GUID guidCategory, UINT32 Flags,
+                               const MFT_REGISTER_TYPE_INFO *pInputType,
+                               const MFT_REGISTER_TYPE_INFO *pOutputType,
+                               IMFAttributes *pAttributes,
+                               IMFActivate ***pppMFTActivate,
+                               UINT32 *pnumMFTActivate);
+    HRESULT (WINAPI *MFCreateAttributes)(IMFAttributes **ppMFAttributes, UINT32 cInitialSize);
+    int64_t adapter_luid;
+} MFFunctions;""")
+replace('libavcodec/mf_utils.c', """    hr = f->MFTEnumEx(category, flags, in_type, out_type, &activate,
+                      &num_activate);
+""", """    if (use_hw && f->adapter_luid && f->MFTEnum2 && f->MFCreateAttributes) {
+        static const GUID adapter = {0x1d39518c, 0xe220, 0x4da8, {0xa0, 0x7f, 0xba, 0x17, 0x25, 0x52, 0xd6, 0xb1}};
+        IMFAttributes *attributes = NULL;
+        hr = f->MFCreateAttributes(&attributes, 1);
+        if (!FAILED(hr))
+            hr = IMFAttributes_SetBlob(attributes, &adapter, (const UINT8 *)&f->adapter_luid, sizeof(f->adapter_luid));
+        if (!FAILED(hr))
+            hr = f->MFTEnum2(category, flags, in_type, out_type, attributes, &activate, &num_activate);
+        if (attributes)
+            IMFAttributes_Release(attributes);
+    } else
+    hr = f->MFTEnumEx(category, flags, in_type, out_type, &activate,
+                      &num_activate);
+""")
+replace('libavcodec/mfenc.c', '    int opt_enc_hw;\n', '    int opt_enc_hw;\n    int64_t opt_adapter;\n    int64_t live_rate, live_buffer;\n')
+replace('libavcodec/mfenc.c', '    {"hw_encoding",   "Force hardware encoding",', '    {"adapter_luid",  "Graphics card of the encoder", OFFSET(opt_adapter), AV_OPT_TYPE_INT64, {.i64 = 0}, INT64_MIN, INT64_MAX, VE},\n    {"hw_encoding",   "Force hardware encoding",')
+replace('libavcodec/mfenc.c', '    LOAD_MF_FUNCTION(c, MFTEnumEx);\n', """    LOAD_MF_FUNCTION(c, MFTEnumEx);
+    c->functions.MFTEnum2 = (void *)dlsym(c->library, "MFTEnum2");
+    c->functions.MFCreateAttributes = (void *)dlsym(c->library, "MFCreateAttributes");
+    c->functions.adapter_luid = c->is_audio ? 0 : c->opt_adapter;
+""")
+# The graphics card has to be known before the formats are chosen.
+replace('libavcodec/mfenc.c', """    if ((ret = mf_negotiate_types(avctx)) < 0)
+        return ret;
+""", """    if (avctx->pix_fmt == AV_PIX_FMT_D3D11 && avctx->hw_frames_ctx) {
+        c->device_hwctx = ((AVHWFramesContext *)avctx->hw_frames_ctx->data)->device_ctx->hwctx;
+        if ((ret = initialize_dxgi_manager(avctx)) < 0)
+            return ret;
+    }
+
+    if ((ret = mf_negotiate_types(avctx)) < 0)
+        return ret;
+    c->live_rate = avctx->bit_rate;
+    c->live_buffer = avctx->rc_buffer_size;
+""")
+replace('libavcodec/mfenc.c', 'static int mf_wait_events(AVCodecContext *avctx)\n{\n    MFContext *c = avctx->priv_data;\n', """// With `wait` unset it only takes the events that have already happened.
+static int mf_take_events(AVCodecContext *avctx, int wait)
+{
+    MFContext *c = avctx->priv_data;
+""")
+replace('libavcodec/mfenc.c', 'while (!(c->async_need_input || c->async_have_output || c->draining_done || c->async_marker)) {',
+    'while (!((wait && c->async_need_input) || c->async_have_output || c->draining_done || c->async_marker)) {')
+replace('libavcodec/mfenc.c', """IMFMediaEventGenerator_GetEvent(c->async_events, 0, &ev);
+        if (FAILED(hr)) {""", """IMFMediaEventGenerator_GetEvent(c->async_events, wait ? 0 : MF_EVENT_FLAG_NO_WAIT, &ev);
+        if (!wait && hr == MF_E_NO_EVENTS_AVAILABLE)
+            return 0;
+        if (FAILED(hr)) {""")
+replace('libavcodec/mfenc.c', 'static AVRational mf_get_tb(AVCodecContext *avctx)', """static int mf_wait_events(AVCodecContext *avctx)
+{
+    return mf_take_events(avctx, 1);
+}
+
+static AVRational mf_get_tb(AVCodecContext *avctx)""")
+replace('libavcodec/mfenc.c', """        ret = ff_encode_get_frame(avctx, c->frame);
+        if (ret < 0 && ret != AVERROR_EOF)
+            return ret;
+""", """        ret = ff_encode_get_frame(avctx, c->frame);
+        if (ret == AVERROR(EAGAIN) && c->async_events && c->stream_started && avctx->flags & AV_CODEC_FLAG_LOW_DELAY) {
+            // Nothing new to encode, but the previous picture may be ready.
+            if ((ret = mf_take_events(avctx, 0)) < 0)
+                return ret;
+            if (!c->async_have_output)
+                return AVERROR(EAGAIN);
+            if ((ret = mf_receive_sample(avctx, &sample)) < 0)
+                return ret;
+            ret = mf_sample_to_avpacket(avctx, sample, avpkt);
+            IMFSample_Release(sample);
+            return ret;
+        }
+        if (ret < 0 && ret != AVERROR_EOF)
+            return ret;
+""")
+replace('libavcodec/mfenc.c', """            if (c->frame->pict_type == AV_PICTURE_TYPE_I || !c->sample_sent)
+""", """            if (avctx->bit_rate != c->live_rate || avctx->rc_buffer_size != c->live_buffer) {
+                c->live_rate = avctx->bit_rate;
+                c->live_buffer = avctx->rc_buffer_size;
+                ICodecAPI_SetValue(c->codec_api, &ff_CODECAPI_AVEncCommonMeanBitRate, FF_VAL_VT_UI4(avctx->bit_rate));
+                ICodecAPI_SetValue(c->codec_api, &ff_CODECAPI_AVEncCommonMaxBitRate, FF_VAL_VT_UI4(avctx->rc_max_rate));
+                ICodecAPI_SetValue(c->codec_api, &ff_CODECAPI_AVEncCommonBufferSize, FF_VAL_VT_UI4(avctx->rc_buffer_size));
+            }
+            if (c->frame->pict_type == AV_PICTURE_TYPE_I || !c->sample_sent)
+""")
+
 for file, text in texts.items():
     path = root / file
     if path.read_text() != text:

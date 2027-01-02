@@ -10,7 +10,8 @@ internal sealed partial class VoiceCallHandler
     /// A picture that is encoded while others wait in a queue only arrives later. Waiting for the queue to drain and
     /// capturing then sends a newer picture at the same moment, and nothing has to be discarded afterwards.
     /// </summary>
-    internal sealed class ScreenFlow(int bitrate, int fps, int encoderBufferMs, Func<IEnumerable<VoiceCallSession>> viewers, Func<bool> controlled)
+    internal sealed class ScreenFlow(int bitrate, int fps, int encoderBufferMs, Func<IEnumerable<VoiceCallSession>> viewers, Func<bool> controlled,
+        bool automaticFps = false)
     {
         private const int AdaptEveryMs = 50;
         private const double LongestHoldMs = 250;
@@ -20,7 +21,7 @@ internal sealed partial class VoiceCallHandler
         private readonly double _budgetMs = VideoQueueMonitor.BudgetMs(1000.0 / fps);
         private readonly object _gate = new();
         private long _adaptedAt, _holdUntil;
-        private bool _held;
+        private bool _held, _limited;
 
         internal (int Bitrate, int Fps, int BufferMs) Rate { get; private set; } = (bitrate, fps, encoderBufferMs);
 
@@ -29,13 +30,16 @@ internal sealed partial class VoiceCallHandler
         {
             lock (_gate)
             {
-                var current = viewers().Select(session => session.VideoRecipient).ToArray();
+                var sessions = viewers().ToArray();
+                var current = sessions.Select(session => session.VideoRecipient).ToArray();
                 long now = Stopwatch.GetTimestamp();
                 if (_adaptedAt == 0 || Stopwatch.GetElapsedTime(_adaptedAt, now).TotalMilliseconds >= AdaptEveryMs)
                 {
                     _adaptedAt = now;
                     var rate = _bandwidth.Observe((long)(now * 1000.0 / Stopwatch.Frequency), current);
-                    Rate = (rate.Bitrate, rate.Fps, controlled() ? Math.Min(encoderBufferMs, ControlledBufferMs) : encoderBufferMs);
+                    // Nobody chose this rate, so it gives way to somebody who shows fewer pictures than it sends.
+                    _limited |= automaticFps && fps > ComfortableLimit && sessions.Any(session => session.ComfortableFps != null);
+                    Rate = (rate.Bitrate, _limited ? Math.Min(rate.Fps, ComfortableLimit) : rate.Fps, controlled() ? Math.Min(encoderBufferMs, ControlledBufferMs) : encoderBufferMs);
                 }
                 // One slow viewer lowers the rate for everybody, but only stops the others when it is far behind.
                 double queue = current.Length == 0 ? 0 : Math.Max(current.Min(viewer => viewer.QueueMs), current.Max(viewer => viewer.QueueMs) / 4);
