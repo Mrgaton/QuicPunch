@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
-    <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">1.2.30</ReleaseVersion>
-    <ReleaseNumber Condition="'$(ReleaseNumber)' == ''">61</ReleaseNumber>
+    <ReleaseVersion Condition="'$(ReleaseVersion)' == ''">1.2.31</ReleaseVersion>
+    <ReleaseNumber Condition="'$(ReleaseNumber)' == ''">62</ReleaseNumber>
     <ReleaseChannel Condition="'$(ReleaseChannel)' == ''">stable</ReleaseChannel>
     <!-- Súbelo cuando una versión guarde datos que las anteriores no entiendan: se avisa antes de volver a una de ellas. -->
     <ReleaseDataFormat>2</ReleaseDataFormat>
