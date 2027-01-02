@@ -76,7 +76,7 @@ internal interface IVirtualScreenDriver
 /// A desktop with the shape of the viewer's device. While it is shown the real monitors are off or adapted, so they have
 /// to come back in every case: when the capture ends, and also if QuicNet dies, which a small second process watches.
 /// </summary>
-internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessStartInfo?>? guardCommand = null)
+internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessStartInfo?>? guardCommand = null, Action? leaving = null)
 {
     internal const string Command = "--virtual-screen", Guard = "guard";
     private readonly object _gate = new();
@@ -86,7 +86,8 @@ internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessSta
     private int _installing, _retrying;
 
     internal static VirtualScreen Shared { get; set; } = new(
-        OperatingSystem.IsWindows() ? new WindowsVirtualScreen() : new X11VirtualScreen(), GuardCommand);
+        OperatingSystem.IsWindows() ? new WindowsVirtualScreen() : new X11VirtualScreen(), GuardCommand,
+        () => DisplayScaleGuard.Shared.Restore());
 
     /// <summary>The status of the driver, or "asking" while the person at this computer decides and Windows installs it.</summary>
     internal string? Status => Volatile.Read(ref _installing) != 0 ? "asking" : driver.Status;
@@ -171,6 +172,9 @@ internal sealed class VirtualScreen(IVirtualScreenDriver driver, Func<ProcessSta
     {
         if (_snapshot is not { } snapshot) return;
         _source = null;
+        // Windows only changes the scale of a screen that is on, and remembers it for the next time.
+        try { leaving?.Invoke(); }
+        catch (Exception error) { Log(error.Message); }
         // The guard stays if this fails, and tries again when QuicNet closes.
         driver.Restore(snapshot);
         _snapshot = null;

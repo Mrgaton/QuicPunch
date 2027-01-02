@@ -90,10 +90,18 @@ internal static class DisplayScaleTests
             if (OperatingSystem.IsWindows())
             {
                 var real = new WindowsDisplayScales();
+                // With a custom percentage Windows gives no step for any screen, and nothing is offered.
+                using var desktop = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+                bool custom = desktop?.GetValue("Win8DpiScaling") is 1;
                 foreach (var display in ScreenCaptureInventory.Displays())
                 {
                     var ids = real.Find("display:" + display.Id);
                     var state = ids.Count == 1 ? real.Read(ids[0]) : null;
+                    if (custom && ids.Count == 1 && state == null)
+                    {
+                        Console.WriteLine($"{display.Width}x{display.Height}: custom percentage");
+                        continue;
+                    }
                     Check(state is { Current: >= 0 } value && value.Current <= value.Maximum, "Windows did not report the scale of a screen.");
                     Console.WriteLine($"{display.Width}x{display.Height}: {DisplayScaleGuard.Percents[state!.Value.Current]} %, up to {DisplayScaleGuard.Percents[state.Value.Maximum]} %");
                 }

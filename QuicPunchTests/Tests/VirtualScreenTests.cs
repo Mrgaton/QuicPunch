@@ -133,6 +133,22 @@ internal static class VirtualScreenTests
         await Hidden("The monitors did not come back.");
     }
 
+    // Once the screen is off Windows cannot put its scale back, and failing to do it must not leave anybody without monitors.
+    private static void Leaving()
+    {
+        var driver = new FakeDriver();
+        var screen = new VirtualScreen(driver, leaving: () =>
+        {
+            driver.Calls.Add("scale");
+            throw new IOException("no scale");
+        });
+        screen.Hide();
+        Check(driver.Calls.Count == 0, "Something was put back without a virtual screen.");
+        screen.Show(new(1080, 2400));
+        screen.Hide();
+        Check(!screen.Shown && driver.Calls[1..] is ["scale", "restore before"], "The scale has to go back before the screen is turned off.");
+    }
+
     private static void Presence()
     {
         var meter = new LocalPresenceMeter();
@@ -164,6 +180,7 @@ internal static class VirtualScreenTests
 
     public static async Task RunAsync()
     {
+        Leaving();
         Presence();
         News();
         await StubbornAsync();
